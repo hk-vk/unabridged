@@ -701,43 +701,6 @@ pub(crate) fn chapters_end(
 }
 
 impl ActivePlayer {
-    /// The chapter on `timeline` split into its sections, each with where it
-    /// starts as a fraction of the chapter bar and its name: the chapter's
-    /// own opening, then one per top-level section, so the bar shows the
-    /// chapter's shape without every sub-section.
-    pub(crate) fn section_segments(
-        &self,
-        timeline: &Timeline,
-    ) -> Vec<(f32, gpui_kit::SharedString)> {
-        let span = timeline.end - timeline.start;
-        let Some((index, _)) = &timeline.chapter else {
-            return Vec::new();
-        };
-        let Some(entry) = self.outline.get(*index) else {
-            return Vec::new();
-        };
-        if self.outline.len() != self.chapters.len() || entry.level == Level::Part || span <= 0. {
-            return Vec::new();
-        }
-        self.chapters
-            .iter()
-            .zip(&self.outline)
-            .filter(|(_, other)| {
-                other.chapter == entry.chapter
-                    && matches!(other.level, Level::Chapter | Level::Section(1))
-            })
-            .map(|(chapter, other)| {
-                let at = ((chapter.start_offset_ms as f64 / 1000. - timeline.start) / span) as f32;
-                let name = match chapter.title.as_str() {
-                    "" if other.level == Level::Chapter => format!("Chapter {}", other.chapter + 1),
-                    "" => "Section".to_string(),
-                    title => title.to_string(),
-                };
-                (at, gpui_kit::SharedString::from(name))
-            })
-            .collect()
-    }
-
     /// The chapter number (from 1) of `chapters[index]`, and how many
     /// chapters the book has: "3 of 16" counts chapters, not sections.
     pub(crate) fn chapter_number(&self, index: usize) -> (usize, usize) {
@@ -755,14 +718,24 @@ impl ActivePlayer {
         self.streaming
     }
 
-    /// The current chapter's timeline, or the whole book's.
+    /// The current chapter's timeline: the short chapter playing, or the
+    /// whole book's without chapters.
     pub(crate) fn timeline(&self) -> Timeline {
         Timeline::chapter(
             &self.chapters,
-            &self.outline,
             self.player.position(),
             self.player.duration(),
         )
+    }
+
+    /// Where the tree's chapter playing starts and ends, its sections
+    /// included, in book seconds. The player counts short chapters down,
+    /// but read along transcribes and library rows show a whole chapter.
+    pub(crate) fn whole_chapter_bounds(&self) -> Option<(f64, f64)> {
+        let position_ms = (self.player.position().max(0.) * 1000.) as u64;
+        let (index, _) = current_chapter(&self.chapters, position_ms)?;
+        let (start_ms, end_ms) = chapter_bounds(&self.chapters, &self.outline, index);
+        Some((start_ms as f64 / 1000., end_ms as f64 / 1000.))
     }
 }
 
@@ -781,13 +754,17 @@ impl Shell {
         let Some(active) = &self.player else {
             return;
         };
-        let timeline = active.timeline();
+        // Read along transcribes a whole chapter, sections included, so it
+        // doesn't start over at every short chapter the player counts down.
         // Without chapter data, read along in ten-minute stretches.
-        let (start, end) = if timeline.chapter.is_some() {
-            (timeline.start, timeline.end)
-        } else {
-            let start = (timeline.position / 600.).floor() * 600.;
-            (start, (start + 600.).min(timeline.duration.max(start + 1.)))
+        let position = active.player.position().max(0.);
+        let duration = active.player.duration();
+        let (start, end) = match active.whole_chapter_bounds() {
+            Some((start, end)) => (start, end),
+            None => {
+                let start = (position / 600.).floor() * 600.;
+                (start, (start + 600.).min(duration.max(start + 1.)))
+            }
         };
         let start_ms = (start * 1000.) as u64;
         let downloaded = self.read_along.as_ref().is_some_and(|read| {
@@ -850,9 +827,8 @@ impl Shell {
             stream: stream.clone(),
         };
         // The next two chapters are made ready in the background, so read
-        // along has them even if the connection drops later.
-        // Each is the span the timeline will show there: a whole chapter
-        // with its sections, so the work matches what read along asks for.
+        // along has them even if the connection drops later. Each is a whole
+        // chapter with its sections, matching what read along transcribes.
         let mut next = Vec::new();
         let mut from = end;
         while next.len() < READ_AHEAD_CHAPTERS {
@@ -872,7 +848,7 @@ impl Shell {
             asin: active.asin.clone(),
             start_ms,
             locale,
-            job: transcript::start(span(start, end), next, timeline.position),
+            job: transcript::start(span(start, end), next, position),
             downloading: false,
         });
         self.read_along_follow.reset();

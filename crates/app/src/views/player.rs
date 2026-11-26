@@ -65,7 +65,6 @@ impl Shell {
             ScrubberColors::field(&palette, true),
         )
         .hit_area(24.)
-        .segments(active.section_segments(&timeline))
         .on_seek({
             let timeline = timeline.clone();
             move |value, _, cx| {
@@ -1142,7 +1141,7 @@ pub(crate) fn read_along_list(
         shell.transcript_search.read(cx).value().trim().to_string()
     };
     if !query.is_empty() {
-        let chapter_start = active.timeline().start;
+        let chapter_start = active.whole_chapter_bounds().map_or(0., |(start, _)| start);
         let matches = transcript_matches(&job.lines, &query);
         let chapter_hits = chapter_matches(&active.chapters, &query);
         if matches.is_empty() && chapter_hits.is_empty() {

@@ -356,12 +356,13 @@ pub(crate) struct Timeline {
 }
 
 impl Timeline {
-    /// The chapter containing `position`, or the whole book. With an
-    /// outline the span is the whole chapter, sections included, while the
-    /// name is the section playing ("Hardware Faults").
+    /// The playable chapter containing `position`, or the whole book. The
+    /// span is the entry alone — a section while one plays, a chapter's own
+    /// stretch before its first section — so the player counts short
+    /// chapters down, like Audible. The tree's whole-chapter span, sections
+    /// included, is [`chapter_bounds`]; read along and library rows use that.
     pub(crate) fn chapter(
         chapters: &[audible::models::Chapter],
-        outline: &[OutlineEntry],
         position: f64,
         duration: f64,
     ) -> Self {
@@ -369,9 +370,11 @@ impl Timeline {
         let duration = duration.max(0.);
         match current_chapter(chapters, (position * 1000.) as u64) {
             Some((index, chapter)) => {
-                let (start_ms, end_ms) = chapter_bounds(chapters, outline, index);
-                let start = start_ms as f64 / 1000.;
-                let end = (end_ms as f64 / 1000.).min(duration).max(start);
+                let start = chapter.start_offset_ms as f64 / 1000.;
+                let end = (chapter.start_offset_ms.saturating_add(chapter.length_ms) as f64
+                    / 1000.)
+                    .min(duration)
+                    .max(start);
                 let name = if chapter.title.is_empty() {
                     format!("Chapter {}", index + 1)
                 } else {
@@ -538,7 +541,7 @@ mod progress_tests {
     }
 
     #[test]
-    fn a_section_runs_through_its_own_sections_and_the_bar_through_the_chapter() {
+    fn the_bar_covers_the_short_chapter_playing() {
         // 1. Reliable... > Reliability > Hardware Faults, then Scalability.
         let info: audible::models::ChapterInfo = serde_json::from_value(serde_json::json!({
             "chapters": [
@@ -572,13 +575,15 @@ mod progress_tests {
                 ("Scalability", 100),
             ]
         );
-        // In Hardware Faults the bar covers all of "1. Reliable"; in the
-        // part's own stretch, just that stretch.
-        let timeline = Timeline::chapter(&chapters, &outline, 0.25, 1.);
-        assert_eq!((timeline.start, timeline.end), (0.15, 0.4));
+        // In Hardware Faults the bar covers just it; in the part's own
+        // stretch, just that stretch. Library rows and read along still see
+        // the whole chapter through `chapter_bounds`.
+        let timeline = Timeline::chapter(&chapters, 0.25, 1.);
+        assert_eq!((timeline.start, timeline.end), (0.23, 0.3));
         assert_eq!(timeline.chapter.unwrap().1, "Hardware Faults");
-        let timeline = Timeline::chapter(&chapters, &outline, 0.12, 1.);
+        let timeline = Timeline::chapter(&chapters, 0.12, 1.);
         assert_eq!((timeline.start, timeline.end), (0.1, 0.15));
+        assert_eq!(chapter_bounds(&chapters, &outline, 4), (150, 400));
     }
 
     #[test]

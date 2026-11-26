@@ -597,7 +597,7 @@ mod download_tests {
                 chapters: vec![],
             },
         ];
-        let timeline = Timeline::chapter(&chapters, &[], 175., 400.);
+        let timeline = Timeline::chapter(&chapters, 175., 400.);
         assert_eq!(timeline.chapter_name(), Some("Two"));
         assert_eq!(timeline.elapsed().as_secs(), 75);
         assert_eq!(timeline.remaining().as_secs(), 225);
@@ -606,11 +606,11 @@ mod download_tests {
         // Half way through chapter two is 250 s into a 400 s book.
         assert!((timeline.book_fraction(0.5) - 0.625).abs() < 1e-6);
         assert_eq!(
-            Timeline::chapter(&chapters, &[], 10., 400.).chapter_name(),
+            Timeline::chapter(&chapters, 10., 400.).chapter_name(),
             Some("Chapter 1")
         );
         // Without chapters the span is the whole book.
-        let book = Timeline::chapter(&[], &[], 100., 400.);
+        let book = Timeline::chapter(&[], 100., 400.);
         assert!(book.chapter.is_none());
         assert!((book.fraction() - 0.25).abs() < 1e-6);
         assert!((book.book_fraction(0.5) - 0.5).abs() < 1e-6);

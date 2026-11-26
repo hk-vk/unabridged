@@ -465,18 +465,24 @@ impl Shell {
                 .and_then(|status| status.time_remaining_seconds)
                 .map(|seconds| model::format::time_left(std::time::Duration::from_secs(seconds)));
             // When this book is in the player the bar shows its chapters,
-            // weighted by length: done, the one playing, still to come.
+            // weighted by length: done, the one playing (the tree's whole
+            // chapter, sections included), still to come.
             let timeline = active.map(|player| (player.timeline(), player));
             let bar = match &timeline {
-                Some((timeline, _))
-                    if timeline.chapter.is_some() && timeline.end > timeline.start =>
-                {
-                    let span = timeline.end - timeline.start;
-                    SegmentedProgress::new(
-                        (timeline.start / span) as f32,
-                        ((timeline.position - timeline.start) / span) as f32,
-                        ((timeline.duration - timeline.end).max(0.) / span) as f32,
-                    )
+                Some((timeline, player)) if timeline.chapter.is_some() => {
+                    let position = timeline.position;
+                    let duration = timeline.duration;
+                    match player.whole_chapter_bounds() {
+                        Some((start, end)) if end > start => {
+                            let span = end - start;
+                            SegmentedProgress::new(
+                                (start / span) as f32,
+                                ((position - start) / span) as f32,
+                                ((duration - end).max(0.) / span) as f32,
+                            )
+                        }
+                        _ => SegmentedProgress::new(0., (percent / 100.) as f32, 0.),
+                    }
                 }
                 _ => SegmentedProgress::new(0., (percent / 100.) as f32, 0.),
             };
