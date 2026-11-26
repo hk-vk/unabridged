@@ -177,8 +177,6 @@ pub(crate) struct OutlineEntry {
     /// The chapter it belongs to, counting chapters only. A part's own
     /// stretch counts with the chapter after it.
     pub chapter: usize,
-    /// A chapter's length with its sections; the entry's own otherwise.
-    pub span_ms: u64,
 }
 
 /// Every chapter in playing order, parts and sections included, and where
@@ -233,7 +231,6 @@ pub(crate) fn playable_chapters(
             OutlineEntry {
                 level,
                 chapter: index,
-                span_ms: 0,
             },
         ));
     }
@@ -247,29 +244,6 @@ pub(crate) fn playable_chapters(
     entries.retain(|(chapter, outline)| {
         chapter.length_ms > 0 || !matches!(outline.level, Level::Section(_))
     });
-    // A chapter or section runs on through everything nested under it.
-    let depth = |level: Level| match level {
-        Level::Part => None,
-        Level::Chapter => Some(0),
-        Level::Section(depth) => Some(depth),
-    };
-    for i in 0..entries.len() {
-        let (chapter, level) = (entries[i].1.chapter, entries[i].1.level);
-        entries[i].1.span_ms = match depth(level) {
-            Some(own) => {
-                entries[i].0.length_ms
-                    + entries[i + 1..]
-                        .iter()
-                        .take_while(|(_, outline)| {
-                            outline.chapter == chapter
-                                && depth(outline.level).is_some_and(|inner| inner > own)
-                        })
-                        .map(|(entry, _)| entry.length_ms)
-                        .sum::<u64>()
-            }
-            None => entries[i].0.length_ms,
-        };
-    }
     entries.into_iter().unzip()
 }
 
@@ -524,17 +498,17 @@ mod progress_tests {
         // The tree: Part II is a part, Reliability a chapter with sections.
         let tree: Vec<_> = outline
             .iter()
-            .map(|entry| (entry.level, entry.chapter, entry.span_ms))
+            .map(|entry| (entry.level, entry.chapter))
             .collect();
         assert_eq!(
             tree,
             [
-                (Level::Chapter, 0, 1_000),
-                (Level::Chapter, 1, 1_200),
-                (Level::Section(1), 1, 400),
-                (Level::Section(1), 1, 300),
-                (Level::Part, 2, 200),
-                (Level::Chapter, 2, 700),
+                (Level::Chapter, 0),
+                (Level::Chapter, 1),
+                (Level::Section(1), 1),
+                (Level::Section(1), 1),
+                (Level::Part, 2),
+                (Level::Chapter, 2),
             ]
         );
         assert_eq!(chapter_count(&outline), 3);
@@ -560,17 +534,15 @@ mod progress_tests {
         let (chapters, outline) = playable_chapters(&info);
         let spans: Vec<_> = chapters
             .iter()
-            .zip(&outline)
-            .map(|(c, o)| (c.title.as_str(), o.span_ms))
+            .map(|c| (c.title.as_str(), c.length_ms))
             .collect();
         assert_eq!(
             spans,
             [
                 ("Preface", 100),
                 ("I. Foundations", 50),
-                ("1. Reliable", 250),
-                // Its own 30 plus Hardware Faults' 70.
-                ("Reliability", 100),
+                ("1. Reliable", 50),
+                ("Reliability", 30),
                 ("Hardware Faults", 70),
                 ("Scalability", 100),
             ]

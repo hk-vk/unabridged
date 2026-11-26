@@ -701,16 +701,20 @@ pub(crate) fn chapters_end(
 }
 
 impl ActivePlayer {
-    /// The chapter number (from 1) of `chapters[index]`, and how many
-    /// chapters the book has: "3 of 16" counts chapters, not sections.
+    /// The chapter number (from 1) of `chapters[index]`, and how many the
+    /// book has: "9 of 38" counts the short chapters in playing order,
+    /// sections and own-stretches included, since the player plays those.
+    /// Entries without audio of their own don't count.
     pub(crate) fn chapter_number(&self, index: usize) -> (usize, usize) {
-        match self.outline.get(index) {
-            Some(entry) if self.outline.len() == self.chapters.len() => (
-                entry.chapter + 1,
-                chapter_count(&self.outline).max(entry.chapter + 1),
-            ),
-            _ => (index + 1, self.chapters.len()),
-        }
+        let playable = |chapter: &&audible::models::Chapter| chapter.length_ms > 0;
+        let total = self.chapters.iter().filter(playable).count();
+        let number = self
+            .chapters
+            .iter()
+            .take(index + 1)
+            .filter(playable)
+            .count();
+        (number.max(1), total.max(number).max(1))
     }
 
     /// Whether the book plays from Audible rather than a download.
@@ -1135,11 +1139,7 @@ mod tests {
         assert_eq!(chapters_end(&chapters, &[], 700, 1), None);
         // With an outline, a chapter's sections are part of it: the first
         // two entries are one chapter, so one chapter from 50 ends at 300.
-        let entry = |level, chapter| OutlineEntry {
-            level,
-            chapter,
-            span_ms: 0,
-        };
+        let entry = |level, chapter| OutlineEntry { level, chapter };
         let outline = [
             entry(Level::Chapter, 0),
             entry(Level::Section(1), 0),

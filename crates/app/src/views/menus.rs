@@ -423,8 +423,14 @@ impl Shell {
                     );
                     Choice {
                         label: name(index, &chapter.title),
-                        detail: (entry.level != Level::Part).then(|| {
-                            model::format::clock(std::time::Duration::from_millis(entry.span_ms))
+                        // The entry's own playing time, not its span: the
+                        // player counts down the leaf alone, so a chapter or
+                        // section holding smaller ones shows only its own
+                        // stretch before the first of them.
+                        detail: (chapter.length_ms > 0).then(|| {
+                            model::format::clock(std::time::Duration::from_millis(
+                                chapter.length_ms,
+                            ))
                         }),
                         selected: current == Some(index),
                         pick: seek(chapter.start_offset_ms),
