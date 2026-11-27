@@ -8,7 +8,7 @@
 FROM ubuntu:24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential clang mold pkg-config cmake git curl ca-certificates \
+    build-essential clang pkg-config cmake git curl ca-certificates \
     libssl-dev libfontconfig-dev libwayland-dev wayland-protocols \
     libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-xkb-dev \
     libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \

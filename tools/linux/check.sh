@@ -22,5 +22,4 @@ exec docker run --rm \
     -v unabridged-linux-registry:/root/.cargo/registry \
     -v unabridged-linux-target:/target \
     -e CARGO_TARGET_DIR=/target \
-    -e RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
     "$image" cargo "$@"
