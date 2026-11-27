@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 
 fn environment(name: &str) -> anyhow::Result<PathBuf> {
+    // The XDG spec ignores relative values; an empty one is relative too.
     std::env::var_os(name)
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .ok_or_else(|| anyhow::anyhow!("{name} directory not found"))
 }
 

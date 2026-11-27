@@ -235,11 +235,7 @@ fn cache_directory(key: &str) -> anyhow::Result<PathBuf> {
         key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid account identifier"
     );
-    let home =
-        std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("Home directory not found"))?;
-    Ok(PathBuf::from(home)
-        .join("Library/Caches/Better Audible/Streams")
-        .join(key))
+    Ok(crate::paths::cache()?.join("Streams").join(key))
 }
 
 /// Marks a cache as just used, for [`prune`].
