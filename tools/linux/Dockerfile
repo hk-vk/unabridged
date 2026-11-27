@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     gstreamer1.0-libav gstreamer1.0-tools ffmpeg \
+    xvfb mesa-vulkan-drivers dbus-x11 fonts-dejavu \
     && rm -rf /var/lib/apt/lists/*
 
 # rust-toolchain.toml pins the version; rustup reads it in the workdir.

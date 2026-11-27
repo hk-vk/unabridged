@@ -9,9 +9,9 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 image=unabridged-linux
 
-if ! docker image inspect "$image" >/dev/null 2>&1; then
-    docker build -t "$image" -f "$root/tools/linux/Dockerfile" "$root"
-fi
+# Cached layers make this a no-op on most runs; it keeps the image in
+# step with the Dockerfile without any manual rebuild.
+docker build -q -t "$image" -f "$root/tools/linux/Dockerfile" "$root" >&2
 
 if [ $# -eq 0 ]; then
     set -- check --workspace

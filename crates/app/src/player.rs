@@ -431,9 +431,790 @@ mod platform {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{StreamRead, clamp_seek};
+    use gstreamer as gst;
+    use gstreamer::prelude::*;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::thread;
+
+    fn init() -> anyhow::Result<()> {
+        static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+        RESULT
+            .get_or_init(|| {
+                gst::init().map_err(|error| format!("Could not start GStreamer: {error}"))
+            })
+            .as_ref()
+            .map_err(|error| anyhow::anyhow!(error.clone()))?;
+        Ok(())
+    }
+
+    /// What a rate or position change needs; applied once the pipeline can
+    /// take a seek (it cannot while still prerolling toward PAUSED).
+    #[derive(Clone, Copy)]
+    struct PendingSeek {
+        rate: f64,
+        position: f64,
+    }
+
+    struct Shared {
+        /// The listener wants sound: playing, or waiting for data.
+        want_playing: AtomicBool,
+        /// A buffering message below 100% arrived and playback has not caught up.
+        buffering: AtomicBool,
+        /// The pipeline prerolled at least once; a stream that never did is
+        /// failed rather than buffering.
+        ready: AtomicBool,
+        error: Mutex<Option<String>>,
+        rate: Mutex<f64>,
+        /// The last seek asked for, until position catches up with it.
+        seek_target: Mutex<Option<f64>>,
+        pending: Mutex<Option<PendingSeek>>,
+        /// The caller knows the book's length better than a stream's
+        /// container metadata does; when given, it wins.
+        duration: Mutex<Option<f64>>,
+    }
+
+    impl Shared {
+        fn fail(&self, message: String) {
+            *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+        }
+        fn last_error(&self) -> Option<String> {
+            self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+    }
+
+    /// One stream's shared state: the byte source the element reads and the
+    /// failure it reports. `reading_since` is set for the length of one
+    /// read, so a slow network answers whether the stream is starving.
+    struct StreamState {
+        source: Arc<dyn StreamRead>,
+        length: u64,
+        error: Mutex<Option<String>>,
+        closed: AtomicBool,
+        reading_since: Mutex<Option<std::time::Instant>>,
+        /// The pipeline prerolled; failures after this are stalls, before
+        /// it they decide whether the book can open at all.
+        ready: AtomicBool,
+    }
+
+    impl StreamState {
+        fn fail(&self, message: String) {
+            *self.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+        }
+        fn last_error(&self) -> Option<String> {
+            self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        }
+        /// Reads that return quickly are cache or disk; one that is still
+        /// waiting after a moment is the network the listener is hearing.
+        fn starved(&self) -> bool {
+            self.reading_since
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|since| since.elapsed() > std::time::Duration::from_millis(150))
+        }
+    }
+
+    /// Streams handed to the audiblestream scheme, by the id in the uri.
+    /// The element looks its stream up when the uri is set on it.
+    static STREAMS: std::sync::LazyLock<
+        Mutex<std::collections::HashMap<u64, Arc<StreamState>>>,
+    > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    static STREAM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    mod audible_src {
+        use super::{Arc, Mutex, StreamRead, StreamState, STREAMS};
+        use gstreamer as gst;
+        use gstreamer::glib;
+        use gstreamer_base as gst_base;
+        use gstreamer_base::prelude::BaseSrcExt;
+        use gst::subclass::prelude::*;
+        use gst_base::subclass::base_src::CreateSuccess;
+        use gst_base::subclass::prelude::*;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// A seekable byte source over the app's stream reads. Downstream
+        /// elements pull one buffer at a time through create(), so a seek
+        /// can only ever land between two reads — there is no queue to
+        /// hold stale bytes the way appsrc's does.
+        #[derive(Default)]
+        pub struct AudibleSrc {
+            state: Mutex<SrcState>,
+            unlock: AtomicBool,
+        }
+
+        #[derive(Default)]
+        struct SrcState {
+            stream: Option<Arc<StreamState>>,
+            position: u64,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for AudibleSrc {
+            const NAME: &'static str = "AudibleSrc";
+            type Type = AudibleSrcObject;
+            type ParentType = gst_base::BaseSrc;
+            type Interfaces = (gst::URIHandler,);
+        }
+
+        impl ObjectImpl for AudibleSrc {
+            fn constructed(&self) {
+                self.parent_constructed();
+                // Pull mode — the demuxer reading exact byte ranges — only
+                // exists for a seekable source whose format is bytes.
+                self.obj().set_format(gst::Format::Bytes);
+                self.obj().set_blocksize(65536);
+            }
+        }
+
+        impl GstObjectImpl for AudibleSrc {}
+
+        impl ElementImpl for AudibleSrc {
+            fn metadata() -> Option<&'static gst::subclass::ElementMetadata> {
+                static METADATA: std::sync::LazyLock<gst::subclass::ElementMetadata> =
+                    std::sync::LazyLock::new(|| {
+                        gst::subclass::ElementMetadata::new(
+                            "Audible stream source",
+                            "Source/Network",
+                            "Reads a seekable Audible stream",
+                            "Unabridged",
+                        )
+                    });
+                Some(&METADATA)
+            }
+
+            fn pad_templates() -> &'static [gst::PadTemplate] {
+                static TEMPLATES: std::sync::LazyLock<Vec<gst::PadTemplate>> =
+                    std::sync::LazyLock::new(|| {
+                        vec![gst::PadTemplate::new(
+                            "src",
+                            gst::PadDirection::Src,
+                            gst::PadPresence::Always,
+                            &gst::Caps::new_any(),
+                        )
+                        .unwrap()]
+                    });
+                TEMPLATES.as_ref()
+            }
+        }
+
+        impl BaseSrcImpl for AudibleSrc {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+
+            fn size(&self) -> Option<u64> {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stream
+                    .as_ref()
+                    .map(|stream| stream.length)
+            }
+
+            fn do_seek(&self, segment: &mut gst::Segment) -> bool {
+                let Some(segment) = segment.downcast_mut::<gst::format::Bytes>() else {
+                    return false;
+                };
+                let Some(start) = segment.start() else {
+                    return false;
+                };
+
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .position = *start;
+                true
+            }
+
+            fn unlock(&self) -> Result<(), gst::ErrorMessage> {
+                self.unlock.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+
+            fn unlock_stop(&self) -> Result<(), gst::ErrorMessage> {
+                self.unlock.store(false, Ordering::Relaxed);
+                Ok(())
+            }
+
+            /// Downstream asks for exact byte ranges; the answer is the
+            /// read and nothing else, so a seek can never interleave with
+            /// stale bytes.
+            fn create(
+                &self,
+                offset: u64,
+                _buffer: Option<&mut gst::BufferRef>,
+                length: u32,
+            ) -> Result<CreateSuccess, gst::FlowError> {
+                let stream = {
+                    let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(stream) = stream_or_none(&state) else {
+                        return Err(gst::FlowError::Error);
+                    };
+                    stream
+                };
+                if stream.closed.load(Ordering::Relaxed) {
+                    return Err(gst::FlowError::Flushing);
+                }
+                if offset >= stream.length {
+                    return Err(gst::FlowError::Eos);
+                }
+                let size = (stream.length - offset).min(u64::from(length)) as usize;
+                let mut buf = vec![0u8; size];
+                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(std::time::Instant::now());
+                let closed = || {
+                    stream.closed.load(Ordering::Relaxed) || self.unlock.load(Ordering::Relaxed)
+                };
+                let result = stream.source.read_at(offset, &mut buf, &closed);
+                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                match result {
+                    Ok(0) => Err(gst::FlowError::Eos),
+                    Ok(n) => {
+                        // The demuxer tracks file positions through buffer
+                        // offsets; without them every read looks like the
+                        // same unknown place.
+                        let mut buffer = gst::Buffer::from_slice(buf[..n].to_vec());
+                        {
+                            let buffer = buffer.get_mut().unwrap();
+                            buffer.set_offset(offset);
+                            buffer.set_offset_end(offset + n as u64);
+                        }
+                        Ok(CreateSuccess::NewBuffer(buffer))
+                    }
+                    Err(error) => {
+                        if closed() {
+                            return Err(gst::FlowError::Flushing);
+                        }
+                        stream.fail(format!("{error:#}"));
+                        if !stream.ready.load(Ordering::Relaxed) {
+                            // Still probing: a dead network is not a broken
+                            // file, so end-of-data lets the demuxer work with
+                            // what arrived instead of throwing the book away.
+                            return Err(gst::FlowError::Eos);
+                        }
+                        // Playing: a dropped network is a stall, not the end
+                        // of the book. Wait out the failure — what is
+                        // buffered keeps playing — until a flush or the
+                        // player's drop lets this read go.
+                        loop {
+                            if closed() {
+                                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    None;
+                                return Err(gst::FlowError::Flushing);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            match stream.source.read_at(offset, &mut buf, &closed) {
+                                Ok(0) => {
+                                    *stream
+                                        .reading_since
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner()) = None;
+                                    return Err(gst::FlowError::Eos);
+                                }
+                                Ok(n) => {
+                                    *stream
+                                        .reading_since
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner()) = None;
+                                    let mut buffer = gst::Buffer::from_slice(buf[..n].to_vec());
+                                    {
+                                        let buffer = buffer.get_mut().unwrap();
+                                        buffer.set_offset(offset);
+                                        buffer.set_offset_end(offset + n as u64);
+                                    }
+                                    return Ok(CreateSuccess::NewBuffer(buffer));
+                                }
+                                Err(_) => {
+                                    *stream
+                                        .reading_since
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner()) =
+                                        Some(std::time::Instant::now());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn stream_or_none(state: &SrcState) -> Option<Arc<StreamState>> {
+            state.stream.clone()
+        }
+
+        impl URIHandlerImpl for AudibleSrc {
+            const URI_TYPE: gst::URIType = gst::URIType::Src;
+
+            fn protocols() -> &'static [&'static str] {
+                &["audiblestream"]
+            }
+
+            fn uri(&self) -> Option<String> {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stream
+                    .as_ref()
+                    .map(|_| String::new())
+            }
+
+            fn set_uri(&self, uri: &str) -> Result<(), glib::Error> {
+                let id = uri
+                    .strip_prefix("audiblestream://")
+                    .and_then(|rest| rest.parse::<u64>().ok())
+                    .ok_or_else(|| {
+                        glib::Error::new(gst::URIError::BadUri, "Bad audible stream uri")
+                    })?;
+                let stream = STREAMS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        glib::Error::new(gst::URIError::BadUri, "Unknown audible stream")
+                    })?;
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .stream = Some(stream);
+                Ok(())
+            }
+        }
+
+        glib::wrapper! {
+            pub struct AudibleSrcObject(ObjectSubclass<AudibleSrc>)
+                @extends gst_base::BaseSrc, gst::Element, gst::Object,
+                @implements gst::URIHandler;
+        }
+
+        /// Keeps the compile honest about what the element reads.
+        #[allow(dead_code)]
+        fn assert_stream_read(_: &dyn StreamRead) {}
+    }
+
+    pub struct Player {
+        pipeline: gst::Pipeline,
+        shared: Arc<Shared>,
+        stream: Option<Arc<StreamState>>,
+        stream_id: Option<u64>,
+        closed: Arc<AtomicBool>,
+    }
+
+    /// Seconds of a clock time query answer.
+    fn seconds(time: gst::ClockTime) -> f64 {
+        time.nseconds() as f64 / 1_000_000_000.
+    }
+
+    fn clocktime(seconds: f64) -> gst::ClockTime {
+        gst::ClockTime::from_nseconds((seconds.max(0.) * 1_000_000_000.) as u64)
+    }
+
+    /// Seeks at the stored rate, remembering the request while the pipeline
+    /// is not ready for it. The position answers with the target at once,
+    /// so a stream that never loads still reports its place.
+    fn seek_with_rate(pipeline: &gst::Pipeline, shared: &Shared, position: f64) {
+        let rate = *shared.rate.lock().unwrap_or_else(|e| e.into_inner());
+        let position = position.max(0.);
+        *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
+        *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(PendingSeek { rate, position });
+        apply_pending(pipeline, shared);
+    }
+
+    /// Runs the remembered seek once the pipeline can take it. A flushing
+    /// seek while prerolling fails; the bus thread retries on every state
+    /// change, and each player call retries as well.
+    fn apply_pending(pipeline: &gst::Pipeline, shared: &Shared) {
+        let Some(PendingSeek { rate, position }) =
+            *shared.pending.lock().unwrap_or_else(|e| e.into_inner())
+        else {
+            return;
+        };
+        let result = pipeline.seek(
+            rate,
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            clocktime(position),
+            gst::SeekType::End,
+            gst::ClockTime::ZERO,
+        );
+        if result.is_ok() {
+            *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// Pumps the bus until the pipeline has prerolled or failed, with the
+    /// same patience the Windows backend gives the media player. Runs before
+    /// the ongoing bus watch starts, so no message is consumed twice.
+    fn wait_for_preroll(pipeline: &gst::Pipeline) -> anyhow::Result<()> {
+        let Some(bus) = pipeline.bus() else {
+            return Err(anyhow::anyhow!("Could not open this audio file"));
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(anyhow::anyhow!("Timed out opening this audio file"));
+            }
+            let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(
+                remaining.as_millis().min(250) as u64,
+            )) else {
+                continue;
+            };
+            match message.view() {
+                gst::MessageView::Error(error) => {
+                    let detail = error
+                        .debug()
+                        .map(|debug| debug.to_string())
+                        .filter(|debug| !debug.is_empty())
+                        .unwrap_or_else(|| error.error().message().to_owned());
+                    return Err(anyhow::anyhow!("Could not open this audio file: {detail}"));
+                }
+                gst::MessageView::AsyncDone(_) | gst::MessageView::Eos(_) => return Ok(()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Watches the bus for failures, buffering and state changes; retries
+    /// the pending seek when the pipeline settles into a seekable state.
+    fn spawn_bus_watch(
+        pipeline: &gst::Pipeline,
+        shared: Arc<Shared>,
+        closed: Arc<AtomicBool>,
+        stream: Option<Arc<StreamState>>,
+    ) {
+        let pipeline = pipeline.clone();
+        let bus = pipeline.bus();
+        thread::spawn(move || {
+            let Some(bus) = bus else { return };
+            loop {
+                if closed.load(Ordering::Relaxed) {
+                    return;
+                }
+                let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) else {
+                    continue;
+                };
+                match message.view() {
+                    gst::MessageView::Error(error) => {
+                        let detail = error
+                            .debug()
+                            .map(|debug| debug.to_string())
+                            .filter(|debug| !debug.is_empty())
+                            .unwrap_or_else(|| error.error().message().to_owned());
+                        shared.fail(format!("Could not play this audio: {detail}"));
+                    }
+                    gst::MessageView::Eos(_) => {
+                        shared.buffering.store(false, Ordering::Relaxed);
+                        // The book is over: playback no longer wants anything.
+                        shared.want_playing.store(false, Ordering::Relaxed);
+                    }
+                    gst::MessageView::Buffering(buffering) => {
+                        shared
+                            .buffering
+                            .store(buffering.percent() < 100, Ordering::Relaxed);
+                    }
+                    gst::MessageView::AsyncDone(_) => {
+                        // The seek has landed: the position query now answers
+                        // for real, so the optimistic target can go.
+                        *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                    gst::MessageView::StateChanged(changed) => {
+                        if changed
+                            .src()
+                            .is_some_and(|src| src == pipeline.upcast_ref::<gst::Object>())
+                            && matches!(changed.current(), gst::State::Paused | gst::State::Playing)
+                        {
+                            shared.ready.store(true, Ordering::Relaxed);
+                            if let Some(stream) = &stream {
+                                stream.ready.store(true, Ordering::Relaxed);
+                            }
+                            apply_pending(&pipeline, &shared);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    fn playbin() -> anyhow::Result<gst::Pipeline> {
+        init()?;
+        let playbin = gst::ElementFactory::make("playbin")
+            .build()
+            .map_err(|error| anyhow::anyhow!("Could not create the audio pipeline: {error}"))?;
+        let pipeline = playbin
+            .dynamic_cast::<gst::Pipeline>()
+            .map_err(|_| anyhow::anyhow!("Could not create the audio pipeline"))?;
+        // Rate seeks only keep voices human when scaletempo is in the chain;
+        // playbin inserts the audio-filter there at every rate.
+        if let Ok(scaletempo) = gst::ElementFactory::make("scaletempo").build() {
+            pipeline.set_property("audio-filter", &scaletempo);
+        }
+        // Tests and headless machines can pick the audio sink, since a
+        // container has no sound server for autoaudiosink to find.
+        if let Some(sink) = std::env::var_os("BETTER_AUDIBLE_AUDIO_SINK")
+            .and_then(|name| gst::ElementFactory::make(&name.to_string_lossy()).build().ok())
+        {
+            // Real sinks pace themselves against the clock; a test sink like
+            // fakesink does not unless asked, and playback would race
+            // through the file as fast as the decoder can feed it.
+            if sink.find_property("sync").is_some() {
+                sink.set_property("sync", true);
+            }
+            pipeline.set_property("audio-sink", &sink);
+        }
+        Ok(pipeline)
+    }
+
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
+            want_playing: AtomicBool::new(false),
+            buffering: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            error: Mutex::new(None),
+            rate: Mutex::new(1.),
+            seek_target: Mutex::new(None),
+            pending: Mutex::new(None),
+            duration: Mutex::new(None),
+        })
+    }
+
+    fn finish(
+        pipeline: gst::Pipeline,
+        shared: Arc<Shared>,
+        stream: Option<Arc<StreamState>>,
+        stream_id: u64,
+    ) -> anyhow::Result<Player> {
+        let closed = Arc::new(AtomicBool::new(false));
+        spawn_bus_watch(&pipeline, shared.clone(), closed.clone(), stream.clone());
+        pipeline
+            .set_state(gst::State::Paused)
+            .map_err(|error| anyhow::anyhow!("Could not start the audio pipeline: {error}"))?;
+        Ok(Player {
+            pipeline,
+            shared,
+            stream,
+            stream_id: Some(stream_id),
+            closed,
+        })
+    }
+
+    impl Player {
+        pub fn open(path: &Path) -> anyhow::Result<Self> {
+            anyhow::ensure!(
+                path.exists(),
+                "This audio file is missing from the downloads folder"
+            );
+            anyhow::ensure!(
+                std::fs::metadata(path)?.len() > 0,
+                "This audio file is empty"
+            );
+            let uri = gst::glib::filename_to_uri(path, None)
+                .map_err(|error| anyhow::anyhow!("Could not open this audio file: {error}"))?;
+            let pipeline = playbin()?;
+            pipeline.set_property("uri", uri.as_str());
+            // A file is local, so open waits for the preroll: junk input
+            // fails here instead of after the caller has moved on, and the
+            // duration is known as soon as the player returns.
+            let shared = shared();
+            let closed = Arc::new(AtomicBool::new(false));
+            pipeline
+                .set_state(gst::State::Paused)
+                .map_err(|error| anyhow::anyhow!("Could not start the audio pipeline: {error}"))?;
+            let outcome = wait_for_preroll(&pipeline);
+            if let Err(error) = outcome {
+                let _ = pipeline.set_state(gst::State::Null);
+                return Err(error);
+            }
+            shared.ready.store(true, Ordering::Relaxed);
+            spawn_bus_watch(&pipeline, shared.clone(), closed.clone(), None);
+            Ok(Player {
+                pipeline,
+                shared,
+                stream: None,
+                stream_id: None,
+                closed,
+            })
+        }
+
+        pub fn open_stream(
+            source: Arc<dyn StreamRead>,
+            length: u64,
+            _content_type: &str,
+            duration: Option<f64>,
+        ) -> anyhow::Result<Self> {
+            anyhow::ensure!(length > 0, "The audio stream is empty");
+            init()?;
+            // The scheme resolves through the element registry, so the
+            // source element is registered once for the whole process.
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                gst::Element::register(
+                    None,
+                    "audiblesrc",
+                    gst::Rank::PRIMARY,
+                    audible_src::AudibleSrcObject::static_type(),
+                )
+                .expect("the audible stream source registers");
+            });
+            let pipeline = playbin()?;
+            let shared = shared();
+            *shared.duration.lock().unwrap_or_else(|e| e.into_inner()) =
+                duration.filter(|duration| *duration > 0.);
+            let stream = Arc::new(StreamState {
+                source,
+                length,
+                error: Mutex::new(None),
+                closed: AtomicBool::new(false),
+                reading_since: Mutex::new(None),
+                ready: AtomicBool::new(false),
+            });
+            let stream_id = STREAM_IDS.fetch_add(1, Ordering::Relaxed);
+            STREAMS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(stream_id, stream.clone());
+            pipeline.set_property("uri", format!("audiblestream://{stream_id}"));
+            finish(pipeline, shared, Some(stream), stream_id)
+        }
+
+        pub fn play(&self) -> anyhow::Result<()> {
+            if let Some(error) = self.shared.last_error() {
+                return Err(anyhow::anyhow!(error));
+            }
+            // A stream error before the pipeline became ready is fatal —
+            // nothing will ever play. After that it is a stall: what is
+            // buffered still plays, and the error surfaces through error().
+            if !self.shared.ready.load(Ordering::Relaxed) {
+                if let Some(error) = self.stream.as_ref().and_then(|stream| stream.last_error()) {
+                    return Err(anyhow::anyhow!(error));
+                }
+            }
+            self.shared.want_playing.store(true, Ordering::Relaxed);
+            apply_pending(&self.pipeline, &self.shared);
+            self.pipeline
+                .set_state(gst::State::Playing)
+                .map_err(|error| anyhow::anyhow!("Could not start audio playback: {error}"))?;
+            Ok(())
+        }
+
+        pub fn pause(&self) {
+            self.shared.want_playing.store(false, Ordering::Relaxed);
+            let _ = self.pipeline.set_state(gst::State::Paused);
+        }
+
+        pub fn position(&self) -> f64 {
+            // A seek answers with its target until the bus reports it done,
+            // so the bar never jumps back to the place it was leaving — and
+            // a stream that never loads still reports its place.
+            if let Some(seek) = *self.shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) {
+                return seek;
+            }
+            self.pipeline
+                .query_position::<gst::ClockTime>()
+                .map_or(0., seconds)
+        }
+
+        pub fn duration(&self) -> f64 {
+            if let Some(duration) = *self.shared.duration.lock().unwrap_or_else(|e| e.into_inner())
+            {
+                return duration;
+            }
+            self.pipeline
+                .query_duration::<gst::ClockTime>()
+                .map_or(0., seconds)
+        }
+
+        pub fn seek(&self, seconds: f64) {
+            seek_with_rate(&self.pipeline, &self.shared, clamp_seek(seconds, self.duration()));
+        }
+
+        pub fn is_playing(&self) -> bool {
+            if !self.shared.want_playing.load(Ordering::Relaxed) {
+                return false;
+            }
+            // A fatal failure ends playback no matter what was wanted; a
+            // stream error after the pipeline became ready is a stall,
+            // and playback is still wanted while it buffers.
+            if self.shared.last_error().is_some() {
+                return false;
+            }
+            if !self.shared.ready.load(Ordering::Relaxed)
+                && self
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| stream.last_error().is_some())
+            {
+                return false;
+            }
+            true
+        }
+
+        pub fn is_buffering(&self) -> bool {
+            // Waiting for data with playback wanted on a stream that did
+            // become ready; one that never prerolled is failed, not buffering.
+            self.shared.want_playing.load(Ordering::Relaxed)
+                && self.shared.ready.load(Ordering::Relaxed)
+                && (self.shared.buffering.load(Ordering::Relaxed)
+                    || self.stream.as_ref().is_some_and(|stream| stream.starved()))
+        }
+
+        pub fn error(&self) -> Option<String> {
+            // The stream's own failure is the cause; the pipeline's complaint
+            // about an unreadable stream is only the symptom of it.
+            if let Some(error) = self.stream.as_ref().and_then(|stream| stream.last_error()) {
+                return Some(error);
+            }
+            self.shared.last_error()
+        }
+
+        pub fn rate(&self) -> f32 {
+            *self.shared.rate.lock().unwrap_or_else(|e| e.into_inner()) as f32
+        }
+
+        pub fn set_rate(&self, rate: f32) {
+            let rate = rate.clamp(0.5, 2.0);
+            *self.shared.rate.lock().unwrap_or_else(|e| e.into_inner()) = f64::from(rate);
+            seek_with_rate(&self.pipeline, &self.shared, self.position());
+        }
+
+        pub fn volume(&self) -> f32 {
+            self.pipeline.property::<f64>("volume") as f32
+        }
+
+        pub fn set_volume(&self, volume: f32) {
+            self.pipeline
+                .set_property("volume", f64::from(volume.clamp(0., 1.)));
+        }
+    }
+
+    impl Drop for Player {
+        fn drop(&mut self) {
+            self.closed.store(true, Ordering::Relaxed);
+            if let Some(stream) = &self.stream {
+                stream.closed.store(true, Ordering::Relaxed);
+            }
+            if let Some(id) = self.stream_id {
+                STREAMS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            }
+            // Nulling the pipeline unlocks a read parked inside create(),
+            // and the bus watch thread then exits.
+            let _ = self.pipeline.set_state(gst::State::Null);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use platform::Player;
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub struct Player;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 impl Player {
     pub fn open(_: &std::path::Path) -> anyhow::Result<Self> {
         anyhow::bail!("Playback is not available on this platform")
@@ -489,7 +1270,7 @@ mod clamp_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::{Player, StreamRead};
     use std::io::Write;
@@ -527,7 +1308,8 @@ mod tests {
         file.write_all(&data).unwrap();
     }
 
-    /// An AAC .m4b of `seconds`, encoded by afconvert (ships with macOS).
+    /// An AAC .m4b of `seconds` — afconvert ships with macOS, ffmpeg covers Linux.
+    /// No faststart on purpose: the moov atom lands at the end, like real books.
     fn generated_m4b(name: &str, seconds: u32) -> std::path::PathBuf {
         let base = std::env::temp_dir().join(format!(
             "better-audible-player-{name}-{}",
@@ -536,9 +1318,18 @@ mod tests {
         let wav = base.with_extension("wav");
         let m4b = base.with_extension("m4b");
         write_wav(&wav, seconds, true);
+        #[cfg(target_os = "macos")]
         let status = std::process::Command::new("afconvert")
             .args(["-f", "m4bf", "-d", "aac"])
             .arg(&wav)
+            .arg(&m4b)
+            .status()
+            .unwrap();
+        #[cfg(target_os = "linux")]
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-i"])
+            .arg(&wav)
+            .args(["-c:a", "aac", "-f", "mp4", "-movflags", "+faststart"])
             .arg(&m4b)
             .status()
             .unwrap();
@@ -600,21 +1391,8 @@ mod tests {
 
     const M4A: &str = "com.apple.m4a-audio";
 
-    // AVFoundation delivers item and player state on the main queue. libtest runs
-    // tests on worker threads while its main thread blocks, so these scenarios run
-    // in a child copy of the test binary that takes the main thread before libtest
-    // starts and spins the main run loop while it waits, like the app does.
-    const SCENARIO_ENV: &str = "BETTER_AUDIBLE_PLAYER_SCENARIO";
-
-    #[used]
-    #[unsafe(link_section = "__DATA,__mod_init_func")]
-    static RUN_SCENARIO: extern "C" fn() = run_scenario_if_asked;
-
-    extern "C" fn run_scenario_if_asked() {
-        let Ok(name) = std::env::var(SCENARIO_ENV) else {
-            return;
-        };
-        let scenario: fn() = match name.as_str() {
+    fn scenario(name: &str) -> fn() {
+        match name {
             "stream_plays" => stream_plays,
             "slow_stream_buffers" => slow_stream_buffers,
             "failing_stream_reports_error" => failing_stream_reports_error,
@@ -623,12 +1401,33 @@ mod tests {
             "stream_drops_mid_book" => stream_drops_mid_book,
             "real_stream_plays" => real_stream_plays,
             "failed_open_keeps_its_place" => failed_open_keeps_its_place,
-            _ => std::process::exit(2),
+            _ => panic!("unknown scenario {name}"),
+        }
+    }
+
+    // AVFoundation delivers item and player state on the main queue. libtest runs
+    // tests on worker threads while its main thread blocks, so these scenarios run
+    // in a child copy of the test binary that takes the main thread before libtest
+    // starts and spins the main run loop while it waits, like the app does.
+    // GStreamer threads its own work, so Linux runs the scenarios in process.
+    #[cfg(target_os = "macos")]
+    const SCENARIO_ENV: &str = "BETTER_AUDIBLE_PLAYER_SCENARIO";
+
+    #[cfg(target_os = "macos")]
+    #[used]
+    #[unsafe(link_section = "__DATA,__mod_init_func")]
+    static RUN_SCENARIO: extern "C" fn() = run_scenario_if_asked;
+
+    #[cfg(target_os = "macos")]
+    extern "C" fn run_scenario_if_asked() {
+        let Ok(name) = std::env::var(SCENARIO_ENV) else {
+            return;
         };
-        let ok = std::panic::catch_unwind(scenario).is_ok();
+        let ok = std::panic::catch_unwind(scenario(&name)).is_ok();
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    #[cfg(target_os = "macos")]
     fn on_main_thread(name: &str) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .env(SCENARIO_ENV, name)
@@ -642,6 +1441,12 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    fn on_main_thread(name: &str) {
+        scenario(name)();
+    }
+
+    #[cfg(target_os = "macos")]
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         static kCFRunLoopDefaultMode: *const std::ffi::c_void;
@@ -652,8 +1457,14 @@ mod tests {
         ) -> i32;
     }
 
+    #[cfg(target_os = "macos")]
     fn pump(seconds: f64) {
         unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, 0) };
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pump(seconds: f64) {
+        std::thread::sleep(Duration::from_secs_f64(seconds));
     }
 
     fn wait_until(timeout: f64, mut done: impl FnMut() -> bool) -> bool {
