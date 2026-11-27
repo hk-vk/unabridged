@@ -273,15 +273,21 @@ mod platform {
             Core::MediaSource,
             Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs},
         },
-        Storage::StorageFile,
+        Storage::{
+            StorageFile,
+            Streams::{
+                IBuffer, IInputStream, IInputStream_Impl, IOutputStream, IOutputStream_Impl,
+                IRandomAccessStream, IRandomAccessStream_Impl, InputStreamOptions,
+            },
+        },
         Win32::{
             Foundation::RPC_E_CHANGED_MODE,
             System::WinRT::{
-                RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RO_INIT_TYPE, RoInitialize,
-                RoUninitialize,
+                IBufferByteAccess, RO_INIT_MULTITHREADED, RO_INIT_SINGLETHREADED, RO_INIT_TYPE,
+                RoInitialize, RoUninitialize,
             },
         },
-        core::HSTRING,
+        core::{HSTRING, Interface, implement},
     };
 
     struct Apartment(bool);
@@ -322,6 +328,10 @@ mod platform {
             let file =
                 StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_os_str()))?.get()?;
             let source = MediaSource::CreateFromStorageFile(&file)?;
+            Self::finish_opening(&source, "Could not open this audio file")
+        }
+
+        fn finish_opening(source: &MediaSource, failure: &'static str) -> anyhow::Result<MediaPlayer> {
             let player = MediaPlayer::new()?;
             player.SetAutoPlay(false)?;
             let (sender, receiver) = mpsc::sync_channel(1);
@@ -335,15 +345,15 @@ mod platform {
                 MediaPlayerFailedEventArgs,
             >::new(move |_, args| {
                 let error = args.as_ref().map_or_else(
-                    || anyhow::anyhow!("Could not open this audio file"),
+                    || anyhow::anyhow!(failure),
                     |args| {
                         let code = args
                             .ExtendedErrorCode()
                             .unwrap_or(windows::core::HRESULT(0x80004005u32 as i32));
                         anyhow::Error::new(windows::core::Error::from_hresult(code)).context(
                             format!(
-                                "Could not open this audio file: {}",
-                                args.ErrorMessage().unwrap_or_default()
+                                "{}: {}",
+                                failure, args.ErrorMessage().unwrap_or_default()
                             ),
                         )
                     },
@@ -352,7 +362,7 @@ mod platform {
                 Ok(())
             }))?;
             let result = (|| -> anyhow::Result<()> {
-                player.SetSource(&source)?;
+                player.SetSource(source)?;
                 receiver.recv_timeout(Duration::from_secs(10))?
             })();
             let _ = player.RemoveMediaOpened(opened);
@@ -395,12 +405,39 @@ mod platform {
                 .is_ok_and(|s| s == MediaPlaybackState::Playing)
         }
         pub fn open_stream(
-            _source: std::sync::Arc<dyn super::StreamRead>,
-            _length: u64,
-            _content_type: &str,
+            source: std::sync::Arc<dyn super::StreamRead>,
+            length: u64,
+            content_type: &str,
             _duration: Option<f64>,
         ) -> anyhow::Result<Self> {
-            anyhow::bail!("Streaming is not available on Windows yet")
+            if length == 0 {
+                anyhow::bail!("Cannot play an empty stream");
+            }
+            APARTMENT.with(|apartment| apartment.as_ref().map(|_| ()).map_err(Clone::clone))?;
+            let content_type = content_type.to_string();
+            let player = std::thread::spawn(move || {
+                Self::open_media_stream(source, length, &content_type)
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
+            Ok(Self(player, std::marker::PhantomData))
+        }
+
+        fn open_media_stream(
+            source: std::sync::Arc<dyn super::StreamRead>,
+            length: u64,
+            content_type: &str,
+        ) -> anyhow::Result<MediaPlayer> {
+            let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
+            let stream: IRandomAccessStream = StreamingRead::new(source, length).into();
+            let mime = match content_type {
+                "com.apple.m4a-audio" | "public.m4a-audio" | "public.m4b-audio" => "audio/mp4",
+                "public.mp3" => "audio/mpeg",
+                s if s.contains('/') => s,
+                _ => "audio/mp4",
+            };
+            let source = MediaSource::CreateFromStream(&stream, &HSTRING::from(mime))?;
+            Self::finish_opening(&source, "Could not open this audio stream")
         }
         pub fn is_buffering(&self) -> bool {
             false
@@ -426,6 +463,134 @@ mod platform {
             let _ = self.0.SetVolume(volume.clamp(0., 1.) as f64);
         }
     }
+
+    /// Audible's byte stream as a WinRT random access stream. Media Foundation
+    /// pulls through `ReadAsync`; reads may block on the network like any
+    /// streaming source. The stream is read-only; writes are refused.
+    struct StreamingReadState {
+        source: std::sync::Arc<dyn super::StreamRead>,
+        length: u64,
+        closed: std::sync::atomic::AtomicBool,
+    }
+
+    #[implement(IRandomAccessStream, IInputStream, IOutputStream, windows::Foundation::IClosable)]
+    struct StreamingRead(
+        std::sync::Arc<StreamingReadState>,
+        std::sync::atomic::AtomicU64,
+    );
+
+    impl StreamingRead {
+        fn new(source: std::sync::Arc<dyn super::StreamRead>, length: u64) -> Self {
+            Self(
+                std::sync::Arc::new(StreamingReadState {
+                    source,
+                    length,
+                    closed: false.into(),
+                }),
+                std::sync::atomic::AtomicU64::new(0),
+            )
+        }
+        fn clone_at(&self, position: u64) -> Self {
+            Self(self.0.clone(), std::sync::atomic::AtomicU64::new(position))
+        }
+    }
+
+    fn not_writable<T>() -> windows::core::Result<T> {
+        Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+            0x80004001u32 as i32,
+        )))
+    }
+
+    impl windows::Foundation::IClosable_Impl for StreamingRead_Impl {
+        fn Close(&self) -> windows::core::Result<()> {
+            self.0.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    impl IInputStream_Impl for StreamingRead_Impl {
+        fn ReadAsync(
+            &self,
+            buffer: windows::core::Ref<'_, IBuffer>,
+            count: u32,
+            _options: InputStreamOptions,
+        ) -> windows::core::Result<windows_future::IAsyncOperationWithProgress<IBuffer, u32>>
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            let result = (|| -> windows::core::Result<IBuffer> {
+                let buffer = buffer.ok()?;
+                let access: IBufferByteAccess = buffer.cast()?;
+                let want = count.min(buffer.Capacity()?) as usize;
+                let ptr = unsafe { access.Buffer()? };
+                if ptr.is_null() || want == 0 {
+                    buffer.SetLength(0)?;
+                    return Ok(buffer.clone());
+                }
+                let position = self.1.load(SeqCst);
+                let slice = unsafe { std::slice::from_raw_parts_mut(ptr, want) };
+                let source = self.0.source.clone();
+                let state = self.0.clone();
+                let read = source.read_at(position, slice, &|| {
+                    state.closed.load(SeqCst)
+                });
+                match read {
+                    Ok(n) => {
+                        self.1.fetch_add(n as u64, SeqCst);
+                        buffer.SetLength(n as u32)?;
+                        Ok(buffer.clone())
+                    }
+                    Err(error) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                        0x80004005u32 as i32,
+                    ))),
+                }
+            })();
+            Ok(windows_future::IAsyncOperationWithProgress::ready(result))
+        }
+    }
+
+    impl IOutputStream_Impl for StreamingRead_Impl {
+        fn WriteAsync(
+            &self,
+            _buffer: windows::core::Ref<'_, IBuffer>,
+        ) -> windows::core::Result<windows_future::IAsyncOperationWithProgress<u32, u32>> {
+            not_writable()
+        }
+        fn FlushAsync(&self) -> windows::core::Result<windows_future::IAsyncOperation<bool>> {
+            not_writable()
+        }
+    }
+
+    impl IRandomAccessStream_Impl for StreamingRead_Impl {
+        fn Size(&self) -> windows::core::Result<u64> {
+            Ok(self.0.length)
+        }
+        fn SetSize(&self, _value: u64) -> windows::core::Result<()> {
+            not_writable()
+        }
+        fn GetInputStreamAt(&self, position: u64) -> windows::core::Result<IInputStream> {
+            Ok(self.clone_at(position).into())
+        }
+        fn GetOutputStreamAt(&self, _position: u64) -> windows::core::Result<IOutputStream> {
+            not_writable()
+        }
+        fn Position(&self) -> windows::core::Result<u64> {
+            Ok(self.1.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn Seek(&self, position: u64) -> windows::core::Result<()> {
+            self.1.store(position, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        fn CloneStream(&self) -> windows::core::Result<IRandomAccessStream> {
+            Ok(self.clone_at(self.1.load(std::sync::atomic::Ordering::SeqCst)).into())
+        }
+        fn CanRead(&self) -> windows::core::Result<bool> {
+            Ok(true)
+        }
+        fn CanWrite(&self) -> windows::core::Result<bool> {
+            Ok(false)
+        }
+    }
+
     impl Drop for Player {
         fn drop(&mut self) {
             let _ = self.0.Close();
