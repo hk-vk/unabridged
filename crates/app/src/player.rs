@@ -550,6 +550,7 @@ mod platform {
         struct SrcState {
             stream: Option<Arc<StreamState>>,
             position: u64,
+            uri: Option<String>,
         }
 
         #[glib::object_subclass]
@@ -700,6 +701,8 @@ mod platform {
                         // of the book. Wait out the failure — what is
                         // buffered keeps playing — until a flush or the
                         // player's drop lets this read go.
+                        *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(std::time::Instant::now());
                         loop {
                             if closed() {
                                 *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -728,13 +731,9 @@ mod platform {
                                     }
                                     return Ok(CreateSuccess::NewBuffer(buffer));
                                 }
-                                Err(_) => {
-                                    *stream
-                                        .reading_since
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner()) =
-                                        Some(std::time::Instant::now());
-                                }
+                                // Still failing: the stall keeps its start
+                                // time so the listener is told it buffers.
+                                Err(_) => {}
                             }
                         }
                     }
@@ -757,9 +756,8 @@ mod platform {
                 self.state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .stream
-                    .as_ref()
-                    .map(|_| String::new())
+                    .uri
+                    .clone()
             }
 
             fn set_uri(&self, uri: &str) -> Result<(), glib::Error> {
@@ -777,10 +775,9 @@ mod platform {
                     .ok_or_else(|| {
                         glib::Error::new(gst::URIError::BadUri, "Unknown audible stream")
                     })?;
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stream = Some(stream);
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.stream = Some(stream);
+                state.uri = Some(uri.to_owned());
                 Ok(())
             }
         }
