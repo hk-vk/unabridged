@@ -314,9 +314,10 @@ pub fn language(locale: &str) -> Result<String> {
     if code == "yue" {
         code = "zh".into();
     }
+    // SUPPORTED only lists languages whisper itself ships, so the answer is
+    // static — asking the C++ library would just be a chance for it to crash.
     ensure!(
-        SUPPORTED.contains(&code.as_str())
-            && whisper_rs::get_lang_id(&code).is_some_and(|id| id < 99),
+        SUPPORTED.contains(&code.as_str()),
         "Read along isn’t available for this book’s language on this computer yet."
     );
     Ok(code)
@@ -612,6 +613,48 @@ mod tests {
         wanted.set(false);
         assert!(request.check().is_err());
         assert!(request.lock(&Mutex::new(())).is_err());
+    }
+
+    /// The full native path end to end, no interface: download the model,
+    /// decode audio, load whisper.cpp, transcribe. Exercises whatever the
+    /// C++ library does on this machine. Ignored: downloads half a gigabyte.
+    #[test]
+    #[ignore]
+    fn download_then_transcribe_native_smoke() {
+        download(|progress| eprintln!("download {progress:.2}"))
+            .expect("model should download");
+        // A second of tone in a wav; the words don't matter, the native
+        // decode + inference path is what's under test.
+        let rate = 16_000u32;
+        let samples: Vec<i16> = (0..rate)
+            .map(|i| {
+                (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin()
+                    as f32
+                    * 12_000.
+            })
+            .map(|v| v as i16)
+            .collect();
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + samples.len() as u32 * 2).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join("unabridged-whisper-smoke.wav");
+        std::fs::write(&path, wav).unwrap();
+        let lines = transcribe(&path, 0., 1., "en-US", &|| false, |_| {})
+            .expect("transcription should not crash");
+        eprintln!("transcribed {} lines", lines.len());
     }
 
     #[test]
