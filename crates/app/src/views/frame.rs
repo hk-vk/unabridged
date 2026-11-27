@@ -348,14 +348,17 @@ impl Shell {
         })
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .w(px(220.))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
+            .rounded_tl(radii.top_left)
+            .rounded_bl(radii.bottom_left)
             .px(px(12.))
             .pt(px(if cfg!(target_os = "macos") {
                 58.
@@ -460,9 +463,14 @@ impl Shell {
         } else {
             content.into_any_element()
         };
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         div()
             .size_full()
             .flex()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             .on_action(
                 cx.listener(|this, _: &ReadAlongLarger, _, cx| this.step_read_along_size(1, cx)),
             )
@@ -480,7 +488,7 @@ impl Shell {
             .bg(theme.colors.window)
             .text_color(theme.colors.ink)
             .font_family(ui::typography::family::UI)
-            .child(self.sidebar(cx))
+            .child(self.sidebar(window, cx))
             .child(
                 div()
                     .flex_1()

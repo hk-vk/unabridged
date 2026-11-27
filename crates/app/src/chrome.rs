@@ -1,15 +1,55 @@
 use crate::*;
-use gpui_kit::{MouseButton, ResizeEdge, WindowControlArea};
-
-/// Removes the system titlebar on Linux X11 via `_MOTIF_WM_HINTS` while
-/// keeping GPUI's `WindowDecorations::Server` mode so `gpui_component::Root`
-/// does not wrap the window in a 20px transparent shadow border.
 #[cfg(target_os = "linux")]
-pub(crate) fn hide_titlebar(window: &Window) {
+use gpui_kit::MouseButton;
+use gpui_kit::WindowControlArea;
+
+/// Sets the X11 `_NET_WM_ICON` property on Linux so taskbars, docks, and
+/// Alt+Tab show the Unabridged icon even when launched outside a desktop file.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_window_icon(window: &Window, light: bool) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::sync::OnceLock;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{self, ConnectionExt as _};
     use x11rb::wrapper::ConnectionExt as _;
+
+    fn icon_data(light: bool) -> &'static [u32] {
+        static DARK: OnceLock<Vec<u32>> = OnceLock::new();
+        static LIGHT: OnceLock<Vec<u32>> = OnceLock::new();
+        let slot = if light { &LIGHT } else { &DARK };
+        slot.get_or_init(|| {
+            let bytes: &[u8] = if light {
+                include_bytes!("../../../docs/media/icon-light.png")
+            } else {
+                include_bytes!("../../../docs/media/icon-dark.png")
+            };
+            let Ok(img) = image::load_from_memory(bytes) else {
+                return Vec::new();
+            };
+            let mut out = Vec::with_capacity(2 + 64 * 64 + 2 + 128 * 128);
+            for side in [64u32, 128u32] {
+                let rgba = img
+                    .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                out.push(side);
+                out.push(side);
+                for [r, g, b, a] in rgba.pixels().map(|p| p.0) {
+                    out.push(
+                        (u32::from(a) << 24)
+                            | (u32::from(r) << 16)
+                            | (u32::from(g) << 8)
+                            | u32::from(b),
+                    );
+                }
+            }
+            out
+        })
+    }
+
+    let data = icon_data(light);
+    if data.is_empty() {
+        return;
+    }
     if let Ok(handle) = HasWindowHandle::window_handle(window) {
         let xid = match handle.as_raw() {
             RawWindowHandle::Xcb(xcb) => Some(xcb.window.get()),
@@ -18,20 +58,18 @@ pub(crate) fn hide_titlebar(window: &Window) {
         };
         if let Some(xid) = xid
             && let Ok((conn, _)) = x11rb::connect(None)
-            && let Some(motif) = conn
-                .intern_atom(false, b"_MOTIF_WM_HINTS")
+            && let Some(atom) = conn
+                .intern_atom(false, b"_NET_WM_ICON")
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .map(|reply| reply.atom)
         {
-            // MWM_HINTS_DECORATIONS (1 << 1), decorations = 0 (borderless).
-            let hints: [u32; 5] = [1 << 1, 0, 0, 0, 0];
             let _ = conn.change_property32(
                 xproto::PropMode::REPLACE,
                 xid,
-                motif,
-                motif,
-                &hints,
+                atom,
+                xproto::AtomEnum::CARDINAL,
+                data,
             );
             let _ = conn.flush();
             let _ = conn.get_input_focus().ok().and_then(|c| c.reply().ok());
@@ -79,18 +117,29 @@ pub(crate) fn frame(
     ink: gpui_kit::Hsla,
 ) -> gpui_kit::AnyElement {
     #[cfg(target_os = "windows")]
-    let font = {
+    let (font_family, icon_size, use_glyph) = {
         static FONT: std::sync::OnceLock<Option<&str>> = std::sync::OnceLock::new();
-        *FONT.get_or_init(|| {
+        let font = *FONT.get_or_init(|| {
             let fonts = cx.text_system().all_font_names();
             ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
                 .into_iter()
                 .find(|candidate| fonts.iter().any(|name| name == candidate))
-        })
+        });
+        (
+            font.unwrap_or(ui::typography::family::UI),
+            if font.is_some() { 10. } else { 15. },
+            font.is_some(),
+        )
     };
     #[cfg(not(target_os = "windows"))]
-    let font: Option<&str> = None;
+    let (font_family, icon_size, use_glyph) = (ui::typography::family::UI, 15., false);
 
+    #[cfg(target_os = "linux")]
+    if !matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }) {
+        return content;
+    }
+
+    let radii = gpui_kit::component::window_corner_radii(window, cx);
     let hover_bg = if ink.l > 0.5 {
         ink.opacity(0.14)
     } else {
@@ -102,12 +151,15 @@ pub(crate) fn frame(
             .id(id)
             .w(px(44.))
             .h(px(34.))
+            .when(area == WindowControlArea::Close, |el| {
+                el.rounded_tr(radii.top_right)
+            })
             .flex()
             .items_center()
             .justify_center()
             .text_color(ink.opacity(0.85))
-            .text_size(px(if font.is_some() { 10. } else { 15. }))
-            .font_family(font.unwrap_or(ui::typography::family::UI))
+            .text_size(px(icon_size))
+            .font_family(font_family)
             .cursor_pointer()
             .hover(move |style| {
                 if area == WindowControlArea::Close {
@@ -118,7 +170,7 @@ pub(crate) fn frame(
                     style.bg(hover_bg).text_color(ink)
                 }
             })
-            .child(if font.is_some() { glyph } else { fallback });
+            .child(if use_glyph { glyph } else { fallback });
         #[cfg(target_os = "windows")]
         {
             base.window_control_area(area)
@@ -135,111 +187,40 @@ pub(crate) fn frame(
         }
     };
 
-    let mut root = div().size_full().relative().child(content);
-
-    // On Linux without server decorations, provide thin invisible edge/corner
-    // handles so the user can resize the window naturally.
-    #[cfg(target_os = "linux")]
-    if !maximized {
-        let edge = 5.;
-        let corner = 10.;
-        let handle = |id: &'static str, resize: ResizeEdge| {
+    div()
+        .size_full()
+        .relative()
+        .overflow_hidden()
+        .rounded_tl(radii.top_left)
+        .rounded_tr(radii.top_right)
+        .rounded_bl(radii.bottom_left)
+        .rounded_br(radii.bottom_right)
+        .child(content)
+        .child(
             div()
-                .id(id)
                 .absolute()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    window.start_window_resize(resize);
-                })
-        };
-        root = root
-            .child(
-                handle("resize-n", ResizeEdge::Top)
-                    .top_0()
-                    .left(px(corner))
-                    .right(px(corner))
-                    .h(px(edge))
-                    .cursor_ns_resize(),
-            )
-            .child(
-                handle("resize-s", ResizeEdge::Bottom)
-                    .bottom_0()
-                    .left(px(corner))
-                    .right(px(corner))
-                    .h(px(edge))
-                    .cursor_ns_resize(),
-            )
-            .child(
-                handle("resize-w", ResizeEdge::Left)
-                    .left_0()
-                    .top(px(corner))
-                    .bottom(px(corner))
-                    .w(px(edge))
-                    .cursor_ew_resize(),
-            )
-            .child(
-                handle("resize-e", ResizeEdge::Right)
-                    .right_0()
-                    .top(px(corner))
-                    .bottom(px(corner))
-                    .w(px(edge))
-                    .cursor_ew_resize(),
-            )
-            .child(
-                handle("resize-nw", ResizeEdge::TopLeft)
-                    .top_0()
-                    .left_0()
-                    .size(px(corner))
-                    .cursor_nwse_resize(),
-            )
-            .child(
-                handle("resize-ne", ResizeEdge::TopRight)
-                    .top_0()
-                    .right_0()
-                    .size(px(corner))
-                    .cursor_nesw_resize(),
-            )
-            .child(
-                handle("resize-sw", ResizeEdge::BottomLeft)
-                    .bottom_0()
-                    .left_0()
-                    .size(px(corner))
-                    .cursor_nesw_resize(),
-            )
-            .child(
-                handle("resize-se", ResizeEdge::BottomRight)
-                    .bottom_0()
-                    .right_0()
-                    .size(px(corner))
-                    .cursor_nwse_resize(),
-            );
-    }
-
-    root.child(
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .flex()
-            .occlude()
-            .child(control(
-                "window-minimize",
-                "\u{e921}",
-                "−",
-                WindowControlArea::Min,
-            ))
-            .child(control(
-                "window-maximize",
-                if maximized { "\u{e923}" } else { "\u{e922}" },
-                if maximized { "❐" } else { "□" },
-                WindowControlArea::Max,
-            ))
-            .child(control(
-                "window-close",
-                "\u{e8bb}",
-                "×",
-                WindowControlArea::Close,
-            )),
-    )
-    .into_any_element()
+                .top_0()
+                .right_0()
+                .flex()
+                .occlude()
+                .child(control(
+                    "window-minimize",
+                    "\u{e921}",
+                    "−",
+                    WindowControlArea::Min,
+                ))
+                .child(control(
+                    "window-maximize",
+                    if maximized { "\u{e923}" } else { "\u{e922}" },
+                    if maximized { "❐" } else { "□" },
+                    WindowControlArea::Max,
+                ))
+                .child(control(
+                    "window-close",
+                    "\u{e8bb}",
+                    "×",
+                    WindowControlArea::Close,
+                )),
+        )
+        .into_any_element()
 }

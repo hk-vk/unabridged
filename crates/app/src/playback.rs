@@ -319,6 +319,7 @@ impl Shell {
     pub(crate) fn skip(&mut self, seconds: f64, cx: &mut Context<Self>) {
         if let Some(active) = &self.player {
             active.player.skip(seconds);
+            self.seek_generation += 1;
             self.sync_position(cx);
             cx.notify();
         }
@@ -782,6 +783,7 @@ impl Shell {
             read.asin == active.asin
                 && read.start_ms == start_ms
                 && !read.downloading
+                && read.seek_generation != self.seek_generation
                 && read.job.lock().is_ok_and(|job| {
                     matches!(
                         job.phase,
@@ -830,6 +832,7 @@ impl Shell {
                     asin: active.asin.clone(),
                     start_ms,
                     started_at: position,
+                    seek_generation: self.seek_generation,
                     locale: "",
                     job: transcript::unavailable(message),
                     downloading: false,
@@ -870,6 +873,7 @@ impl Shell {
             asin: active.asin.clone(),
             start_ms,
             started_at: position,
+            seek_generation: self.seek_generation,
             locale,
             job: transcript::start(span(start, end), next, position),
             downloading: false,

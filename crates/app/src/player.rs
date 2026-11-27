@@ -920,18 +920,20 @@ mod platform {
                         // for real, so the optimistic target can go.
                         *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
-                    gst::MessageView::StateChanged(changed) => {
+                    gst::MessageView::StateChanged(changed)
                         if changed
                             .src()
                             .is_some_and(|src| src == pipeline.upcast_ref::<gst::Object>())
-                            && matches!(changed.current(), gst::State::Paused | gst::State::Playing)
-                        {
-                            shared.ready.store(true, Ordering::Relaxed);
-                            if let Some(stream) = &stream {
-                                stream.ready.store(true, Ordering::Relaxed);
-                            }
-                            apply_pending(&pipeline, &shared);
+                            && matches!(
+                                changed.current(),
+                                gst::State::Paused | gst::State::Playing
+                            ) =>
+                    {
+                        shared.ready.store(true, Ordering::Relaxed);
+                        if let Some(stream) = &stream {
+                            stream.ready.store(true, Ordering::Relaxed);
                         }
+                        apply_pending(&pipeline, &shared);
                     }
                     _ => {}
                 }
@@ -1087,10 +1089,10 @@ mod platform {
             // A stream error before the pipeline became ready is fatal —
             // nothing will ever play. After that it is a stall: what is
             // buffered still plays, and the error surfaces through error().
-            if !self.shared.ready.load(Ordering::Relaxed) {
-                if let Some(error) = self.stream.as_ref().and_then(|stream| stream.last_error()) {
-                    return Err(anyhow::anyhow!(error));
-                }
+            if !self.shared.ready.load(Ordering::Relaxed)
+                && let Some(error) = self.stream.as_ref().and_then(|stream| stream.last_error())
+            {
+                return Err(anyhow::anyhow!(error));
             }
             self.shared.want_playing.store(true, Ordering::Relaxed);
             apply_pending(&self.pipeline, &self.shared);

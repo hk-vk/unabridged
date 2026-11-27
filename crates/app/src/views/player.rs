@@ -98,8 +98,13 @@ impl Shell {
             let (stage, detail, _) = download_display(event);
             format!("{stage}: {} · {detail}", download.title)
         });
+        let radii = gpui_kit::component::window_corner_radii(window, cx);
         let stage = div()
             .size_full()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
             // Now Playing renders outside the window frame, so it handles
             // the text size and search shortcuts itself.
             .on_action(

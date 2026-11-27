@@ -1,6 +1,34 @@
 //! The extra windows: the floating mini player and reopening the main window.
 use crate::*;
 
+/// Window options shared by the initial launch and reopening the main window.
+pub(crate) fn main_window_options() -> WindowOptions {
+    let show = std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none();
+    let bounds = Bounds::new(point(px(100.), px(100.)), size(px(1200.), px(800.)));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        show,
+        focus: show,
+        app_id: Some("unabridged".into()),
+        titlebar: if cfg!(target_os = "linux") {
+            None
+        } else {
+            Some(TitlebarOptions {
+                appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
+                ..Default::default()
+            })
+        },
+        window_decorations: cfg!(target_os = "linux")
+            .then_some(gpui_kit::WindowDecorations::Client),
+        window_background: if cfg!(target_os = "linux") {
+            gpui_kit::WindowBackgroundAppearance::Transparent
+        } else {
+            gpui_kit::WindowBackgroundAppearance::Opaque
+        },
+        ..Default::default()
+    }
+}
+
 impl Shell {
     pub(crate) fn open_mini_player(&mut self, cx: &mut Context<Self>) {
         if self.player.is_none() || self.mini_opening {
@@ -35,6 +63,7 @@ impl Shell {
             let view_shell = shell.clone();
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                app_id: Some("unabridged".into()),
                 titlebar: if cfg!(target_os = "linux") {
                     None
                 } else {
@@ -75,6 +104,8 @@ impl Shell {
             #[cfg(target_os = "linux")]
             let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
                 .open_window(options, |window, cx| {
+                    window.set_window_title("Unabridged");
+                    chrome::set_window_icon(window, crate::app_icon_is_light(window.appearance(), cx));
                     mini_player::float_everywhere(window);
                     cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx))
                 })
@@ -100,7 +131,7 @@ impl Shell {
                         cx.background_executor()
                             .timer(std::time::Duration::from_millis(150))
                             .await;
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             let _ = handle
                                 .update(cx, |_, window, _| mini_player::float_everywhere(window));
                         });
@@ -182,29 +213,13 @@ impl Shell {
                 });
                 return;
             }
-            let bounds = Bounds::new(point(px(100.), px(100.)), size(px(1200.), px(800.)));
             let view_shell = shell.clone();
-            let result = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    show: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-                    focus: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-                    titlebar: Some(TitlebarOptions {
-                        appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    #[cfg(target_os = "linux")]
-                    chrome::hide_titlebar(window);
-                    cx.new(|cx| Root::new(view_shell, window, cx))
-                },
-            );
-            #[cfg(target_os = "linux")]
-            if let Ok(handle) = &result {
-                let _ = handle.update(cx, |_, window, _| chrome::hide_titlebar(window));
-            }
+            let result = cx.open_window(main_window_options(), |window, cx| {
+                window.set_window_title("Unabridged");
+                #[cfg(target_os = "linux")]
+                chrome::set_window_icon(window, crate::app_icon_is_light(window.appearance(), cx));
+                cx.new(|cx| Root::new(view_shell, window, cx))
+            });
             shell.update(cx, |this, cx| {
                 this.main_opening = false;
                 match result {

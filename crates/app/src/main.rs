@@ -196,6 +196,9 @@ struct ReadAlong {
     /// Book position (seconds) where this job started transcribing, so a
     /// large seek within a long chapter can re-prioritize immediately.
     started_at: f64,
+    /// `Shell::seek_generation` when this job started, so only explicit
+    /// scrubs/skips (never slow continuous playback) re-prioritize it.
+    seek_generation: u64,
     locale: &'static str,
     job: transcript::SharedJob,
     /// A model download is running; transcribe once it finishes.
@@ -384,29 +387,15 @@ impl gpui_kit::Global for MainShell {}
 
 /// Opens the main window with a fresh shell.
 fn open_main_window(cx: &mut gpui_kit::App) {
-    let bounds = Bounds::new(point(px(100.), px(100.)), size(px(1200.), px(800.)));
-    match cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            show: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-            focus: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-            titlebar: Some(TitlebarOptions {
-                appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
-        |window, cx| {
-            #[cfg(target_os = "linux")]
-            chrome::hide_titlebar(window);
-            let view = cx.new(|cx| Shell::new(window, cx));
-            cx.set_global(MainShell(view.downgrade()));
-            cx.new(|cx| Root::new(view, window, cx))
-        },
-    ) {
+    match cx.open_window(windows::main_window_options(), |window, cx| {
+        window.set_window_title("Unabridged");
+        #[cfg(target_os = "linux")]
+        chrome::set_window_icon(window, app_icon_is_light(window.appearance(), cx));
+        let view = cx.new(|cx| Shell::new(window, cx));
+        cx.set_global(MainShell(view.downgrade()));
+        cx.new(|cx| Root::new(view, window, cx))
+    }) {
         Ok(_handle) => {
-            #[cfg(target_os = "linux")]
-            let _ = _handle.update(cx, |_, window, _| chrome::hide_titlebar(window));
             #[cfg(debug_assertions)]
             smoke_open_mini(_handle, cx);
             #[cfg(debug_assertions)]
@@ -467,9 +456,17 @@ pub(crate) fn check_for_updates() {
     }
 }
 
-/// Shows the light or dark app icon in the Dock, per Settings > Appearance.
-pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::App) {
-    let light = cx.theme().settings.app_icon.resolve(system) == ui::theme::Appearance::Light;
+/// Whether the app icon should use the light variant for `system`.
+pub(crate) fn app_icon_is_light(
+    system: gpui_kit::WindowAppearance,
+    cx: &gpui_kit::App,
+) -> bool {
+    cx.theme().settings.app_icon.resolve(system) == ui::theme::Appearance::Light
+}
+
+/// Shows the light or dark app icon in the Dock / taskbar, per Settings > Appearance.
+pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &mut gpui_kit::App) {
+    let light = app_icon_is_light(system, cx);
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -478,7 +475,15 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
         // SAFETY: plain value argument; AppKit is called on the main thread.
         unsafe { ba_set_app_icon(light) };
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        cx.defer(move |cx| {
+            for handle in cx.windows() {
+                let _ = handle.update(cx, |_, window, _| chrome::set_window_icon(window, light));
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = light;
 }
 
