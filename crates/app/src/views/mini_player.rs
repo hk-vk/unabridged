@@ -236,10 +236,20 @@ impl MiniPlayer {
         // The pill's field; it deepens towards the bottom as the window opens.
         let background = linear_gradient(
             180.,
-            linear_color_stop(palette.field.opacity(0.86), 0.),
             linear_color_stop(
-                playback::mix(palette.field, palette.field_deep, open)
-                    .opacity(lerp(0.86, 0.92, open)),
+                palette
+                    .field
+                    .opacity(if cfg!(target_os = "linux") { 1. } else { 0.86 }),
+                0.,
+            ),
+            linear_color_stop(
+                playback::mix(palette.field, palette.field_deep, open).opacity(
+                    if cfg!(target_os = "linux") {
+                        1.
+                    } else {
+                        lerp(0.86, 0.92, open)
+                    },
+                ),
                 1.,
             ),
         );

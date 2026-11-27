@@ -28,26 +28,51 @@ impl Shell {
                 size(px(mini_player::SIZE.0), px(mini_player::SIZE.1)),
             );
             let view_shell = shell.clone();
-            let result = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: if cfg!(target_os = "linux") {
+                    None
+                } else {
+                    Some(TitlebarOptions {
                         appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
                         ..Default::default()
-                    }),
-                    kind: gpui_kit::WindowKind::Floating,
-                    window_background: gpui_kit::WindowBackgroundAppearance::Blurred,
-                    show: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-                    focus: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-                    is_resizable: false,
-                    ..Default::default()
+                    })
                 },
-                |window, cx| {
+                window_decorations: cfg!(target_os = "linux")
+                    .then_some(gpui_kit::WindowDecorations::Client),
+                kind: gpui_kit::WindowKind::Floating,
+                // Transparent/blurred X11 surfaces fight the compositor when
+                // combined with borderless floating windows; stay opaque on Linux.
+                window_background: if cfg!(target_os = "linux") {
+                    gpui_kit::WindowBackgroundAppearance::Opaque
+                } else {
+                    gpui_kit::WindowBackgroundAppearance::Blurred
+                },
+                show: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
+                focus: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
+                is_resizable: false,
+                ..Default::default()
+            };
+            // On Linux, `gpui_component::Root` wraps client-decorated windows in
+            // `window_border()`, adding a 20px shadow inset, a 1px border, and
+            // `_GTK_FRAME_EXTENTS` on every frame — squishing the 420×132 pill
+            // and glitching X11. Mount `MiniPlayer` directly so it owns the full
+            // borderless surface.
+            #[cfg(target_os = "linux")]
+            let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
+                .open_window(options, |window, cx| {
+                    mini_player::float_everywhere(window);
+                    cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx))
+                })
+                .map(Into::into);
+            #[cfg(not(target_os = "linux"))]
+            let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
+                .open_window(options, |window, cx| {
                     mini_player::float_everywhere(window);
                     let mini = cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx));
                     cx.new(|cx| Root::new(mini, window, cx))
-                },
-            );
+                })
+                .map(Into::into);
             // The panel may not be attached to its view until after creation;
             // apply the native tweaks again now that it is (they are idempotent).
             if let Ok(handle) = &result {
@@ -57,7 +82,7 @@ impl Shell {
                 this.mini_opening = false;
                 match result {
                     Ok(handle) => {
-                        this.mini_window = Some(handle.into());
+                        this.mini_window = Some(handle);
                         #[cfg(debug_assertions)]
                         if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_some() {
                             eprintln!("Smoke test: mini player window opened");
