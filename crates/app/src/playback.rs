@@ -778,7 +778,24 @@ impl Shell {
                     .lock()
                     .is_ok_and(|job| job.phase == transcript::Phase::Checking)
         });
+        let out_of_range = self.read_along.as_ref().is_some_and(|read| {
+            read.asin == active.asin
+                && read.start_ms == start_ms
+                && !read.downloading
+                && read.job.lock().is_ok_and(|job| {
+                    matches!(
+                        job.phase,
+                        transcript::Phase::Fetching(_) | transcript::Phase::Transcribing
+                    ) && match (job.lines.first(), job.lines.last()) {
+                        (Some(first), Some(last)) => {
+                            position > last.end + 30. || position < first.start - 5.
+                        }
+                        _ => (position - read.started_at).abs() > 30.,
+                    }
+                })
+        });
         if !downloaded
+            && !out_of_range
             && self
                 .read_along
                 .as_ref()
@@ -812,6 +829,7 @@ impl Shell {
                 self.read_along = Some(ReadAlong {
                     asin: active.asin.clone(),
                     start_ms,
+                    started_at: position,
                     locale: "",
                     job: transcript::unavailable(message),
                     downloading: false,
@@ -851,6 +869,7 @@ impl Shell {
         self.read_along = Some(ReadAlong {
             asin: active.asin.clone(),
             start_ms,
+            started_at: position,
             locale,
             job: transcript::start(span(start, end), next, position),
             downloading: false,
@@ -934,19 +953,17 @@ impl Shell {
         let Some(read) = &self.read_along else {
             return;
         };
-        let Some(current) = read
-            .job
-            .lock()
-            .ok()
-            .and_then(|job| transcript::current_line(&job.lines, position))
-        else {
+        let Some((current, prepended)) = read.job.lock().ok().and_then(|job| {
+            Some((transcript::current_line(&job.lines, position)?, job.prepended))
+        }) else {
             return;
         };
         if self.read_along_open && self.page == Page::NowPlaying && !searching {
-            self.read_along_follow.follow(current, reduce_motion);
+            self.read_along_follow
+                .follow(current, prepended, reduce_motion);
         }
         if self.mini_lyrics && self.mini_window.is_some() {
-            self.mini_follow.follow(current, reduce_motion);
+            self.mini_follow.follow(current, prepended, reduce_motion);
         }
     }
 
@@ -1005,13 +1022,26 @@ impl Follow {
     pub(crate) fn reset(&mut self) {
         self.followed = None;
         self.previous = None;
+        self.prepended_seen = 0;
         self.glide.set(None);
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
     /// Scrolls so the spoken line sits 30% down the view.
-    fn follow(&mut self, current: usize, reduce_motion: bool) {
-        if self.followed == Some(current) {
+    fn follow(&mut self, current: usize, prepended: usize, reduce_motion: bool) {
+        let shifted = prepended > self.prepended_seen;
+        if shifted {
+            let delta = prepended - self.prepended_seen;
+            self.prepended_seen = prepended;
+            if let Some(followed) = &mut self.followed {
+                *followed += delta;
+            }
+            if let Some(previous) = &mut self.previous {
+                *previous += delta;
+            }
+            self.glide.set(None);
+        }
+        if !shifted && self.followed == Some(current) {
             return;
         }
         let handle = &self.scroll;
@@ -1023,7 +1053,7 @@ impl Follow {
         // current one.
         let target = viewport.origin.y - item.origin.y + viewport.size.height * 0.3;
         let target = target.clamp(-handle.max_offset().y, px(0.));
-        if reduce_motion {
+        if reduce_motion || shifted {
             handle.set_offset(point(handle.offset().x, target));
         } else {
             // Start from wherever the list is now, so quick line changes
@@ -1034,9 +1064,11 @@ impl Follow {
                 started: std::time::Instant::now(),
             }));
         }
-        self.previous = self.followed;
+        if !shifted {
+            self.previous = self.followed;
+            self.changed_at = std::time::Instant::now();
+        }
         self.followed = Some(current);
-        self.changed_at = std::time::Instant::now();
     }
 }
 

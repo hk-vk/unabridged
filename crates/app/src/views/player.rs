@@ -1411,12 +1411,20 @@ pub(crate) fn read_along_list(
         });
     }
     if still_working {
+        let catching_up = job
+            .lines
+            .last()
+            .is_some_and(|last| position > last.end + 3.);
         list = list.child(
             div()
                 .px(px(8.))
                 .type_style(ui::text::CAPTION)
                 .text_color(palette.on_field_muted)
-                .child(ShimmerText::new("Transcribing…")),
+                .child(ShimmerText::new(if catching_up {
+                    "Catching up…"
+                } else {
+                    "Transcribing…"
+                })),
         );
     }
     list.into_any_element()

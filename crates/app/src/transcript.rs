@@ -36,6 +36,9 @@ pub enum Phase {
 pub struct Job {
     pub phase: Phase,
     pub lines: Vec<Line>,
+    /// How many lines were spliced onto the front of `lines` once the audio
+    /// before the playhead finished, so views can keep their scroll steady.
+    pub prepended: usize,
 }
 
 pub type SharedJob = Arc<Mutex<Job>>;
@@ -298,6 +301,7 @@ pub fn unavailable(message: String) -> SharedJob {
     Arc::new(Mutex::new(Job {
         phase: Phase::Unsupported(message),
         lines: Vec::new(),
+        prepended: 0,
     }))
 }
 
@@ -495,15 +499,15 @@ fn transcribe(
 }
 
 /// How far before the playhead transcription starts, so the sentence being
-/// spoken is caught whole.
-const LEAD_IN: f64 = 15.;
+/// spoken is caught whole without spending the first seconds on old lines.
+const LEAD_IN: f64 = 6.;
 /// First streamed stretch fetched and transcribed before the rest of the
 /// chapter, so the visible lines around the playhead appear within seconds.
-const STREAM_FIRST_WINDOW: f64 = 60.;
+const STREAM_FIRST_WINDOW: f64 = 24.;
 /// Follow-up streamed stretches fetched and transcribed in the background.
-const STREAM_CHUNK: f64 = 180.;
+const STREAM_CHUNK: f64 = 120.;
 /// A leftover tail shorter than this is folded into the previous stretch.
-const STREAM_MIN_TAIL: f64 = 30.;
+const STREAM_MIN_TAIL: f64 = 20.;
 
 /// Where to start transcribing a chapter when listening from `playhead`:
 /// just before it, or the chapter start when the playhead is near it.
@@ -567,6 +571,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                 .into_iter()
                 .map(|line| for_display(span.locale, line))
                 .collect(),
+            prepended: 0,
         }));
         if !next.is_empty() {
             let watch = Arc::downgrade(&job);
@@ -582,6 +587,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
     let job = Arc::new(Mutex::new(Job {
         phase: Phase::Checking,
         lines: Vec::new(),
+        prepended: 0,
     }));
     let worker = job.clone();
     std::thread::spawn(move || {
@@ -599,16 +605,44 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
             }
         };
         let ahead_result = if span.stream.is_some() {
+            type PendingFetch = (
+                Arc<std::sync::atomic::AtomicBool>,
+                std::thread::JoinHandle<Result<(), String>>,
+            );
+            let windows = stream_windows(split, span.end);
             let mut ahead = Vec::new();
             let mut err = None;
-            for (index, (from, to)) in stream_windows(split, span.end).into_iter().enumerate() {
+            let mut next_fetch: Option<PendingFetch> = None;
+            for (index, &(from, to)) in windows.iter().enumerate() {
                 // Only show Fetching on the first short stretch while no lines
-                // are visible yet; later chunks fetch silently in the
-                // background while the user reads along.
-                let progress_job = (index == 0).then_some(&worker);
-                if let Err(message) = fetch(&span, from, to, progress_job, &stop) {
+                // are visible yet; later chunks fetch in parallel with
+                // transcription so there is no network pause between stretches.
+                let fetched = match next_fetch.take() {
+                    Some((_, handle)) => handle
+                        .join()
+                        .unwrap_or_else(|_| Err("Audio fetch stopped unexpectedly".into())),
+                    None => {
+                        let progress_job = (index == 0).then_some(&worker);
+                        fetch(&span, from, to, progress_job, &stop)
+                    }
+                };
+                if let Err(message) = fetched {
                     err = Some(message);
                     break;
+                }
+                if let Some(&(next_from, next_to)) = windows.get(index + 1) {
+                    let span = span.clone();
+                    let watch = Arc::downgrade(&worker);
+                    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let flag = cancelled.clone();
+                    let handle = std::thread::spawn(move || {
+                        let stop = || {
+                            flag.load(std::sync::atomic::Ordering::Relaxed)
+                                || watch.strong_count() <= 1
+                        };
+                        fetch(&span, next_from, next_to, None, &stop)
+                    });
+                    next_fetch = Some((cancelled, handle));
                 }
                 set_phase(&worker, Phase::Transcribing);
                 match transcribe(&span, from, to, &stop, &mut push) {
@@ -618,6 +652,9 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                         break;
                     }
                 }
+            }
+            if let Some((cancelled, _)) = next_fetch {
+                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             match err {
                 Some(message) => Err(message),
@@ -638,6 +675,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                     .cloned()
                     .map(|line| for_display(span.locale, line))
                     .collect();
+                job.prepended += shown.len();
                 job.lines.splice(0..0, shown);
             }
             before.extend(ahead);
@@ -732,26 +770,26 @@ mod tests {
     #[test]
     fn stream_windows_prioritize_the_first_page_then_chunk_the_rest() {
         assert!(stream_windows(10., 10.).is_empty());
-        assert_eq!(stream_windows(0., 45.), vec![(0., 45.)]);
-        assert_eq!(stream_windows(0., 85.), vec![(0., 85.)]);
+        assert_eq!(stream_windows(0., 20.), vec![(0., 20.)]);
+        assert_eq!(stream_windows(0., 40.), vec![(0., 40.)]);
         assert_eq!(
-            stream_windows(0., 600.),
-            vec![(0., 60.), (60., 240.), (240., 420.), (420., 600.)]
+            stream_windows(0., 400.),
+            vec![(0., 24.), (24., 144.), (144., 264.), (264., 400.)]
         );
         // A tiny leftover tail folds into the previous stretch.
-        assert_eq!(stream_windows(0., 255.), vec![(0., 60.), (60., 255.)]);
+        assert_eq!(stream_windows(0., 160.), vec![(0., 24.), (24., 160.)]);
         // Mid-chapter start keeps the first window tight around the playhead.
         assert_eq!(
-            stream_windows(285., 600.),
-            vec![(285., 345.), (345., 525.), (525., 600.)]
+            stream_windows(285., 500.),
+            vec![(285., 309.), (309., 429.), (429., 500.)]
         );
     }
 
     #[test]
     fn long_fetches_go_in_pieces_so_they_can_stop() {
         assert_eq!(
-            fetch_pieces(0., 400.),
-            vec![(0., 180.), (180., 360.), (360., 400.)]
+            fetch_pieces(0., 280.),
+            vec![(0., 120.), (120., 240.), (240., 280.)]
         );
         assert!(fetch_pieces(5., 5.).is_empty());
     }
@@ -768,6 +806,7 @@ mod tests {
         let job: SharedJob = Arc::new(Mutex::new(Job {
             phase: Phase::Checking,
             lines: Vec::new(),
+            prepended: 0,
         }));
         let worker = job.clone();
         assert!(!abandoned(&worker));

@@ -193,6 +193,9 @@ struct ActivePlayer {
 struct ReadAlong {
     asin: audible::Asin,
     start_ms: u64,
+    /// Book position (seconds) where this job started transcribing, so a
+    /// large seek within a long chapter can re-prioritize immediately.
+    started_at: f64,
     locale: &'static str,
     job: transcript::SharedJob,
     /// A model download is running; transcribe once it finishes.
@@ -208,6 +211,8 @@ struct Follow {
     /// The line that was spoken before `followed`, and when that changed,
     /// for the highlight crossfade.
     previous: Option<usize>,
+    /// How many prepended lines have already been accounted for in `followed`.
+    prepended_seen: usize,
     changed_at: std::time::Instant,
     /// The scroll glide in progress, if any. A `Cell` so render can finish it.
     glide: std::cell::Cell<Option<Glide>>,
@@ -219,6 +224,7 @@ impl Default for Follow {
             scroll: Default::default(),
             followed: None,
             previous: None,
+            prepended_seen: 0,
             changed_at: std::time::Instant::now(),
             glide: Default::default(),
         }

@@ -127,15 +127,33 @@ fn remove_other_models(model: Model) {
     }
 }
 
-static CONTEXT: Mutex<Option<(Model, WhisperContext)>> = Mutex::new(None);
+struct LoadedModel {
+    model: Model,
+    // Dropped before `context` (fields drop in declaration order).
+    state: whisper_rs::WhisperState,
+    context: WhisperContext,
+}
+
+static CONTEXT: Mutex<Option<LoadedModel>> = Mutex::new(None);
 static MODEL_IO: Mutex<()> = Mutex::new(());
+static LOGGING: std::sync::Once = std::sync::Once::new();
 static FOREGROUND_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// Set when the app quits: every transcription stops, even mid-window.
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whisper's abort callback: stop when the app is quitting.
-unsafe extern "C" fn quitting(_: *mut std::ffi::c_void) -> bool {
-    QUITTING.load(Ordering::Relaxed)
+/// Whisper's abort callback: stop when the app is quitting, when nobody wants
+/// this transcription any more, or when foreground work interrupts prefetch.
+unsafe extern "C" fn should_abort(user_data: *mut std::ffi::c_void) -> bool {
+    if QUITTING.load(Ordering::Relaxed) {
+        return true;
+    }
+    if user_data.is_null() {
+        return false;
+    }
+    // SAFETY: `user_data` points to the stack-local `Request` inside
+    // `transcribe_with_request`, which stays live for the entire `state.full` call.
+    let request = unsafe { &*(user_data as *const Request<'_>) };
+    request.should_stop()
 }
 
 struct Request<'a> {
@@ -156,6 +174,12 @@ impl<'a> Request<'a> {
             prefetch,
             stop,
         }
+    }
+
+    fn should_stop(&self) -> bool {
+        (self.stop)()
+            || QUITTING.load(Ordering::Relaxed)
+            || (self.prefetch && self.foreground.load(Ordering::SeqCst) > 0)
     }
 
     fn check(&self) -> Result<()> {
@@ -323,33 +347,70 @@ pub fn language(locale: &str) -> Result<String> {
     Ok(code)
 }
 
-// A windowed sinc low-pass filter avoids aliasing when reducing audiobook sample rates.
+// A polyphase windowed-sinc low-pass filter avoids aliasing when reducing
+// audiobook sample rates, without recomputing trig functions per sample.
 fn resample(input: &[f32], rate: u32) -> Vec<f32> {
-    if rate == 16_000 {
+    if rate == 16_000 || input.is_empty() {
         return input.to_vec();
     }
+    const PHASES: usize = 256;
+    const RADIUS: isize = 8;
+    const TAPS: usize = (RADIUS * 2) as usize;
     let count = (input.len() as u64 * 16_000 / u64::from(rate)) as usize;
-    let cutoff = (16_000. / f64::from(rate)).min(1.) * 0.95;
-    (0..count)
-        .map(|i| {
-            let position = i as f64 * f64::from(rate) / 16_000.;
-            let center = position.floor() as isize;
-            let mut sum = 0.;
-            let mut weight = 0.;
-            for index in center - 24..=center + 24 {
-                if index < 0 || index as usize >= input.len() {
-                    continue;
-                }
-                let distance = position - index as f64;
-                let x = std::f64::consts::PI * distance * cutoff;
-                let sinc = if x.abs() < 1e-10 { 1. } else { x.sin() / x };
-                let w = sinc * (0.5 + 0.5 * (std::f64::consts::PI * distance / 25.).cos());
-                sum += f64::from(input[index as usize]) * w;
-                weight += w;
+    if count == 0 {
+        return Vec::new();
+    }
+    let cutoff = (16_000. / f64::from(rate)).min(1.) * 0.92;
+    let mut table = vec![0f32; PHASES * TAPS];
+    for phase in 0..PHASES {
+        let frac = phase as f64 / PHASES as f64;
+        let row = &mut table[phase * TAPS..(phase + 1) * TAPS];
+        let mut weight = 0.;
+        for (tap, slot) in row.iter_mut().enumerate() {
+            let distance = frac - (tap as isize - RADIUS + 1) as f64;
+            let x = std::f64::consts::PI * distance * cutoff;
+            let sinc = if x.abs() < 1e-10 { 1. } else { x.sin() / x };
+            let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / RADIUS as f64).cos();
+            let w = sinc * window;
+            *slot = w as f32;
+            weight += w;
+        }
+        let inv = (1. / weight) as f32;
+        for w in row {
+            *w *= inv;
+        }
+    }
+    let step = f64::from(rate) / 16_000.;
+    let len = input.len();
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let position = i as f64 * step;
+        let center = position.floor() as isize;
+        let frac = position - center as f64;
+        let phase = ((frac * PHASES as f64) as usize).min(PHASES - 1);
+        let row = &table[phase * TAPS..(phase + 1) * TAPS];
+        let start = center - RADIUS + 1;
+        if start >= 0 && (start as usize + TAPS) <= len {
+            let slice = &input[start as usize..start as usize + TAPS];
+            let mut sum = 0f32;
+            for (s, w) in slice.iter().zip(row) {
+                sum += *s * *w;
             }
-            (sum / weight) as f32
-        })
-        .collect()
+            out.push(sum);
+        } else {
+            let mut sum = 0f32;
+            let mut weight = 0f32;
+            for (tap, &w) in row.iter().enumerate() {
+                let idx = start + tap as isize;
+                if idx >= 0 && (idx as usize) < len {
+                    sum += input[idx as usize] * w;
+                    weight += w;
+                }
+            }
+            out.push(if weight != 0. { sum / weight } else { 0. });
+        }
+    }
+    out
 }
 
 fn absolute_line(offset: f64, start: i64, end: i64, limit: f64, text: String) -> Line {
@@ -447,23 +508,26 @@ fn transcribe_with_request(
     decoder.reset();
     let mut context = request.lock(&CONTEXT)?;
     let model = selected();
-    if context.as_ref().is_none_or(|(loaded, _)| *loaded != model) {
+    if context.as_ref().is_none_or(|loaded| loaded.model != model) {
+        LOGGING.call_once(whisper_rs::install_logging_hooks);
         // Free the old model before loading the new one.
         *context = None;
         let path = model_path(model)?;
-        *context = Some((
+        let loaded = WhisperContext::new_with_params(
+            path.to_str().context("Invalid model path")?,
+            WhisperContextParameters::default(),
+        )?;
+        let state = loaded.create_state()?;
+        *context = Some(LoadedModel {
             model,
-            WhisperContext::new_with_params(
-                path.to_str().context("Invalid model path")?,
-                WhisperContextParameters::default(),
-            )?,
-        ));
+            state,
+            context: loaded,
+        });
     }
-    let mut state = context
-        .as_ref()
-        .context("Speech engine unavailable")?
-        .1
-        .create_state()?;
+    let loaded = context.as_mut().context("Speech engine unavailable")?;
+    let state = &mut loaded.state;
+    // Keep `context` alive while its state runs.
+    let _ = &loaded.context;
     // Inference is memory-bandwidth-bound: hyperthread siblings sharing a
     // core's execution units and the memory bus cost more than they add, so
     // physical cores win. Measured on a 6-core/12-thread Ryzen: 0.78x
@@ -475,8 +539,16 @@ fn transcribe_with_request(
     let mut lines = Vec::new();
     let mut samples = Vec::new();
     let mut offset = from;
+    // For live read along, transcribe a short first stretch (12 s) so the
+    // first sentences appear on screen quickly, then use 30 s windows for
+    // throughput on the rest of the chapter.
+    let mut first_window = !request.prefetch;
     let mut infer = |audio: &[f32], offset: f64, rate: u32| -> Result<()> {
         request.check()?;
+        let resampled = resample(audio, rate);
+        if resampled.is_empty() {
+            return Ok(());
+        }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         params.set_language(Some(&language));
         params.set_n_threads(threads);
@@ -484,12 +556,27 @@ fn transcribe_with_request(
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_no_context(true);
-        // Quitting shouldn't wait for the rest of a 30-second window. The
-        // raw callback, not whisper-rs's `set_abort_callback_safe`: that one
-        // reads its boxed closure back as the wrong type and crashes.
-        // SAFETY: `quitting` ignores its user data and only reads an atomic.
-        unsafe { params.set_abort_callback(Some(quitting)) };
-        state.full(params, &resample(audio, rate))?;
+        // Shorter windows (like the 12 s first chunk or a short chapter tail)
+        // don't need the encoder to process 20 s of zero padding.
+        if resampled.len() < 24 * 16_000 {
+            let frames = (resampled.len() / 320) as i32 + 96;
+            let ctx = ((frames + 63) / 64 * 64).clamp(256, 1500);
+            if ctx < 1500 {
+                params.set_audio_ctx(ctx);
+            }
+        }
+        // Quitting, switching chapters, or foreground preemption shouldn't
+        // wait for the rest of a 30-second window. The raw callback, not
+        // whisper-rs's `set_abort_callback_safe`: that one reads its boxed
+        // closure back as the wrong type and crashes.
+        // SAFETY: `should_abort` only reads `QUITTING` and `request`, which
+        // stays live for the duration of `state.full`.
+        unsafe {
+            params.set_abort_callback(Some(should_abort));
+            params.set_abort_callback_user_data((request as *const Request<'_>).cast_mut().cast());
+        }
+        state.full(params, &resampled)?;
+        request.check()?;
         for segment in state.as_iter() {
             let line = absolute_line(
                 offset,
@@ -537,7 +624,6 @@ fn transcribe_with_request(
             channels > 0 && rate > 0 && decoded.spec().rate == rate,
             "Audio format changed during transcription"
         );
-        let window = rate as usize * 30;
         let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
         buffer.copy_interleaved_ref(decoded);
         for (index, frame) in buffer.samples().chunks(channels).enumerate() {
@@ -546,10 +632,16 @@ fn transcribe_with_request(
                 samples.push(frame.iter().sum::<f32>() / channels as f32);
             }
         }
-        while samples.len() >= window {
+        loop {
+            let window_secs = if first_window { 12usize } else { 30usize };
+            let window = rate as usize * window_secs;
+            if samples.len() < window {
+                break;
+            }
             infer(&samples[..window], offset, rate)?;
             samples.drain(..window);
-            offset += 30.;
+            offset += window_secs as f64;
+            first_window = false;
         }
     }
     if !samples.is_empty() {
