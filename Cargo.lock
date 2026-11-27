@@ -618,6 +618,7 @@ dependencies = [
  "hex",
  "image",
  "model",
+ "num_cpus",
  "raw-window-handle",
  "reqwest",
  "serde",

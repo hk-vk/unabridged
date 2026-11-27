@@ -464,8 +464,14 @@ fn transcribe_with_request(
         .context("Speech engine unavailable")?
         .1
         .create_state()?;
-    let threads =
-        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1)) as i32;
+    // Inference is memory-bandwidth-bound: hyperthread siblings sharing a
+    // core's execution units and the memory bus cost more than they add, so
+    // physical cores win. Measured on a 6-core/12-thread Ryzen: 0.78x
+    // realtime at 6 threads against 0.40x at 11.
+    let threads = std::env::var("WHISPER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or_else(|| num_cpus::get_physical().max(1) as i32);
     let mut lines = Vec::new();
     let mut samples = Vec::new();
     let mut offset = from;
@@ -655,6 +661,55 @@ mod tests {
         let lines = transcribe(&path, 0., 1., "en-US", &|| false, |_| {})
             .expect("transcription should not crash");
         eprintln!("transcribed {} lines", lines.len());
+    }
+
+    /// Times inference on a minute of audio, separate from model loading.
+    /// Ignored: needs the half-gigabyte model.
+    #[test]
+    #[ignore]
+    fn transcription_speed_benchmark() {
+        if std::env::var("WHISPER_BENCH_SMALL").is_ok() {
+            // Directly, unlike select(): no thread deleting the other model.
+            SELECTED.store(1, Ordering::Relaxed);
+        }
+        if download(|_| {}).is_err() {
+            eprintln!("no model, skipping");
+            return;
+        }
+        let rate = 16_000u32;
+        let seconds = 60u32;
+        let samples: Vec<i16> = (0..rate * seconds)
+            .map(|i| {
+                (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin() as f32
+                    * 12_000.
+            })
+            .map(|v| v as i16)
+            .collect();
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36u32 + samples.len() as u32 * 2).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&rate.to_le_bytes());
+        wav.extend_from_slice(&(rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
+        for sample in samples {
+            wav.extend_from_slice(&sample.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join("unabridged-whisper-bench.wav");
+        std::fs::write(&path, wav).unwrap();
+        // Warm the model once so the timing is inference, not loading.
+        let end = f64::from(seconds);
+        transcribe(&path, 0., end, "en-US", &|| false, |_| {}).expect("warmup");
+        let start = std::time::Instant::now();
+        transcribe(&path, 0., end, "en-US", &|| false, |_| {}).expect("benchmark");
+        let elapsed = start.elapsed().as_secs_f64();
+        eprintln!("BENCH: {seconds}s of audio transcribed in {elapsed:.1}s ({:.2}x realtime)", f64::from(seconds) / elapsed);
     }
 
     #[test]
