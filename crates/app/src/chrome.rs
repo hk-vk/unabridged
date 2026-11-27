@@ -6,47 +6,37 @@ use gpui_kit::WindowControlArea;
 /// Sets the X11 `_NET_WM_ICON` property on Linux so taskbars, docks, and
 /// Alt+Tab show the Unabridged icon even when launched outside a desktop file.
 #[cfg(target_os = "linux")]
-pub(crate) fn set_window_icon(window: &Window, light: bool) {
+pub(crate) fn set_window_icon(window: &Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::sync::OnceLock;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{self, ConnectionExt as _};
     use x11rb::wrapper::ConnectionExt as _;
 
-    fn icon_data(light: bool) -> &'static [u32] {
-        static DARK: OnceLock<Vec<u32>> = OnceLock::new();
-        static LIGHT: OnceLock<Vec<u32>> = OnceLock::new();
-        let slot = if light { &LIGHT } else { &DARK };
-        slot.get_or_init(|| {
-            let bytes: &[u8] = if light {
-                include_bytes!("../../../docs/media/icon-light.png")
-            } else {
-                include_bytes!("../../../docs/media/icon-dark.png")
-            };
-            let Ok(img) = image::load_from_memory(bytes) else {
-                return Vec::new();
-            };
-            let mut out = Vec::with_capacity(2 + 64 * 64 + 2 + 128 * 128);
-            for side in [64u32, 128u32] {
-                let rgba = img
-                    .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
-                    .to_rgba8();
-                out.push(side);
-                out.push(side);
-                for [r, g, b, a] in rgba.pixels().map(|p| p.0) {
-                    out.push(
-                        (u32::from(a) << 24)
-                            | (u32::from(r) << 16)
-                            | (u32::from(g) << 8)
-                            | u32::from(b),
-                    );
-                }
+    static ICON: OnceLock<Vec<u32>> = OnceLock::new();
+    let data = ICON.get_or_init(|| {
+        let Ok(img) = image::load_from_memory(include_bytes!("../../../docs/media/icon-light.png"))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(2 + 64 * 64 + 2 + 128 * 128);
+        for side in [64u32, 128u32] {
+            let rgba = img
+                .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
+                .to_rgba8();
+            out.push(side);
+            out.push(side);
+            for [r, g, b, a] in rgba.pixels().map(|p| p.0) {
+                out.push(
+                    (u32::from(a) << 24)
+                        | (u32::from(r) << 16)
+                        | (u32::from(g) << 8)
+                        | u32::from(b),
+                );
             }
-            out
-        })
-    }
-
-    let data = icon_data(light);
+        }
+        out
+    });
     if data.is_empty() {
         return;
     }

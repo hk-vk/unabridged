@@ -390,7 +390,7 @@ fn open_main_window(cx: &mut gpui_kit::App) {
     match cx.open_window(windows::main_window_options(), |window, cx| {
         window.set_window_title("Unabridged");
         #[cfg(target_os = "linux")]
-        chrome::set_window_icon(window, app_icon_is_light(window.appearance(), cx));
+        chrome::set_window_icon(window);
         let view = cx.new(|cx| Shell::new(window, cx));
         cx.set_global(MainShell(view.downgrade()));
         cx.new(|cx| Root::new(view, window, cx))
@@ -456,17 +456,9 @@ pub(crate) fn check_for_updates() {
     }
 }
 
-/// Whether the app icon should use the light variant for `system`.
-pub(crate) fn app_icon_is_light(
-    system: gpui_kit::WindowAppearance,
-    cx: &gpui_kit::App,
-) -> bool {
-    cx.theme().settings.app_icon.resolve(system) == ui::theme::Appearance::Light
-}
-
-/// Shows the light or dark app icon in the Dock / taskbar, per Settings > Appearance.
-pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &mut gpui_kit::App) {
-    let light = app_icon_is_light(system, cx);
+/// Shows the light or dark app icon in the Dock, per Settings > Appearance.
+pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::App) {
+    let light = cx.theme().settings.app_icon.resolve(system) == ui::theme::Appearance::Light;
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
@@ -475,15 +467,7 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &mut gpui_ki
         // SAFETY: plain value argument; AppKit is called on the main thread.
         unsafe { ba_set_app_icon(light) };
     }
-    #[cfg(target_os = "linux")]
-    {
-        cx.defer(move |cx| {
-            for handle in cx.windows() {
-                let _ = handle.update(cx, |_, window, _| chrome::set_window_icon(window, light));
-            }
-        });
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(target_os = "macos"))]
     let _ = light;
 }
 

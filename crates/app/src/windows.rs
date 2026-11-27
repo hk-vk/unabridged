@@ -105,7 +105,7 @@ impl Shell {
             let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
                 .open_window(options, |window, cx| {
                     window.set_window_title("Unabridged");
-                    chrome::set_window_icon(window, crate::app_icon_is_light(window.appearance(), cx));
+                    chrome::set_window_icon(window);
                     mini_player::float_everywhere(window);
                     cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx))
                 })
@@ -217,7 +217,7 @@ impl Shell {
             let result = cx.open_window(main_window_options(), |window, cx| {
                 window.set_window_title("Unabridged");
                 #[cfg(target_os = "linux")]
-                chrome::set_window_icon(window, crate::app_icon_is_light(window.appearance(), cx));
+                chrome::set_window_icon(window);
                 cx.new(|cx| Root::new(view_shell, window, cx))
             });
             shell.update(cx, |this, cx| {

@@ -43,6 +43,7 @@ impl Shell {
                     }))
             })
             .collect::<Vec<_>>();
+        #[cfg(target_os = "macos")]
         let icons = ui::theme::Mode::ALL
             .into_iter()
             .map(|mode| {
@@ -135,15 +136,17 @@ impl Shell {
                     .gap(px(10.))
                     .child(div().type_style(ui::text::BODY_MEDIUM).child("Mode"))
                     .child(div().flex().gap(px(10.)).children(modes)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(div().type_style(ui::text::BODY_MEDIUM).child("App icon"))
-                    .child(div().flex().gap(px(10.)).children(icons)),
-            )
+            );
+        #[cfg(target_os = "macos")]
+        let appearance = appearance.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().type_style(ui::text::BODY_MEDIUM).child("App icon"))
+                .child(div().flex().gap(px(10.)).children(icons)),
+        );
+        let appearance = appearance
             .child(
                 div()
                     .flex()
