@@ -34,6 +34,7 @@ ui.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gstreamer = "0.24"
 gstreamer-base = "0.24"
+x11rb = "0.13"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"] }

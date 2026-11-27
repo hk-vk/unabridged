@@ -359,22 +359,19 @@ impl Shell {
             .px(px(12.))
             .pt(px(if cfg!(target_os = "macos") {
                 58.
-            } else if cfg!(target_os = "windows") {
-                52.
             } else {
-                16.
+                52.
             }))
             .relative()
-            .when(cfg!(target_os = "windows"), |sidebar| {
-                sidebar.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(px(52.))
-                        .window_control_area(gpui_kit::WindowControlArea::Drag),
-                )
+            .when(cfg!(any(target_os = "windows", target_os = "linux")), |sidebar| {
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                {
+                    sidebar.child(chrome::drag_surface(
+                        div().absolute().top_0().left_0().w_full().h(px(52.)),
+                    ))
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                sidebar
             })
             .border_r_1()
             .border_color(theme.colors.hairline)
@@ -401,7 +398,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_frame(window, cx);
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let ink = if self.page == Page::NowPlaying {
                 cx.theme()
@@ -416,7 +413,7 @@ impl Render for Shell {
             };
             crate::chrome::frame(content, window, cx, ink)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         content
     }
 }
@@ -491,46 +488,38 @@ impl Shell {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .when(cfg!(target_os = "windows"), |header| {
-                                header
-                                    .pr(px(138.))
-                                    .window_control_area(gpui_kit::WindowControlArea::Drag)
-                            })
-                            .child(
-                                Toolbar::new(title).trailing(
-                                    div()
-                                        .when(cfg!(target_os = "windows"), |search| {
-                                            search.occlude()
-                                        })
-                                        .child(
-                                            if matches!(
-                                                self.page,
-                                                Page::Explore | Page::CatalogBook
-                                            ) {
-                                                SearchField::new(
-                                                    &self.search,
-                                                    if cfg!(target_os = "macos") {
-                                                        "⌘F"
-                                                    } else {
-                                                        "Ctrl+F"
-                                                    },
-                                                )
-                                            } else {
-                                                SearchField::new(
-                                                    &self.library_search,
-                                                    if cfg!(target_os = "macos") {
-                                                        "⌘F"
-                                                    } else {
-                                                        "Ctrl+F"
-                                                    },
-                                                )
-                                            },
-                                        ),
-                                ),
-                            ),
-                    )
+                    .child({
+                        let search_slot = {
+                            let slot = div().child(
+                                if matches!(self.page, Page::Explore | Page::CatalogBook) {
+                                    SearchField::new(
+                                        &self.search,
+                                        if cfg!(target_os = "macos") {
+                                            "⌘F"
+                                        } else {
+                                            "Ctrl+F"
+                                        },
+                                    )
+                                } else {
+                                    SearchField::new(
+                                        &self.library_search,
+                                        if cfg!(target_os = "macos") {
+                                            "⌘F"
+                                        } else {
+                                            "Ctrl+F"
+                                        },
+                                    )
+                                },
+                            );
+                            #[cfg(any(target_os = "windows", target_os = "linux"))]
+                            let slot = chrome::no_drag(slot);
+                            slot
+                        };
+                        let header = div().child(Toolbar::new(title).trailing(search_slot));
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        let header = chrome::drag_surface(header.pr(px(138.)));
+                        header
+                    })
                     .children(download_panel)
                     .children(notice)
                     .child(

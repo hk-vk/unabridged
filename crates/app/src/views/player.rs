@@ -120,20 +120,15 @@ impl Shell {
                 linear_color_stop(palette.field_deep, 1.),
             ))
             .text_color(palette.on_field)
-            .child(
-                div()
+            .child({
+                let header = div()
                     .relative()
                     .h(px(52.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .pl(px(84.))
+                    .pl(px(if cfg!(target_os = "macos") { 84. } else { 20. }))
                     .pr(px(20.))
-                    .when(cfg!(target_os = "windows"), |header| {
-                        header
-                            .pr(px(158.))
-                            .window_control_area(gpui_kit::WindowControlArea::Drag)
-                    })
                     .gap(px(10.))
                     .children(timeline.chapter.as_ref().map(|(index, name)| {
                         let (number, total) = active.chapter_number(*index);
@@ -170,6 +165,46 @@ impl Shell {
                                     .text_color(palette.on_field_muted)
                                     .child(format!("{number} of {total}")),
                             );
+                        let picker = div()
+                            .max_w(px(if compact { 300. } else { 460. }))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.chapter_picker(
+                                "current-chapter-menu",
+                                gpui_kit::Anchor::TopCenter,
+                                menus::PickerColors::field(&palette),
+                                trigger,
+                                cx,
+                            ))
+                            // Search the transcript and chapter names,
+                            // beside the chapter it searches; only
+                            // while read along is showing.
+                            .when(self.read_along_open && !search_field_open, |row| {
+                                row.child(
+                                    div()
+                                        .id("open-transcript-search")
+                                        .flex_none()
+                                        .size(px(ui::metrics::size::POPUP))
+                                        .rounded(px(ui::metrics::radius::POPUP))
+                                        .bg(palette.on_field_track)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|style| style.opacity(0.86))
+                                        .child(
+                                            ui::icon(Icon::Search)
+                                                .size(px(ui::metrics::icon::MEDIUM))
+                                                .text_color(palette.on_field_muted),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_transcript_search(window, cx);
+                                        })),
+                                )
+                            });
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        let picker = chrome::no_drag(picker);
                         div()
                             .absolute()
                             .left_0()
@@ -179,73 +214,36 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                div()
-                                    .max_w(px(if compact { 300. } else { 460. }))
-                                    .when(cfg!(target_os = "windows"), |picker| picker.occlude())
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(self.chapter_picker(
-                                        "current-chapter-menu",
-                                        gpui_kit::Anchor::TopCenter,
-                                        menus::PickerColors::field(&palette),
-                                        trigger,
-                                        cx,
-                                    ))
-                                    // Search the transcript and chapter names,
-                                    // beside the chapter it searches; only
-                                    // while read along is showing.
-                                    .when(self.read_along_open && !search_field_open, |row| {
-                                        row.child(
-                                            div()
-                                                .id("open-transcript-search")
-                                                .flex_none()
-                                                .size(px(ui::metrics::size::POPUP))
-                                                .rounded(px(ui::metrics::radius::POPUP))
-                                                .bg(palette.on_field_track)
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .hover(|style| style.opacity(0.86))
-                                                .child(
-                                                    ui::icon(Icon::Search)
-                                                        .size(px(ui::metrics::icon::MEDIUM))
-                                                        .text_color(palette.on_field_muted),
-                                                )
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.open_transcript_search(window, cx);
-                                                })),
-                                        )
-                                    }),
-                            )
+                            .child(picker)
                     }))
-                    .child(
-                        div()
-                            .when(cfg!(target_os = "windows"), |back| back.occlude())
-                            .child(
-                                BackLink::new("player-back", self.back_label())
-                                    .color(palette.on_field_muted)
-                                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                            ),
-                    )
+                    .child({
+                        let back = div().child(
+                            BackLink::new("player-back", self.back_label())
+                                .color(palette.on_field_muted)
+                                .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                        );
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        let back = chrome::no_drag(back);
+                        back
+                    })
                     .child(div().flex_1().min_w_0())
-                    .child(
-                        div()
-                            .when(cfg!(target_os = "windows"), |mini| mini.occlude())
-                            .child(
-                                IconButton::new("open-mini", Icon::Pip, 17.)
-                                    .hit_area(28.)
-                                    .color(palette.on_field_muted)
-                                    .hover_fill(palette.on_field_track)
-                                    .tooltip("Open mini player")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.open_mini_player(cx)),
-                                    ),
-                            ),
-                    ),
-            )
+                    .child({
+                        let mini = div().child(
+                            IconButton::new("open-mini", Icon::Pip, 17.)
+                                .hit_area(28.)
+                                .color(palette.on_field_muted)
+                                .hover_fill(palette.on_field_track)
+                                .tooltip("Open mini player")
+                                .on_click(cx.listener(|this, _, _, cx| this.open_mini_player(cx))),
+                        );
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        let mini = chrome::no_drag(mini);
+                        mini
+                    });
+                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                let header = chrome::drag_surface(header.pr(px(158.)));
+                header
+            })
             .children(self.download_notice.as_ref().map(|message| {
                 div()
                     .mx(px(if compact { 24. } else { 56. }))

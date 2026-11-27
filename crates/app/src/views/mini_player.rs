@@ -63,7 +63,53 @@ pub(crate) fn float_everywhere(window: &Window) {
             };
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{self, ClientMessageEvent, ConnectionExt as _};
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            let xid = match handle.as_raw() {
+                RawWindowHandle::Xcb(xcb) => Some(xcb.window.get()),
+                RawWindowHandle::Xlib(xlib) => u32::try_from(xlib.window).ok(),
+                _ => None,
+            };
+            if let Some(xid) = xid
+                && let Ok((conn, screen_num)) = x11rb::connect(None)
+            {
+                let root = conn.setup().roots[screen_num].root;
+                let intern = |name: &[u8]| {
+                    conn.intern_atom(false, name)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                        .map(|reply| reply.atom)
+                };
+                if let (Some(wm_state), Some(above), Some(sticky), Some(skip_taskbar)) = (
+                    intern(b"_NET_WM_STATE"),
+                    intern(b"_NET_WM_STATE_ABOVE"),
+                    intern(b"_NET_WM_STATE_STICKY"),
+                    intern(b"_NET_WM_STATE_SKIP_TASKBAR"),
+                ) {
+                    // Send one EWMH `_NET_WM_STATE_ADD` (1) client message per
+                    // atom and round-trip (`get_input_focus`) before closing
+                    // the temporary connection so the WM processes every event.
+                    for atom in [above, sticky, skip_taskbar] {
+                        let msg = ClientMessageEvent::new(32, xid, wm_state, [1, atom, 0, 1, 0]);
+                        let _ = conn.send_event(
+                            false,
+                            root,
+                            xproto::EventMask::SUBSTRUCTURE_REDIRECT
+                                | xproto::EventMask::SUBSTRUCTURE_NOTIFY,
+                            msg,
+                        );
+                    }
+                    let _ = conn.flush();
+                    let _ = conn.get_input_focus().ok().and_then(|c| c.reply().ok());
+                }
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     let _ = window;
 }
 
@@ -258,6 +304,12 @@ impl MiniPlayer {
             .size_full()
             .relative()
             .overflow_hidden()
+            .when(cfg!(target_os = "linux"), |surface| {
+                surface
+                    .rounded(px(ui::metrics::radius::MINI_PLAYER))
+                    .border_1()
+                    .border_color(palette.on_field.opacity(0.14))
+            })
             .font_family(ui::typography::family::UI)
             .bg(background)
             .when(cfg!(target_os = "windows"), |surface| {

@@ -3,7 +3,7 @@
 mod backend;
 mod books;
 mod browser_tab;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
 mod file_browser;
 mod library;
@@ -397,12 +397,16 @@ fn open_main_window(cx: &mut gpui_kit::App) {
             ..Default::default()
         },
         |window, cx| {
+            #[cfg(target_os = "linux")]
+            chrome::hide_titlebar(window);
             let view = cx.new(|cx| Shell::new(window, cx));
             cx.set_global(MainShell(view.downgrade()));
             cx.new(|cx| Root::new(view, window, cx))
         },
     ) {
         Ok(_handle) => {
+            #[cfg(target_os = "linux")]
+            let _ = _handle.update(cx, |_, window, _| chrome::hide_titlebar(window));
             #[cfg(debug_assertions)]
             smoke_open_mini(_handle, cx);
             #[cfg(debug_assertions)]

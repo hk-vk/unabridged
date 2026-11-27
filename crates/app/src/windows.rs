@@ -9,6 +9,8 @@ impl Shell {
         self.mini_opening = true;
         let shell = cx.entity();
         let existing = self.mini_window;
+        let main_window = self.main_window;
+        let smoke = std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_some();
         // Opening a window can render immediately. Defer it until the Shell
         // entity is no longer mutably borrowed by the click handler.
         cx.defer(move |cx| {
@@ -17,6 +19,9 @@ impl Shell {
                     .update(cx, |_, window, _| window.activate_window())
                     .is_ok()
             {
+                if !smoke && let Some(main) = main_window {
+                    let _ = main.update(cx, |_, window, _| window.minimize_window());
+                }
                 shell.update(cx, |this, cx| {
                     this.mini_opening = false;
                     cx.notify();
@@ -40,16 +45,25 @@ impl Shell {
                 },
                 window_decorations: cfg!(target_os = "linux")
                     .then_some(gpui_kit::WindowDecorations::Client),
-                kind: gpui_kit::WindowKind::Floating,
-                // Transparent/blurred X11 surfaces fight the compositor when
-                // combined with borderless floating windows; stay opaque on Linux.
+                // On Linux, `WindowKind::Floating` sets `WM_TRANSIENT_FOR` on
+                // the main window, which ties minimize state to it. Use a
+                // normal detached window and set `_NET_WM_STATE_ABOVE` +
+                // `_NET_WM_STATE_STICKY` in `float_everywhere` instead.
+                kind: if cfg!(target_os = "linux") {
+                    gpui_kit::WindowKind::Normal
+                } else {
+                    gpui_kit::WindowKind::Floating
+                },
+                // Transparent on Linux (without `Root`/`window_border`) lets
+                // the rounded 16px corners composite cleanly with zero
+                // `_GTK_FRAME_EXTENTS` inset glitches.
                 window_background: if cfg!(target_os = "linux") {
-                    gpui_kit::WindowBackgroundAppearance::Opaque
+                    gpui_kit::WindowBackgroundAppearance::Transparent
                 } else {
                     gpui_kit::WindowBackgroundAppearance::Blurred
                 },
-                show: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
-                focus: std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none(),
+                show: !smoke,
+                focus: !smoke,
                 is_resizable: false,
                 ..Default::default()
             };
@@ -77,6 +91,25 @@ impl Shell {
             // apply the native tweaks again now that it is (they are idempotent).
             if let Ok(handle) = &result {
                 let _ = handle.update(cx, |_, window, _| mini_player::float_everywhere(window));
+                #[cfg(target_os = "linux")]
+                {
+                    // X11 window managers ignore `_NET_WM_STATE` client messages
+                    // sent before the window finishes mapping; reapply shortly after.
+                    let handle = *handle;
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(150))
+                            .await;
+                        let _ = cx.update(|cx| {
+                            let _ = handle
+                                .update(cx, |_, window, _| mini_player::float_everywhere(window));
+                        });
+                    })
+                    .detach();
+                }
+                if !smoke && let Some(main) = main_window {
+                    let _ = main.update(cx, |_, window, _| window.minimize_window());
+                }
             }
             shell.update(cx, |this, cx| {
                 this.mini_opening = false;
@@ -124,6 +157,7 @@ impl Shell {
     pub(crate) fn show_main_player(&mut self, cx: &mut Context<Self>) {
         self.open_player(cx);
         self.show_main_window(cx);
+        self.close_mini_player(cx);
     }
 
     /// Brings the main window forward, reopening it on the current page if
@@ -161,8 +195,16 @@ impl Shell {
                     }),
                     ..Default::default()
                 },
-                |window, cx| cx.new(|cx| Root::new(view_shell, window, cx)),
+                |window, cx| {
+                    #[cfg(target_os = "linux")]
+                    chrome::hide_titlebar(window);
+                    cx.new(|cx| Root::new(view_shell, window, cx))
+                },
             );
+            #[cfg(target_os = "linux")]
+            if let Ok(handle) = &result {
+                let _ = handle.update(cx, |_, window, _| chrome::hide_titlebar(window));
+            }
             shell.update(cx, |this, cx| {
                 this.main_opening = false;
                 match result {
