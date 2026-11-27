@@ -172,11 +172,12 @@ impl Shell {
                 "Sleep timer".into()
             };
             let weak = cx.entity().downgrade();
-            let scrubber = Scrubber::new("bar-seek", fraction, ScrubberColors::window(cx))
-                .on_seek(move |value, _, cx| {
+            let scrubber = Scrubber::new("bar-seek", fraction, ScrubberColors::window(cx)).on_seek(
+                move |value, _, cx| {
                     let target = timeline.book_fraction(value);
                     let _ = weak.update(cx, |this, cx| this.seek_fraction(target, cx));
-                });
+                },
+            );
             div()
                 .mx(px(24.))
                 .mb(px(20.))
@@ -360,22 +361,21 @@ impl Shell {
             .rounded_tl(radii.top_left)
             .rounded_bl(radii.bottom_left)
             .px(px(12.))
-            .pt(px(if cfg!(target_os = "macos") {
-                58.
-            } else {
-                52.
-            }))
+            .pt(px(if cfg!(target_os = "macos") { 58. } else { 52. }))
             .relative()
-            .when(cfg!(any(target_os = "windows", target_os = "linux")), |sidebar| {
-                #[cfg(any(target_os = "windows", target_os = "linux"))]
-                {
-                    sidebar.child(chrome::drag_surface(
-                        div().absolute().top_0().left_0().w_full().h(px(52.)),
-                    ))
-                }
-                #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-                sidebar
-            })
+            .when(
+                cfg!(any(target_os = "windows", target_os = "linux")),
+                |sidebar| {
+                    #[cfg(any(target_os = "windows", target_os = "linux"))]
+                    {
+                        sidebar.child(chrome::drag_surface(
+                            div().absolute().top_0().left_0().w_full().h(px(52.)),
+                        ))
+                    }
+                    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                    sidebar
+                },
+            )
             .border_r_1()
             .border_color(theme.colors.hairline)
             .bg(theme.colors.sidebar)

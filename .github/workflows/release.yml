@@ -49,6 +49,8 @@ jobs:
       # CI already tested this commit; the release only builds. The cache keeps
       # the dependencies compiled between releases.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: whisper-avx2-llamafile-v1
 
       - name: Check the version
         run: |
@@ -178,6 +180,8 @@ jobs:
           "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: whisper-avx2-llamafile-v1
 
       - name: Build
         run: cargo build --release -p better-audible

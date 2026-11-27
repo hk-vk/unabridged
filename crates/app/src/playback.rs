@@ -958,7 +958,10 @@ impl Shell {
             return;
         };
         let Some((current, prepended)) = read.job.lock().ok().and_then(|job| {
-            Some((transcript::current_line(&job.lines, position)?, job.prepended))
+            Some((
+                transcript::current_line(&job.lines, position)?,
+                job.prepended,
+            ))
         }) else {
             return;
         };

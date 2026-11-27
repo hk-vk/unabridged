@@ -125,18 +125,14 @@ impl Shell {
                     this.apply_appearance(settings, cx);
                 });
             });
-        let appearance = div()
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(div().type_style(ui::text::BODY_MEDIUM).child("Mode"))
-                    .child(div().flex().gap(px(10.)).children(modes)),
-            );
+        let appearance = div().flex().flex_col().gap(px(20.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().type_style(ui::text::BODY_MEDIUM).child("Mode"))
+                .child(div().flex().gap(px(10.)).children(modes)),
+        );
         #[cfg(target_os = "macos")]
         let appearance = appearance.child(
             div()
@@ -200,23 +196,58 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The downloaded Whisper model, to remove it. Choosing and downloading
-    /// one happens in read along's prompt, where it's needed (with progress);
-    /// with nothing downloaded there is nothing to show here.
+    /// The downloaded Whisper model: switch between Fast and Most accurate,
+    /// or remove it. With nothing downloaded there is nothing to show here
+    /// (first-time download happens in Read along with progress).
     fn speech_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let ready = matches!(crate::whisper::status(), Ok(crate::whisper::Status::Ready));
         if !ready && !self.speech_model_busy {
             return None;
         }
+        let current = crate::whisper::selected();
         let caption = if self.speech_model_busy {
-            "Removing…".to_string()
+            format!("Updating ({})…", current.label())
         } else {
-            format!(
-                "{}, {} MB",
-                crate::whisper::selected().label(),
-                crate::whisper::selected().megabytes()
-            )
+            format!("{}, {} MB", current.label(), current.megabytes())
         };
+        let model_buttons = crate::whisper::Model::choices()
+            .into_iter()
+            .map(|model| {
+                let selected = current == model;
+                Button::new(format!("settings-speech-model-{}", model.id()))
+                    .label(format!("{} ({} MB)", model.label(), model.megabytes()))
+                    .variant(if selected {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.speech_model_busy || crate::whisper::selected() == model {
+                            return;
+                        }
+                        this.speech_model_busy = true;
+                        this.prefs.speech_model = model;
+                        this.save_prefs(cx);
+                        crate::whisper::select(model);
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_spawn(async move { crate::whisper::download(|_| {}) })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.speech_model_busy = false;
+                                if let Err(error) = result {
+                                    this.download_notice = Some(error.to_string());
+                                } else {
+                                    this.retry_read_along(cx);
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }))
+            })
+            .collect::<Vec<_>>();
         let action = Button::new("settings-speech-model")
             .label("Remove")
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -241,12 +272,24 @@ impl Shell {
                 })
                 .detach();
             }));
-        Some(settings_section(
-            Icon::Download,
-            "Read along",
-            setting_row("Whisper speech model".into(), caption, action, cx.theme()),
-            cx,
-        ))
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .child(setting_row(
+                "Whisper speech model".into(),
+                caption,
+                action,
+                cx.theme(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .children(model_buttons),
+            );
+        Some(settings_section(Icon::Download, "Read along", body, cx))
     }
 
     fn account_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {

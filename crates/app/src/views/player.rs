@@ -1015,9 +1015,9 @@ pub(crate) fn read_along_list(
                     })
             };
             // Where read along uses Whisper, the listener picks the model as
-            // they download it: the accurate one, or the smaller one.
+            // they download it: the recommended option appears first.
             let actions = if whisper {
-                crate::whisper::Model::ALL
+                crate::whisper::Model::choices()
                     .into_iter()
                     .map(|model| {
                         let entity = entity.clone();
@@ -1053,7 +1053,7 @@ pub(crate) fn read_along_list(
                         .type_style(ui::text::BODY)
                         .text_color(palette.on_field_muted)
                         .child(if whisper {
-                            "Read along transcribes on this computer with an open speech model, a one-time download. The most accurate one is best with accents and names; the smaller one is faster on older computers. Nothing leaves your computer.".to_string()
+                            "Read along transcribes on this computer with an open speech model, a one-time download. Fast runs smoothly on most computers; Most accurate is better with accents and names on faster machines. Nothing leaves your computer.".to_string()
                         } else {
                             format!(
                                 "Read along uses your Mac’s built-in speech recognition. macOS needs to add {language} speech first. It’s a one-time download that macOS keeps. Nothing leaves your Mac."

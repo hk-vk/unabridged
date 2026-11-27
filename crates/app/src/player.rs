@@ -331,7 +331,10 @@ mod platform {
             Self::finish_opening(&source, "Could not open this audio file")
         }
 
-        fn finish_opening(source: &MediaSource, failure: &'static str) -> anyhow::Result<MediaPlayer> {
+        fn finish_opening(
+            source: &MediaSource,
+            failure: &'static str,
+        ) -> anyhow::Result<MediaPlayer> {
             let player = MediaPlayer::new()?;
             player.SetAutoPlay(false)?;
             let (sender, receiver) = mpsc::sync_channel(1);
@@ -351,10 +354,7 @@ mod platform {
                             .ExtendedErrorCode()
                             .unwrap_or(windows::core::HRESULT(0x80004005u32 as i32));
                         anyhow::Error::new(windows::core::Error::from_hresult(code)).context(
-                            format!(
-                                "{}: {}",
-                                failure, args.ErrorMessage().unwrap_or_default()
-                            ),
+                            format!("{}: {}", failure, args.ErrorMessage().unwrap_or_default()),
                         )
                     },
                 );
@@ -415,11 +415,10 @@ mod platform {
             }
             APARTMENT.with(|apartment| apartment.as_ref().map(|_| ()).map_err(Clone::clone))?;
             let content_type = content_type.to_string();
-            let player = std::thread::spawn(move || {
-                Self::open_media_stream(source, length, &content_type)
-            })
-            .join()
-            .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
+            let player =
+                std::thread::spawn(move || Self::open_media_stream(source, length, &content_type))
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
             Ok(Self(player, std::marker::PhantomData))
         }
 
@@ -473,7 +472,12 @@ mod platform {
         closed: std::sync::atomic::AtomicBool,
     }
 
-    #[implement(IRandomAccessStream, IInputStream, IOutputStream, windows::Foundation::IClosable)]
+    #[implement(
+        IRandomAccessStream,
+        IInputStream,
+        IOutputStream,
+        windows::Foundation::IClosable
+    )]
     struct StreamingRead(
         std::sync::Arc<StreamingReadState>,
         std::sync::atomic::AtomicU64,
@@ -503,7 +507,9 @@ mod platform {
 
     impl windows::Foundation::IClosable_Impl for StreamingRead_Impl {
         fn Close(&self) -> windows::core::Result<()> {
-            self.0.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.0
+                .closed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -530,9 +536,7 @@ mod platform {
                 let slice = unsafe { std::slice::from_raw_parts_mut(ptr, want) };
                 let source = self.0.source.clone();
                 let state = self.0.clone();
-                let read = source.read_at(position, slice, &|| {
-                    state.closed.load(SeqCst)
-                });
+                let read = source.read_at(position, slice, &|| state.closed.load(SeqCst));
                 match read {
                     Ok(n) => {
                         self.1.fetch_add(n as u64, SeqCst);
@@ -581,7 +585,9 @@ mod platform {
             Ok(())
         }
         fn CloneStream(&self) -> windows::core::Result<IRandomAccessStream> {
-            Ok(self.clone_at(self.1.load(std::sync::atomic::Ordering::SeqCst)).into())
+            Ok(self
+                .clone_at(self.1.load(std::sync::atomic::Ordering::SeqCst))
+                .into())
         }
         fn CanRead(&self) -> windows::core::Result<bool> {
             Ok(true)
@@ -687,20 +693,19 @@ mod platform {
 
     /// Streams handed to the audiblestream scheme, by the id in the uri.
     /// The element looks its stream up when the uri is set on it.
-    static STREAMS: std::sync::LazyLock<
-        Mutex<std::collections::HashMap<u64, Arc<StreamState>>>,
-    > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    static STREAMS: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, Arc<StreamState>>>> =
+        std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
     static STREAM_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     mod audible_src {
-        use super::{Arc, Mutex, StreamRead, StreamState, STREAMS};
+        use super::{Arc, Mutex, STREAMS, StreamRead, StreamState};
+        use gst::subclass::prelude::*;
+        use gst_base::subclass::base_src::CreateSuccess;
+        use gst_base::subclass::prelude::*;
         use gstreamer as gst;
         use gstreamer::glib;
         use gstreamer_base as gst_base;
         use gstreamer_base::prelude::BaseSrcExt;
-        use gst::subclass::prelude::*;
-        use gst_base::subclass::base_src::CreateSuccess;
-        use gst_base::subclass::prelude::*;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         /// A seekable byte source over the app's stream reads. Downstream
@@ -757,13 +762,15 @@ mod platform {
             fn pad_templates() -> &'static [gst::PadTemplate] {
                 static TEMPLATES: std::sync::LazyLock<Vec<gst::PadTemplate>> =
                     std::sync::LazyLock::new(|| {
-                        vec![gst::PadTemplate::new(
-                            "src",
-                            gst::PadDirection::Src,
-                            gst::PadPresence::Always,
-                            &gst::Caps::new_any(),
-                        )
-                        .unwrap()]
+                        vec![
+                            gst::PadTemplate::new(
+                                "src",
+                                gst::PadDirection::Src,
+                                gst::PadPresence::Always,
+                                &gst::Caps::new_any(),
+                            )
+                            .unwrap(),
+                        ]
                     });
                 TEMPLATES.as_ref()
             }
@@ -832,13 +839,17 @@ mod platform {
                 }
                 let size = (stream.length - offset).min(u64::from(length)) as usize;
                 let mut buf = vec![0u8; size];
-                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(std::time::Instant::now());
-                let closed = || {
-                    stream.closed.load(Ordering::Relaxed) || self.unlock.load(Ordering::Relaxed)
-                };
+                *stream
+                    .reading_since
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+                let closed =
+                    || stream.closed.load(Ordering::Relaxed) || self.unlock.load(Ordering::Relaxed);
                 let result = stream.source.read_at(offset, &mut buf, &closed);
-                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *stream
+                    .reading_since
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
                 match result {
                     Ok(0) => Err(gst::FlowError::Eos),
                     Ok(n) => {
@@ -868,12 +879,16 @@ mod platform {
                         // of the book. Wait out the failure — what is
                         // buffered keeps playing — until a flush or the
                         // player's drop lets this read go.
-                        *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(std::time::Instant::now());
+                        *stream
+                            .reading_since
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                         loop {
                             if closed() {
-                                *stream.reading_since.lock().unwrap_or_else(|e| e.into_inner()) =
-                                    None;
+                                *stream
+                                    .reading_since
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = None;
                                 return Err(gst::FlowError::Flushing);
                             }
                             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1123,9 +1138,11 @@ mod platform {
         }
         // Tests and headless machines can pick the audio sink, since a
         // container has no sound server for autoaudiosink to find.
-        if let Some(sink) = std::env::var_os("BETTER_AUDIBLE_AUDIO_SINK")
-            .and_then(|name| gst::ElementFactory::make(&name.to_string_lossy()).build().ok())
-        {
+        if let Some(sink) = std::env::var_os("BETTER_AUDIBLE_AUDIO_SINK").and_then(|name| {
+            gst::ElementFactory::make(&name.to_string_lossy())
+                .build()
+                .ok()
+        }) {
             // Real sinks pace themselves against the clock; a test sink like
             // fakesink does not unless asked, and playback would race
             // through the file as fast as the decoder can feed it.
@@ -1278,7 +1295,12 @@ mod platform {
             // A seek answers with its target until the bus reports it done,
             // so the bar never jumps back to the place it was leaving — and
             // a stream that never loads still reports its place.
-            if let Some(seek) = *self.shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(seek) = *self
+                .shared
+                .seek_target
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
                 return seek;
             }
             self.pipeline
@@ -1287,7 +1309,11 @@ mod platform {
         }
 
         pub fn duration(&self) -> f64 {
-            if let Some(duration) = *self.shared.duration.lock().unwrap_or_else(|e| e.into_inner())
+            if let Some(duration) = *self
+                .shared
+                .duration
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
             {
                 return duration;
             }
@@ -1297,7 +1323,11 @@ mod platform {
         }
 
         pub fn seek(&self, seconds: f64) {
-            seek_with_rate(&self.pipeline, &self.shared, clamp_seek(seconds, self.duration()));
+            seek_with_rate(
+                &self.pipeline,
+                &self.shared,
+                clamp_seek(seconds, self.duration()),
+            );
         }
 
         pub fn is_playing(&self) -> bool {
@@ -1366,7 +1396,10 @@ mod platform {
                 stream.closed.store(true, Ordering::Relaxed);
             }
             if let Some(id) = self.stream_id {
-                STREAMS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+                STREAMS
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
             }
             // Nulling the pipeline unlocks a read parked inside create(),
             // and the bus watch thread then exits.

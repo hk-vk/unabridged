@@ -125,7 +125,10 @@ pub(crate) fn frame(
     let (font_family, icon_size, use_glyph) = (ui::typography::family::UI, 15., false);
 
     #[cfg(target_os = "linux")]
-    if !matches!(window.window_decorations(), gpui_kit::Decorations::Client { .. }) {
+    if !matches!(
+        window.window_decorations(),
+        gpui_kit::Decorations::Client { .. }
+    ) {
         return content;
     }
 

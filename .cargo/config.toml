@@ -9,10 +9,15 @@ rustflags = ["-C", "target-feature=+crt-static"]
 CMAKE_OSX_DEPLOYMENT_TARGET = "14.0"
 CMAKE_POLICY_DEFAULT_CMP0091 = "NEW"
 CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
-# MSVC's SIMD auto-detection (check_cxx_source_runs) can fail even on AVX2
-# CPUs, silently producing a scalar whisper.cpp build — transcription then
-# runs several times slower. Force the x86 vector features; ignored on ARM,
-# and subsumed by -march=native in the gcc/clang path.
+# MSVC's SIMD auto-detection (ggml-cpu/cmake/FindSIMD.cmake) only runs when
+# GGML_NATIVE=ON, fails check_c_source_runs under MSVC static CRT, and then
+# unconditionally overwrites GGML_AVX2 back to OFF — silently producing a
+# scalar SSE2 build several times slower. Disabling GGML_NATIVE bypasses
+# FindSIMD and honors the explicit x86 vector flags (ignored on ARM) while
+# keeping release binaries portable. GGML_LLAMAFILE enables AVX2/FMA SGEMM
+# kernels for Whisper's encoder matmuls.
+GGML_NATIVE = "OFF"
 GGML_AVX2 = "ON"
 GGML_FMA = "ON"
 GGML_F16C = "ON"
+GGML_LLAMAFILE = "ON"

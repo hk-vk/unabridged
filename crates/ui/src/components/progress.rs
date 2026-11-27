@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Styled, Window,
-    canvas, div, prelude::FluentBuilder as _, px, relative,
+    ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::FluentBuilder as _,
+    px, relative,
 };
 
 use crate::color::{hex, with_alpha};

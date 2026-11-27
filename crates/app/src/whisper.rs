@@ -22,24 +22,45 @@ use crate::transcript::Line;
 
 /// The multilingual whisper.cpp models read along can download. Only the
 /// chosen one is kept on disk.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// large-v3-turbo, five-bit: near large-v3 accuracy, and much better than
     /// the small models with accents and names.
-    #[default]
     Turbo,
-    /// small, eight-bit: less than half the download, faster on older
-    /// computers.
+    /// small, eight-bit: less than half the download and RAM, and ~7x faster
+    /// on CPU-only / low-spec laptops.
     Small,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        // Apple Silicon runs Turbo on Metal; CPU-bound Windows/Linux PCs
+        // should default to Small so read along stays comfortably ahead of
+        // playback even on low-spec laptops.
+        if cfg!(target_os = "macos") {
+            Self::Turbo
+        } else {
+            Self::Small
+        }
+    }
 }
 
 impl Model {
     pub const ALL: [Self; 2] = [Self::Turbo, Self::Small];
 
+    /// Models in display order: recommended option first for this platform.
+    pub fn choices() -> [Self; 2] {
+        if cfg!(target_os = "macos") {
+            [Self::Turbo, Self::Small]
+        } else {
+            [Self::Small, Self::Turbo]
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Turbo => "Most accurate",
-            Self::Small => "Smaller",
+            Self::Small => "Fast",
         }
     }
 
@@ -85,8 +106,10 @@ impl Model {
     }
 }
 
+const DEFAULT_MODEL_INDEX: u8 = if cfg!(target_os = "macos") { 0 } else { 1 };
+
 /// The model in use, from Settings.
-static SELECTED: AtomicU8 = AtomicU8::new(0);
+static SELECTED: AtomicU8 = AtomicU8::new(DEFAULT_MODEL_INDEX);
 
 pub fn selected() -> Model {
     Model::ALL
@@ -513,9 +536,13 @@ fn transcribe_with_request(
         // Free the old model before loading the new one.
         *context = None;
         let path = model_path(model)?;
+        let mut ctx_params = WhisperContextParameters::default();
+        // Flash attention cuts encoder/decoder attention memory and speeds up
+        // both CPU (AVX2/NEON) and GPU (Metal/Vulkan) inference.
+        ctx_params.flash_attn(true);
         let loaded = WhisperContext::new_with_params(
             path.to_str().context("Invalid model path")?,
-            WhisperContextParameters::default(),
+            ctx_params,
         )?;
         let state = loaded.create_state()?;
         *context = Some(LoadedModel {
@@ -529,23 +556,17 @@ fn transcribe_with_request(
     // Keep `context` alive while its state runs.
     let _ = &loaded.context;
     // Inference is memory-bandwidth-bound: hyperthread siblings sharing a
-    // core's execution units and the memory bus cost more than they add, so
-    // physical cores win. Measured on a 6-core/12-thread Ryzen: 0.78x
-    // realtime at 6 threads against 0.40x at 11.
+    // core's execution units and the memory bus cost more than they add, and
+    // above 8 threads synchronization overhead outweighs gains on Whisper's
+    // small matrices. Measured on a 6-core/12-thread Ryzen: 0.78x realtime at
+    // 6 threads against 0.40x at 11.
     let threads = std::env::var("WHISPER_THREADS")
         .ok()
         .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or_else(|| num_cpus::get_physical().max(1) as i32);
+        .unwrap_or_else(|| num_cpus::get_physical().clamp(1, 8) as i32);
     let mut lines = Vec::new();
-    let mut samples = Vec::new();
-    let mut offset = from;
-    // For live read along, transcribe a short first stretch (12 s) so the
-    // first sentences appear on screen quickly, then use 30 s windows for
-    // throughput on the rest of the chapter.
-    let mut first_window = !request.prefetch;
-    let mut infer = |audio: &[f32], offset: f64, rate: u32| -> Result<()> {
+    let mut infer = |resampled: &[f32], offset: f64| -> Result<()> {
         request.check()?;
-        let resampled = resample(audio, rate);
         if resampled.is_empty() {
             return Ok(());
         }
@@ -556,7 +577,10 @@ fn transcribe_with_request(
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_no_context(true);
-        // Shorter windows (like the 12 s first chunk or a short chapter tail)
+        // Disable Whisper's multi-pass temperature fallback loop (default 0.2
+        // retries the entire decoder up to 5x on pauses or chapter intros).
+        params.set_temperature_inc(0.0);
+        // Shorter windows (like the 10 s first chunk or a short chapter tail)
         // don't need the encoder to process 20 s of zero padding.
         if resampled.len() < 24 * 16_000 {
             let frames = (resampled.len() / 320) as i32 + 96;
@@ -575,7 +599,7 @@ fn transcribe_with_request(
             params.set_abort_callback(Some(should_abort));
             params.set_abort_callback_user_data((request as *const Request<'_>).cast_mut().cast());
         }
-        state.full(params, &resampled)?;
+        state.full(params, resampled)?;
         request.check()?;
         for segment in state.as_iter() {
             let line = absolute_line(
@@ -592,61 +616,107 @@ fn transcribe_with_request(
         }
         Ok(())
     };
-    loop {
-        request.check()?;
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
+    // Overlap Symphonia AAC/MP3 decoding + 16 kHz polyphase resampling with
+    // Whisper inference so the engine never idles between windows. A 1-slot
+    // bounded channel caps buffered PCM at ~2 MB.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let is_prefetch = request.prefetch;
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Vec<f32>, f64)>>(1);
+    std::thread::scope(|scope| -> Result<()> {
+        scope.spawn(|| {
+            let mut samples = Vec::new();
+            let mut offset = from;
+            // For live read along, transcribe a short first stretch (10 s) so
+            // the first sentences appear quickly even on low-spec CPUs, then
+            // use 30 s windows for throughput on the rest of the chapter.
+            let mut first_window = !is_prefetch;
+            let mut produce = || -> Result<()> {
+                loop {
+                    if cancel.load(Ordering::Relaxed) || QUITTING.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    let packet = match format.next_packet() {
+                        Ok(packet) => packet,
+                        Err(Error::IoError(error))
+                            if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+                        {
+                            break;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
+                    if packet.track_id() != track_id {
+                        continue;
+                    }
+                    let time = time_base.calc_time(packet.ts());
+                    let packet_start = time.seconds as f64 + time.frac;
+                    if packet_start >= to {
+                        break;
+                    }
+                    // A damaged packet costs a few milliseconds of audio, not the chapter.
+                    let decoded = match decoder.decode(&packet) {
+                        Ok(decoded) => decoded,
+                        Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
+                        Err(error) => return Err(error.into()),
+                    };
+                    let channels = decoded.spec().channels.count();
+                    if !rate_known {
+                        rate = decoded.spec().rate;
+                        rate_known = true;
+                    }
+                    ensure!(
+                        channels > 0 && rate > 0 && decoded.spec().rate == rate,
+                        "Audio format changed during transcription"
+                    );
+                    let mut buffer =
+                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+                    buffer.copy_interleaved_ref(decoded);
+                    for (index, frame) in buffer.samples().chunks(channels).enumerate() {
+                        let time = packet_start + index as f64 / f64::from(rate);
+                        if time >= from && time < to {
+                            samples.push(frame.iter().sum::<f32>() / channels as f32);
+                        }
+                    }
+                    loop {
+                        let window_secs = if first_window { 10usize } else { 30usize };
+                        let window = rate as usize * window_secs;
+                        if samples.len() < window {
+                            break;
+                        }
+                        let resampled = resample(&samples[..window], rate);
+                        samples.drain(..window);
+                        let chunk_offset = offset;
+                        offset += window_secs as f64;
+                        first_window = false;
+                        if tx.send(Ok((resampled, chunk_offset))).is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+                if !samples.is_empty() && !cancel.load(Ordering::Relaxed) {
+                    let resampled = resample(&samples, rate);
+                    let _ = tx.send(Ok((resampled, offset)));
+                }
+                Ok(())
+            };
+            if let Err(error) = produce() {
+                let _ = tx.send(Err(error));
             }
-            Err(error) => return Err(error.into()),
-        };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        let time = time_base.calc_time(packet.ts());
-        let packet_start = time.seconds as f64 + time.frac;
-        if packet_start >= to {
-            break;
-        }
-        // A damaged packet costs a few milliseconds of audio, not the chapter.
-        let decoded = match decoder.decode(&packet) {
-            Ok(decoded) => decoded,
-            Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let channels = decoded.spec().channels.count();
-        if !rate_known {
-            rate = decoded.spec().rate;
-            rate_known = true;
-        }
-        ensure!(
-            channels > 0 && rate > 0 && decoded.spec().rate == rate,
-            "Audio format changed during transcription"
-        );
-        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
-        buffer.copy_interleaved_ref(decoded);
-        for (index, frame) in buffer.samples().chunks(channels).enumerate() {
-            let time = packet_start + index as f64 / f64::from(rate);
-            if time >= from && time < to {
-                samples.push(frame.iter().sum::<f32>() / channels as f32);
+            drop(tx);
+        });
+        let mut result = Ok(());
+        for chunk in rx {
+            match chunk.and_then(|(resampled, offset)| infer(&resampled, offset)) {
+                Ok(()) => {}
+                Err(error) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    result = Err(error);
+                    break;
+                }
             }
         }
-        loop {
-            let window_secs = if first_window { 12usize } else { 30usize };
-            let window = rate as usize * window_secs;
-            if samples.len() < window {
-                break;
-            }
-            infer(&samples[..window], offset, rate)?;
-            samples.drain(..window);
-            offset += window_secs as f64;
-            first_window = false;
-        }
-    }
-    if !samples.is_empty() {
-        infer(&samples, offset, rate)?;
-    }
+        cancel.store(true, Ordering::Relaxed);
+        result
+    })?;
     Ok(lines)
 }
 
@@ -698,7 +768,7 @@ mod tests {
         assert_eq!(Model::Small.file(), "ggml-small-q8_0.bin");
         assert_eq!(Model::Turbo.megabytes(), 575);
         assert_eq!(Model::Small.megabytes(), 265);
-        assert_eq!(selected(), Model::Turbo);
+        assert_eq!(selected(), Model::default());
     }
 
     #[test]
@@ -719,15 +789,13 @@ mod tests {
     #[test]
     #[ignore]
     fn download_then_transcribe_native_smoke() {
-        download(|progress| eprintln!("download {progress:.2}"))
-            .expect("model should download");
+        download(|progress| eprintln!("download {progress:.2}")).expect("model should download");
         // A second of tone in a wav; the words don't matter, the native
         // decode + inference path is what's under test.
         let rate = 16_000u32;
         let samples: Vec<i16> = (0..rate)
             .map(|i| {
-                (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin()
-                    as f32
+                (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin() as f32
                     * 12_000.
             })
             .map(|v| v as i16)
@@ -801,7 +869,10 @@ mod tests {
         let start = std::time::Instant::now();
         transcribe(&path, 0., end, "en-US", &|| false, |_| {}).expect("benchmark");
         let elapsed = start.elapsed().as_secs_f64();
-        eprintln!("BENCH: {seconds}s of audio transcribed in {elapsed:.1}s ({:.2}x realtime)", f64::from(seconds) / elapsed);
+        eprintln!(
+            "BENCH: {seconds}s of audio transcribed in {elapsed:.1}s ({:.2}x realtime)",
+            f64::from(seconds) / elapsed
+        );
     }
 
     #[test]
