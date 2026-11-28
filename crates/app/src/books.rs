@@ -293,14 +293,6 @@ pub(crate) fn chapter_bounds(
     }
 }
 
-/// How many chapters an outline counts.
-pub(crate) fn chapter_count(outline: &[OutlineEntry]) -> usize {
-    outline
-        .iter()
-        .filter(|entry| entry.level == Level::Chapter)
-        .count()
-}
-
 pub(crate) fn current_chapter(
     chapters: &[audible::models::Chapter],
     position_ms: u64,
@@ -511,7 +503,6 @@ mod progress_tests {
                 (Level::Chapter, 2),
             ]
         );
-        assert_eq!(chapter_count(&outline), 3);
     }
 
     #[test]

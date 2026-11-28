@@ -302,11 +302,17 @@ impl Shell {
             return;
         };
         let target = if forward {
-            active.chapters.get(index + 1)
-        } else if position_ms.saturating_sub(chapter.start_offset_ms) > 3_000 || index == 0 {
+            active.chapters[index + 1..]
+                .iter()
+                .find(|entry| entry.length_ms > 0)
+        } else if position_ms.saturating_sub(chapter.start_offset_ms) > 3_000 {
             Some(chapter)
         } else {
-            active.chapters.get(index - 1)
+            active.chapters[..index]
+                .iter()
+                .rev()
+                .find(|entry| entry.length_ms > 0)
+                .or(Some(chapter))
         };
         if let Some(target) = target
             && duration > 0.
@@ -398,12 +404,7 @@ impl Shell {
     pub(crate) fn chapter_sleep_span(&self, count: usize) -> Option<(usize, f64)> {
         let active = self.player.as_ref()?;
         let position = active.player.position().max(0.);
-        let (left, end_ms) = chapters_end(
-            &active.chapters,
-            &active.outline,
-            (position * 1000.) as u64,
-            count,
-        )?;
+        let (left, end_ms) = chapters_end(&active.chapters, (position * 1000.) as u64, count)?;
         Some((left, (end_ms as f64 / 1000. - position).max(0.)))
     }
 
@@ -418,7 +419,7 @@ impl Shell {
     fn chapter_sleep(&mut self, count: usize) -> SleepTimer {
         let timer = self.player.as_ref().and_then(|active| {
             let position = (active.player.position().max(0.) * 1000.) as u64;
-            let (left, end_ms) = chapters_end(&active.chapters, &active.outline, position, count)?;
+            let (left, end_ms) = chapters_end(&active.chapters, position, count)?;
             Some(SleepTimer::EndOfChapter {
                 asin: active.asin.clone(),
                 end_seconds: end_ms as f64 / 1000.,
@@ -673,13 +674,12 @@ enum Source {
     Stream(std::sync::Arc<streaming::Stream>),
 }
 
-/// For a sleep timer at `position_ms`: how many chapters are left, the one
-/// playing included, and where the `count`th of them ends (clamped to the
-/// last chapter). Chapters are counted by the outline, so a chapter's
-/// sections are part of it; without one, each entry counts.
+/// For a sleep timer at `position_ms`: how many playable short chapters are
+/// left, the one playing included, and where the `count`th of them ends
+/// (clamped to the last playable chapter). Matches the short-chapter unit the
+/// timeline and chapter count play, skipping zero-length outline headings.
 pub(crate) fn chapters_end(
     chapters: &[audible::models::Chapter],
-    outline: &[OutlineEntry],
     position_ms: u64,
     count: usize,
 ) -> Option<(usize, u64)> {
@@ -687,18 +687,13 @@ pub(crate) fn chapters_end(
         chapter.start_offset_ms.saturating_add(chapter.length_ms)
     };
     let (index, _) = current_chapter(chapters, position_ms)?;
-    if outline.len() != chapters.len() {
-        let left = chapters.len() - index;
-        return Some((left, end(&chapters[index + count.clamp(1, left) - 1])));
-    }
-    let total = chapter_count(outline).max(1);
-    let current = outline[index].chapter.min(total - 1);
-    let left = total - current;
-    let target = current + count.clamp(1, left) - 1;
-    let last = outline
+    let remaining: Vec<&audible::models::Chapter> = chapters[index..]
         .iter()
-        .rposition(|entry| entry.chapter == target && entry.level != Level::Part)?;
-    Some((left, end(&chapters[last])))
+        .filter(|chapter| chapter.length_ms > 0)
+        .collect();
+    let left = remaining.len();
+    let target = remaining.get(count.clamp(1, left) - 1)?;
+    Some((left, end(target)))
 }
 
 impl ActivePlayer {
@@ -1171,21 +1166,41 @@ mod tests {
         };
         let chapters = [chapter(0, 100), chapter(100, 200), chapter(300, 300)];
         // In the first chapter: three left; two end at 300.
-        assert_eq!(chapters_end(&chapters, &[], 50, 1), Some((3, 100)));
-        assert_eq!(chapters_end(&chapters, &[], 50, 2), Some((3, 300)));
+        assert_eq!(chapters_end(&chapters, 50, 1), Some((3, 100)));
+        assert_eq!(chapters_end(&chapters, 50, 2), Some((3, 300)));
         // More than are left stops at the end of the last.
-        assert_eq!(chapters_end(&chapters, &[], 150, 9), Some((2, 600)));
-        assert_eq!(chapters_end(&chapters, &[], 700, 1), None);
-        // With an outline, a chapter's sections are part of it: the first
-        // two entries are one chapter, so one chapter from 50 ends at 300.
-        let entry = |level, chapter| OutlineEntry { level, chapter };
-        let outline = [
-            entry(Level::Chapter, 0),
-            entry(Level::Section(1), 0),
-            entry(Level::Chapter, 1),
-        ];
-        assert_eq!(chapters_end(&chapters, &outline, 50, 1), Some((2, 300)));
-        assert_eq!(chapters_end(&chapters, &outline, 150, 2), Some((2, 600)));
+        assert_eq!(chapters_end(&chapters, 150, 9), Some((2, 600)));
+        assert_eq!(chapters_end(&chapters, 700, 1), None);
+
+        // Nested sections and zero-length part/chapter headings: sleep timer
+        // follows the short chapters the player plays, skipping zero-length headings.
+        let info: audible::models::ChapterInfo = serde_json::from_value(serde_json::json!({
+            "chapters": [
+                {"title": "Part I", "start_offset_ms": 0, "length_ms": 0, "chapters": [
+                    {"title": "1. Reliable", "start_offset_ms": 0, "length_ms": 400, "chapters": [
+                        {"title": "Reliability", "start_offset_ms": 0, "length_ms": 100},
+                        {"title": "Hardware Faults", "start_offset_ms": 100, "length_ms": 150},
+                        {"title": "Scalability", "start_offset_ms": 250, "length_ms": 150},
+                    ]},
+                ]},
+                {"title": "Part II", "start_offset_ms": 400, "length_ms": 0, "chapters": [
+                    {"title": "2. Data Models", "start_offset_ms": 400, "length_ms": 200},
+                ]},
+            ],
+            "runtime_length_ms": 600,
+            "runtime_length_sec": 1,
+            "is_accurate": true
+        }))
+        .unwrap();
+        let (nested, _) = playable_chapters(&info);
+        // Inside "Reliability" (0..100): 4 playable short chapters left;
+        // "End of chapter" stops at 100, not 400 (the whole tree chapter).
+        assert_eq!(chapters_end(&nested, 50, 1), Some((4, 100)));
+        // Two short chapters from "Reliability" ends at "Hardware Faults" (250).
+        assert_eq!(chapters_end(&nested, 50, 2), Some((4, 250)));
+        // Across the zero-length "Part II" heading into "2. Data Models" (400..600).
+        assert_eq!(chapters_end(&nested, 300, 1), Some((2, 400)));
+        assert_eq!(chapters_end(&nested, 300, 2), Some((2, 600)));
     }
 
     #[test]
