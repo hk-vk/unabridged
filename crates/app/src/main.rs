@@ -482,6 +482,7 @@ macro_rules! shortcut {
 }
 
 fn main() {
+    whisper::prepare_environment();
     let app = gpui_kit::application().with_assets(ui::Assets);
     app.on_reopen(reopen);
     app.run(|cx| {

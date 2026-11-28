@@ -7,6 +7,14 @@ fn main() {
         embed_resource::compile("app.rc", embed_resource::NONE)
             .manifest_required()
             .unwrap();
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") {
+            println!("cargo:rerun-if-changed=src/vulkan_delayload.c");
+            cc::Build::new()
+                .file("src/vulkan_delayload.c")
+                .compile("unabridged_vulkan_delayload");
+            println!("cargo:rustc-link-arg=/DELAYLOAD:vulkan-1.dll");
+            println!("cargo:rustc-link-lib=delayimp");
+        }
     }
     println!("cargo:rerun-if-changed=src/player.m");
     println!("cargo:rerun-if-changed=src/window.m");

@@ -34,7 +34,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-avx2-llamafile-v1
+          shared-key: whisper-vulkan-avx2-v1
 
       - name: Format
         run: cargo fmt --all --check
@@ -70,9 +70,15 @@ jobs:
           if (!(Test-Path "$clang\libclang.dll")) { throw 'libclang.dll not found' }
           "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
 
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-avx2-llamafile-v1
+          shared-key: whisper-vulkan-avx2-v1
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

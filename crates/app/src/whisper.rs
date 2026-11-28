@@ -1,10 +1,12 @@
 //! Downloadable, local Whisper transcription for machines without Apple SpeechAnalyzer.
-use std::io::Write;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use symphonia::core::{
     audio::SampleBuffer,
@@ -19,6 +21,14 @@ use symphonia::core::{
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 use crate::transcript::Line;
+
+/// Pinned `ggerganov/whisper.cpp` commit on Hugging Face so model downloads
+/// never break if the floating `main` branch moves.
+const HF_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
+/// Ranged download piece size (8 MiB): bounds per-request stall time and lets
+/// interrupted downloads resume cleanly from the `.part` file.
+const DOWNLOAD_PIECE: u64 = 8 << 20;
+const DOWNLOAD_ATTEMPTS: u32 = 3;
 
 /// The multilingual whisper.cpp models read along can download. Only the
 /// chosen one is kept on disk.
@@ -79,7 +89,7 @@ impl Model {
 
     fn url(self) -> String {
         format!(
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/{HF_REVISION}/{}",
             self.file()
         )
     }
@@ -152,6 +162,7 @@ fn remove_other_models(model: Model) {
 
 struct LoadedModel {
     model: Model,
+    using_gpu: bool,
     // Dropped before `context` (fields drop in declaration order).
     state: whisper_rs::WhisperState,
     context: WhisperContext,
@@ -162,7 +173,129 @@ static MODEL_IO: Mutex<()> = Mutex::new(());
 static LOGGING: std::sync::Once = std::sync::Once::new();
 static FOREGROUND_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// Set when the app quits: every transcription stops, even mid-window.
-static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Set when GPU acceleration is unavailable, explicitly disabled, or failed so
+/// Whisper runs on the AVX2/NEON CPU backend instead.
+static GPU_DISABLED: AtomicBool = AtomicBool::new(false);
+/// Set once a GPU inference succeeds in this launch, avoiding repeated crash
+/// marker disk writes on subsequent windows.
+#[cfg(not(target_os = "macos"))]
+static GPU_VERIFIED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+unsafe extern "C" {
+    fn unabridged_disable_vulkan();
+    fn unabridged_vulkan_available() -> std::ffi::c_int;
+}
+
+fn cpu_forced_by_env() -> bool {
+    std::env::var("UNABRIDGED_WHISPER_CPU")
+        .ok()
+        .is_some_and(|value| {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+        })
+}
+
+fn gpu_disabled() -> bool {
+    GPU_DISABLED.load(Ordering::Relaxed) || cpu_forced_by_env()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn gpu_crash_marker() -> Option<PathBuf> {
+    crate::paths::support()
+        .ok()
+        .map(|dir| dir.join("whisper-gpu.pending"))
+}
+
+/// Write-ahead marker around GPU driver calls on Vulkan platforms: if the
+/// driver crashes the process natively, the next launch of this version sees
+/// the leftover marker and falls back to CPU until the app updates.
+#[cfg(not(target_os = "macos"))]
+struct GpuCrashGuard {
+    path: Option<PathBuf>,
+}
+
+#[cfg(not(target_os = "macos"))]
+impl GpuCrashGuard {
+    fn arm() -> Self {
+        let Some(path) = gpu_crash_marker() else {
+            return Self { path: None };
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&path, env!("CARGO_PKG_VERSION")).is_ok() {
+            Self { path: Some(path) }
+        } else {
+            Self { path: None }
+        }
+    }
+
+    /// Leave the marker on disk when a runtime GPU error occurs so future
+    /// launches also stay on CPU until the next app version.
+    fn keep_failed(mut self) {
+        self.path = None;
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl Drop for GpuCrashGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Prepares Whisper's native GPU/CPU environment at startup before GPUI opens
+/// any windows.
+///
+/// - Checks `UNABRIDGED_WHISPER_CPU` and any leftover GPU crash marker from a
+///   previous run of this build.
+/// - On Windows x86_64, activates the `vulkan-1.dll` delay-load probe/stub so
+///   machines without Vulkan 1.2+ never hit a missing-DLL dialog and cleanly
+///   fall back to AVX2 CPU.
+/// - On Linux, initializes `ggml-vulkan` up front before GPUI creates its
+///   window so the two Vulkan instances are never initialized concurrently.
+pub fn prepare_environment() {
+    if cpu_forced_by_env() {
+        GPU_DISABLED.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    if let Some(marker) = gpu_crash_marker() {
+        match std::fs::read_to_string(&marker) {
+            Ok(version) if version.trim() == env!("CARGO_PKG_VERSION") => {
+                GPU_DISABLED.store(true, Ordering::Relaxed);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&marker);
+            }
+            Err(_) => {}
+        }
+    }
+
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        if GPU_DISABLED.load(Ordering::Relaxed) {
+            // SAFETY: thread-safe atomic store inside `vulkan_delayload.c`,
+            // called at startup before any Whisper backend initializes.
+            unsafe { unabridged_disable_vulkan() };
+        } else if unsafe { unabridged_vulkan_available() } == 0 {
+            GPU_DISABLED.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if !GPU_DISABLED.load(Ordering::Relaxed) {
+        let _guard = GpuCrashGuard::arm();
+        let devices = whisper_rs::vulkan::list_devices();
+        if devices.is_empty() {
+            GPU_DISABLED.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 /// Whisper's abort callback: stop when the app is quitting, when nobody wants
 /// this transcription any more, or when foreground work interrupts prefetch.
@@ -272,7 +405,8 @@ pub fn status() -> Result<Status> {
     )
 }
 
-/// Download and verify the model, reporting progress from zero to one.
+/// Download and verify the model, resuming from any partial file in 8 MiB
+/// ranged pieces and reporting progress from zero to one.
 pub fn download(mut progress: impl FnMut(f32)) -> Result<()> {
     let _guard = MODEL_IO
         .lock()
@@ -285,47 +419,179 @@ pub fn download(mut progress: impl FnMut(f32)) -> Result<()> {
     let path = model_path(model)?;
     std::fs::create_dir_all(path.parent().context("No models directory")?)?;
     let part = path.with_extension("bin.part");
-    let result = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(async {
-            // A stalled connection fails instead of waiting forever; a slow
-            // one that keeps sending is fine.
-            let client = reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .read_timeout(std::time::Duration::from_secs(60))
-                .build()?;
-            let mut response = client.get(model.url()).send().await?.error_for_status()?;
-            let mut file = std::fs::File::create(&part)?;
-            let mut hash = Sha256::new();
-            let mut received = 0u64;
-            while let Some(chunk) = response.chunk().await? {
-                received += chunk.len() as u64;
-                ensure!(
-                    received <= model.size(),
-                    "Speech model exceeds expected size"
-                );
-                hash.update(&chunk);
-                file.write_all(&chunk)?;
-                progress(received as f32 / model.size() as f32);
-            }
-            ensure!(received == model.size(), "Incomplete speech model download");
-            ensure!(
-                hex::encode(hash.finalize()) == model.sha256(),
-                "Speech model checksum mismatch"
-            );
-            file.sync_all()?;
-            drop(file);
-            if path.exists() {
-                std::fs::remove_file(&path)?;
-            }
-            std::fs::rename(&part, &path)?;
-            Ok(())
-        });
-    if result.is_err() {
+        .block_on(download_and_verify(
+            &model.url(),
+            model.size(),
+            model.sha256(),
+            &part,
+            &path,
+            &mut progress,
+        ))
+}
+
+async fn download_and_verify(
+    url: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+    part: &Path,
+    path: &Path,
+    progress: &mut impl FnMut(f32),
+) -> Result<()> {
+    // A stalled connection fails instead of waiting forever; ranged 8 MiB
+    // pieces let interrupted downloads resume instead of restarting from zero.
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()?;
+    download_to_part(&client, url, expected_size, part, progress).await?;
+
+    let actual_size = std::fs::metadata(part)?.len();
+    if actual_size != expected_size {
         let _ = std::fs::remove_file(part);
+        bail!("Incomplete speech model download");
     }
-    result
+    if verify_sha256(part, expected_sha256).is_err() {
+        let _ = std::fs::remove_file(part);
+        bail!("Speech model checksum mismatch");
+    }
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    std::fs::rename(part, path)?;
+    progress(1.);
+    Ok(())
+}
+
+async fn download_to_part(
+    client: &reqwest::Client,
+    url: &str,
+    expected_size: u64,
+    part: &Path,
+    progress: &mut impl FnMut(f32),
+) -> Result<()> {
+    // Hugging Face redirects to a signed CDN URL; reuse it across pieces and
+    // fall back to the pinned URL if the link expires or a piece errors.
+    let mut location = url.to_owned();
+    let mut failures = 0u32;
+    loop {
+        ensure!(!QUITTING.load(Ordering::Relaxed), "Download canceled");
+        let mut have = std::fs::metadata(part).map_or(0, |meta| meta.len());
+        if have > expected_size {
+            let _ = std::fs::remove_file(part);
+            have = 0;
+        }
+        progress((have as f32 / expected_size as f32).clamp(0., 1.));
+        if have == expected_size {
+            return Ok(());
+        }
+        let end = (have + DOWNLOAD_PIECE).min(expected_size) - 1;
+        match download_piece(client, &location, part, have, end, expected_size, progress).await {
+            Ok(final_url) => {
+                location = final_url;
+                failures = 0;
+            }
+            Err(error) if QUITTING.load(Ordering::Relaxed) => return Err(error),
+            Err(error) => {
+                failures += 1;
+                if failures >= DOWNLOAD_ATTEMPTS {
+                    return Err(error);
+                }
+                location = url.to_owned();
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+}
+
+fn parse_content_range_start(value: &str) -> Option<u64> {
+    value
+        .strip_prefix("bytes ")?
+        .split_once('-')?
+        .0
+        .parse()
+        .ok()
+}
+
+async fn download_piece(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    have: u64,
+    end: u64,
+    expected_size: u64,
+    progress: &mut impl FnMut(f32),
+) -> Result<String> {
+    let mut response = client
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={have}-{end}"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let final_url = response.url().to_string();
+    let status = response.status();
+    let (mut file, mut written) = match status {
+        reqwest::StatusCode::PARTIAL_CONTENT => {
+            let range_start = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_content_range_start);
+            ensure!(
+                range_start == Some(have),
+                "Speech model server sent an unexpected byte range"
+            );
+            let file = OpenOptions::new().append(true).create(true).open(part)?;
+            (file, have)
+        }
+        reqwest::StatusCode::OK => {
+            let file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .open(part)?;
+            (file, 0)
+        }
+        other => bail!("Unexpected HTTP status {other} while downloading speech model"),
+    };
+    let mut piece_bytes = 0u64;
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(!QUITTING.load(Ordering::Relaxed), "Download canceled");
+        let next = written
+            .checked_add(chunk.len() as u64)
+            .context("Speech model size overflow")?;
+        ensure!(next <= expected_size, "Speech model exceeds expected size");
+        file.write_all(&chunk)?;
+        written = next;
+        piece_bytes += chunk.len() as u64;
+        progress((written as f32 / expected_size as f32).clamp(0., 1.));
+    }
+    file.sync_all()?;
+    ensure!(
+        piece_bytes > 0 || written == expected_size,
+        "Speech model server returned an empty piece"
+    );
+    Ok(final_url)
+}
+
+fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    ensure!(
+        hex::encode(hash.finalize()) == expected_sha256,
+        "Speech model checksum mismatch"
+    );
+    Ok(())
 }
 
 /// Remove the downloaded model and release its in-memory context.
@@ -337,7 +603,9 @@ pub fn remove() -> Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?;
     *context = None;
-    match std::fs::remove_file(model_path(selected())?) {
+    let path = model_path(selected())?;
+    let _ = std::fs::remove_file(path.with_extension("bin.part"));
+    match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
@@ -370,70 +638,150 @@ pub fn language(locale: &str) -> Result<String> {
     Ok(code)
 }
 
-// A polyphase windowed-sinc low-pass filter avoids aliasing when reducing
-// audiobook sample rates, without recomputing trig functions per sample.
-fn resample(input: &[f32], rate: u32) -> Vec<f32> {
-    if rate == 16_000 || input.is_empty() {
-        return input.to_vec();
-    }
+/// Polyphase windowed-sinc 16 kHz resampler whose filter bank is built once per
+/// chapter instead of recomputing trig weights for every 10 s / 30 s window.
+struct Resampler {
+    rate: u32,
+    table: Vec<f32>,
+}
+
+impl Resampler {
     const PHASES: usize = 256;
     const RADIUS: isize = 8;
-    const TAPS: usize = (RADIUS * 2) as usize;
-    let count = (input.len() as u64 * 16_000 / u64::from(rate)) as usize;
-    if count == 0 {
-        return Vec::new();
-    }
-    let cutoff = (16_000. / f64::from(rate)).min(1.) * 0.92;
-    let mut table = vec![0f32; PHASES * TAPS];
-    for phase in 0..PHASES {
-        let frac = phase as f64 / PHASES as f64;
-        let row = &mut table[phase * TAPS..(phase + 1) * TAPS];
-        let mut weight = 0.;
-        for (tap, slot) in row.iter_mut().enumerate() {
-            let distance = frac - (tap as isize - RADIUS + 1) as f64;
-            let x = std::f64::consts::PI * distance * cutoff;
-            let sinc = if x.abs() < 1e-10 { 1. } else { x.sin() / x };
-            let window = 0.5 + 0.5 * (std::f64::consts::PI * distance / RADIUS as f64).cos();
-            let w = sinc * window;
-            *slot = w as f32;
-            weight += w;
+    const TAPS: usize = (Self::RADIUS * 2) as usize;
+
+    fn new(rate: u32) -> Self {
+        if rate == 16_000 {
+            return Self {
+                rate,
+                table: Vec::new(),
+            };
         }
-        let inv = (1. / weight) as f32;
-        for w in row {
-            *w *= inv;
-        }
-    }
-    let step = f64::from(rate) / 16_000.;
-    let len = input.len();
-    let mut out = Vec::with_capacity(count);
-    for i in 0..count {
-        let position = i as f64 * step;
-        let center = position.floor() as isize;
-        let frac = position - center as f64;
-        let phase = ((frac * PHASES as f64) as usize).min(PHASES - 1);
-        let row = &table[phase * TAPS..(phase + 1) * TAPS];
-        let start = center - RADIUS + 1;
-        if start >= 0 && (start as usize + TAPS) <= len {
-            let slice = &input[start as usize..start as usize + TAPS];
-            let mut sum = 0f32;
-            for (s, w) in slice.iter().zip(row) {
-                sum += *s * *w;
+        let cutoff = (16_000. / f64::from(rate)).min(1.) * 0.92;
+        let mut table = vec![0f32; Self::PHASES * Self::TAPS];
+        for phase in 0..Self::PHASES {
+            let frac = phase as f64 / Self::PHASES as f64;
+            let row = &mut table[phase * Self::TAPS..(phase + 1) * Self::TAPS];
+            let mut weight = 0.;
+            for (tap, slot) in row.iter_mut().enumerate() {
+                let distance = frac - (tap as isize - Self::RADIUS + 1) as f64;
+                let x = std::f64::consts::PI * distance * cutoff;
+                let sinc = if x.abs() < 1e-10 { 1. } else { x.sin() / x };
+                let window =
+                    0.5 + 0.5 * (std::f64::consts::PI * distance / Self::RADIUS as f64).cos();
+                let w = sinc * window;
+                *slot = w as f32;
+                weight += w;
             }
-            out.push(sum);
-        } else {
-            let mut sum = 0f32;
-            let mut weight = 0f32;
-            for (tap, &w) in row.iter().enumerate() {
-                let idx = start + tap as isize;
-                if idx >= 0 && (idx as usize) < len {
-                    sum += input[idx as usize] * w;
-                    weight += w;
+            let inv = (1. / weight) as f32;
+            for w in row {
+                *w *= inv;
+            }
+        }
+        Self { rate, table }
+    }
+
+    fn process(&self, input: &[f32]) -> Vec<f32> {
+        if self.rate == 16_000 || input.is_empty() {
+            return input.to_vec();
+        }
+        let count = (input.len() as u64 * 16_000 / u64::from(self.rate)) as usize;
+        if count == 0 {
+            return Vec::new();
+        }
+        let step = f64::from(self.rate) / 16_000.;
+        let len = input.len();
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let position = i as f64 * step;
+            let center = position.floor() as isize;
+            let frac = position - center as f64;
+            let phase = ((frac * Self::PHASES as f64) as usize).min(Self::PHASES - 1);
+            let row = &self.table[phase * Self::TAPS..(phase + 1) * Self::TAPS];
+            let start = center - Self::RADIUS + 1;
+            if start >= 0 && (start as usize + Self::TAPS) <= len {
+                let slice = &input[start as usize..start as usize + Self::TAPS];
+                let mut sum = 0f32;
+                for (s, w) in slice.iter().zip(row) {
+                    sum += *s * *w;
                 }
+                out.push(sum);
+            } else {
+                let mut sum = 0f32;
+                let mut weight = 0f32;
+                for (tap, &w) in row.iter().enumerate() {
+                    let idx = start + tap as isize;
+                    if idx >= 0 && (idx as usize) < len {
+                        sum += input[idx as usize] * w;
+                        weight += w;
+                    }
+                }
+                out.push(if weight != 0. { sum / weight } else { 0. });
             }
-            out.push(if weight != 0. { sum / weight } else { 0. });
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+fn resample(input: &[f32], rate: u32) -> Vec<f32> {
+    Resampler::new(rate).process(input)
+}
+
+fn thread_count(using_gpu: bool) -> i32 {
+    // Inference on CPU is memory-bandwidth-bound: hyperthread siblings sharing
+    // a core's execution units and memory bus cost more than they add, and
+    // above 8 threads sync overhead outweighs gains on Whisper's matrices.
+    // On GPU (Metal / Vulkan), the CPU only runs mel spectrogram + light glue,
+    // so 4 physical threads avoid waking efficiency cores unnecessarily.
+    let cap = if using_gpu { 4 } else { 8 };
+    std::env::var("WHISPER_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<i32>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| num_cpus::get_physical().clamp(1, cap) as i32)
+}
+
+fn load_model_with_backend(model: Model, use_gpu: bool) -> Result<LoadedModel> {
+    LOGGING.call_once(whisper_rs::install_logging_hooks);
+    let path = model_path(model)?;
+    let path_str = path.to_str().context("Invalid model path")?;
+    #[cfg(not(target_os = "macos"))]
+    let guard = use_gpu.then(GpuCrashGuard::arm);
+    let mut ctx_params = WhisperContextParameters::default();
+    ctx_params.use_gpu(use_gpu);
+    // Flash attention cuts encoder/decoder attention memory and speeds up
+    // both CPU (AVX2/NEON) and GPU (Metal/Vulkan) inference.
+    ctx_params.flash_attn(true);
+    let result = WhisperContext::new_with_params(path_str, ctx_params)
+        .and_then(|loaded| loaded.create_state().map(|state| (loaded, state)));
+    match result {
+        Ok((context, state)) => Ok(LoadedModel {
+            model,
+            using_gpu: use_gpu,
+            state,
+            context,
+        }),
+        Err(error) => {
+            #[cfg(not(target_os = "macos"))]
+            if let Some(guard) = guard {
+                guard.keep_failed();
+            }
+            Err(error.into())
         }
     }
-    out
+}
+
+fn load_model(model: Model) -> Result<LoadedModel> {
+    let want_gpu = !gpu_disabled();
+    match load_model_with_backend(model, want_gpu) {
+        Ok(loaded) => Ok(loaded),
+        Err(_) if want_gpu => {
+            GPU_DISABLED.store(true, Ordering::Relaxed);
+            load_model_with_backend(model, false)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn absolute_line(offset: f64, start: i64, end: i64, limit: f64, text: String) -> Line {
@@ -531,82 +879,87 @@ fn transcribe_with_request(
     decoder.reset();
     let mut context = request.lock(&CONTEXT)?;
     let model = selected();
-    if context.as_ref().is_none_or(|loaded| loaded.model != model) {
-        LOGGING.call_once(whisper_rs::install_logging_hooks);
+    let want_gpu = !gpu_disabled();
+    if context
+        .as_ref()
+        .is_none_or(|loaded| loaded.model != model || (loaded.using_gpu && !want_gpu))
+    {
         // Free the old model before loading the new one.
         *context = None;
-        let path = model_path(model)?;
-        let mut ctx_params = WhisperContextParameters::default();
-        // Flash attention cuts encoder/decoder attention memory and speeds up
-        // both CPU (AVX2/NEON) and GPU (Metal/Vulkan) inference.
-        ctx_params.flash_attn(true);
-        let loaded = WhisperContext::new_with_params(
-            path.to_str().context("Invalid model path")?,
-            ctx_params,
-        )?;
-        let state = loaded.create_state()?;
-        *context = Some(LoadedModel {
-            model,
-            state,
-            context: loaded,
-        });
+        *context = Some(load_model(model)?);
     }
-    let loaded = context.as_mut().context("Speech engine unavailable")?;
-    let state = &mut loaded.state;
-    // Keep `context` alive while its state runs.
-    let _ = &loaded.context;
-    // Inference is memory-bandwidth-bound: hyperthread siblings sharing a
-    // core's execution units and the memory bus cost more than they add, and
-    // above 8 threads synchronization overhead outweighs gains on Whisper's
-    // small matrices. Measured on a 6-core/12-thread Ryzen: 0.78x realtime at
-    // 6 threads against 0.40x at 11.
-    let threads = std::env::var("WHISPER_THREADS")
-        .ok()
-        .and_then(|v| v.parse::<i32>().ok())
-        .unwrap_or_else(|| num_cpus::get_physical().clamp(1, 8) as i32);
     let mut lines = Vec::new();
     let mut infer = |resampled: &[f32], offset: f64| -> Result<()> {
         request.check()?;
         if resampled.is_empty() {
             return Ok(());
         }
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(Some(&language));
-        params.set_n_threads(threads);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_no_context(true);
-        // Disable Whisper's multi-pass temperature fallback loop (default 0.2
-        // retries the entire decoder up to 5x on pauses or chapter intros).
-        params.set_temperature_inc(0.0);
-        // Shorter windows (like the 10 s first chunk or a short chapter tail)
-        // don't need the encoder to process 20 s of zero padding.
-        if resampled.len() < 24 * 16_000 {
-            let frames = (resampled.len() / 320) as i32 + 96;
-            let ctx = ((frames + 63) / 64 * 64).clamp(256, 1500);
-            if ctx < 1500 {
-                params.set_audio_ctx(ctx);
+        let build_params = |threads: i32| {
+            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_language(Some(&language));
+            params.set_n_threads(threads);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_no_context(true);
+            // Disable Whisper's multi-pass temperature fallback loop (default 0.2
+            // retries the entire decoder up to 5x on pauses or chapter intros).
+            params.set_temperature_inc(0.0);
+            // Quitting, switching chapters, or foreground preemption shouldn't
+            // wait for the rest of a 30-second window. The raw callback, not
+            // whisper-rs's `set_abort_callback_safe`: that one reads its boxed
+            // closure back as the wrong type and crashes.
+            // SAFETY: `should_abort` only reads `QUITTING` and `request`, which
+            // stays live for the duration of `state.full`.
+            unsafe {
+                params.set_abort_callback(Some(should_abort));
+                params.set_abort_callback_user_data(
+                    (request as *const Request<'_>).cast_mut().cast(),
+                );
+            }
+            params
+        };
+
+        let loaded = context.as_mut().context("Speech engine unavailable")?;
+        let using_gpu = loaded.using_gpu;
+        let threads = thread_count(using_gpu);
+        // Keep `context` alive while its state runs.
+        let _ = &loaded.context;
+        #[cfg(not(target_os = "macos"))]
+        let guard = (using_gpu && !GPU_VERIFIED.load(Ordering::Relaxed)).then(GpuCrashGuard::arm);
+        let run = loaded.state.full(build_params(threads), resampled);
+        if let Err(error) = run {
+            if using_gpu && !request.should_stop() {
+                #[cfg(not(target_os = "macos"))]
+                if let Some(guard) = guard {
+                    guard.keep_failed();
+                }
+                GPU_DISABLED.store(true, Ordering::Relaxed);
+                *context = None;
+                *context = Some(load_model_with_backend(model, false)?);
+                let fallback = context.as_mut().context("Speech engine unavailable")?;
+                let _ = &fallback.context;
+                fallback
+                    .state
+                    .full(build_params(thread_count(false)), resampled)?;
+            } else {
+                return Err(error.into());
+            }
+        } else {
+            #[cfg(not(target_os = "macos"))]
+            if using_gpu {
+                GPU_VERIFIED.store(true, Ordering::Relaxed);
             }
         }
-        // Quitting, switching chapters, or foreground preemption shouldn't
-        // wait for the rest of a 30-second window. The raw callback, not
-        // whisper-rs's `set_abort_callback_safe`: that one reads its boxed
-        // closure back as the wrong type and crashes.
-        // SAFETY: `should_abort` only reads `QUITTING` and `request`, which
-        // stays live for the duration of `state.full`.
-        unsafe {
-            params.set_abort_callback(Some(should_abort));
-            params.set_abort_callback_user_data((request as *const Request<'_>).cast_mut().cast());
-        }
-        state.full(params, resampled)?;
         request.check()?;
-        for segment in state.as_iter() {
+        let window_end = (offset + resampled.len() as f64 / 16_000.).min(to);
+        let loaded = context.as_ref().context("Speech engine unavailable")?;
+        for segment in loaded.state.as_iter() {
             let line = absolute_line(
                 offset,
                 segment.start_timestamp(),
                 segment.end_timestamp(),
-                to,
+                window_end,
                 segment.to_str_lossy()?.trim().to_string(),
             );
             if line.start < line.end && !line.text.is_empty() {
@@ -619,12 +972,18 @@ fn transcribe_with_request(
     // Overlap Symphonia AAC/MP3 decoding + 16 kHz polyphase resampling with
     // Whisper inference so the engine never idles between windows. A 1-slot
     // bounded channel caps buffered PCM at ~2 MB.
-    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
     let is_prefetch = request.prefetch;
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Vec<f32>, f64)>>(1);
     std::thread::scope(|scope| -> Result<()> {
         scope.spawn(|| {
-            let mut samples = Vec::new();
+            let mut samples = Vec::with_capacity(rate as usize * 31);
+            let mut sample_buf: Option<(
+                u64,
+                symphonia::core::audio::SignalSpec,
+                SampleBuffer<f32>,
+            )> = None;
+            let mut resampler: Option<Resampler> = None;
             let mut offset = from;
             // For live read along, transcribe a short first stretch (10 s) so
             // the first sentences appear quickly even on low-spec CPUs, then
@@ -658,31 +1017,63 @@ fn transcribe_with_request(
                         Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
                         Err(error) => return Err(error.into()),
                     };
-                    let channels = decoded.spec().channels.count();
+                    let spec = *decoded.spec();
+                    let channels = spec.channels.count();
                     if !rate_known {
-                        rate = decoded.spec().rate;
+                        rate = spec.rate;
                         rate_known = true;
+                        resampler = Some(Resampler::new(rate));
                     }
                     ensure!(
-                        channels > 0 && rate > 0 && decoded.spec().rate == rate,
+                        channels > 0 && rate > 0 && spec.rate == rate,
                         "Audio format changed during transcription"
                     );
-                    let mut buffer =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+                    let capacity = decoded.capacity() as u64;
+                    let buffer = match sample_buf.as_mut() {
+                        Some((cap, buf_spec, buf)) if *cap >= capacity && *buf_spec == spec => buf,
+                        _ => {
+                            sample_buf =
+                                Some((capacity, spec, SampleBuffer::<f32>::new(capacity, spec)));
+                            &mut sample_buf.as_mut().unwrap().2
+                        }
+                    };
                     buffer.copy_interleaved_ref(decoded);
-                    for (index, frame) in buffer.samples().chunks(channels).enumerate() {
-                        let time = packet_start + index as f64 / f64::from(rate);
-                        if time >= from && time < to {
-                            samples.push(frame.iter().sum::<f32>() / channels as f32);
+                    let inv_rate = 1. / f64::from(rate);
+                    match channels {
+                        1 => {
+                            for (index, &sample) in buffer.samples().iter().enumerate() {
+                                let time = packet_start + index as f64 * inv_rate;
+                                if time >= from && time < to {
+                                    samples.push(sample);
+                                }
+                            }
+                        }
+                        2 => {
+                            for (index, frame) in buffer.samples().chunks_exact(2).enumerate() {
+                                let time = packet_start + index as f64 * inv_rate;
+                                if time >= from && time < to {
+                                    samples.push((frame[0] + frame[1]) * 0.5);
+                                }
+                            }
+                        }
+                        _ => {
+                            let inv_channels = 1. / channels as f32;
+                            for (index, frame) in buffer.samples().chunks(channels).enumerate() {
+                                let time = packet_start + index as f64 * inv_rate;
+                                if time >= from && time < to {
+                                    samples.push(frame.iter().sum::<f32>() * inv_channels);
+                                }
+                            }
                         }
                     }
+                    let resampler_ref = resampler.get_or_insert_with(|| Resampler::new(rate));
                     loop {
                         let window_secs = if first_window { 10usize } else { 30usize };
                         let window = rate as usize * window_secs;
                         if samples.len() < window {
                             break;
                         }
-                        let resampled = resample(&samples[..window], rate);
+                        let resampled = resampler_ref.process(&samples[..window]);
                         samples.drain(..window);
                         let chunk_offset = offset;
                         offset += window_secs as f64;
@@ -693,7 +1084,9 @@ fn transcribe_with_request(
                     }
                 }
                 if !samples.is_empty() && !cancel.load(Ordering::Relaxed) {
-                    let resampled = resample(&samples, rate);
+                    let resampled = resampler
+                        .get_or_insert_with(|| Resampler::new(rate))
+                        .process(&samples);
                     let _ = tx.send(Ok((resampled, offset)));
                 }
                 Ok(())
@@ -832,47 +1225,70 @@ mod tests {
             // Directly, unlike select(): no thread deleting the other model.
             SELECTED.store(1, Ordering::Relaxed);
         }
+        prepare_environment();
         if download(|_| {}).is_err() {
             eprintln!("no model, skipping");
             return;
         }
-        let rate = 16_000u32;
         let seconds = 60u32;
-        let samples: Vec<i16> = (0..rate * seconds)
-            .map(|i| {
-                (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin() as f32
-                    * 12_000.
-            })
-            .map(|v| v as i16)
-            .collect();
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36u32 + samples.len() as u32 * 2).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&rate.to_le_bytes());
-        wav.extend_from_slice(&(rate * 2).to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
-        for sample in samples {
-            wav.extend_from_slice(&sample.to_le_bytes());
-        }
-        let path = std::env::temp_dir().join("unabridged-whisper-bench.wav");
-        std::fs::write(&path, wav).unwrap();
+        let path = if let Ok(custom) = std::env::var("WHISPER_BENCH_AUDIO") {
+            PathBuf::from(custom)
+        } else {
+            let rate = 16_000u32;
+            let samples: Vec<i16> = (0..rate * seconds)
+                .map(|i| {
+                    (f64::from(i) / f64::from(rate) * 440. * 2. * std::f64::consts::PI).sin() as f32
+                        * 12_000.
+                })
+                .map(|v| v as i16)
+                .collect();
+            let mut wav = Vec::new();
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36u32 + samples.len() as u32 * 2).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * 2).to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&16u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
+            for sample in samples {
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+            let path = std::env::temp_dir().join("unabridged-whisper-bench.wav");
+            std::fs::write(&path, wav).unwrap();
+            path
+        };
         // Warm the model once so the timing is inference, not loading.
         let end = f64::from(seconds);
-        transcribe(&path, 0., end, "en-US", &|| false, |_| {}).expect("warmup");
+        let load_start = std::time::Instant::now();
+        transcribe(&path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
+        let warmup_secs = load_start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
-        transcribe(&path, 0., end, "en-US", &|| false, |_| {}).expect("benchmark");
+        let mut first_line_secs = None;
+        let lines = transcribe(&path, 0., end, "en-US", &|| false, |_| {
+            first_line_secs.get_or_insert_with(|| start.elapsed().as_secs_f64());
+        })
+        .expect("benchmark");
         let elapsed = start.elapsed().as_secs_f64();
+        let backend = if gpu_disabled() { "CPU" } else { "GPU" };
         eprintln!(
-            "BENCH: {seconds}s of audio transcribed in {elapsed:.1}s ({:.2}x realtime)",
-            f64::from(seconds) / elapsed
+            "BENCH [{backend}, model={}]: warmup={warmup_secs:.2}s, first_line={}, total={elapsed:.2}s ({:.2}x realtime), lines={}",
+            selected().id(),
+            first_line_secs.map_or_else(|| "none".into(), |t| format!("{t:.2}s")),
+            f64::from(seconds) / elapsed,
+            lines.len()
         );
+        if let Some(first) = lines.first() {
+            eprintln!(
+                "  sample[0]: [{:.2}..{:.2}] {}",
+                first.start, first.end, first.text
+            );
+        }
+        shutdown();
     }
 
     #[test]
@@ -995,5 +1411,146 @@ mod tests {
             assert!(transcribe(path, from, to, "en-US", &|| false, |_| {}).is_err());
         }
         assert!(transcribe(path, 0., 10., "en-US", &|| false, |_| {}).is_err());
+    }
+
+    #[test]
+    fn urls_pin_revision_and_parse_content_range() {
+        assert!(Model::Turbo.url().contains(HF_REVISION));
+        assert!(Model::Small.url().contains(HF_REVISION));
+        assert!(!Model::Turbo.url().contains("/resolve/main/"));
+        assert_eq!(parse_content_range_start("bytes 0-1023/4096"), Some(0));
+        assert_eq!(
+            parse_content_range_start("bytes 8388608-16777215/264464607"),
+            Some(8_388_608)
+        );
+        assert_eq!(parse_content_range_start("items 0-10/20"), None);
+    }
+
+    #[test]
+    fn download_resumes_existing_part_and_verifies_sha256() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload: Vec<u8> = (0..1024u32).map(|i| (i % 251) as u8).collect();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+        let dir = std::env::temp_dir().join(format!(
+            "unabridged-whisper-resume-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("model.bin.part");
+        let final_path = dir.join("model.bin");
+        // Seed half the file as if an earlier download dropped mid-transfer.
+        std::fs::write(&part, &payload[..512]).unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let served = payload.clone();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 2048];
+                let n = socket.read(&mut req).await.unwrap();
+                let req_str = String::from_utf8_lossy(&req[..n]);
+                assert!(
+                    req_str.to_ascii_lowercase().contains("range: bytes=512-1023"),
+                    "expected resumed Range header, got:\n{req_str}"
+                );
+                let body = &served[512..];
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 512-1023/1024\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(body).await.unwrap();
+            });
+
+            let mut seen_progress = Vec::new();
+            let url = format!("http://{addr}/model.bin");
+            download_and_verify(
+                &url,
+                payload.len() as u64,
+                &expected_sha,
+                &part,
+                &final_path,
+                &mut |p| seen_progress.push(p),
+            )
+            .await
+            .unwrap();
+            server.await.unwrap();
+            assert!(seen_progress.first().is_some_and(|&p| (p - 0.5).abs() < 0.01));
+            assert_eq!(seen_progress.last().copied(), Some(1.0));
+        });
+
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checksum_mismatch_removes_corrupted_part() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let payload = b"corrupted payload bytes".to_vec();
+        let dir = std::env::temp_dir().join(format!(
+            "unabridged-whisper-badhash-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("model.bin.part");
+        let final_path = dir.join("model.bin");
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let served = payload.clone();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = [0u8; 2048];
+                let _ = socket.read(&mut req).await.unwrap();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    served.len()
+                );
+                socket.write_all(header.as_bytes()).await.unwrap();
+                socket.write_all(&served).await.unwrap();
+            });
+
+            let url = format!("http://{addr}/model.bin");
+            let err = download_and_verify(
+                &url,
+                payload.len() as u64,
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                &part,
+                &final_path,
+                &mut |_| {},
+            )
+            .await
+            .unwrap_err();
+            server.await.unwrap();
+            assert!(err.to_string().contains("checksum"));
+        });
+
+        assert!(!part.exists());
+        assert!(!final_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thread_count_respects_gpu_and_cpu_caps() {
+        let gpu_threads = thread_count(true);
+        let cpu_threads = thread_count(false);
+        assert!((1..=4).contains(&gpu_threads));
+        assert!((1..=8).contains(&cpu_threads));
+        assert!(cpu_threads >= gpu_threads);
     }
 }
