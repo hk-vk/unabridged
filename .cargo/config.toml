@@ -21,3 +21,6 @@ GGML_AVX2 = "ON"
 GGML_FMA = "ON"
 GGML_F16C = "ON"
 GGML_LLAMAFILE = "ON"
+# Restores MSVC optimization for whisper.cpp, which cmake-rs strips; see
+# the file. Does nothing for other compilers.
+CMAKE_PROJECT_INCLUDE = { value = "tools/whisper-msvc-release.cmake", relative = true }
