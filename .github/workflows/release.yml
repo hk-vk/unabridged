@@ -220,6 +220,12 @@ jobs:
           & $iscc /Qp "/DAppVersion=$env:VERSION" assets\windows\unabridged.iss
           if ($LASTEXITCODE -ne 0) { throw 'The installer did not build' }
 
+      # The app's updater installs it only with this signature.
+      - name: Sign the installer for updates
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: tools/sign-update.sh "$SETUP"
+
       - name: Keep the build (dry run)
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
@@ -228,13 +234,14 @@ jobs:
           path: |
             ${{ env.ZIP }}
             ${{ env.SETUP }}
+            ${{ env.SETUP }}.sig
             tools/install.ps1
 
       - name: Attach to the release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$ZIP" "$SETUP" tools/install.ps1 --clobber
+        run: gh release upload "$TAG" "$ZIP" "$SETUP" "$SETUP.sig" tools/install.ps1 --clobber
 
   linux:
     # The oldest supported Ubuntu LTS, so the binary runs on any glibc since.
@@ -278,6 +285,12 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "TARBALL=$(tools/linux/bundle.sh "$VERSION")" >> "$GITHUB_ENV"
 
+      # The app's updater installs it only with this signature.
+      - name: Sign the tarball for updates
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: tools/sign-update.sh "$TARBALL"
+
       - name: Keep the build (dry run)
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
@@ -285,13 +298,14 @@ jobs:
           name: Unabridged-${{ env.VERSION }}-linux
           path: |
             ${{ env.TARBALL }}
+            ${{ env.TARBALL }}.sig
             tools/install.sh
 
       - name: Attach to the release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$TARBALL" tools/install.sh --clobber
+        run: gh release upload "$TAG" "$TARBALL" "$TARBALL.sig" tools/install.sh --clobber
 
   winget:
     # Updates the hk-vk.Unabridged package once winget-pkgs has its first

@@ -12,6 +12,8 @@ mod paths;
 mod playback;
 mod player;
 mod region;
+#[cfg(any(not(target_os = "macos"), test))]
+mod self_update;
 mod shell;
 mod streaming;
 #[cfg(debug_assertions)]
@@ -429,7 +431,8 @@ fn reopen(cx: &mut gpui_kit::App) {
 /// The project's home on GitHub.
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/hk-vk/unabridged";
 
-/// Whether this build can update itself (a release build with Sparkle).
+/// Whether this build can update itself: a release build with Sparkle on
+/// macOS, or one the Windows installer or `install.sh` put in place.
 pub(crate) static UPDATES_AVAILABLE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -444,6 +447,14 @@ fn start_updater() {
         let available = unsafe { ba_updater_start() };
         UPDATES_AVAILABLE.store(available, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        UPDATES_AVAILABLE.store(
+            self_update::supported(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self_update::start();
+    }
 }
 
 /// "Check for Updates…": Sparkle shows the result in its own window.
@@ -456,6 +467,8 @@ pub(crate) fn check_for_updates() {
         // SAFETY: no arguments; called from a click on the main thread.
         unsafe { ba_updater_check() };
     }
+    #[cfg(not(target_os = "macos"))]
+    self_update::check();
 }
 
 /// Shows the light or dark app icon in the Dock, per Settings > Appearance.
@@ -501,7 +514,12 @@ fn main() {
             return;
         }
         sync_app_icon(cx.window_appearance(), cx);
-        cx.on_app_quit(|_| async { whisper::shutdown() }).detach();
+        cx.on_app_quit(|_| async {
+            whisper::shutdown();
+            #[cfg(not(target_os = "macos"))]
+            self_update::install_on_quit();
+        })
+        .detach();
         whisper::select(backend::load_playback().speech_model);
         start_updater();
         open_main_window(cx);

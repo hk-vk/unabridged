@@ -608,6 +608,7 @@ version = "0.3.2"
 dependencies = [
  "anyhow",
  "audible",
+ "base64 0.22.1",
  "cc",
  "chrono",
  "dunce",
@@ -621,6 +622,8 @@ dependencies = [
  "num_cpus",
  "raw-window-handle",
  "reqwest",
+ "ring",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",

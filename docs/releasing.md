@@ -16,6 +16,16 @@ scripts and winget match: `Unabridged-<version>.zip`,
 `Unabridged-<version>-windows-x64-setup.exe`,
 `Unabridged-<version>-linux-x86_64.tar.gz`.
 
+**Updates on Windows and Linux.** Sparkle is macOS-only, so
+`crates/app/src/self_update.rs` checks `releases/latest` once a day, downloads
+the setup `.exe` or tarball, and installs it on Restart to Update or at quit,
+but only when `<asset>.sig` verifies against `sparkle-public-key.txt`. The
+jobs write those with `tools/sign-update.sh` and the `SPARKLE_PRIVATE_KEY`
+secret, so a release's update key is the same on every platform. To rehearse
+an update, build with `--features update-test` and set
+`UNABRIDGED_UPDATE_FEED` (a URL serving JSON shaped like GitHub's
+`releases/latest`) and `UNABRIDGED_UPDATE_KEY` (a throwaway public key).
+
 **winget.** The first version goes in by hand, once a release has the setup
 `.exe`: `wingetcreate new <its URL>` with PackageIdentifier `hk-vk.Unabridged`,
 PackageName `Unabridged`, Moniker `unabridged`, then sign Microsoft's CLA on

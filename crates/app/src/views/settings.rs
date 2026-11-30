@@ -399,20 +399,17 @@ impl Shell {
     fn about_settings(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let updates = crate::UPDATES_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed);
-        let caption = if updates {
-            "Checks for updates once a day and installs them when you agree."
+        let (caption, action) = if updates {
+            self.update_status(cx)
         } else {
-            "This copy was built locally, so it doesn’t update itself."
+            (
+                "This copy was built locally, so it doesn’t update itself.".into(),
+                div().into_any_element(),
+            )
         };
-        let action = div().children(updates.then(|| {
-            Button::new("check-for-updates")
-                .label("Check for Updates…")
-                .icon(Icon::Refresh)
-                .on_click(|_, _, _| crate::check_for_updates())
-        }));
         let version_row = setting_row(
             format!("Unabridged {}", env!("CARGO_PKG_VERSION")),
-            caption.into(),
+            caption,
             action,
             &theme,
         );
@@ -439,6 +436,82 @@ impl Shell {
             .child(div().h(px(1.)).bg(theme.colors.hairline))
             .child(star_row);
         settings_section(Icon::Settings, "About", content, cx)
+    }
+
+    /// Sparkle reports in its own window on macOS.
+    #[cfg(target_os = "macos")]
+    fn update_status(&self, _: &mut Context<Self>) -> (String, gpui_kit::AnyElement) {
+        (
+            "Checks for updates once a day and installs them when you agree.".into(),
+            Button::new("check-for-updates")
+                .label("Check for Updates…")
+                .icon(Icon::Refresh)
+                .on_click(|_, _, _| crate::check_for_updates())
+                .into_any_element(),
+        )
+    }
+
+    /// Windows and Linux report here: checking, downloading, then a restart.
+    #[cfg(not(target_os = "macos"))]
+    fn update_status(&self, cx: &mut Context<Self>) -> (String, gpui_kit::AnyElement) {
+        use crate::self_update::State;
+        let state = crate::self_update::state();
+        let caption = match &state {
+            State::Idle => {
+                "Checks for updates once a day and installs them when you restart.".into()
+            }
+            State::Checking => "Checking for updates…".into(),
+            State::UpToDate => "You have the latest version.".into(),
+            State::Downloading { version, progress } => {
+                format!("Downloading {version}… {:.0}%", progress * 100.)
+            }
+            State::Ready { version, .. } => {
+                format!("Version {version} is ready. It installs when you restart or quit.")
+            }
+            State::Failed(error) => format!("Couldn’t check for updates: {error}"),
+        };
+        let action = if matches!(state, State::Ready { .. }) {
+            Button::new("restart-to-update")
+                .label("Restart to Update")
+                .icon(Icon::Refresh)
+                .variant(ButtonVariant::Primary)
+                .on_click(cx.listener(
+                    |this, _, _, cx| match crate::self_update::restart_to_update() {
+                        Ok(()) => cx.quit(),
+                        Err(error) => {
+                            this.download_notice = Some(error.to_string());
+                            cx.notify();
+                        }
+                    },
+                ))
+        } else {
+            Button::new("check-for-updates")
+                .label("Check for Updates…")
+                .icon(Icon::Refresh)
+                .on_click(cx.listener(|_, _, _, cx| {
+                    crate::check_for_updates();
+                    // Redraws the status until the check settles.
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(300))
+                                .await;
+                            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                                break;
+                            }
+                            if !matches!(
+                                crate::self_update::state(),
+                                crate::self_update::State::Checking
+                                    | crate::self_update::State::Downloading { .. }
+                            ) {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                }))
+        };
+        (caption, action.into_any_element())
     }
 
     fn storage_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
