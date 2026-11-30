@@ -2,6 +2,13 @@
 
 What changed in each release of Unabridged. The release workflow copies a version's section into its GitHub release notes, so add one before tagging.
 
+## 0.3.3
+
+- **Unabridged for Windows and Linux.** Install with one line in a terminal (see the README), or with the Windows setup or Linux download below. Both update themselves: when a new version is ready, "Update ready" appears in the sidebar.
+- **Read along is much faster on Windows.** The speech engine was being built without compiler optimizations; text now appears within a couple of seconds on a GPU.
+- **Switching speech models is instant.** Fast and Most accurate both stay downloaded, so switching back doesn't download again, and a first download shows its progress. Fast is marked Recommended on Windows and Linux.
+- **Read along keeps its work.** Every line is saved as it's transcribed, so leaving a chapter halfway and coming back carries on instead of starting over.
+
 ## 0.3.2
 
 - **Chapters, parts and sections.** The chapter list shows a book's structure: parts as headings, and sections folded under their chapter, opened with a chevron. The chapter playing opens by itself. "Chapter 3 of 16" counts real chapters, not every section.

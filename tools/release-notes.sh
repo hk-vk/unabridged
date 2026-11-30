@@ -22,13 +22,27 @@ printf '%s\n\n' "$(printf '%s\n' "$notes" | sed -e '/./,$!d')"
 cat <<NOTES
 ## Install
 
+**macOS** (Apple silicon, macOS 14 or later):
+
 \`\`\`sh
 brew install --cask hk-vk/tap/unabridged
 \`\`\`
 
 Or download Unabridged-$version.zip below, unzip it and move Unabridged to Applications. It isn't notarized by Apple, so the first time you open a downloaded copy, click **Open Anyway** in System Settings → Privacy & Security.
 
-Needs a Mac with Apple silicon and macOS 14 or later. Read along needs macOS 26.
+**Windows** (10 or 11, 64-bit), in PowerShell:
+
+\`\`\`powershell
+irm $repo_url/releases/latest/download/install.ps1 | iex
+\`\`\`
+
+Or run Unabridged-$version-windows-x64-setup.exe below; SmartScreen asks first, so click **More info**, then **Run anyway**.
+
+**Linux** (64-bit; Ubuntu 22.04, Debian 12, Fedora 36 or later):
+
+\`\`\`sh
+curl -fsSL $repo_url/releases/latest/download/install.sh | sh
+\`\`\`
 NOTES
 if [ -n "$zip" ]; then
     printf '\nSHA-256: `%s`\n' "$(shasum -a 256 "$zip" | cut -d' ' -f1)"
