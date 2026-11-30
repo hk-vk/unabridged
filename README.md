@@ -120,8 +120,9 @@ menu and in Settings → Apps, and updates itself.
 
 ### <img src="docs/media/platforms/linux.svg" width="18" height="18" alt=""> Linux
 
-Needs a 64-bit PC with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36
-and newer). In a terminal:
+Works on most current 64-bit distributions: Ubuntu 22.04 or later (and Mint,
+Pop!_OS, elementary), Debian 12+, Fedora 36+, and rolling releases like Arch.
+In a terminal:
 
 ```sh
 curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
