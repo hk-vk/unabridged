@@ -305,6 +305,8 @@ struct Shell {
     prefs: backend::PlaybackPrefs,
     read_along: Option<ReadAlong>,
     speech_model_busy: bool,
+    /// The Settings model download's progress, as `f32` bits from 0 to 1.
+    speech_model_progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
     /// The transcript on Now Playing.
     read_along_follow: Follow,
     /// The transcript in the expanded mini player.

@@ -30,8 +30,8 @@ const HF_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 const DOWNLOAD_PIECE: u64 = 8 << 20;
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 
-/// The multilingual whisper.cpp models read along can download. Only the
-/// chosen one is kept on disk.
+/// The multilingual whisper.cpp models read along can download. Both stay on
+/// disk once downloaded, so switching between them is instant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// large-v3-turbo, five-bit: near large-v3 accuracy, and much better than
@@ -71,6 +71,20 @@ impl Model {
         match self {
             Self::Turbo => "Most accurate",
             Self::Small => "Fast",
+        }
+    }
+
+    /// The choice offered first on this platform.
+    pub fn recommended(self) -> bool {
+        Self::choices()[0] == self
+    }
+
+    /// The label with size, and "Recommended" on the platform's first choice.
+    pub fn choice_label(self) -> String {
+        if self.recommended() {
+            format!("{} ({} MB) · Recommended", self.label(), self.megabytes())
+        } else {
+            format!("{} ({} MB)", self.label(), self.megabytes())
         }
     }
 
@@ -128,36 +142,26 @@ pub fn selected() -> Model {
         .unwrap_or_default()
 }
 
-/// Uses `model` from now on, and deletes the other models' files (and the
-/// base model earlier versions downloaded) so only one is on disk. The
-/// deleting happens on its own thread: it waits for any model download, and
-/// this is called from the main thread.
+/// Uses `model` from now on. Other downloaded models stay, so switching back
+/// needs no download; only the base model earlier versions downloaded is
+/// deleted, on its own thread since this is called from the main thread.
 pub fn select(model: Model) {
     let index = Model::ALL.iter().position(|m| *m == model).unwrap_or(0);
     SELECTED.store(index as u8, Ordering::Relaxed);
-    std::thread::spawn(move || remove_other_models(model));
+    std::thread::spawn(|| {
+        let Ok(_guard) = MODEL_IO.lock() else {
+            return;
+        };
+        if let Ok(directory) = models_directory() {
+            let _ = std::fs::remove_file(directory.join("ggml-base-q8_0.bin"));
+            let _ = std::fs::remove_file(directory.join("ggml-base-q8_0.bin.part"));
+        }
+    });
 }
 
-fn remove_other_models(model: Model) {
-    let Ok(_guard) = MODEL_IO.lock() else {
-        return;
-    };
-    // A newer choice has its own thread; leave the deleting to it.
-    if selected() != model {
-        return;
-    }
-    let Ok(directory) = models_directory() else {
-        return;
-    };
-    let others = Model::ALL
-        .into_iter()
-        .filter(|other| *other != model)
-        .map(Model::file)
-        .chain(["ggml-base-q8_0.bin".to_string()]);
-    for file in others {
-        let _ = std::fs::remove_file(directory.join(&file));
-        let _ = std::fs::remove_file(directory.join(format!("{file}.part")));
-    }
+/// Whether `model` is downloaded and complete.
+pub fn installed(model: Model) -> bool {
+    model_path(model).is_ok_and(|path| path.metadata().is_ok_and(|m| m.len() == model.size()))
 }
 
 struct LoadedModel {
@@ -209,8 +213,8 @@ fn gpu_crash_marker() -> Option<PathBuf> {
 }
 
 /// Write-ahead marker around GPU driver calls on Vulkan platforms: if the
-/// driver crashes the process natively, the next launch of this version sees
-/// the leftover marker and falls back to CPU until the app updates.
+/// driver crashes the process natively, the next launch sees the leftover
+/// marker; twice in a row keeps this version on CPU until the app updates.
 #[cfg(not(target_os = "macos"))]
 struct GpuCrashGuard {
     path: Option<PathBuf>,
@@ -230,12 +234,6 @@ impl GpuCrashGuard {
         } else {
             Self { path: None }
         }
-    }
-
-    /// Leave the marker on disk when a runtime GPU error occurs so future
-    /// launches also stay on CPU until the next app version.
-    fn keep_failed(mut self) {
-        self.path = None;
     }
 }
 
@@ -263,16 +261,28 @@ pub fn prepare_environment() {
         GPU_DISABLED.store(true, Ordering::Relaxed);
     }
 
+    // A leftover marker means a GPU call never returned: a driver crash, or
+    // just the app being killed mid-transcription. One is set aside as a
+    // suspect and the GPU tried again; a second in a row with the suspect
+    // still there (no GPU success in between) keeps this version on CPU.
     #[cfg(not(target_os = "macos"))]
     if let Some(marker) = gpu_crash_marker() {
-        match std::fs::read_to_string(&marker) {
-            Ok(version) if version.trim() == env!("CARGO_PKG_VERSION") => {
+        let suspect = marker.with_extension("suspect");
+        let this_version = |path: &Path| {
+            std::fs::read_to_string(path)
+                .is_ok_and(|version| version.trim() == env!("CARGO_PKG_VERSION"))
+        };
+        if this_version(&marker) {
+            if this_version(&suspect) {
                 GPU_DISABLED.store(true, Ordering::Relaxed);
+            } else {
+                let _ = std::fs::rename(&marker, &suspect);
             }
-            Ok(_) => {
-                let _ = std::fs::remove_file(&marker);
+        } else {
+            let _ = std::fs::remove_file(&marker);
+            if !this_version(&suspect) {
+                let _ = std::fs::remove_file(&suspect);
             }
-            Err(_) => {}
         }
     }
 
@@ -393,16 +403,12 @@ fn model_path(model: Model) -> Result<PathBuf> {
 
 /// Inspect the downloaded model without loading it into memory.
 pub fn status() -> Result<Status> {
-    Ok(
-        if model_path(selected())?
-            .metadata()
-            .is_ok_and(|m| m.len() == selected().size())
-        {
-            Status::Ready
-        } else {
-            Status::NotDownloaded
-        },
-    )
+    models_directory()?;
+    Ok(if installed(selected()) {
+        Status::Ready
+    } else {
+        Status::NotDownloaded
+    })
 }
 
 /// Download and verify the model, resuming from any partial file in 8 MiB
@@ -594,7 +600,7 @@ fn verify_sha256(path: &Path, expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
-/// Remove the downloaded model and release its in-memory context.
+/// Remove every downloaded model and release the in-memory context.
 pub fn remove() -> Result<()> {
     let _guard = MODEL_IO
         .lock()
@@ -603,13 +609,16 @@ pub fn remove() -> Result<()> {
         .lock()
         .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?;
     *context = None;
-    let path = model_path(selected())?;
-    let _ = std::fs::remove_file(path.with_extension("bin.part"));
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    for model in Model::ALL {
+        let path = model_path(model)?;
+        let _ = std::fs::remove_file(path.with_extension("bin.part"));
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
+    Ok(())
 }
 
 /// Convert a BCP-47 locale to a language supported by Whisper.
@@ -743,16 +752,21 @@ fn thread_count(using_gpu: bool) -> i32 {
 }
 
 fn load_model_with_backend(model: Model, use_gpu: bool) -> Result<LoadedModel> {
-    LOGGING.call_once(whisper_rs::install_logging_hooks);
+    // `UNABRIDGED_WHISPER_LOG=1` leaves whisper.cpp's own log on stderr
+    // (backend, device, buffers) for diagnosing slow machines.
+    if std::env::var_os("UNABRIDGED_WHISPER_LOG").is_none() {
+        LOGGING.call_once(whisper_rs::install_logging_hooks);
+    }
     let path = model_path(model)?;
     let path_str = path.to_str().context("Invalid model path")?;
     #[cfg(not(target_os = "macos"))]
     let guard = use_gpu.then(GpuCrashGuard::arm);
     let mut ctx_params = WhisperContextParameters::default();
     ctx_params.use_gpu(use_gpu);
-    // Flash attention cuts encoder/decoder attention memory and speeds up
-    // both CPU (AVX2/NEON) and GPU (Metal/Vulkan) inference.
-    ctx_params.flash_attn(true);
+    // Flash attention speeds up Metal and the CPU, but halves Vulkan's speed
+    // (measured on a Radeon RX 5500M: Turbo took 50 s for 70 s of audio
+    // with it, 26 s without).
+    ctx_params.flash_attn(!use_gpu || cfg!(target_os = "macos"));
     let result = WhisperContext::new_with_params(path_str, ctx_params)
         .and_then(|loaded| loaded.create_state().map(|state| (loaded, state)));
     match result {
@@ -763,10 +777,9 @@ fn load_model_with_backend(model: Model, use_gpu: bool) -> Result<LoadedModel> {
             context,
         }),
         Err(error) => {
+            // A GPU error only moves this launch to the CPU.
             #[cfg(not(target_os = "macos"))]
-            if let Some(guard) = guard {
-                guard.keep_failed();
-            }
+            drop(guard);
             Err(error.into())
         }
     }
@@ -822,9 +835,10 @@ pub fn prefetch(
     to: f64,
     locale: &str,
     stop: &dyn Fn() -> bool,
+    on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, true, stop);
-    transcribe_with_request(path, from, to, locale, |_| {}, &request)
+    transcribe_with_request(path, from, to, locale, on_line, &request)
 }
 
 fn transcribe_with_request(
@@ -930,10 +944,9 @@ fn transcribe_with_request(
         let run = loaded.state.full(build_params(threads), resampled);
         if let Err(error) = run {
             if using_gpu && !request.should_stop() {
+                // A GPU error only moves this launch to the CPU.
                 #[cfg(not(target_os = "macos"))]
-                if let Some(guard) = guard {
-                    guard.keep_failed();
-                }
+                drop(guard);
                 GPU_DISABLED.store(true, Ordering::Relaxed);
                 *context = None;
                 *context = Some(load_model_with_backend(model, false)?);
@@ -947,8 +960,10 @@ fn transcribe_with_request(
             }
         } else {
             #[cfg(not(target_os = "macos"))]
-            if using_gpu {
-                GPU_VERIFIED.store(true, Ordering::Relaxed);
+            if using_gpu && !GPU_VERIFIED.swap(true, Ordering::Relaxed) {
+                if let Some(marker) = gpu_crash_marker() {
+                    let _ = std::fs::remove_file(marker.with_extension("suspect"));
+                }
             }
         }
         request.check()?;
@@ -1288,6 +1303,52 @@ mod tests {
                 first.start, first.end, first.text
             );
         }
+        shutdown();
+    }
+
+    /// Splits read along's latency into model load and each window's
+    /// inference, on real audio. `WHISPER_BENCH_AUDIO` is required;
+    /// `WHISPER_BENCH_MODEL=turbo|small`, `UNABRIDGED_WHISPER_CPU=1`.
+    #[test]
+    #[ignore]
+    fn read_along_latency_profile() {
+        let Ok(audio) = std::env::var("WHISPER_BENCH_AUDIO") else {
+            eprintln!("WHISPER_BENCH_AUDIO not set, skipping");
+            return;
+        };
+        let turbo = std::env::var("WHISPER_BENCH_MODEL").is_ok_and(|m| m == "turbo");
+        SELECTED.store(if turbo { 0 } else { 1 }, Ordering::Relaxed);
+        prepare_environment();
+        download(|_| {}).expect("model downloads");
+        eprintln!("system: {}", whisper_rs::print_system_info());
+        let start = std::time::Instant::now();
+        let loaded = load_model(selected()).expect("model loads");
+        let gpu = loaded.using_gpu;
+        *CONTEXT.lock().unwrap() = Some(loaded);
+        eprintln!(
+            "PROFILE model={} gpu={gpu} threads={} load={:.2}s",
+            selected().id(),
+            thread_count(gpu),
+            start.elapsed().as_secs_f64()
+        );
+        let start = std::time::Instant::now();
+        let mut last = None;
+        transcribe(Path::new(&audio), 0., 70., "en-US", &|| false, |line| {
+            if last != Some(line.end) {
+                eprintln!(
+                    "  +{:.2}s line ends at {:.1}s: {}",
+                    start.elapsed().as_secs_f64(),
+                    line.end,
+                    line.text
+                );
+                last = Some(line.end);
+            }
+        })
+        .expect("transcribes");
+        eprintln!(
+            "PROFILE total={:.2}s for 70s",
+            start.elapsed().as_secs_f64()
+        );
         shutdown();
     }
 

@@ -459,25 +459,31 @@ fn fetch_pieces(from: f64, to: f64) -> Vec<(f64, f64)> {
     pieces
 }
 
-/// Transcribes `from..to` of the span's audio, handing each finished line
-/// (ready to show) to `on_line`. Returns the lines as the model wrote them,
-/// for the cache.
+/// Transcribes `from..to` of the span's audio, handing each finished line,
+/// as the model wrote it, to `on_line`. `background` work yields to read
+/// along. Returns the lines too.
 fn transcribe(
     span: &Span,
     from: f64,
     to: f64,
     stop: Stop,
+    background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
     if engine(span.locale) == Engine::Whisper {
-        return crate::whisper::transcribe(&span.audio, from, to, span.locale, stop, on_line)
-            .map_err(|error| {
-                if stop() {
-                    STOPPED.into()
-                } else {
-                    error.to_string()
-                }
-            });
+        let (audio, locale) = (&span.audio, span.locale);
+        return if background {
+            crate::whisper::prefetch(audio, from, to, locale, stop, &mut on_line)
+        } else {
+            crate::whisper::transcribe(audio, from, to, locale, stop, &mut on_line)
+        }
+        .map_err(|error| {
+            if stop() {
+                STOPPED.into()
+            } else {
+                error.to_string()
+            }
+        });
     }
     let mut lines = Vec::new();
     let audio = span.audio.to_string_lossy().to_string();
@@ -492,7 +498,7 @@ fn transcribe(
                 text: value["text"].as_str().unwrap_or_default().to_string(),
             };
             lines.push(line.clone());
-            on_line(for_display(span.locale, line));
+            on_line(line);
         },
     )?;
     Ok(lines)
@@ -597,93 +603,28 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
             Ok(false) => return set_phase(&worker, Phase::NeedsModel),
             Err(message) => return set_phase(&worker, Phase::Unsupported(message)),
         }
+        let progress = load_progress(&span);
+        if let Ok(mut job) = worker.lock() {
+            job.lines = progress
+                .lines
+                .iter()
+                .cloned()
+                .map(|line| for_display(span.locale, line))
+                .collect();
+        }
         set_phase(&worker, Phase::Transcribing);
         let split = split_point(&span, playhead);
-        let mut push = |line: Line| {
-            if let Ok(mut job) = worker.lock() {
-                job.lines.push(line);
-            }
-        };
-        let ahead_result = if span.stream.is_some() {
-            type PendingFetch = (
-                Arc<std::sync::atomic::AtomicBool>,
-                std::thread::JoinHandle<Result<(), String>>,
-            );
-            let windows = stream_windows(split, span.end);
-            let mut ahead = Vec::new();
-            let mut err = None;
-            let mut next_fetch: Option<PendingFetch> = None;
-            for (index, &(from, to)) in windows.iter().enumerate() {
-                // Only show Fetching on the first short stretch while no lines
-                // are visible yet; later chunks fetch in parallel with
-                // transcription so there is no network pause between stretches.
-                let fetched = match next_fetch.take() {
-                    Some((_, handle)) => handle
-                        .join()
-                        .unwrap_or_else(|_| Err("Audio fetch stopped unexpectedly".into())),
-                    None => {
-                        let progress_job = (index == 0).then_some(&worker);
-                        fetch(&span, from, to, progress_job, &stop)
-                    }
-                };
-                if let Err(message) = fetched {
-                    err = Some(message);
-                    break;
-                }
-                if let Some(&(next_from, next_to)) = windows.get(index + 1) {
-                    let span = span.clone();
-                    let watch = Arc::downgrade(&worker);
-                    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let flag = cancelled.clone();
-                    let handle = std::thread::spawn(move || {
-                        let stop = || {
-                            flag.load(std::sync::atomic::Ordering::Relaxed)
-                                || watch.strong_count() <= 1
-                        };
-                        fetch(&span, next_from, next_to, None, &stop)
-                    });
-                    next_fetch = Some((cancelled, handle));
-                }
-                set_phase(&worker, Phase::Transcribing);
-                match transcribe(&span, from, to, &stop, &mut push) {
-                    Ok(lines) => ahead.extend(lines),
-                    Err(message) => {
-                        err = Some(message);
-                        break;
-                    }
-                }
-            }
-            if let Some((cancelled, _)) = next_fetch {
-                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            match err {
-                Some(message) => Err(message),
-                None => Ok(ahead),
-            }
-        } else {
-            transcribe(&span, split, span.end, &stop, &mut push)
-        };
-        let result = ahead_result.and_then(|ahead| {
-            if split <= span.start {
-                return Ok(ahead);
-            }
-            fetch(&span, span.start, split, None, &stop)?;
-            let mut before = transcribe(&span, span.start, split, &stop, |_| {})?;
-            if let Ok(mut job) = worker.lock() {
-                let shown: Vec<Line> = before
-                    .iter()
-                    .cloned()
-                    .map(|line| for_display(span.locale, line))
-                    .collect();
-                job.prepended += shown.len();
-                job.lines.splice(0..0, shown);
-            }
-            before.extend(ahead);
-            Ok(before)
-        });
+        let ahead = progress.missing(split, span.end);
+        let before = progress.missing(span.start, split);
+        let progress = Mutex::new(progress);
+        let result = transcribe_ranges(&span, &ahead, Show::Live(&worker), &progress, &stop)
+            .and_then(|()| {
+                transcribe_ranges(&span, &before, Show::Batch(&worker), &progress, &stop)
+            });
         match result {
-            Ok(lines) => {
-                store(&span.key, &span.asin, span.locale, span.start_ms(), &lines);
+            Ok(()) => {
+                let progress = progress.into_inner().unwrap_or_default();
+                finish(&span, &progress.lines);
                 set_phase(&worker, Phase::Ready);
             }
             // Nobody is watching a stopped job.
@@ -697,18 +638,239 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
     job
 }
 
-fn prefetch(span: Span, stop: Stop) {
-    if cached(&span.key, &span.asin, span.locale, span.start_ms()).is_none()
-        && model_status(span.locale) == Ok(true)
-        && fetch(&span, span.start, span.end, None, stop).is_ok()
-        && let Ok(lines) = if engine(span.locale) == Engine::Whisper {
-            crate::whisper::prefetch(&span.audio, span.start, span.end, span.locale, stop)
-                .map_err(|error| error.to_string())
-        } else {
-            transcribe(&span, span.start, span.end, stop, |_| {})
+/// Where a chapter's lines go as they are transcribed.
+#[derive(Clone, Copy)]
+enum Show<'a> {
+    /// Into the list straight away: the stretch being listened to.
+    Live(&'a SharedJob),
+    /// Into the list once each stretch is done, so it moves once instead of
+    /// with every line: the part before the playhead.
+    Batch(&'a SharedJob),
+    /// Only into the cache: a chapter prepared ahead of time.
+    Hidden,
+}
+
+/// Transcribes `ranges` of the span, saving every line to the chapter's
+/// progress file as it arrives. A streamed span is fetched a stretch at a
+/// time, the next stretch downloading while this one is transcribed.
+fn transcribe_ranges(
+    span: &Span,
+    ranges: &[(f64, f64)],
+    show: Show<'_>,
+    progress: &Mutex<Progress>,
+    stop: Stop,
+) -> Result<(), String> {
+    type PendingFetch = (
+        Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<Result<(), String>>,
+    );
+    let windows: Vec<(f64, f64)> = ranges
+        .iter()
+        .flat_map(|&(from, to)| {
+            if span.stream.is_some() {
+                stream_windows(from, to)
+            } else {
+                vec![(from, to)]
+            }
+        })
+        .collect();
+    let mut next_fetch: Option<PendingFetch> = None;
+    let mut result = Ok(());
+    for (index, &(from, to)) in windows.iter().enumerate() {
+        let fetched = match next_fetch.take() {
+            Some((_, handle)) => handle
+                .join()
+                .unwrap_or_else(|_| Err("Audio fetch stopped unexpectedly".into())),
+            None => {
+                // Fetching shows only while the list is still empty.
+                let job = match show {
+                    Show::Live(job)
+                        if index == 0 && job.lock().is_ok_and(|job| job.lines.is_empty()) =>
+                    {
+                        Some(job)
+                    }
+                    _ => None,
+                };
+                fetch(span, from, to, job, stop)
+            }
+        };
+        if let Err(message) = fetched {
+            result = Err(message);
+            break;
         }
+        if span.stream.is_some()
+            && let Some(&(next_from, next_to)) = windows.get(index + 1)
+        {
+            let span = span.clone();
+            let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = cancelled.clone();
+            let watch = match show {
+                Show::Live(job) | Show::Batch(job) => Some(Arc::downgrade(job)),
+                Show::Hidden => None,
+            };
+            let handle = std::thread::spawn(move || {
+                let stop = || {
+                    flag.load(std::sync::atomic::Ordering::Relaxed)
+                        || watch
+                            .as_ref()
+                            .is_some_and(|watch| watch.strong_count() <= 1)
+                };
+                fetch(&span, next_from, next_to, None, &stop)
+            });
+            next_fetch = Some((cancelled, handle));
+        }
+        if let Show::Live(job) = show {
+            set_phase(job, Phase::Transcribing);
+        }
+        let mut batch = Vec::new();
+        let transcribed = transcribe(span, from, to, stop, matches!(show, Show::Hidden), |line| {
+            if let Ok(mut progress) = progress.lock() {
+                progress.cover(from, line.end);
+                progress.add(line.clone());
+                save_progress(span, &progress);
+            }
+            match show {
+                Show::Live(job) => {
+                    if let Ok(mut job) = job.lock() {
+                        let line = for_display(span.locale, line);
+                        let index = job.lines.partition_point(|l| l.start <= line.start);
+                        job.lines.insert(index, line);
+                    }
+                }
+                Show::Batch(_) => batch.push(for_display(span.locale, line)),
+                Show::Hidden => {}
+            }
+        });
+        if let Show::Batch(job) = show
+            && !batch.is_empty()
+            && let Ok(mut job) = job.lock()
+        {
+            job.prepended += batch.len();
+            for line in batch {
+                let index = job.lines.partition_point(|l| l.start <= line.start);
+                job.lines.insert(index, line);
+            }
+        }
+        if let Err(message) = transcribed {
+            result = Err(message);
+            break;
+        }
+        if let Ok(mut progress) = progress.lock() {
+            progress.cover(from, to);
+            save_progress(span, &progress);
+        }
+    }
+    if let Some((cancelled, _)) = next_fetch {
+        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    result
+}
+
+fn prefetch(span: Span, stop: Stop) {
+    if cached(&span.key, &span.asin, span.locale, span.start_ms()).is_some()
+        || model_status(span.locale) != Ok(true)
     {
-        store(&span.key, &span.asin, span.locale, span.start_ms(), &lines);
+        return;
+    }
+    let progress = load_progress(&span);
+    let ranges = progress.missing(span.start, span.end);
+    let progress = Mutex::new(progress);
+    if transcribe_ranges(&span, &ranges, Show::Hidden, &progress, stop).is_ok() {
+        let progress = progress.into_inner().unwrap_or_default();
+        finish(&span, &progress.lines);
+    }
+}
+
+/// A chapter transcribed so far. Saved after every line, so stopping
+/// halfway (another chapter, quitting) keeps the work, and the next visit
+/// carries on from the stretches that are missing.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Progress {
+    /// Stretches of the chapter already transcribed, sorted and merged.
+    covered: Vec<(f64, f64)>,
+    lines: Vec<Line>,
+}
+
+/// Gaps shorter than this aren't worth a transcription pass.
+const MIN_GAP: f64 = 1.;
+
+impl Progress {
+    fn add(&mut self, line: Line) {
+        let index = self.lines.partition_point(|l| l.start <= line.start);
+        self.lines.insert(index, line);
+    }
+
+    fn cover(&mut self, from: f64, to: f64) {
+        if to <= from {
+            return;
+        }
+        self.covered.push((from, to));
+        self.covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(self.covered.len());
+        for (from, to) in self.covered.drain(..) {
+            match merged.last_mut() {
+                Some(last) if from <= last.1 + MIN_GAP => last.1 = last.1.max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        self.covered = merged;
+    }
+
+    /// The parts of `from..to` not transcribed yet.
+    fn missing(&self, from: f64, to: f64) -> Vec<(f64, f64)> {
+        let mut gaps = Vec::new();
+        let mut cursor = from;
+        for &(start, end) in &self.covered {
+            if end <= cursor {
+                continue;
+            }
+            if start >= to {
+                break;
+            }
+            if start - cursor >= MIN_GAP {
+                gaps.push((cursor, start));
+            }
+            cursor = cursor.max(end);
+        }
+        if to - cursor >= MIN_GAP {
+            gaps.push((cursor, to));
+        }
+        gaps
+    }
+}
+
+fn progress_path(span: &Span) -> Option<PathBuf> {
+    cache_path(&span.key, &span.asin, span.locale, span.start_ms())
+        .map(|path| path.with_extension("partial.json"))
+}
+
+fn load_progress(span: &Span) -> Progress {
+    progress_path(span)
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_progress(span: &Span, progress: &Progress) {
+    if let Some(path) = progress_path(span)
+        && let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+        && let Ok(bytes) = serde_json::to_vec(progress)
+    {
+        // Written aside and moved into place, so a crash mid-write never
+        // leaves a torn file that would lose everything saved before.
+        let temporary = path.with_extension("partial.tmp");
+        if std::fs::write(&temporary, bytes).is_ok() {
+            let _ = std::fs::rename(temporary, path);
+        }
+    }
+}
+
+/// Keeps a finished chapter and drops its progress file.
+fn finish(span: &Span, lines: &[Line]) {
+    store(&span.key, &span.asin, span.locale, span.start_ms(), lines);
+    if let Some(path) = progress_path(span) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -783,6 +945,32 @@ mod tests {
             stream_windows(285., 500.),
             vec![(285., 309.), (309., 429.), (429., 500.)]
         );
+    }
+
+    #[test]
+    fn progress_resumes_from_the_stretches_still_missing() {
+        let mut progress = Progress::default();
+        assert_eq!(progress.missing(0., 100.), vec![(0., 100.)]);
+        progress.cover(20., 50.);
+        progress.cover(70., 80.);
+        assert_eq!(
+            progress.missing(0., 100.),
+            vec![(0., 20.), (50., 70.), (80., 100.)]
+        );
+        assert_eq!(progress.missing(30., 75.), vec![(50., 70.)]);
+        // Touching stretches merge, and gaps under a second aren't worth a pass.
+        progress.cover(50., 69.5);
+        assert_eq!(progress.covered, vec![(20., 80.)]);
+        assert_eq!(progress.missing(19.5, 80.5), Vec::<(f64, f64)>::new());
+        for start in [30., 10., 20.] {
+            progress.add(Line {
+                start,
+                end: start + 1.,
+                text: String::new(),
+            });
+        }
+        let starts: Vec<f64> = progress.lines.iter().map(|line| line.start).collect();
+        assert_eq!(starts, vec![10., 20., 30.]);
     }
 
     #[test]

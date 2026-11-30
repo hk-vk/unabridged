@@ -140,6 +140,7 @@ impl Shell {
             prefs: backend::load_playback(),
             read_along: None,
             speech_model_busy: false,
+            speech_model_progress: None,
             read_along_follow: Default::default(),
             mini_follow: Default::default(),
             mini_lyrics: false,

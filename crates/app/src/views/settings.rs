@@ -206,7 +206,10 @@ impl Shell {
         }
         let current = crate::whisper::selected();
         let caption = if self.speech_model_busy {
-            format!("Updating ({})…", current.label())
+            let progress = self.speech_model_progress.as_ref().map_or(0., |p| {
+                f32::from_bits(p.load(std::sync::atomic::Ordering::Relaxed))
+            });
+            format!("Downloading {}… {:.0}%", current.label(), progress * 100.)
         } else {
             format!("{}, {} MB", current.label(), current.megabytes())
         };
@@ -215,7 +218,7 @@ impl Shell {
             .map(|model| {
                 let selected = current == model;
                 Button::new(format!("settings-speech-model-{}", model.id()))
-                    .label(format!("{} ({} MB)", model.label(), model.megabytes()))
+                    .label(model.choice_label())
                     .variant(if selected {
                         ButtonVariant::Primary
                     } else {
@@ -225,14 +228,47 @@ impl Shell {
                         if this.speech_model_busy || crate::whisper::selected() == model {
                             return;
                         }
-                        this.speech_model_busy = true;
                         this.prefs.speech_model = model;
                         this.save_prefs(cx);
                         crate::whisper::select(model);
+                        // Already downloaded: switching is instant.
+                        if crate::whisper::installed(model) {
+                            this.retry_read_along(cx);
+                            cx.notify();
+                            return;
+                        }
+                        this.speech_model_busy = true;
+                        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+                        this.speech_model_progress = Some(progress.clone());
                         cx.notify();
+                        // Redraws the percentage while the download runs.
+                        cx.spawn(async move |this, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(300))
+                                    .await;
+                                let busy = this
+                                    .update(cx, |this, cx| {
+                                        cx.notify();
+                                        this.speech_model_busy
+                                    })
+                                    .unwrap_or(false);
+                                if !busy {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
                         cx.spawn(async move |this, cx| {
                             let result = cx
-                                .background_spawn(async move { crate::whisper::download(|_| {}) })
+                                .background_spawn(async move {
+                                    crate::whisper::download(|fraction| {
+                                        progress.store(
+                                            fraction.to_bits(),
+                                            std::sync::atomic::Ordering::Relaxed,
+                                        )
+                                    })
+                                })
                                 .await;
                             let _ = this.update(cx, |this, cx| {
                                 this.speech_model_busy = false;

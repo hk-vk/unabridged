@@ -1026,7 +1026,7 @@ pub(crate) fn read_along_list(
                                 crate::whisper::Model::Turbo => "download-whisper-turbo",
                                 crate::whisper::Model::Small => "download-whisper-small",
                             },
-                            format!("{} ({} MB)", model.label(), model.megabytes()),
+                            model.choice_label(),
                         )
                         .on_click(move |_, _, cx| {
                             let _ = entity
