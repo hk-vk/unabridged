@@ -543,7 +543,7 @@ mod platform {
                         buffer.SetLength(n as u32)?;
                         Ok(buffer.clone())
                     }
-                    Err(error) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(
+                    Err(_) => Err(windows::core::Error::from_hresult(windows::core::HRESULT(
                         0x80004005u32 as i32,
                     ))),
                 }

@@ -159,6 +159,9 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       PUBLISH: ${{ github.event_name == 'push' }}
+      # Whisper's Vulkan shader build nests deep enough under the checkout's
+      # target folder to pass Windows' 260-character path limit.
+      CARGO_TARGET_DIR: C:\t
     defaults:
       run:
         shell: bash
@@ -193,6 +196,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-avx2-v1
+          workspaces: ". -> C:\\t"
 
       - name: Build
         run: cargo build --release -p better-audible
@@ -202,7 +206,7 @@ jobs:
           VERSION="${TAG#v}"
           ZIP="Unabridged-$VERSION-windows-x64.zip"
           mkdir -p dist/Unabridged
-          cp target/release/better-audible.exe dist/Unabridged/Unabridged.exe
+          cp "$CARGO_TARGET_DIR/release/better-audible.exe" dist/Unabridged/Unabridged.exe
           cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md dist/Unabridged/
           (cd dist && 7z a -tzip "../$ZIP" Unabridged >/dev/null)
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
@@ -256,6 +260,9 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
+          # The runner image's LLVM libunwind-14-dev blocks libunwind-dev,
+          # which libgstreamer1.0-dev needs.
+          sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y --no-install-recommends \
             build-essential clang pkg-config cmake libssl-dev libfontconfig-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \

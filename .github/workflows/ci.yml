@@ -48,6 +48,10 @@ jobs:
   windows:
     name: Lint and test (Windows)
     runs-on: windows-latest
+    env:
+      # Whisper's Vulkan shader build nests deep enough under the checkout's
+      # target folder to pass Windows' 260-character path limit.
+      CARGO_TARGET_DIR: C:\t
     steps:
       - uses: actions/checkout@v4
 
@@ -79,6 +83,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-avx2-v1
+          workspaces: ". -> C:\\t"
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
