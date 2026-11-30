@@ -23,6 +23,41 @@ impl Shell {
             }))
     }
 
+    /// Windows and Linux: a downloaded, verified update, one click from
+    /// restarting into it. Sparkle shows its own window on macOS.
+    #[cfg(not(target_os = "macos"))]
+    fn update_row(&self, cx: &mut Context<Self>) -> Option<SidebarItem> {
+        let version = crate::self_update::ready_version()?;
+        let theme = cx.theme().clone();
+        Some(
+            SidebarItem::new("update-ready", Icon::Refresh, "Update ready")
+                .trailing(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .type_style(ui::text::FOOTNOTE)
+                        .text_color(theme.colors.ink_secondary)
+                        .child(version)
+                        .child(div().size(px(6.)).rounded_full().bg(theme.accent.text)),
+                )
+                .on_click(cx.listener(
+                    |this, _, _, cx| match crate::self_update::restart_to_update() {
+                        Ok(()) => cx.quit(),
+                        Err(error) => {
+                            this.download_notice = Some(error.to_string());
+                            cx.notify();
+                        }
+                    },
+                )),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn update_row(&self, _: &mut Context<Self>) -> Option<SidebarItem> {
+        None
+    }
+
     fn notice_view(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         if matches!(self.account, Account::Ready(_)) {
@@ -392,6 +427,7 @@ impl Shell {
             .child(self.nav("Series", Icon::Layers, Page::Series, cx))
             .child(self.nav("Finished", Icon::CheckmarkCircle, Page::Finished, cx))
             .child(div().flex_1())
+            .children(self.update_row(cx))
             .child(self.nav("Settings", Icon::Settings, Page::Settings, cx))
             .child(div().h(px(18.)))
             .into_any_element()

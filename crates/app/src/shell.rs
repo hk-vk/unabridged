@@ -157,6 +157,8 @@ impl Shell {
             let mut ticks = 0u32;
             let mut shown_second = None;
             let mut shown_buffering = false;
+            #[cfg(not(target_os = "macos"))]
+            let mut shown_update = false;
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(200))
@@ -165,6 +167,16 @@ impl Shell {
                     .update(cx, |this, cx| {
                         if this.download.is_some() {
                             cx.notify();
+                        }
+                        // The sidebar's "Update ready" row comes and goes with
+                        // the background updater.
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let ready = crate::self_update::ready_version().is_some();
+                            if ready != shown_update {
+                                shown_update = ready;
+                                cx.notify();
+                            }
                         }
                         let due = this.sleep.due(
                             std::time::Instant::now(),

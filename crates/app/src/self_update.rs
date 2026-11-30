@@ -60,6 +60,14 @@ pub fn state() -> State {
     STATE.lock().map_or(State::Idle, |state| state.clone())
 }
 
+/// The version waiting for a restart, once downloaded and verified.
+pub fn ready_version() -> Option<String> {
+    match state() {
+        State::Ready { version, .. } => Some(version),
+        _ => None,
+    }
+}
+
 fn set(state: State) {
     if let Ok(mut current) = STATE.lock() {
         *current = state;
