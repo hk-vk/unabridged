@@ -82,6 +82,38 @@ With [Homebrew](https://brew.sh), as above:
 brew install --cask hk-vk/tap/unabridged
 ```
 
+Or paste one line into a terminal. On macOS or Linux:
+
+```sh
+curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell (no admin rights needed):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
+```
+
+Running the same line again updates Unabridged. On Linux, AAC playback needs
+GStreamer's libav plugin (`gstreamer1.0-libav` on Ubuntu); the installer says
+so if it's missing.
+
+Or paste one line into a terminal. On macOS or Linux:
+
+```sh
+curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell (no admin rights needed):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
+```
+
+Running the same line again updates Unabridged. On Linux, AAC playback needs
+GStreamer's libav plugin (`gstreamer1.0-libav` on Ubuntu); the installer says
+so if it's missing.
+
 Or download the zip from [Releases](https://github.com/hk-vk/unabridged/releases)
 and move Unabridged to Applications. It isn't notarized, so the first time you
 open a downloaded copy, click **Open Anyway** in System Settings → Privacy &
@@ -103,8 +135,6 @@ cargo run -p better-audible    # needs rustup and Xcode 26 or later
 ```
 
 Releases: [docs/releasing.md](docs/releasing.md).
-
-Windows support is coming.
 
 ## Acknowledgments
 

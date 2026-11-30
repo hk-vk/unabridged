@@ -6,8 +6,13 @@ name: Release
 # releases/latest/download/appcast.xml. Run it by hand with a tag name for a
 # dry run: it builds and uploads the files as an artifact, publishing nothing.
 #
-# The windows job builds Unabridged.exe into a zip and attaches it to the same
-# release (or to the dry run's artifacts).
+# The windows job builds a per-user installer (Inno Setup) and a zip, the
+# linux job a tarball, and both attach to the same release (or to the dry
+# run's artifacts) with the one-line installers:
+#   macOS/Linux: curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
+#   Windows:     powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
+# With a WINGET_TOKEN secret, the winget job then opens the winget-pkgs pull
+# request for the new version (the first version is submitted by hand).
 #
 # One-time setup: tools/release-setup.sh, then the secrets it lists.
 
@@ -202,16 +207,110 @@ jobs:
           (cd dist && 7z a -tzip "../$ZIP" Unabridged >/dev/null)
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "SETUP=dist/Unabridged-$VERSION-windows-x64-setup.exe" >> "$GITHUB_ENV"
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
+          }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" assets\windows\unabridged.iss
+          if ($LASTEXITCODE -ne 0) { throw 'The installer did not build' }
 
       - name: Keep the build (dry run)
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Unabridged-${{ env.VERSION }}-windows
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.ZIP }}
+            ${{ env.SETUP }}
+            tools/install.ps1
 
       - name: Attach to the release
         if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$ZIP"
+        run: gh release upload "$TAG" "$ZIP" "$SETUP" tools/install.ps1 --clobber
+
+  linux:
+    # The oldest supported Ubuntu LTS, so the binary runs on any glibc since.
+    runs-on: ubuntu-22.04
+    needs: release
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      PUBLISH: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang pkg-config cmake libssl-dev libfontconfig-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libasound2-dev libdbus-1-dev libzstd-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: whisper-vulkan-linux-v1
+
+      - name: Build
+        run: cargo build --release -p better-audible
+
+      - name: Bundle
+        run: |
+          VERSION="${TAG#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "TARBALL=$(tools/linux/bundle.sh "$VERSION")" >> "$GITHUB_ENV"
+
+      - name: Keep the build (dry run)
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unabridged-${{ env.VERSION }}-linux
+          path: |
+            ${{ env.TARBALL }}
+            tools/install.sh
+
+      - name: Attach to the release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$TARBALL" tools/install.sh --clobber
+
+  winget:
+    # Updates the hk-vk.Unabridged package once winget-pkgs has its first
+    # version (submitted by hand with wingetcreate, see docs/releasing.md).
+    runs-on: ubuntu-latest
+    needs: windows
+    if: github.event_name == 'push'
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Skip without a token
+        if: env.WINGET_TOKEN == ''
+        run: echo "No WINGET_TOKEN secret, so winget isn't updated."
+
+      - name: Open the winget-pkgs pull request
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: hk-vk.Unabridged
+          installers-regex: '^Unabridged-[0-9.]+-windows-x64-setup\.exe$'
+          release-tag: ${{ github.ref_name }}
+          token: ${{ env.WINGET_TOKEN }}

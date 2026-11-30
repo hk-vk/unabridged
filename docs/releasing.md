@@ -7,6 +7,40 @@ the Homebrew cask in `hk-vk/homebrew-tap`. Installed copies read the feed from
 `https://github.com/hk-vk/unabridged/releases/latest/download/appcast.xml`, so
 there is no website to deploy.
 
+The `windows` job builds a per-user installer with Inno Setup
+(`assets/windows/unabridged.iss`) and a zip; the `linux` job builds on Ubuntu
+22.04 and packs `tools/linux/bundle.sh`'s tarball. Both attach to the release
+with the one-line installers, `tools/install.ps1` and `tools/install.sh`,
+which fetch `releases/latest` by asset name. Asset names are what those
+scripts and winget match: `Unabridged-<version>.zip`,
+`Unabridged-<version>-windows-x64-setup.exe`,
+`Unabridged-<version>-linux-x86_64.tar.gz`.
+
+**winget.** The first version goes in by hand, once a release has the setup
+`.exe`: `wingetcreate new <its URL>` with PackageIdentifier `hk-vk.Unabridged`,
+PackageName `Unabridged`, Moniker `unabridged`, then sign Microsoft's CLA on
+the pull request (new packages take about five days to review). After it
+merges, add a `WINGET_TOKEN` secret (a classic token with `public_repo`) and
+the `winget` job opens each later version's pull request, which usually
+merges within hours.
+
+The `windows` job builds a per-user installer with Inno Setup
+(`assets/windows/unabridged.iss`) and a zip; the `linux` job builds on Ubuntu
+22.04 and packs `tools/linux/bundle.sh`'s tarball. Both attach to the release
+with the one-line installers, `tools/install.ps1` and `tools/install.sh`,
+which fetch `releases/latest` by asset name. Asset names are what those
+scripts and winget match: `Unabridged-<version>.zip`,
+`Unabridged-<version>-windows-x64-setup.exe`,
+`Unabridged-<version>-linux-x86_64.tar.gz`.
+
+**winget.** The first version goes in by hand, once a release has the setup
+`.exe`: `wingetcreate new <its URL>` with PackageIdentifier `hk-vk.Unabridged`,
+PackageName `Unabridged`, Moniker `unabridged`, then sign Microsoft's CLA on
+the pull request (new packages take about five days to review). After it
+merges, add a `WINGET_TOKEN` secret (a classic token with `public_repo`) and
+the `winget` job opens each later version's pull request, which usually
+merges within hours.
+
 The app is signed with the self-signed "Unabridged Signing" identity (in the
 login keychain and in the `SIGNING_P12` secret) and is not notarized. Homebrew clears the quarantine flag; people who download
 the zip click Open Anyway once.

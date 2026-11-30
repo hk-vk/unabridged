@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Unabridged
+GenericName=Audiobook Player
+Comment=Listen to your Audible library
+Exec=unabridged
+Icon=unabridged
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=audiobook;audible;
+StartupWMClass=unabridged
