@@ -8,7 +8,7 @@
 <h1 align="center">Unabridged</h1>
 
 <p align="center">
-  A better Audible client for the Mac.<br>
+  A better Audible client for Mac, Windows and Linux.<br>
   Your whole Audible library in a fast, native app.
 </p>
 
@@ -22,9 +22,11 @@
   <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/github/sponsors/hk-vk?label=Sponsor&logo=GitHub&color=ea4aaa" alt="Sponsor on GitHub"></a>
 </p>
 
-```sh
-brew install --cask hk-vk/tap/unabridged
-```
+<p align="center">
+  <a href="#macos"><img src="docs/media/platforms/apple.svg" width="14" height="14" alt=""> macOS</a> ·
+  <a href="#windows"><img src="docs/media/platforms/windows.svg" width="14" height="14" alt=""> Windows</a> ·
+  <a href="#linux"><img src="docs/media/platforms/linux.svg" width="14" height="14" alt=""> Linux</a>
+</p>
 
 <p align="center">
   <img src="docs/media/library.jpg" alt="The Unabridged library: Long Winter Light to continue at 62%, with the books you're still listening to below" width="760">
@@ -35,7 +37,8 @@ for the Audible library you already own: offline downloads, a chapter-first
 player, read along and a floating mini player, with your place synced to your
 phone.
 
-Free and open source. Needs a Mac with Apple silicon and macOS 14 or later.
+Free and open source, for macOS 14 or later on Apple silicon, Windows 10 and 11,
+and Linux.
 
 ## Features
 
@@ -76,48 +79,65 @@ offline. Either way, pick up where you left off on your phone.
 
 ## Install
 
-With [Homebrew](https://brew.sh), as above:
+<a name="macos"></a>
+
+### <img src="docs/media/platforms/apple.svg" width="18" height="18" alt=""> macOS
+
+Needs Apple silicon and macOS 14 or later. With [Homebrew](https://brew.sh):
 
 ```sh
 brew install --cask hk-vk/tap/unabridged
 ```
 
-Or paste one line into a terminal. On macOS or Linux:
+Or without Homebrew, in Terminal:
 
 ```sh
 curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
 ```
-
-On Windows, in PowerShell (no admin rights needed):
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
-```
-
-Running the same line again updates Unabridged. On Linux, AAC playback needs
-GStreamer's libav plugin (`gstreamer1.0-libav` on Ubuntu); the installer says
-so if it's missing.
-
-Or paste one line into a terminal. On macOS or Linux:
-
-```sh
-curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
-```
-
-On Windows, in PowerShell (no admin rights needed):
-
-```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
-```
-
-Running the same line again updates Unabridged. On Linux, AAC playback needs
-GStreamer's libav plugin (`gstreamer1.0-libav` on Ubuntu); the installer says
-so if it's missing.
 
 Or download the zip from [Releases](https://github.com/hk-vk/unabridged/releases)
 and move Unabridged to Applications. It isn't notarized, so the first time you
 open a downloaded copy, click **Open Anyway** in System Settings → Privacy &
 Security. Updates install themselves after that.
+
+<a name="windows"></a>
+
+### <img src="docs/media/platforms/windows.svg" width="18" height="18" alt=""> Windows
+
+Needs Windows 10 or 11 (64-bit). In PowerShell, no admin rights needed:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
+```
+
+Or download `Unabridged-<version>-windows-x64-setup.exe` from
+[Releases](https://github.com/hk-vk/unabridged/releases). It isn't code-signed
+yet, so SmartScreen asks first: click **More info**, then **Run anyway**.
+Either way Unabridged installs for your account only, appears in the Start
+menu and in Settings → Apps, and updates itself.
+
+<a name="linux"></a>
+
+### <img src="docs/media/platforms/linux.svg" width="18" height="18" alt=""> Linux
+
+Needs a 64-bit PC with glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36
+and newer). In a terminal:
+
+```sh
+curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
+```
+
+It installs into `~/.local` without `sudo`, adds Unabridged to your apps menu,
+and updates itself. Audible books are AAC, which GStreamer plays with its libav
+plugin; the installer says if it's missing:
+
+```sh
+sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav   # Ubuntu, Debian
+sudo dnf install gstreamer1-plugins-good gstreamer1-plugin-libav # Fedora
+sudo pacman -S gst-plugins-good gst-libav                        # Arch
+```
+
+On any platform, running the install line again reinstalls the latest version.
 
 ## Privacy
 
