@@ -960,10 +960,11 @@ fn transcribe_with_request(
             }
         } else {
             #[cfg(not(target_os = "macos"))]
-            if using_gpu && !GPU_VERIFIED.swap(true, Ordering::Relaxed) {
-                if let Some(marker) = gpu_crash_marker() {
-                    let _ = std::fs::remove_file(marker.with_extension("suspect"));
-                }
+            if using_gpu
+                && !GPU_VERIFIED.swap(true, Ordering::Relaxed)
+                && let Some(marker) = gpu_crash_marker()
+            {
+                let _ = std::fs::remove_file(marker.with_extension("suspect"));
             }
         }
         request.check()?;
