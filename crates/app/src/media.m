@@ -17,12 +17,37 @@ static ba_media_command_fn gOnCommand;
 @property (nonatomic, strong) NSImage *cover;
 @property (nonatomic) double progress;
 @property (nonatomic) BOOL playing;
+/// 0 shows the app icon, 1 the cover; in between while it changes.
+@property (nonatomic) double appear;
 @end
 
 @implementation BADockCover
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect bounds = self.bounds;
     CGFloat side = MIN(bounds.size.width, bounds.size.height);
+    double appear = MIN(MAX(self.appear, 0), 1);
+    // The app icon shows through while the cover fades in or out.
+    if (appear < 1 && NSApp.applicationIconImage != nil) {
+        [NSApp.applicationIconImage drawInRect:bounds
+                                      fromRect:NSZeroRect
+                                     operation:NSCompositingOperationSourceOver
+                                      fraction:1 - appear];
+    }
+    if (appear <= 0) {
+        return;
+    }
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    CGContextSaveGState(context);
+    // Grows into place from slightly smaller, unless Reduce Motion is on.
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        CGFloat scale = 0.88 + 0.12 * appear;
+        CGContextTranslateCTM(context, NSMidX(bounds), NSMidY(bounds));
+        CGContextScaleCTM(context, scale, scale);
+        CGContextTranslateCTM(context, -NSMidX(bounds), -NSMidY(bounds));
+    }
+    CGContextSetAlpha(context, appear);
+    CGContextBeginTransparencyLayer(context, NULL);
+
     // Apple's icon grid: an 824 pt shape on a 1024 pt canvas.
     CGFloat inset = side * 100.0 / 1024.0;
     NSRect square = NSMakeRect(NSMidX(bounds) - side / 2, NSMidY(bounds) - side / 2, side, side);
@@ -71,6 +96,9 @@ static ba_media_command_fn gOnCommand;
         [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:barHeight / 2 yRadius:barHeight / 2] fill];
     }
     [NSGraphicsContext restoreGraphicsState];
+
+    CGContextEndTransparencyLayer(context);
+    CGContextRestoreGState(context);
 }
 @end
 
@@ -139,34 +167,84 @@ static void BALoadCover(const char *cover) {
     }
 }
 
+// The change between the app icon and the cover: the Dock tile has no
+// animation of its own, so it is redrawn about 60 times a second for the
+// few hundred milliseconds it takes, then left alone.
+static NSTimer *gTransition;
+static double gTransitionTarget = 0;
+
+static void BATransitionDock(double target, NSTimeInterval duration, void (^done)(void)) {
+    NSDockTile *tile = NSApp.dockTile;
+    [gTransition invalidate];
+    gTransitionTarget = target;
+    double from = gDockView.appear;
+    if (fabs(target - from) < 0.001) {
+        gDockView.appear = target;
+        [tile display];
+        if (done) {
+            done();
+        }
+        return;
+    }
+    // Shorter when it starts part of the way there.
+    duration *= fabs(target - from);
+    NSDate *start = [NSDate date];
+    gTransition = [NSTimer timerWithTimeInterval:1.0 / 60
+                                         repeats:YES
+                                           block:^(NSTimer *timer) {
+                                               double t = MIN(-start.timeIntervalSinceNow / duration, 1);
+                                               // Ease out (cubic): quick to start, gentle to land.
+                                               double eased = 1 - pow(1 - t, 3);
+                                               gDockView.appear = from + (target - from) * eased;
+                                               [tile display];
+                                               if (t >= 1) {
+                                                   [timer invalidate];
+                                                   if (timer == gTransition) {
+                                                       gTransition = nil;
+                                                   }
+                                                   if (done) {
+                                                       done();
+                                                   }
+                                               }
+                                           }];
+    [NSRunLoop.mainRunLoop addTimer:gTransition forMode:NSRunLoopCommonModes];
+}
+
 static void BAUpdateDock(double progress, bool playing) {
     NSDockTile *tile = NSApp.dockTile;
     if (gDockView == nil) {
         gDockView = [[BADockCover alloc] initWithFrame:NSMakeRect(0, 0, tile.size.width, tile.size.height)];
     }
+    BOOL arriving = tile.contentView != gDockView || gTransitionTarget < 1;
     // Redraw only when the bar moves a visible step.
     long step = (long)(MIN(MAX(progress, 0), 1) * 200);
-    BOOL changed = tile.contentView != gDockView || gDockView.cover != gCover || step != gDockStep ||
-                   gDockPlaying != playing;
-    if (!changed) {
-        return;
-    }
+    BOOL changed = gDockView.cover != gCover || step != gDockStep || gDockPlaying != playing;
     gDockView.cover = gCover;
     gDockView.progress = progress;
     gDockView.playing = playing;
     gDockStep = step;
     gDockPlaying = playing;
-    tile.contentView = gDockView;
-    [tile display];
+    if (arriving) {
+        if (tile.contentView != gDockView) {
+            gDockView.appear = 0;
+            tile.contentView = gDockView;
+        }
+        BATransitionDock(1, 0.35, nil);
+    } else if (changed && gTransition == nil) {
+        [tile display];
+    }
 }
 
 static void BAClearDock(void) {
     NSDockTile *tile = NSApp.dockTile;
-    if (tile.contentView != nil) {
+    gDockStep = -1;
+    if (tile.contentView == nil || gTransitionTarget == 0) {
+        return;
+    }
+    BATransitionDock(0, 0.25, ^{
         tile.contentView = nil;
         [tile display];
-    }
-    gDockStep = -1;
+    });
 }
 
 void ba_media_update(const char *title, const char *artist, const char *cover, double duration, double position,
