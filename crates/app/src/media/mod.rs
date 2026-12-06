@@ -46,6 +46,8 @@ pub(crate) struct NowPlaying {
     /// How far through the chapter playing, 0 to 1 (the whole book without
     /// chapters). The Dock icon's bar shows it.
     pub chapter_progress: f32,
+    /// Seconds in that chapter, so the bar can move between updates.
+    pub chapter_length: f64,
 }
 
 impl NowPlaying {
@@ -150,6 +152,7 @@ impl Shell {
                 rate: active.player.rate(),
                 dock_cover: self.prefs.dock_cover,
                 chapter_progress: active.timeline().fraction(),
+                chapter_length: active.timeline().length(),
             }
         });
         #[cfg(target_os = "windows")]
@@ -236,6 +239,7 @@ mod tests {
             rate: 1.,
             dock_cover: false,
             chapter_progress: 0.,
+            chapter_length: 600.,
         }
     }
 

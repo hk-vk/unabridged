@@ -106,7 +106,6 @@ static NSString *gCoverPath;
 static NSImage *gCover;
 static MPMediaItemArtwork *gArtwork;
 static BADockCover *gDockView;
-static long gDockStep = -1;
 static BOOL gDockPlaying;
 
 void ba_media_start(ba_media_command_fn on_command) {
@@ -210,34 +209,128 @@ static void BATransitionDock(double target, NSTimeInterval duration, void (^done
     [NSRunLoop.mainRunLoop addTimer:gTransition forMode:NSRunLoopCommonModes];
 }
 
-static void BAUpdateDock(double progress, bool playing) {
+// The bar moves on its own between the app's updates, which come every few
+// seconds: it knows where the chapter was, when, and how fast it plays, and
+// redraws each time the bar has grown by a 1/400 step (under a pixel at any
+// Dock size). A jump, such as a skip or a new chapter, glides there instead.
+static const double kBarSteps = 400;
+static double gAnchor;        // chapter progress at the last update
+static double gAnchorTime;    // when that was, in seconds
+static double gSpeed;         // progress per second while playing
+static NSTimer *gTick;
+static NSTimer *gGlide;
+
+static double BANow(void) {
+    return NSProcessInfo.processInfo.systemUptime;
+}
+
+static double BAExpected(void) {
+    return MIN(MAX(gAnchor + gSpeed * (BANow() - gAnchorTime), 0), 1);
+}
+
+static void BAShowProgress(double progress) {
+    gDockView.progress = progress;
+    // While the cover fades, that animation already redraws.
+    if (gTransition == nil) {
+        [NSApp.dockTile display];
+    }
+}
+
+static void BAGlideBar(void) {
+    [gGlide invalidate];
+    double from = gDockView.progress;
+    double start = BANow();
+    const double duration = 0.35;
+    gGlide = [NSTimer timerWithTimeInterval:1.0 / 60
+                                    repeats:YES
+                                      block:^(NSTimer *timer) {
+                                          double t = MIN((BANow() - start) / duration, 1);
+                                          double eased = 1 - pow(1 - t, 3);
+                                          // Lands on where playback is now, not where it was.
+                                          BAShowProgress(from + (BAExpected() - from) * eased);
+                                          if (t >= 1) {
+                                              [timer invalidate];
+                                              if (timer == gGlide) {
+                                                  gGlide = nil;
+                                              }
+                                          }
+                                      }];
+    [NSRunLoop.mainRunLoop addTimer:gGlide forMode:NSRunLoopCommonModes];
+}
+
+static void BAScheduleTick(void) {
+    [gTick invalidate];
+    gTick = nil;
+    if (gSpeed <= 0) {
+        return;
+    }
+    // One step's worth of playback, kept between 1/30 s and 2 s.
+    NSTimeInterval interval = MIN(MAX(1 / (gSpeed * kBarSteps), 1.0 / 30), 2);
+    gTick = [NSTimer timerWithTimeInterval:interval
+                                   repeats:YES
+                                     block:^(NSTimer *timer) {
+                                         if (gGlide != nil) {
+                                             return;
+                                         }
+                                         double expected = BAExpected();
+                                         if (floor(expected * kBarSteps) != floor(gDockView.progress * kBarSteps)) {
+                                             BAShowProgress(expected);
+                                         }
+                                     }];
+    gTick.tolerance = interval * 0.1;
+    [NSRunLoop.mainRunLoop addTimer:gTick forMode:NSRunLoopCommonModes];
+}
+
+static void BAUpdateDock(double progress, double length, double rate, bool playing) {
     NSDockTile *tile = NSApp.dockTile;
     if (gDockView == nil) {
         gDockView = [[BADockCover alloc] initWithFrame:NSMakeRect(0, 0, tile.size.width, tile.size.height)];
     }
     BOOL arriving = tile.contentView != gDockView || gTransitionTarget < 1;
-    // Redraw only when the bar moves a visible step.
-    long step = (long)(MIN(MAX(progress, 0), 1) * 200);
-    BOOL changed = gDockView.cover != gCover || step != gDockStep || gDockPlaying != playing;
+    progress = MIN(MAX(progress, 0), 1);
+    double shown = gDockView.progress;
+    double speed = playing && length > 0 ? MAX(rate, 0) / length : 0;
+    BOOL restyled = gDockView.cover != gCover || gDockPlaying != playing;
+    BOOL speedChanged = fabs(speed - gSpeed) > 1e-9;
+    gAnchor = progress;
+    gAnchorTime = BANow();
+    gSpeed = speed;
     gDockView.cover = gCover;
-    gDockView.progress = progress;
     gDockView.playing = playing;
-    gDockStep = step;
     gDockPlaying = playing;
+    if (speedChanged || gTick == nil) {
+        BAScheduleTick();
+    }
     if (arriving) {
+        [gGlide invalidate];
+        gGlide = nil;
+        gDockView.progress = progress;
         if (tile.contentView != gDockView) {
             gDockView.appear = 0;
             tile.contentView = gDockView;
         }
         BATransitionDock(1, 0.35, nil);
-    } else if (changed && gTransition == nil) {
-        [tile display];
+        return;
+    }
+    // More than two steps off is a jump: glide, unless Reduce Motion is on.
+    if (fabs(progress - shown) * kBarSteps > 2 && gGlide == nil &&
+        !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        if (restyled) {
+            [tile display];
+        }
+        BAGlideBar();
+    } else if (gGlide == nil && (restyled || floor(progress * kBarSteps) != floor(shown * kBarSteps))) {
+        BAShowProgress(progress);
     }
 }
 
 static void BAClearDock(void) {
     NSDockTile *tile = NSApp.dockTile;
-    gDockStep = -1;
+    [gTick invalidate];
+    gTick = nil;
+    [gGlide invalidate];
+    gGlide = nil;
+    gSpeed = 0;
     if (tile.contentView == nil || gTransitionTarget == 0) {
         return;
     }
@@ -248,7 +341,8 @@ static void BAClearDock(void) {
 }
 
 void ba_media_update(const char *title, const char *artist, const char *cover, double duration, double position,
-                     double rate, bool playing, bool dock_cover, double dock_progress) {
+                     double rate, bool playing, bool dock_cover, double dock_progress,
+                     double dock_length) {
     BALoadCover(cover);
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     info[MPMediaItemPropertyTitle] = [NSString stringWithUTF8String:title] ?: @"";
@@ -270,7 +364,7 @@ void ba_media_update(const char *title, const char *artist, const char *cover, d
     center.nowPlayingInfo = info;
     center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
     if (dock_cover) {
-        BAUpdateDock(dock_progress, playing);
+        BAUpdateDock(dock_progress, dock_length, rate, playing);
     } else {
         BAClearDock();
     }

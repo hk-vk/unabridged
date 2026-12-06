@@ -15,6 +15,7 @@ unsafe extern "C" {
         playing: bool,
         dock_cover: bool,
         dock_progress: f64,
+        dock_length: f64,
     );
     fn ba_media_clear();
 }
@@ -59,6 +60,7 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
             now.playing,
             now.dock_cover,
             f64::from(now.chapter_progress),
+            now.chapter_length,
         );
     }
 }

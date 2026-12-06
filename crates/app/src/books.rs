@@ -370,7 +370,7 @@ impl Timeline {
         }
     }
 
-    fn length(&self) -> f64 {
+    pub(crate) fn length(&self) -> f64 {
         (self.end - self.start).max(0.)
     }
 
