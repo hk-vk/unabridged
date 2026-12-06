@@ -53,6 +53,10 @@ jobs:
       - name: Build
         run: cargo build -p better-audible
 
+      # Hosted Windows machines have no sound card, and Media Foundation
+      # refuses to play without one: add a virtual audio device.
+      - uses: LABSN/sound-ci-helpers@v1
+
       - name: Play and take screenshots
         shell: pwsh
         working-directory: tools/windows-smoke
