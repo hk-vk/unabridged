@@ -78,8 +78,15 @@ pub(crate) fn start(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App
         };
         let started = shell.update(cx, |shell, cx| {
             let asin = audible::Asin::new("SMOKETEST")?;
-            if let Some(cover) = shell.covers.values().next().cloned() {
+            if let Some(cover) = std::env::var_os("BETTER_AUDIBLE_TOUR_COVER") {
+                shell.covers.insert(asin.clone(), cover.into());
+            } else if let Some(cover) = shell.covers.values().next().cloned() {
                 shell.covers.insert(asin.clone(), cover);
+            }
+            // `BETTER_AUDIBLE_TOUR_DOCK=1` or `0` sets the Dock cover for this
+            // run only, to compare its cost; the saved setting is untouched.
+            if let Some(dock) = std::env::var_os("BETTER_AUDIBLE_TOUR_DOCK") {
+                shell.prefs.dock_cover = dock == "1";
             }
             let player = player::Player::open(std::path::Path::new(&audio))?;
             player.play()?;
@@ -103,7 +110,14 @@ pub(crate) fn start(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App
             println!("TOUR failed: {error:#}");
             return;
         }
-        wait(15).await;
+        // `BETTER_AUDIBLE_TOUR_HOLD` keeps playing longer (seconds), to sample
+        // steady playback.
+        let hold = std::env::var("BETTER_AUDIBLE_TOUR_HOLD")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(15);
+        println!("TOUR started");
+        wait(hold).await;
         println!("TOUR playing");
         shell.update(cx, |shell, cx| shell.open_mini_player(cx));
         wait(1).await;
