@@ -647,6 +647,12 @@ impl PlayerSlot {
             .map_or_else(|| self.rate.get(), player::Player::rate)
     }
 
+    /// The media flyout entry of the audio, once it has opened.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn system_controls(&self) -> Option<::windows::Media::SystemMediaTransportControls> {
+        self.audio.as_ref()?.system_controls()
+    }
+
     pub(crate) fn set_rate(&self, rate: f32) {
         match &self.audio {
             Some(audio) => audio.set_rate(rate),

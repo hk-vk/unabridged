@@ -218,6 +218,8 @@ impl Shell {
                 window.set_window_title("Unabridged");
                 #[cfg(target_os = "linux")]
                 chrome::set_window_icon(window);
+                #[cfg(target_os = "windows")]
+                media::attach_window(window);
                 cx.new(|cx| Root::new(view_shell, window, cx))
             });
             shell.update(cx, |this, cx| {

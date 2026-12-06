@@ -151,6 +151,7 @@ impl Shell {
             covers: Default::default(),
             covers_pending: Default::default(),
             palettes: Default::default(),
+            media: Default::default(),
         };
         shell.restore(cx);
         cx.spawn(async move |this, cx| {
@@ -168,6 +169,7 @@ impl Shell {
                         if this.download.is_some() {
                             cx.notify();
                         }
+                        this.run_media_commands(cx);
                         // The sidebar's "Update ready" row comes and goes with
                         // the background updater.
                         #[cfg(not(target_os = "macos"))]
@@ -247,6 +249,7 @@ impl Shell {
                         } else {
                             shown_second = None;
                         }
+                        this.sync_media(cx);
                     })
                     .is_err()
                 {

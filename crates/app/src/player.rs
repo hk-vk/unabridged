@@ -337,6 +337,9 @@ mod platform {
         ) -> anyhow::Result<MediaPlayer> {
             let player = MediaPlayer::new()?;
             player.SetAutoPlay(false)?;
+            // The app drives the media flyout itself (crate::media), so its
+            // buttons go through the same path as the app's own.
+            player.CommandManager()?.SetIsEnabled(false)?;
             let (sender, receiver) = mpsc::sync_channel(1);
             let opened_sender = sender.clone();
             let opened = player.MediaOpened(&TypedEventHandler::new(move |_, _| {
@@ -460,6 +463,10 @@ mod platform {
         }
         pub fn set_volume(&self, volume: f32) {
             let _ = self.0.SetVolume(volume.clamp(0., 1.) as f64);
+        }
+        /// This player's entry in the media flyout.
+        pub fn system_controls(&self) -> Option<::windows::Media::SystemMediaTransportControls> {
+            self.0.SystemMediaTransportControls().ok()
         }
     }
 

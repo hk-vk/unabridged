@@ -8,6 +8,7 @@ mod chrome;
 mod file_browser;
 mod library;
 mod malayalam;
+mod media;
 mod paths;
 mod playback;
 mod player;
@@ -326,6 +327,8 @@ struct Shell {
     covers: std::collections::HashMap<audible::Asin, std::path::PathBuf>,
     covers_pending: std::collections::HashSet<audible::Asin>,
     palettes: std::collections::HashMap<audible::Asin, ui::theme::BookPalette>,
+    /// What the system was last told is playing.
+    media: media::Published,
 }
 
 #[cfg(debug_assertions)]
@@ -380,7 +383,13 @@ gpui_kit::actions!(
         /// Larger read along text (⌘+).
         ReadAlongLarger,
         /// Smaller read along text (⌘−).
-        ReadAlongSmaller
+        ReadAlongSmaller,
+        /// Play or pause, from the Dock menu.
+        DockTogglePlayback,
+        /// Back 30 seconds, from the Dock menu.
+        DockSkipBack,
+        /// Forward 30 seconds, from the Dock menu.
+        DockSkipForward
     ]
 );
 
@@ -389,12 +398,24 @@ struct MainShell(gpui_kit::WeakEntity<Shell>);
 
 impl gpui_kit::Global for MainShell {}
 
+/// Runs a Dock menu command on the main window's shell.
+fn dock_command(command: media::Command, cx: &mut gpui_kit::App) {
+    if let Some(shell) = cx
+        .try_global::<MainShell>()
+        .and_then(|main| main.0.upgrade())
+    {
+        shell.update(cx, |shell, cx| shell.run_media_command(command, cx));
+    }
+}
+
 /// Opens the main window with a fresh shell.
 fn open_main_window(cx: &mut gpui_kit::App) {
     match cx.open_window(windows::main_window_options(), |window, cx| {
         window.set_window_title("Unabridged");
         #[cfg(target_os = "linux")]
         chrome::set_window_icon(window);
+        #[cfg(target_os = "windows")]
+        media::attach_window(window);
         let view = cx.new(|cx| Shell::new(window, cx));
         cx.set_global(MainShell(view.downgrade()));
         cx.new(|cx| Root::new(view, window, cx))
@@ -514,6 +535,9 @@ fn main() {
             return;
         }
         sync_app_icon(cx.window_appearance(), cx);
+        cx.on_action(|_: &DockTogglePlayback, cx| dock_command(media::Command::Toggle, cx));
+        cx.on_action(|_: &DockSkipBack, cx| dock_command(media::Command::Skip(-30.), cx));
+        cx.on_action(|_: &DockSkipForward, cx| dock_command(media::Command::Skip(30.), cx));
         cx.on_app_quit(|_| async {
             whisper::shutdown();
             #[cfg(not(target_os = "macos"))]

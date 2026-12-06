@@ -19,11 +19,13 @@ fn main() {
     println!("cargo:rerun-if-changed=src/player.m");
     println!("cargo:rerun-if-changed=src/window.m");
     println!("cargo:rerun-if-changed=src/updater.m");
+    println!("cargo:rerun-if-changed=src/media.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/player.m")
             .file("src/window.m")
             .file("src/updater.m")
+            .file("src/media.m")
             .flag("-fobjc-arc")
             // The app's floor (LSMinimumSystemVersion): newer APIs then need
             // an availability check and are weak-linked, instead of being
@@ -36,6 +38,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!("cargo:rustc-link-lib=framework=MediaPlayer");
         build_transcriber();
     }
 }
