@@ -23,6 +23,32 @@ jobs:
       - name: Install Rust
         run: rustup show active-toolchain || rustup toolchain install
 
+      - name: Install Whisper build prerequisites
+        shell: pwsh
+        run: |
+          if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
+            choco install cmake --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'CMake installation failed' }
+            "$env:ProgramFiles\CMake\bin" >> $env:GITHUB_PATH
+          }
+          $clang = "$env:ProgramFiles\LLVM\bin"
+          if (!(Test-Path "$clang\libclang.dll")) {
+            choco install llvm --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'LLVM installation failed' }
+          }
+          if (!(Test-Path "$clang\libclang.dll")) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$clang" >> $env:GITHUB_ENV
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: whisper-vulkan-avx2-v1
+          workspaces: ". -> C:\\t"
 
       - name: Build
         run: cargo build -p better-audible
