@@ -21,7 +21,74 @@ static ba_media_command_fn gOnCommand;
 @property (nonatomic) double appear;
 @end
 
-@implementation BADockCover
+@implementation BADockCover {
+    // The cover, its shape, shadow and scrim, drawn once per cover and size:
+    // the frames while playing only add the bar and its light on top.
+    NSImage *_base;
+    NSImage *_baseCover;
+    NSSize _baseSize;
+}
+
+static NSBezierPath *BAShape(NSRect bounds, NSRect *shapeOut) {
+    CGFloat side = MIN(bounds.size.width, bounds.size.height);
+    // Apple's icon grid: an 824 pt shape on a 1024 pt canvas.
+    CGFloat inset = side * 100.0 / 1024.0;
+    NSRect square = NSMakeRect(NSMidX(bounds) - side / 2, NSMidY(bounds) - side / 2, side, side);
+    NSRect shape = NSInsetRect(square, inset, inset);
+    *shapeOut = shape;
+    CGFloat radius = shape.size.width * 0.225;
+    return [NSBezierPath bezierPathWithRoundedRect:shape xRadius:radius yRadius:radius];
+}
+
+- (NSImage *)base {
+    NSRect bounds = self.bounds;
+    if (_base != nil && _baseCover == self.cover && NSEqualSizes(_baseSize, bounds.size)) {
+        return _base;
+    }
+    CGFloat side = MIN(bounds.size.width, bounds.size.height);
+    NSImage *cover = self.cover ?: NSApp.applicationIconImage;
+    _base = [NSImage imageWithSize:bounds.size
+                           flipped:NO
+                    drawingHandler:^BOOL(NSRect rect) {
+                        NSRect shape;
+                        NSBezierPath *outline = BAShape(rect, &shape);
+                        [NSGraphicsContext saveGraphicsState];
+                        NSShadow *shadow = [[NSShadow alloc] init];
+                        shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.3];
+                        shadow.shadowOffset = NSMakeSize(0, -side * 0.01);
+                        shadow.shadowBlurRadius = side * 0.03;
+                        [shadow set];
+                        [[NSColor blackColor] setFill];
+                        [outline fill];
+                        [NSGraphicsContext restoreGraphicsState];
+
+                        [NSGraphicsContext saveGraphicsState];
+                        [outline addClip];
+                        if (cover != nil) {
+                            // Fill the shape, cropping a cover that is not square.
+                            NSSize size = cover.size;
+                            CGFloat scale = MAX(shape.size.width / MAX(size.width, 1), shape.size.height / MAX(size.height, 1));
+                            NSSize drawn = NSMakeSize(size.width * scale, size.height * scale);
+                            NSRect target = NSMakeRect(NSMidX(shape) - drawn.width / 2, NSMidY(shape) - drawn.height / 2,
+                                                       drawn.width, drawn.height);
+                            [cover drawInRect:target fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
+                        }
+                        // A scrim keeps the bar readable on light covers.
+                        NSRect scrim = NSMakeRect(shape.origin.x, shape.origin.y, shape.size.width, shape.size.height * 0.32);
+                        NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:0 alpha:0.5]
+                                                                             endingColor:[NSColor colorWithWhite:0 alpha:0]];
+                        [gradient drawInRect:scrim angle:90];
+                        [NSGraphicsContext restoreGraphicsState];
+                        return YES;
+                    }];
+    // Render it now, once, rather than on every frame that draws it.
+    _base = [[NSImage alloc] initWithCGImage:[_base CGImageForProposedRect:NULL context:nil hints:nil]
+                                        size:bounds.size];
+    _baseCover = self.cover;
+    _baseSize = bounds.size;
+    return _base;
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect bounds = self.bounds;
     CGFloat side = MIN(bounds.size.width, bounds.size.height);
@@ -39,7 +106,7 @@ static ba_media_command_fn gOnCommand;
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
     CGContextSaveGState(context);
     // Grows into place from slightly smaller, unless Reduce Motion is on.
-    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+    if (appear < 1 && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
         CGFloat scale = 0.88 + 0.12 * appear;
         CGContextTranslateCTM(context, NSMidX(bounds), NSMidY(bounds));
         CGContextScaleCTM(context, scale, scale);
@@ -48,40 +115,12 @@ static ba_media_command_fn gOnCommand;
     CGContextSetAlpha(context, appear);
     CGContextBeginTransparencyLayer(context, NULL);
 
-    // Apple's icon grid: an 824 pt shape on a 1024 pt canvas.
-    CGFloat inset = side * 100.0 / 1024.0;
-    NSRect square = NSMakeRect(NSMidX(bounds) - side / 2, NSMidY(bounds) - side / 2, side, side);
-    NSRect shape = NSInsetRect(square, inset, inset);
-    CGFloat radius = shape.size.width * 0.225;
-    NSBezierPath *outline = [NSBezierPath bezierPathWithRoundedRect:shape xRadius:radius yRadius:radius];
+    [[self base] drawInRect:bounds fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
 
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow *shadow = [[NSShadow alloc] init];
-    shadow.shadowColor = [NSColor colorWithWhite:0 alpha:0.3];
-    shadow.shadowOffset = NSMakeSize(0, -side * 0.01);
-    shadow.shadowBlurRadius = side * 0.03;
-    [shadow set];
-    [[NSColor blackColor] setFill];
-    [outline fill];
-    [NSGraphicsContext restoreGraphicsState];
-
+    NSRect shape;
+    NSBezierPath *outline = BAShape(bounds, &shape);
     [NSGraphicsContext saveGraphicsState];
     [outline addClip];
-    NSImage *image = self.cover ?: NSApp.applicationIconImage;
-    if (image != nil) {
-        // Fill the shape, cropping a cover that is not square.
-        NSSize size = image.size;
-        CGFloat scale = MAX(shape.size.width / MAX(size.width, 1), shape.size.height / MAX(size.height, 1));
-        NSSize drawn = NSMakeSize(size.width * scale, size.height * scale);
-        NSRect target = NSMakeRect(NSMidX(shape) - drawn.width / 2, NSMidY(shape) - drawn.height / 2, drawn.width, drawn.height);
-        [image drawInRect:target fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
-    }
-    // A scrim keeps the bar readable on light covers.
-    NSRect scrim = NSMakeRect(shape.origin.x, shape.origin.y, shape.size.width, shape.size.height * 0.32);
-    NSGradient *gradient = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithWhite:0 alpha:0.5]
-                                                         endingColor:[NSColor colorWithWhite:0 alpha:0]];
-    [gradient drawInRect:scrim angle:90];
-
     CGFloat barHeight = MAX(side * 0.045, 2);
     CGFloat barInset = shape.size.width * 0.12;
     NSRect track = NSMakeRect(shape.origin.x + barInset, shape.origin.y + shape.size.height * 0.09,
@@ -92,8 +131,21 @@ static ba_media_command_fn gOnCommand;
     if (progress > 0) {
         NSRect fill = track;
         fill.size.width = MAX(track.size.width * progress, barHeight);
-        [[NSColor colorWithWhite:1 alpha:self.playing ? 1 : 0.75] setFill];
-        [[NSBezierPath bezierPathWithRoundedRect:fill xRadius:barHeight / 2 yRadius:barHeight / 2] fill];
+        NSBezierPath *filled = [NSBezierPath bezierPathWithRoundedRect:fill xRadius:barHeight / 2 yRadius:barHeight / 2];
+        if (self.playing) {
+            // Brightest at the leading edge, inside the bar's own shape.
+            CGFloat locations[] = {0, MIN(MAX(1 - barHeight * 6 / fill.size.width, 0.01), 0.99), 1};
+            NSArray<NSColor *> *colors = @[
+                [NSColor colorWithWhite:1 alpha:0.6], [NSColor colorWithWhite:1 alpha:0.75], [NSColor colorWithWhite:1 alpha:1]
+            ];
+            NSGradient *lit = [[NSGradient alloc] initWithColors:colors
+                                                     atLocations:locations
+                                                      colorSpace:NSColorSpace.genericRGBColorSpace];
+            [lit drawInBezierPath:filled angle:0];
+        } else {
+            [[NSColor colorWithWhite:1 alpha:0.75] setFill];
+            [filled fill];
+        }
     }
     [NSGraphicsContext restoreGraphicsState];
 
