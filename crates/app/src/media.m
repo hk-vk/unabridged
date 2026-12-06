@@ -11,8 +11,8 @@ enum { BACommandPlay = 0, BACommandPause = 1, BACommandToggle = 2, BACommandSkip
 
 static ba_media_command_fn gOnCommand;
 
-// The Dock tile while a book is loaded: its cover on the icon grid, with the
-// book's progress along the bottom.
+// The Dock tile while a book is loaded: its cover on the icon grid, with
+// progress through the chapter playing along the bottom.
 @interface BADockCover : NSView
 @property (nonatomic, strong) NSImage *cover;
 @property (nonatomic) double progress;
@@ -170,7 +170,7 @@ static void BAClearDock(void) {
 }
 
 void ba_media_update(const char *title, const char *artist, const char *cover, double duration, double position,
-                     double rate, bool playing, bool dock_cover) {
+                     double rate, bool playing, bool dock_cover, double dock_progress) {
     BALoadCover(cover);
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     info[MPMediaItemPropertyTitle] = [NSString stringWithUTF8String:title] ?: @"";
@@ -192,7 +192,7 @@ void ba_media_update(const char *title, const char *artist, const char *cover, d
     center.nowPlayingInfo = info;
     center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
     if (dock_cover) {
-        BAUpdateDock(duration > 0 ? position / duration : 0, playing);
+        BAUpdateDock(dock_progress, playing);
     } else {
         BAClearDock();
     }

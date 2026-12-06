@@ -43,6 +43,9 @@ pub(crate) struct NowPlaying {
     pub rate: f32,
     /// macOS: show the cover and progress as the Dock icon.
     pub dock_cover: bool,
+    /// How far through the chapter playing, 0 to 1 (the whole book without
+    /// chapters). The Dock icon's bar shows it.
+    pub chapter_progress: f32,
 }
 
 impl NowPlaying {
@@ -146,6 +149,7 @@ impl Shell {
                 playing: active.player.is_playing(),
                 rate: active.player.rate(),
                 dock_cover: self.prefs.dock_cover,
+                chapter_progress: active.timeline().fraction(),
             }
         });
         #[cfg(target_os = "windows")]
@@ -231,6 +235,7 @@ mod tests {
             playing,
             rate: 1.,
             dock_cover: false,
+            chapter_progress: 0.,
         }
     }
 
