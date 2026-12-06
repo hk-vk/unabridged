@@ -1,0 +1,41 @@
+name: Windows smoke test
+
+# Builds the app on a real Windows machine, plays a silent file with a cover
+# through the tour mode, and saves screenshots plus what Windows' media
+# session reports. Publishes nothing. Runs on pushes to the windows-smoke branch.
+
+on:
+  push:
+    branches: [windows-smoke]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: C:\t
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+
+
+      - name: Build
+        run: cargo build -p better-audible
+
+      - name: Play and take screenshots
+        shell: pwsh
+        working-directory: tools/windows-smoke
+        run: |
+          Copy-Item -Recurse ../../assets assets
+          ./run.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-smoke
+          path: tools/windows-smoke/smoke/
