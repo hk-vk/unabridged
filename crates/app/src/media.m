@@ -160,8 +160,17 @@ static void BAUpdateDock(double progress, bool playing) {
     [tile display];
 }
 
+static void BAClearDock(void) {
+    NSDockTile *tile = NSApp.dockTile;
+    if (tile.contentView != nil) {
+        tile.contentView = nil;
+        [tile display];
+    }
+    gDockStep = -1;
+}
+
 void ba_media_update(const char *title, const char *artist, const char *cover, double duration, double position,
-                     double rate, bool playing) {
+                     double rate, bool playing, bool dock_cover) {
     BALoadCover(cover);
     NSMutableDictionary *info = [NSMutableDictionary dictionary];
     info[MPMediaItemPropertyTitle] = [NSString stringWithUTF8String:title] ?: @"";
@@ -182,7 +191,11 @@ void ba_media_update(const char *title, const char *artist, const char *cover, d
     MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
     center.nowPlayingInfo = info;
     center.playbackState = playing ? MPNowPlayingPlaybackStatePlaying : MPNowPlayingPlaybackStatePaused;
-    BAUpdateDock(duration > 0 ? position / duration : 0, playing);
+    if (dock_cover) {
+        BAUpdateDock(duration > 0 ? position / duration : 0, playing);
+    } else {
+        BAClearDock();
+    }
 }
 
 void ba_media_clear(void) {
@@ -190,10 +203,5 @@ void ba_media_clear(void) {
     center.nowPlayingInfo = nil;
     center.playbackState = MPNowPlayingPlaybackStateStopped;
     BALoadCover(NULL);
-    NSDockTile *tile = NSApp.dockTile;
-    if (tile.contentView != nil) {
-        tile.contentView = nil;
-        [tile display];
-    }
-    gDockStep = -1;
+    BAClearDock();
 }

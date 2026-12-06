@@ -1100,6 +1100,9 @@ pub struct PlaybackPrefs {
     /// Which speech model read along downloads where it uses Whisper.
     #[serde(default)]
     pub speech_model: crate::whisper::Model,
+    /// macOS: the Dock icon shows the cover and progress of the book loaded.
+    #[serde(default)]
+    pub dock_cover: bool,
 }
 
 /// How good, and how big, new downloads are.

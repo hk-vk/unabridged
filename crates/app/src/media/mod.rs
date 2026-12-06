@@ -41,6 +41,8 @@ pub(crate) struct NowPlaying {
     pub position: f64,
     pub playing: bool,
     pub rate: f32,
+    /// macOS: show the cover and progress as the Dock icon.
+    pub dock_cover: bool,
 }
 
 impl NowPlaying {
@@ -61,6 +63,7 @@ impl NowPlaying {
             && self.cover == other.cover
             && self.playing == other.playing
             && self.rate == other.rate
+            && self.dock_cover == other.dock_cover
             && (self.duration - other.duration).abs() < 0.5
     }
 }
@@ -142,6 +145,7 @@ impl Shell {
                 position: active.player.position().max(0.),
                 playing: active.player.is_playing(),
                 rate: active.player.rate(),
+                dock_cover: self.prefs.dock_cover,
             }
         });
         #[cfg(target_os = "windows")]
@@ -226,6 +230,7 @@ mod tests {
             position,
             playing,
             rate: 1.,
+            dock_cover: false,
         }
     }
 

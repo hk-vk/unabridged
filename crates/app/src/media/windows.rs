@@ -82,7 +82,9 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.controls.RemoveButtonPressed(self.pressed);
-        let _ = self.controls.RemovePlaybackPositionChangeRequested(self.seek);
+        let _ = self
+            .controls
+            .RemovePlaybackPositionChangeRequested(self.seek);
     }
 }
 
@@ -293,7 +295,11 @@ fn sync_buttons(state: &mut State, playing: Option<bool>) {
         return;
     };
     let light = light_taskbar();
-    if state.icons.as_ref().is_none_or(|icons| icons.light != light) {
+    if state
+        .icons
+        .as_ref()
+        .is_none_or(|icons| icons.light != light)
+    {
         state.icons = Icons::new(light);
         state.buttons = None;
     }
@@ -348,7 +354,8 @@ enum Glyph {
 impl Glyph {
     /// Convex shapes in a unit square, y down.
     fn shapes(self) -> Vec<Vec<(f32, f32)>> {
-        let bar = |left: f32, right: f32| vec![(left, 0.2), (right, 0.2), (right, 0.8), (left, 0.8)];
+        let bar =
+            |left: f32, right: f32| vec![(left, 0.2), (right, 0.2), (right, 0.8), (left, 0.8)];
         match self {
             Self::Play => vec![vec![(0.3, 0.18), (0.82, 0.5), (0.3, 0.82)]],
             Self::Pause => vec![bar(0.26, 0.42), bar(0.58, 0.74)],
@@ -427,7 +434,13 @@ fn make_icon(glyph: Glyph, side: usize, light: bool) -> Option<HICON> {
             pixel.copy_from_slice(&[ink, ink, ink, alpha]);
         }
         let mask_bits = vec![0u8; side.div_ceil(16) * 2 * side];
-        let mask = CreateBitmap(side as i32, side as i32, 1, 1, Some(mask_bits.as_ptr().cast()));
+        let mask = CreateBitmap(
+            side as i32,
+            side as i32,
+            1,
+            1,
+            Some(mask_bits.as_ptr().cast()),
+        );
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,

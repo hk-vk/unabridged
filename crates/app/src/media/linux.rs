@@ -79,9 +79,7 @@ fn serve(receiver: mpsc::Receiver<Message>) -> zbus::Result<()> {
     // A second copy of the app takes a name of its own.
     let instance = format!("{NAME}.instance{}", std::process::id());
     let mut owned: Option<String> = None;
-    let player = connection
-        .object_server()
-        .interface::<_, Player>(PATH)?;
+    let player = connection.object_server().interface::<_, Player>(PATH)?;
     for message in receiver {
         let (next, seeked) = match message {
             Message::Update(now, seeked) => (Some(now), seeked),
@@ -191,7 +189,10 @@ struct Player {
 
 impl Player {
     fn now(&self) -> Option<(NowPlaying, Instant)> {
-        self.shared.lock().ok().and_then(|shared| shared.now.clone())
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|shared| shared.now.clone())
     }
 }
 
@@ -264,15 +265,22 @@ impl Player {
         };
         let id = track_id(&now.id);
         let entries = [
-            ("mpris:trackid", ObjectPath::try_from(id.as_str()).ok().and_then(value)),
+            (
+                "mpris:trackid",
+                ObjectPath::try_from(id.as_str()).ok().and_then(value),
+            ),
             ("xesam:title", value(now.title.as_str())),
             (
                 "xesam:artist",
-                (!now.author.is_empty()).then(|| value(vec![now.author.as_str()])).flatten(),
+                (!now.author.is_empty())
+                    .then(|| value(vec![now.author.as_str()]))
+                    .flatten(),
             ),
             (
                 "mpris:length",
-                (now.duration > 0.).then(|| value(micros(now.duration))).flatten(),
+                (now.duration > 0.)
+                    .then(|| value(micros(now.duration)))
+                    .flatten(),
             ),
             (
                 "mpris:artUrl",

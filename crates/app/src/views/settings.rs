@@ -178,6 +178,40 @@ impl Shell {
                     )
                     .child(toggle),
             );
+        #[cfg(target_os = "macos")]
+        let appearance = {
+            let weak = cx.entity().downgrade();
+            let dock_toggle =
+                Switch::new("dock-cover", self.prefs.dock_cover).on_toggle(move |on, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.prefs.dock_cover = on;
+                        this.save_prefs(cx);
+                        this.sync_media(cx);
+                        cx.notify();
+                    });
+                });
+            appearance.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().type_style(ui::text::CALLOUT).child("Show the book in the Dock"))
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(theme.colors.ink_secondary)
+                                    .child("While a book is loaded, the Dock icon shows its cover and progress."),
+                            ),
+                    )
+                    .child(dock_toggle),
+            )
+        };
         div()
             .max_w(px(640.))
             .flex()

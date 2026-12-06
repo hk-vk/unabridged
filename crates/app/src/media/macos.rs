@@ -13,6 +13,7 @@ unsafe extern "C" {
         position: f64,
         rate: f64,
         playing: bool,
+        dock_cover: bool,
     );
     fn ba_media_clear();
 }
@@ -48,11 +49,14 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
         ba_media_update(
             title.as_ptr(),
             artist.as_ptr(),
-            cover.as_ref().map_or(std::ptr::null(), |cover| cover.as_ptr()),
+            cover
+                .as_ref()
+                .map_or(std::ptr::null(), |cover| cover.as_ptr()),
             now.duration,
             now.position,
             f64::from(now.rate),
             now.playing,
+            now.dock_cover,
         );
     }
 }
