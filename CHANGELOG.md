@@ -2,6 +2,11 @@
 
 What changed in each release of Unabridged. The release workflow copies a version's section into its GitHub release notes, so add one before tagging.
 
+## 0.3.4
+
+- **What's playing shows up in your system's media controls.** The book, its cover and your place in it appear in Control Center and the Now Playing widget on macOS, in Windows' media controls with play, pause and skip buttons on the taskbar preview, and in the media controls of Linux desktops.
+- **Your book in the Dock.** Turn on Settings, Show the book in the Dock, and while a book is loaded the Dock icon becomes its cover with a bar for the chapter's progress. It changes smoothly from the app icon and back, and the bar moves as you listen.
+
 ## 0.3.3
 
 - **Unabridged for Windows and Linux.** Install with one line in a terminal (see the README), or with the Windows setup or Linux download below. Both update themselves: when a new version is ready, "Update ready" appears in the sidebar.
