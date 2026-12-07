@@ -301,6 +301,12 @@ struct Shell {
     confirm_sign_out: bool,
     /// The Storage card is asking to confirm removing every download.
     confirm_clear_downloads: bool,
+    /// A Whisper model picked in Settings that isn't downloaded yet, waiting
+    /// for the listener to confirm the download.
+    confirm_speech_model: Option<crate::whisper::Model>,
+    /// Which group of read along's Aa menu is open: 0 for where the spoken
+    /// line sits, 1 for lines ahead.
+    read_along_menu_open: Option<u8>,
     read_along_open: bool,
     /// The sleep timer choice behind `sleep`, for the menu's checkmark.
     sleep_choice: &'static str,

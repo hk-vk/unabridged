@@ -230,6 +230,17 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Switches read along to Whisper with `model`, downloading it first if
+    /// it isn't on this Mac.
+    fn use_whisper_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
+        let switched = self.set_read_along_engine(crate::transcript::Preference::Whisper, cx);
+        if crate::whisper::selected() != model {
+            self.choose_speech_model(model, cx);
+        } else if switched {
+            self.retry_read_along(cx);
+        }
+    }
+
     /// Read along's engine and the downloaded Whisper model. Where this Mac
     /// has Apple's speech recognition, the listener picks Automatic, Apple or
     /// a Whisper model; elsewhere only the downloaded model can be switched
@@ -276,6 +287,7 @@ impl Shell {
                     ButtonVariant::Secondary
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm_speech_model = None;
                     this.switch_read_along_engine(preference_choice, cx);
                     cx.notify();
                 }))
@@ -299,11 +311,11 @@ impl Shell {
                     if this.speech_model_busy {
                         return;
                     }
-                    let switched = this.set_read_along_engine(Preference::Whisper, cx);
-                    if crate::whisper::selected() != model {
-                        this.choose_speech_model(model, cx);
-                    } else if switched {
-                        this.retry_read_along(cx);
+                    // A model that isn't on this Mac yet asks before downloading.
+                    if !crate::whisper::installed(model) {
+                        this.confirm_speech_model = Some(model);
+                    } else {
+                        this.use_whisper_model(model, cx);
                     }
                     cx.notify();
                 }))
@@ -330,7 +342,39 @@ impl Shell {
                         div(),
                         &theme,
                     ))
-                    .child(div().flex().flex_wrap().gap(px(10.)).children(buttons)),
+                    .child(div().flex().flex_wrap().gap(px(10.)).children(buttons))
+                    .children(self.confirm_speech_model.map(|model| {
+                        setting_row(
+                            format!("Download Whisper {}?", model.label()),
+                            format!(
+                                "{} MB, once. Read along then uses it for every book, and it stays on this Mac until you remove it.",
+                                model.megabytes()
+                            ),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    Button::new("settings-cancel-speech-download")
+                                        .label("Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_speech_model = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("settings-confirm-speech-download")
+                                        .label("Download")
+                                        .variant(ButtonVariant::Primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_speech_model = None;
+                                            this.use_whisper_model(model, cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                            &theme,
+                        )
+                    })),
             );
         }
         if ready || self.speech_model_busy {

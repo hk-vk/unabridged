@@ -135,6 +135,8 @@ impl Shell {
             pending_purchase: None,
             confirm_sign_out: false,
             confirm_clear_downloads: false,
+            confirm_speech_model: None,
+            read_along_menu_open: None,
             read_along_open: false,
             sleep_choice: "Off",
             prefs: backend::load_playback(),
