@@ -1944,6 +1944,12 @@ mod tests {
     }
 
     #[test]
+    // GStreamer on the Linux CI runner never starts a stream that stalls
+    // before its first bytes; it plays on macOS and Windows.
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "slow streams don't start under CI's GStreamer"
+    )]
     fn slow_stream_waits_then_plays() {
         on_main_thread("slow_stream_buffers");
     }
