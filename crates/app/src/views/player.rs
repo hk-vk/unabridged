@@ -859,13 +859,17 @@ impl Shell {
         .detach();
     }
 
-    /// Veils or shows the lines ahead of the spoken one, and saves it.
-    pub(crate) fn set_read_along_hide_ahead(&mut self, hide: bool, cx: &mut Context<Self>) {
+    /// Sets how the lines ahead of the spoken one draw, and saves it.
+    pub(crate) fn set_read_along_ahead(
+        &mut self,
+        ahead: ui::theme::ReadAlongAhead,
+        cx: &mut Context<Self>,
+    ) {
         let current = cx.theme().settings;
-        if current.read_along_hide_ahead != hide {
+        if current.read_along_ahead != ahead {
             self.apply_appearance(
                 ui::ThemeSettings {
-                    read_along_hide_ahead: hide,
+                    read_along_ahead: ahead,
                     ..current
                 },
                 cx,
@@ -1395,6 +1399,12 @@ pub(crate) fn read_along_list(
         window.request_animation_frame();
     }
     let fade = fade.min(1.);
+    // A hidden line uncovers a little slower than the highlight moves, so the
+    // reveal reads on its own.
+    let reveal = follow.changed_at.elapsed().as_secs_f32() / READ_ALONG_REVEAL.as_secs_f32();
+    if reveal < 1. && cx.theme().settings.read_along_ahead != ui::theme::ReadAlongAhead::Show {
+        window.request_animation_frame();
+    }
     let spoken = palette.on_field;
     let upcoming = palette.on_field_muted;
     // Now Playing keeps heard lines at full secondary contrast; the mini
@@ -1446,9 +1456,7 @@ pub(crate) fn read_along_list(
         top < height * 1.2 && top + item.size.height > -(height * 0.2)
     };
     let anchor = settings.read_along_anchor;
-    let hide_ahead = settings.read_along_hide_ahead;
-    // The grain holds still: a fixed texture per line.
-    let phase = 0;
+    let ahead_style = settings.read_along_ahead;
     // Room above (Bottom) or below (Top) the lines, so the spoken line holds
     // its place at the start and the end of a chapter too.
     let view_height = f32::from(viewport.size.height);
@@ -1514,37 +1522,63 @@ pub(crate) fn read_along_list(
             });
         // The spoken line fills in word by word, timed to the sentence.
         let filling = mini && !reduce_motion && current == Some(index);
-        // Lines ahead stay veiled; the one just reached uncovers with the
-        // highlight crossfade.
-        let veil = if !hide_ahead {
-            0.
-        } else if current.is_none_or(|at| index > at) {
-            1.
-        } else if current == Some(index)
-            && follow.followed == current
-            && follow.previous.is_some_and(|previous| previous < index)
-        {
-            1. - fade
-        } else {
-            0.
-        };
-        list = list.child(if filling {
+        // Lines ahead draw in the chosen style until they are reached; the
+        // spoken line and the ones before it always show in full.
+        let veiled =
+            ahead_style != ui::theme::ReadAlongAhead::Show && current.is_none_or(|at| index > at);
+        // The line just reached: its spoiler dissolves as the words fade up
+        // into place, so it reads as uncovering, not swapping.
+        let revealing = (!veiled
+            && ahead_style != ui::theme::ReadAlongAhead::Show
+            && current == Some(index)
+            && follow.previous.is_some_and(|previous| previous < index))
+        .then_some(reveal)
+        .filter(|reveal| *reveal < 1.);
+        let content = if filling {
             let span = (line.end - line.start).max(0.1);
             let progress = ((position - line.start) / span).clamp(0., 1.) as f32;
             let unread = playback::mix(upcoming, spoken, 0.35);
-            row.child(word_fill(&line.text, progress, unread, color))
-        } else if veil > 0. {
-            let phase = near_view(index).then_some(phase);
-            row.child(veiled(
+            div()
+                .child(word_fill(&line.text, progress, unread, color))
+                .into_any_element()
+        } else if veiled {
+            line_ahead(
+                ahead_style,
                 &line.text,
                 index,
-                phase,
-                veil,
-                color,
+                near_view(index),
                 palette.on_field,
-            ))
+            )
         } else {
-            row.child(line.text.clone())
+            div().child(line.text.clone()).into_any_element()
+        };
+        list = list.child(match revealing {
+            Some(t) => {
+                // Strong ease-out: most of the change lands at once, then settles.
+                let eased = 1. - (1. - t).powi(3);
+                let rise = if reduce_motion { 0. } else { 4. * (1. - eased) };
+                row.child(
+                    div()
+                        .relative()
+                        .child(div().relative().top(px(rise)).opacity(eased).child(content))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .opacity(1. - eased)
+                                .child(line_ahead(
+                                    ahead_style,
+                                    &line.text,
+                                    index,
+                                    true,
+                                    palette.on_field,
+                                )),
+                        ),
+                )
+            }
+            None => row.child(content),
         });
     }
     if still_working {
@@ -1606,48 +1640,120 @@ fn word_fill(
     gpui_kit::StyledText::new(text.to_string()).with_highlights(highlights)
 }
 
-/// A line hidden under grain: each character keeps its place but draws as a
-/// cell of `grain` at its own strength, so the words keep their shape and
-/// lose their letters, like a chat app's spoiler. `amount` runs from 1
-/// (veiled) to 0 (read). `phase` varies the texture; `None` (off screen)
-/// leaves the cells out.
-fn veiled(
+/// How long a hidden line takes to uncover once it is reached.
+const READ_ALONG_REVEAL: std::time::Duration = std::time::Duration::from_millis(420);
+
+/// A line ahead of the spoken one, drawn in `style` so it doesn't give the
+/// story away. Each keeps the line's own wrapping, so nothing shifts when it
+/// is reached. `on_screen` false draws it empty, which is cheaper and the
+/// same from where nobody can see it.
+fn line_ahead(
+    style: ui::theme::ReadAlongAhead,
     text: &str,
     seed: usize,
-    phase: Option<u64>,
-    amount: f32,
+    on_screen: bool,
     ink: gpui_kit::Hsla,
-    grain: gpui_kit::Hsla,
-) -> gpui_kit::StyledText {
-    let letters = ink.opacity(ink.a * (1. - amount));
-    let Some(phase) = phase else {
-        return gpui_kit::StyledText::new(text.to_string()).with_highlights([(
-            0..text.len(),
-            gpui_kit::HighlightStyle {
-                color: Some(letters),
-                ..Default::default()
-            },
-        )]);
+) -> gpui_kit::AnyElement {
+    use ui::theme::ReadAlongAhead;
+    let clear = gpui_kit::Hsla::transparent_black();
+    let plain = |color: gpui_kit::Hsla| {
+        div()
+            .text_color(color)
+            .child(text.to_string())
+            .into_any_element()
     };
-    let mut highlights = Vec::new();
-    for (cell, (byte, ch)) in text.char_indices().enumerate() {
-        let background = (!ch.is_whitespace()).then(|| {
-            let level = 0.6 * grain_noise(seed, cell, 0) + 0.4 * grain_noise(seed, cell, phase);
-            grain.opacity((0.08 + 0.18 * level) * amount)
-        });
-        highlights.push((
-            byte..byte + ch.len_utf8(),
-            gpui_kit::HighlightStyle {
-                color: Some(letters),
-                background_color: background,
-                ..Default::default()
-            },
-        ));
+    if !on_screen {
+        return plain(clear);
     }
-    gpui_kit::StyledText::new(text.to_string()).with_highlights(highlights)
+    match style {
+        ReadAlongAhead::Show => plain(ink),
+        ReadAlongAhead::Faded => plain(ink.opacity(0.14)),
+        ReadAlongAhead::Hidden => plain(clear),
+        // GPUI can't blur, so the line is drawn several times around a ring,
+        // each copy faint: together they smear into an unreadable haze.
+        ReadAlongAhead::Blurred => {
+            let copies = [
+                (0., 0.),
+                (2.5, 0.),
+                (-2.5, 0.),
+                (0., 2.5),
+                (0., -2.5),
+                (1.8, 1.8),
+                (-1.8, 1.8),
+                (1.8, -1.8),
+                (-1.8, -1.8),
+                (4., 1.),
+                (-4., -1.),
+                (1., 4.),
+                (-1., -4.),
+            ];
+            div()
+                .relative()
+                .child(div().text_color(clear).child(text.to_string()))
+                .children(copies.into_iter().map(|(x, y)| {
+                    div()
+                        .absolute()
+                        .top(px(y))
+                        .left(px(x))
+                        .w_full()
+                        .text_color(ink.opacity(0.07))
+                        .child(text.to_string())
+                }))
+                .into_any_element()
+        }
+        // Each letter becomes a random cell of dots, like a chat app's
+        // spoiler: the words keep their length and lose their letters.
+        ReadAlongAhead::Dots => {
+            let dots: String = text
+                .chars()
+                .enumerate()
+                .map(|(cell, ch)| {
+                    if ch.is_whitespace() {
+                        ch
+                    } else {
+                        let bits = (grain_noise(seed, cell, 0) * 255.) as u32
+                            | (grain_noise(seed, cell, 1) * 255.) as u32;
+                        char::from_u32(0x2800 + (bits & 0xFF)).unwrap_or('⣿')
+                    }
+                })
+                .collect();
+            plain_text(dots, ink.opacity(0.42))
+        }
+        // A rounded bar over each word, letters gone, thinner than the line
+        // so lines stay apart: a redacted page. Words keep their own widths
+        // (the letters are there, invisible), so the line wraps as its text.
+        ReadAlongAhead::Blocks => div()
+            .flex()
+            .flex_wrap()
+            .children(text.split_whitespace().map(|word| {
+                div()
+                    .flex()
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(gpui_kit::relative(0.24))
+                                    .bottom(gpui_kit::relative(0.2))
+                                    .rounded(px(4.))
+                                    .bg(ink.opacity(0.16)),
+                            )
+                            .child(div().text_color(clear).child(word.to_string())),
+                    )
+                    .child(div().text_color(clear).child("\u{a0}"))
+            }))
+            .into_any_element(),
+    }
 }
 
-/// A steady pseudo-random value in 0..1 for one grain cell at one tick.
+fn plain_text(text: String, color: gpui_kit::Hsla) -> gpui_kit::AnyElement {
+    div().text_color(color).child(text).into_any_element()
+}
+
+/// A steady pseudo-random value in 0..1 for one cell of a line.
 fn grain_noise(line: usize, cell: usize, phase: u64) -> f32 {
     let mut hash = (line as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (cell as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)

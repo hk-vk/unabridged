@@ -86,6 +86,9 @@ enum RowStyle {
     Heading,
     /// A caption between groups of radio rows; not clickable.
     Section,
+    /// A group's row: its name, the choice made in it, and a chevron.
+    /// Clicking it opens or closes the group and keeps the picker open.
+    Disclosure,
 }
 
 struct Stepper {
@@ -251,7 +254,9 @@ fn picker(
                         .active(|style| style.opacity(0.8))
                         .on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |shell, cx| pick(shell, cx));
-                            popover.update(cx, |state, cx| state.dismiss(window, cx));
+                            if style != RowStyle::Disclosure {
+                                popover.update(cx, |state, cx| state.dismiss(window, cx));
+                            }
                         })
                         .when(style == RowStyle::Radio, |row| {
                             row.child(radio(choice.selected, colors))
@@ -562,7 +567,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let settings = cx.theme().settings;
-        let choices: Choices = Rc::new(move |_: &Shell| {
+        let choices: Choices = Rc::new(move |shell: &Shell| {
             let radio = |label: &str, selected: bool, pick: Pick| Choice {
                 label: label.to_string(),
                 detail: None,
@@ -573,77 +578,138 @@ impl Shell {
                 indent: 0,
                 expand: None,
             };
-            let section = |label: &str| Choice {
-                style: RowStyle::Section,
-                ..radio(label, false, Rc::new(|_, _| {}))
+            // Two groups, each a row that shows its choice and opens to the
+            // options; one open at a time keeps the menu short.
+            let group = |which: u8, label: &str, choice: &str| {
+                let open = shell.read_along_menu_open == Some(which);
+                let toggle: Pick = Rc::new(move |shell: &mut Shell, cx: &mut Context<Shell>| {
+                    shell.read_along_menu_open =
+                        (shell.read_along_menu_open != Some(which)).then_some(which);
+                    cx.notify();
+                });
+                Choice {
+                    label: label.to_string(),
+                    detail: Some(choice.to_string()),
+                    selected: false,
+                    pick: toggle.clone(),
+                    stepper: None,
+                    style: RowStyle::Disclosure,
+                    indent: 0,
+                    expand: Some((open, toggle)),
+                }
             };
-            let mut rows = vec![section("Current line")];
-            rows.extend(ui::theme::ReadAlongAnchor::ALL.into_iter().map(|place| {
-                radio(
-                    place.label(),
-                    settings.read_along_anchor == place,
-                    Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
-                )
-            }));
-            rows.push(section("Lines ahead"));
-            for (label, hide) in [("Show", false), ("Hide until read", true)] {
-                rows.push(radio(
-                    label,
-                    settings.read_along_hide_ahead == hide,
-                    Rc::new(move |shell, cx| shell.set_read_along_hide_ahead(hide, cx)),
-                ));
+            let mut rows = vec![group(0, "Current line", settings.read_along_anchor.label())];
+            if shell.read_along_menu_open == Some(0) {
+                rows.extend(ui::theme::ReadAlongAnchor::ALL.into_iter().map(|place| {
+                    radio(
+                        place.label(),
+                        settings.read_along_anchor == place,
+                        Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
+                    )
+                }));
+            }
+            rows.push(group(1, "Lines ahead", settings.read_along_ahead.label()));
+            if shell.read_along_menu_open == Some(1) {
+                rows.extend(ui::theme::ReadAlongAhead::ALL.into_iter().map(|ahead| {
+                    radio(
+                        ahead.label(),
+                        settings.read_along_ahead == ahead,
+                        Rc::new(move |shell, cx| shell.set_read_along_ahead(ahead, cx)),
+                    )
+                }));
             }
             rows
         });
-        // Text size on top, smaller and larger "A" either side, like the
-        // speed picker's − and +.
+        // Text size on top: − and + round buttons either side of a sample
+        // "Aa" at the current size, with a dot per step below.
+        let step_now = usize::from(settings.read_along_step);
         let at_min = settings.with_read_along_step(-1) == settings;
         let at_max = settings.with_read_along_step(1) == settings;
         let header: Header = Rc::new(move |_: &Shell, colors, weak| {
-            let step = |id: &'static str, size: f32, delta: i8, disabled: bool| {
+            let step = |id: &'static str, icon: Icon, delta: i8, off: bool| {
                 let weak = weak.clone();
                 div()
                     .id(id)
+                    .flex_none()
                     .size(px(32.))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .font_family(ui::typography::family::BOOK)
-                    .text_size(px(size))
-                    .text_color(if disabled {
-                        colors.muted.opacity(0.45)
+                    .border_1()
+                    .border_color(if off {
+                        colors.hairline
+                    } else {
+                        colors.muted.opacity(0.6)
+                    })
+                    .child(ui::icon(icon).size(px(14.)).text_color(if off {
+                        colors.muted.opacity(0.35)
                     } else {
                         colors.ink
-                    })
-                    .when(!disabled, |el| {
+                    }))
+                    .when(!off, |el| {
                         el.cursor_pointer()
                             .hover(|style| style.bg(colors.selected))
+                            .active(|style| style.opacity(0.72))
                             .on_click(move |_, _, cx| {
                                 let _ = weak
                                     .update(cx, |shell, cx| shell.step_read_along_size(delta, cx));
                             })
                     })
-                    .child("A")
             };
+            let scale =
+                ui::theme::READ_ALONG_SCALES[step_now.min(ui::theme::READ_ALONG_SCALES.len() - 1)];
             div()
-                .flex()
-                .items_center()
-                .justify_between()
                 .px(px(6.))
                 .pt(px(6.))
                 .pb(px(8.))
                 .mb(px(2.))
                 .border_b_1()
                 .border_color(colors.hairline)
-                .child(step("read-along-smaller", 13., -1, at_min))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
                 .child(
                     div()
+                        .px(px(4.))
                         .type_style(ui::text::FOOTNOTE_STRONG)
                         .text_color(colors.muted)
                         .child("Text size"),
                 )
-                .child(step("read-along-larger", 19., 1, at_max))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(step("read-along-smaller", Icon::Minus, -1, at_min))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .h(px(30.))
+                                        .flex()
+                                        .items_center()
+                                        .font_family(ui::typography::family::BOOK)
+                                        .text_size(px(18. * scale))
+                                        .text_color(colors.ink)
+                                        .child("Aa"),
+                                )
+                                .child(div().flex().gap(px(4.)).children(
+                                    (0..ui::theme::READ_ALONG_SCALES.len()).map(|index| {
+                                        div().size(px(4.)).rounded_full().bg(if index <= step_now {
+                                            colors.ink
+                                        } else {
+                                            colors.muted.opacity(0.35)
+                                        })
+                                    }),
+                                )),
+                        )
+                        .child(step("read-along-larger", Icon::Plus, 1, at_max)),
+                )
                 .into_any_element()
         });
         picker(

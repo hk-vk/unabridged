@@ -918,7 +918,7 @@ mod tests {
                     app_icon: mode,
                     read_along_step: 3,
                     read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
-                    read_along_hide_ahead: true,
+                    read_along_ahead: ui::theme::ReadAlongAhead::Blurred,
                 };
                 let bytes = serde_json::to_vec(&AppearanceRecord::from(settings)).unwrap();
                 let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
@@ -933,6 +933,7 @@ mod tests {
             read_along_step: None,
             read_along_anchor: Some("unknown".into()),
             read_along_hide_ahead: false,
+            read_along_ahead: None,
         };
         assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
         assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
@@ -954,7 +955,19 @@ mod tests {
             old.settings().read_along_anchor,
             ui::theme::ReadAlongAnchor::Middle
         );
-        assert!(!old.settings().read_along_hide_ahead);
+        assert_eq!(
+            old.settings().read_along_ahead,
+            ui::theme::ReadAlongAhead::Show
+        );
+        // Files from when lines ahead could only be hidden: dots.
+        let hidden: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_hide_ahead":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hidden.settings().read_along_ahead,
+            ui::theme::ReadAlongAhead::Dots
+        );
     }
 
     #[test]
@@ -1066,8 +1079,13 @@ struct AppearanceRecord {
     /// Missing in files saved before read along could move the spoken line.
     #[serde(default)]
     read_along_anchor: Option<String>,
+    /// Saved before read along had a choice of styles: whether lines ahead
+    /// were hidden. Still written, so older builds keep hiding them.
     #[serde(default)]
     read_along_hide_ahead: bool,
+    /// Missing in files saved before read along had a choice of styles.
+    #[serde(default)]
+    read_along_ahead: Option<String>,
 }
 
 impl From<ui::ThemeSettings> for AppearanceRecord {
@@ -1079,7 +1097,8 @@ impl From<ui::ThemeSettings> for AppearanceRecord {
             app_icon: Some(settings.app_icon.label().into()),
             read_along_step: Some(settings.read_along_step),
             read_along_anchor: Some(settings.read_along_anchor.label().into()),
-            read_along_hide_ahead: settings.read_along_hide_ahead,
+            read_along_hide_ahead: settings.read_along_ahead != ui::theme::ReadAlongAhead::Show,
+            read_along_ahead: Some(settings.read_along_ahead.label().into()),
         }
     }
 }
@@ -1108,7 +1127,14 @@ impl AppearanceRecord {
                 .into_iter()
                 .find(|anchor| Some(anchor.label()) == self.read_along_anchor.as_deref())
                 .unwrap_or_default(),
-            read_along_hide_ahead: self.read_along_hide_ahead,
+            read_along_ahead: ui::theme::ReadAlongAhead::ALL
+                .into_iter()
+                .find(|ahead| Some(ahead.label()) == self.read_along_ahead.as_deref())
+                .unwrap_or(if self.read_along_hide_ahead {
+                    ui::theme::ReadAlongAhead::Dots
+                } else {
+                    ui::theme::ReadAlongAhead::Show
+                }),
         }
         .with_read_along_step(self.read_along_step.map_or(0, |step| {
             step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8

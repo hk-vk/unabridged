@@ -84,8 +84,8 @@ pub struct ThemeSettings {
     pub read_along_step: u8,
     /// Where read along keeps the spoken line as it scrolls.
     pub read_along_anchor: ReadAlongAnchor,
-    /// Read along veils the lines after the spoken one until they are read.
-    pub read_along_hide_ahead: bool,
+    /// How read along shows the lines after the spoken one.
+    pub read_along_ahead: ReadAlongAhead,
 }
 
 /// Where read along holds the spoken line in its view.
@@ -114,6 +114,49 @@ impl ReadAlongAnchor {
             ReadAlongAnchor::Top => "Top",
             ReadAlongAnchor::Middle => "Middle",
             ReadAlongAnchor::Bottom => "Bottom",
+        }
+    }
+}
+
+/// How read along draws the lines after the spoken one, so they don't give
+/// the story away before it is heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadAlongAhead {
+    /// Every line in full.
+    #[default]
+    Show,
+    /// Faint text: there, but easy to look past.
+    Faded,
+    /// Smeared out of focus.
+    Blurred,
+    /// A field of dots the shape of the words, like a chat app's spoiler.
+    Dots,
+    /// A solid bar over each word.
+    Blocks,
+    /// Not drawn at all; the space stays.
+    Hidden,
+}
+
+impl ReadAlongAhead {
+    /// Every style, plainest first.
+    pub const ALL: [ReadAlongAhead; 6] = [
+        ReadAlongAhead::Show,
+        ReadAlongAhead::Faded,
+        ReadAlongAhead::Blurred,
+        ReadAlongAhead::Dots,
+        ReadAlongAhead::Blocks,
+        ReadAlongAhead::Hidden,
+    ];
+
+    /// Sentence-case label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReadAlongAhead::Show => "Show",
+            ReadAlongAhead::Faded => "Faded",
+            ReadAlongAhead::Blurred => "Blurred",
+            ReadAlongAhead::Dots => "Dots",
+            ReadAlongAhead::Blocks => "Blocks",
+            ReadAlongAhead::Hidden => "Hidden",
         }
     }
 }
@@ -149,7 +192,7 @@ impl Default for ThemeSettings {
             app_icon: Mode::Automatic,
             read_along_step: READ_ALONG_DEFAULT_STEP,
             read_along_anchor: ReadAlongAnchor::Middle,
-            read_along_hide_ahead: false,
+            read_along_ahead: ReadAlongAhead::Show,
         }
     }
 }
