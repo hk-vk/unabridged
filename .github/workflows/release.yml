@@ -1,24 +1,26 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds and signs Unabridged.app, publishes a GitHub
-# release (zip, signed appcast.xml, notes from CHANGELOG.md) and points the
-# Homebrew cask at it. Installed copies find updates through
-# releases/latest/download/appcast.xml. Run it by hand with a tag name for a
-# dry run: it builds and uploads the files as an artifact, publishing nothing.
-#
-# The windows job builds a per-user installer (Inno Setup) and a zip, the
-# linux job a tarball, and both attach to the same release (or to the dry
-# run's artifacts) with the one-line installers:
+# Pushing a tag like v0.1.0 builds Unabridged for macOS, Windows and Linux at
+# the same time, and once all three succeed publishes one GitHub release with
+# every file, notes from CHANGELOG.md, the signed appcast.xml and the
+# one-line installers, then points the Homebrew cask (and, with a
+# WINGET_TOKEN secret, winget) at it:
 #   macOS/Linux: curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
 #   Windows:     powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
-# With a WINGET_TOKEN secret, the winget job then opens the winget-pkgs pull
-# request for the new version (the first version is submitted by hand).
+# Nothing is published unless all three builds pass.
+#
+# Every push to main runs the same builds as a dry run. That checks a
+# release would build, and saves the build caches on main, the only branch
+# whose caches a tag can use, so the real release starts warm. Running the
+# workflow by hand with a tag name is a dry run too. A dry run's files are
+# kept as artifacts for two weeks.
 #
 # One-time setup: tools/release-setup.sh, then the secrets it lists.
 
 on:
   push:
     tags: ['v*']
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
@@ -28,16 +30,31 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer push to main replaces its dry run; a tag's release always finishes.
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  INPUT_TAG: ${{ inputs.tag }}
+  PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
 jobs:
-  release:
+  macos:
     runs-on: xcode-27
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # The tag pushed, the one asked for, or on main the version in Cargo.toml.
+      - name: Name the version
+        run: |
+          TAG="${INPUT_TAG:-}"
+          [ -n "$TAG" ] || { [ "$GITHUB_REF_TYPE" = tag ] && TAG="$GITHUB_REF_NAME"; } ||
+            TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       # A dry run can name a tag that isn't pushed yet, since pushing one publishes.
       - name: Make the tag for a dry run
@@ -59,14 +76,12 @@ jobs:
 
       - name: Check the version
         run: |
-          VERSION="${TAG#v}"
           PLIST="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' assets/macos/Info.plist)"
           CARGO="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           if [ "$PLIST" != "$VERSION" ] || [ "$CARGO" != "$VERSION" ]; then
             echo "::error::Info.plist says $PLIST and Cargo.toml says $CARGO, but the tag is $TAG"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       # The same self-signed "Unabridged Signing" identity for every release, so
       # macOS keeps the app's permissions across updates.
@@ -91,12 +106,12 @@ jobs:
 
       - name: Zip and write the release notes
         run: |
-          ZIP="Unabridged-$VERSION.zip"
+          mkdir -p upload
+          ZIP="upload/Unabridged-$VERSION.zip"
           ditto -c -k --keepParent target/release-app/Unabridged.app "$ZIP"
-          tools/release-notes.sh "$TAG" "$ZIP" > notes.md
+          tools/release-notes.sh "$TAG" "$ZIP" > upload/notes.md
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
-          echo "SHA256=$(shasum -a 256 "$ZIP" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          cat upload/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate the signed update feed
         env:
@@ -109,45 +124,13 @@ jobs:
             --ed-key-file - --maximum-deltas 0 \
             --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/" \
             --link "https://github.com/${GITHUB_REPOSITORY}" update-feed
-          cp update-feed/appcast.xml appcast.xml
+          cp update-feed/appcast.xml upload/appcast.xml
 
-      - name: Keep the build (dry run)
-        if: env.PUBLISH != 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Unabridged-${{ env.VERSION }}
-          path: |
-            ${{ env.ZIP }}
-            notes.md
-            appcast.xml
-
-      - name: Publish the release
-        if: env.PUBLISH == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" "$ZIP" appcast.xml --title "Unabridged $VERSION" --notes-file notes.md --verify-tag
-
-      - name: Check out the Homebrew tap
-        if: env.PUBLISH == 'true'
-        uses: actions/checkout@v4
-        with:
-          repository: hk-vk/homebrew-tap
-          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
-          path: tap
-
-      - name: Update the cask
-        if: env.PUBLISH == 'true'
-        working-directory: tap
-        run: |
-          sed -i '' -E \
-            -e "s/^  version \".*\"/  version \"$VERSION\"/" \
-            -e "s/^  sha256 \".*\"/  sha256 \"$SHA256\"/" \
-            Casks/unabridged.rb
-          git diff
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Unabridged $VERSION"
-          git push
+          name: macos
+          path: upload/
+          retention-days: 14
 
       - name: Remove the signing keychain
         if: always()
@@ -155,10 +138,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    needs: release
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      PUBLISH: ${{ github.event_name == 'push' }}
       # Whisper's Vulkan shader build nests deep enough under the checkout's
       # target folder to pass Windows' 260-character path limit.
       CARGO_TARGET_DIR: C:\t
@@ -167,6 +147,14 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      - name: Name the version
+        run: |
+          TAG="${INPUT_TAG:-}"
+          [ -n "$TAG" ] || { [ "$GITHUB_REF_TYPE" = tag ] && TAG="$GITHUB_REF_NAME"; } ||
+            TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
       - name: Install Rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -203,15 +191,10 @@ jobs:
 
       - name: Zip
         run: |
-          VERSION="${TAG#v}"
-          ZIP="Unabridged-$VERSION-windows-x64.zip"
-          mkdir -p dist/Unabridged
+          mkdir -p dist/Unabridged upload
           cp "$CARGO_TARGET_DIR/release/better-audible.exe" dist/Unabridged/Unabridged.exe
           cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md dist/Unabridged/
-          (cd dist && 7z a -tzip "../$ZIP" Unabridged >/dev/null)
-          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "SETUP=dist/Unabridged-$VERSION-windows-x64-setup.exe" >> "$GITHUB_ENV"
+          (cd dist && 7z a -tzip "../upload/Unabridged-$VERSION-windows-x64.zip" Unabridged >/dev/null)
 
       - name: Build the installer
         shell: pwsh
@@ -221,54 +204,39 @@ jobs:
             choco install innosetup --yes --no-progress
             if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed' }
           }
-          & $iscc /Qp "/DAppVersion=$env:VERSION" assets\windows\unabridged.iss
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DOutputDir=..\..\upload" assets\windows\unabridged.iss
           if ($LASTEXITCODE -ne 0) { throw 'The installer did not build' }
 
       # The app's updater installs it only with this signature.
       - name: Sign the installer for updates
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: tools/sign-update.sh "$SETUP"
+        run: |
+          tools/sign-update.sh "upload/Unabridged-$VERSION-windows-x64-setup.exe"
+          cp tools/install.ps1 upload/
 
-      - name: Keep the build (dry run)
-        if: env.PUBLISH != 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Unabridged-${{ env.VERSION }}-windows
-          path: |
-            ${{ env.ZIP }}
-            ${{ env.SETUP }}
-            ${{ env.SETUP }}.sig
-            tools/install.ps1
-
-      - name: Attach to the release
-        if: env.PUBLISH == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$ZIP" "$SETUP" "$SETUP.sig" tools/install.ps1 --clobber
+          name: windows
+          path: upload/
+          retention-days: 14
 
   linux:
     # The oldest supported Ubuntu LTS, so the binary runs on any glibc since.
     runs-on: ubuntu-22.04
-    needs: release
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      PUBLISH: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Name the version
         run: |
-          sudo apt-get update
-          # The runner image's LLVM libunwind-14-dev blocks libunwind-dev,
-          # which libgstreamer1.0-dev needs.
-          sudo apt-get remove -y libunwind-14-dev || true
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang pkg-config cmake libssl-dev libfontconfig-dev \
-            libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libasound2-dev libdbus-1-dev libzstd-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libvulkan-dev
+          TAG="${INPUT_TAG:-}"
+          [ -n "$TAG" ] || { [ "$GITHUB_REF_TYPE" = tag ] && TAG="$GITHUB_REF_NAME"; } ||
+            TAG="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: tools/linux/ci-dependencies.sh
 
       - name: Install Rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -288,38 +256,72 @@ jobs:
 
       - name: Bundle
         run: |
-          VERSION="${TAG#v}"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "TARBALL=$(tools/linux/bundle.sh "$VERSION")" >> "$GITHUB_ENV"
+          mkdir -p upload
+          mv "$(tools/linux/bundle.sh "$VERSION")" upload/
+          cp tools/install.sh upload/
 
       # The app's updater installs it only with this signature.
       - name: Sign the tarball for updates
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-        run: tools/sign-update.sh "$TARBALL"
+        run: tools/sign-update.sh "upload/Unabridged-$VERSION-linux-x86_64.tar.gz"
 
-      - name: Keep the build (dry run)
-        if: env.PUBLISH != 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Unabridged-${{ env.VERSION }}-linux
-          path: |
-            ${{ env.TARBALL }}
-            ${{ env.TARBALL }}.sig
-            tools/install.sh
+          name: linux
+          path: upload/
+          retention-days: 14
 
-      - name: Attach to the release
-        if: env.PUBLISH == 'true'
+  publish:
+    # Only once every platform built, so a release never ships half its files.
+    needs: [macos, windows, linux]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" "$TARBALL" "$TARBALL.sig" tools/install.sh --clobber
+        run: |
+          VERSION="${TAG#v}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "SHA256=$(sha256sum "files/Unabridged-$VERSION.zip" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          ls -la files
+          find files -type f ! -name notes.md -print0 |
+            xargs -0 gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Unabridged $VERSION" --notes-file files/notes.md --verify-tag
+
+      - name: Check out the Homebrew tap
+        uses: actions/checkout@v4
+        with:
+          repository: hk-vk/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Update the cask
+        working-directory: tap
+        run: |
+          sed -i -E \
+            -e "s/^  version \".*\"/  version \"$VERSION\"/" \
+            -e "s/^  sha256 \".*\"/  sha256 \"$SHA256\"/" \
+            Casks/unabridged.rb
+          git diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Unabridged $VERSION"
+          git push
 
   winget:
     # Updates the hk-vk.Unabridged package once winget-pkgs has its first
     # version (submitted by hand with wingetcreate, see docs/releasing.md).
     runs-on: ubuntu-latest
-    needs: windows
-    if: github.event_name == 'push'
+    needs: publish
     env:
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
     steps:

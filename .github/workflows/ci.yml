@@ -1,7 +1,8 @@
 name: CI
 
-# Formatting, clippy and tests on every push to main and every pull request,
-# so a broken build shows up before a release tag does.
+# Formatting, clippy and tests on macOS, Windows and Linux, in parallel, on
+# every push to main and every pull request, so a broken build shows up
+# before a release tag does.
 
 on:
   push:
@@ -93,3 +94,31 @@ jobs:
 
       - name: Test the Audible crate
         run: cargo test --manifest-path crates/audible/Cargo.toml
+
+  linux:
+    name: Lint and test (Linux)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: tools/linux/ci-dependencies.sh
+
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: whisper-vulkan-linux-v1
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
