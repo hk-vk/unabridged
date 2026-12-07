@@ -38,13 +38,14 @@ impl PlaybackShortcutSurface {
         div()
             .id("playback-shortcut-surface")
             .size_full()
-            .track_focus(&self.0)
             .capture_key_down(|event, _, cx| {
                 if event.is_held && event.keystroke.key == "space" {
                     cx.global_mut::<HeldSpace>().0 = true;
                     cx.defer(|cx| cx.global_mut::<HeldSpace>().0 = false);
                 }
             })
+            // Keep the keyboard fallback out of pointer hit testing.
+            .child(div().absolute().size(px(0.)).track_focus(&self.0))
             .child(content)
     }
 }
