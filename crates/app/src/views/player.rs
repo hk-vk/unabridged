@@ -28,8 +28,6 @@ impl Shell {
             .book_palette(self.palettes.get(&active.asin).copied());
         let timeline = active.timeline();
         let fraction = timeline.fraction();
-        // The search field above the transcript is open (focused, or holding
-        // a search); then the top bar's search button steps aside.
         let search_field_open = self.transcript_search_is_open(window, cx);
         // The bar is the chapter: time into it on the left, time left in it
         // on the right, and underneath, when it ends on the clock (at the
@@ -327,37 +325,23 @@ impl Shell {
                                     })),
                             )
                             .child({
-                                let query =
-                                    self.transcript_search.read(cx).value().trim().to_string();
-                                let search_summary = self.read_along.as_ref().and_then(|read| {
-                                    let job = read.job.lock().ok()?;
-                                    (!job.lines.is_empty()).then(|| {
-                                        if query.is_empty() {
-                                            None
-                                        } else {
+                                let search_bar = search_field_open.then(|| {
+                                    let query = self.transcript_search.read(cx).value();
+                                    let query = query.trim();
+                                    let match_count = if query.is_empty() {
+                                        None
+                                    } else {
+                                        self.read_along.as_ref().and_then(|read| {
+                                            let job = read.job.lock().ok()?;
                                             Some(
-                                                transcript_matches(&job.lines, &query).len()
-                                                    + chapter_matches(
-                                                        self.player
-                                                            .as_ref()
-                                                            .map_or(&[][..], |a| &a.chapters),
-                                                        &query,
-                                                    )
-                                                    .len(),
+                                                transcript_matches(&job.lines, query).len()
+                                                    + chapter_matches(&active.chapters, query)
+                                                        .len(),
                                             )
-                                        }
-                                    })
+                                        })
+                                    };
+                                    self.transcript_search_bar(&palette, match_count, window, cx)
                                 });
-                                let search_bar = search_summary.filter(|_| search_field_open).map(
-                                    |match_count| {
-                                        self.transcript_search_bar(
-                                            &palette,
-                                            match_count,
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                );
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -779,8 +763,13 @@ impl Shell {
     }
 
     fn transcript_search_is_open(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let has_transcript_lines = self
+            .read_along
+            .as_ref()
+            .is_some_and(|read| read.job.lock().is_ok_and(|job| !job.lines.is_empty()));
         transcript_search_open(
             self.read_along_open,
+            has_transcript_lines,
             &self.transcript_search.read(cx).value(),
             gpui_kit::Focusable::focus_handle(&self.transcript_search, cx).is_focused(window),
         )
@@ -875,8 +864,13 @@ impl Shell {
     }
 }
 
-fn transcript_search_open(read_along_open: bool, query: &str, focused: bool) -> bool {
-    read_along_open && (focused || !query.trim().is_empty())
+fn transcript_search_open(
+    read_along_open: bool,
+    has_transcript_lines: bool,
+    query: &str,
+    focused: bool,
+) -> bool {
+    read_along_open && has_transcript_lines && (focused || !query.trim().is_empty())
 }
 
 /// Audible's chapter titles often repeat their own number ("13. Increase
@@ -1666,10 +1660,12 @@ mod tests {
 
     #[test]
     fn transcript_search_stays_open_with_focus_or_a_query() {
-        assert!(transcript_search_open(true, "", true));
-        assert!(transcript_search_open(true, "focus", false));
-        assert!(!transcript_search_open(true, "  ", false));
-        assert!(!transcript_search_open(false, "focus", true));
+        assert!(transcript_search_open(true, true, "", true));
+        assert!(transcript_search_open(true, true, "focus", false));
+        assert!(!transcript_search_open(true, true, "  ", false));
+        assert!(!transcript_search_open(false, true, "focus", true));
+        assert!(!transcript_search_open(true, false, "", true));
+        assert!(!transcript_search_open(true, false, "focus", false));
     }
 
     #[test]
