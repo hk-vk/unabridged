@@ -5,6 +5,26 @@ use crate::*;
 /// How many chapters after the one playing read along prepares ahead.
 const READ_AHEAD_CHAPTERS: usize = 2;
 
+pub(crate) fn shortcut_command(event: &gpui_kit::KeystrokeEvent) -> Option<media::Command> {
+    // GPUI text fields set the Input context while focused.
+    if event.action.is_some()
+        || event.input_preference == gpui_kit::InputPreference::CharacterInput
+        || event.keystroke.modifiers.number_of_modifiers() != 0
+        || event
+            .context_stack
+            .iter()
+            .any(|context| context.contains("Input"))
+    {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "space" => Some(media::Command::Toggle),
+        "left" => Some(media::Command::Skip(-30.)),
+        "right" => Some(media::Command::Skip(30.)),
+        _ => None,
+    }
+}
+
 impl Shell {
     pub(crate) fn load_chapters(&mut self, cx: &mut Context<Self>) {
         let Some(player) = &self.player else { return };
@@ -1161,6 +1181,43 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{InputPreference, KeyContext, Keystroke, KeystrokeEvent};
+
+    #[test]
+    fn playback_shortcuts_leave_text_input_and_existing_shortcuts_alone() {
+        use media::Command::{Skip, Toggle};
+
+        for (key, command) in [
+            ("space", Toggle),
+            ("left", Skip(-30.)),
+            ("right", Skip(30.)),
+        ] {
+            let mut event = KeystrokeEvent {
+                keystroke: Keystroke::parse(key).unwrap(),
+                input_preference: InputPreference::KeyBindings,
+                action: None,
+                context_stack: Vec::new(),
+            };
+            assert_eq!(shortcut_command(&event), Some(command));
+
+            event
+                .context_stack
+                .push(KeyContext::parse("Input").unwrap());
+            assert_eq!(shortcut_command(&event), None);
+            event.context_stack.clear();
+
+            event.input_preference = InputPreference::CharacterInput;
+            assert_eq!(shortcut_command(&event), None);
+            event.input_preference = InputPreference::KeyBindings;
+
+            event.action = Some(Box::new(FocusSearch));
+            assert_eq!(shortcut_command(&event), None);
+            event.action = None;
+
+            event.keystroke.modifiers.shift = true;
+            assert_eq!(shortcut_command(&event), None);
+        }
+    }
 
     #[test]
     fn a_sleep_timer_can_run_for_several_chapters() {
