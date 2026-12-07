@@ -84,6 +84,8 @@ enum RowStyle {
     Quiet,
     /// A small heading over the rows after it, still clickable (a part).
     Heading,
+    /// A caption between groups of radio rows; not clickable.
+    Section,
 }
 
 struct Stepper {
@@ -171,6 +173,18 @@ fn picker(
                 list = list.track_scroll(handle);
             }
             for (index, choice) in rows.into_iter().enumerate() {
+                if choice.style == RowStyle::Section {
+                    list = list.child(
+                        div()
+                            .px(px(10.))
+                            .pt(px(12.))
+                            .pb(px(4.))
+                            .type_style(ui::text::FOOTNOTE_STRONG)
+                            .text_color(colors.muted)
+                            .child(choice.label),
+                    );
+                    continue;
+                }
                 let stepper = choice.stepper;
                 let pick = choice.pick.clone();
                 let weak = shell.clone();
@@ -531,6 +545,64 @@ impl Shell {
             colors,
             trigger,
             Some(Rc::new(|_, colors, _| title("Stop playing", colors))),
+            choices,
+            None,
+            cx,
+        )
+    }
+
+    /// Read along's view: where the spoken line sits, and whether the lines
+    /// ahead of it show.
+    pub(crate) fn read_along_view_picker(
+        &self,
+        id: &'static str,
+        anchor: gpui_kit::Anchor,
+        colors: PickerColors,
+        trigger: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let settings = cx.theme().settings;
+        let choices: Choices = Rc::new(move |_: &Shell| {
+            let radio = |label: &str, selected: bool, pick: Pick| Choice {
+                label: label.to_string(),
+                detail: None,
+                selected,
+                pick,
+                stepper: None,
+                style: RowStyle::Radio,
+                indent: 0,
+                expand: None,
+            };
+            let mut rows: Vec<Choice> = ui::theme::ReadAlongAnchor::ALL
+                .into_iter()
+                .map(|place| {
+                    radio(
+                        place.label(),
+                        settings.read_along_anchor == place,
+                        Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
+                    )
+                })
+                .collect();
+            rows.push(Choice {
+                style: RowStyle::Section,
+                ..radio("Lines ahead", false, Rc::new(|_, _| {}))
+            });
+            for (label, hide) in [("Show", false), ("Hide until read", true)] {
+                rows.push(radio(
+                    label,
+                    settings.read_along_hide_ahead == hide,
+                    Rc::new(move |shell, cx| shell.set_read_along_hide_ahead(hide, cx)),
+                ));
+            }
+            rows
+        });
+        picker(
+            id,
+            anchor,
+            220.,
+            colors,
+            trigger,
+            Some(Rc::new(|_, colors, _| title("Current line", colors))),
             choices,
             None,
             cx,

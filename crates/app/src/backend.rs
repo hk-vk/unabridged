@@ -917,6 +917,8 @@ mod tests {
                     tint_with_cover: false,
                     app_icon: mode,
                     read_along_step: 3,
+                    read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
+                    read_along_hide_ahead: true,
                 };
                 let bytes = serde_json::to_vec(&AppearanceRecord::from(settings)).unwrap();
                 let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
@@ -929,6 +931,8 @@ mod tests {
             tint_with_cover: true,
             app_icon: None,
             read_along_step: None,
+            read_along_anchor: Some("unknown".into()),
+            read_along_hide_ahead: false,
         };
         assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
         assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
@@ -937,6 +941,20 @@ mod tests {
             ui::theme::READ_ALONG_DEFAULT_STEP
         );
         assert_eq!(unknown.settings().accent, ui::theme::AccentTheme::Ember);
+        assert_eq!(
+            unknown.settings().read_along_anchor,
+            ui::theme::ReadAlongAnchor::Middle
+        );
+        // Files from before these settings: Middle, every line shown.
+        let old: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_step":2}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old.settings().read_along_anchor,
+            ui::theme::ReadAlongAnchor::Middle
+        );
+        assert!(!old.settings().read_along_hide_ahead);
     }
 
     #[test]
@@ -1045,6 +1063,11 @@ struct AppearanceRecord {
     /// Missing in files saved before read along had a text size.
     #[serde(default)]
     read_along_step: Option<u8>,
+    /// Missing in files saved before read along could move the spoken line.
+    #[serde(default)]
+    read_along_anchor: Option<String>,
+    #[serde(default)]
+    read_along_hide_ahead: bool,
 }
 
 impl From<ui::ThemeSettings> for AppearanceRecord {
@@ -1055,6 +1078,8 @@ impl From<ui::ThemeSettings> for AppearanceRecord {
             tint_with_cover: settings.tint_with_cover,
             app_icon: Some(settings.app_icon.label().into()),
             read_along_step: Some(settings.read_along_step),
+            read_along_anchor: Some(settings.read_along_anchor.label().into()),
+            read_along_hide_ahead: settings.read_along_hide_ahead,
         }
     }
 }
@@ -1079,6 +1104,11 @@ impl AppearanceRecord {
             tint_with_cover: self.tint_with_cover,
             app_icon,
             read_along_step: ui::theme::READ_ALONG_DEFAULT_STEP,
+            read_along_anchor: ui::theme::ReadAlongAnchor::ALL
+                .into_iter()
+                .find(|anchor| Some(anchor.label()) == self.read_along_anchor.as_deref())
+                .unwrap_or_default(),
+            read_along_hide_ahead: self.read_along_hide_ahead,
         }
         .with_read_along_step(self.read_along_step.map_or(0, |step| {
             step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8
