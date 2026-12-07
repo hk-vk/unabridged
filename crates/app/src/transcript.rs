@@ -99,39 +99,105 @@ pub enum Engine {
     Whisper,
 }
 
-/// Prefer Apple's installed helper, falling back only when unavailable or unsupported.
-pub fn engine(locale: &str) -> Engine {
-    // Testing: `UNABRIDGED_READ_ALONG_ENGINE=whisper` (or `apple`) picks the
-    // engine on a Mac that has both.
+/// Which engine the listener picked in Settings (or in read along).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Preference {
+    /// Apple's where it knows the language, Whisper elsewhere.
+    #[default]
+    Automatic,
+    /// Apple's, chosen on purpose. A book in a language it doesn't know
+    /// still uses Whisper rather than not reading along at all.
+    Apple,
+    /// Whisper for every book, even where Apple's knows the language.
+    Whisper,
+}
+
+impl Preference {
+    const ALL: [Self; 3] = [Self::Automatic, Self::Apple, Self::Whisper];
+}
+
+static PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn preference() -> Preference {
+    Preference::ALL
+        .get(PREFERENCE.load(std::sync::atomic::Ordering::Relaxed) as usize)
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Uses `preference` from the next read along on. The caller starts the
+/// chapter's read along again.
+pub fn set_preference(preference: Preference) {
+    let index = Preference::ALL
+        .iter()
+        .position(|p| *p == preference)
+        .unwrap_or(0);
+    PREFERENCE.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Testing: `UNABRIDGED_READ_ALONG_ENGINE=whisper` (or `apple`) picks the
+/// engine on a Mac that has both, whatever Settings say.
+fn forced() -> Option<Engine> {
     match std::env::var("UNABRIDGED_READ_ALONG_ENGINE").as_deref() {
-        Ok("whisper") => return Engine::Whisper,
-        Ok("apple") => return Engine::Apple,
-        _ => {}
+        Ok("whisper") => Some(Engine::Whisper),
+        Ok("apple") => Some(Engine::Apple),
+        _ => None,
     }
-    static ENGINES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Engine>>> =
+}
+
+/// The engine for `locale` under the listener's preference: Apple's helper
+/// where it's installed and knows the language, unless they picked Whisper.
+pub fn engine(locale: &str) -> Engine {
+    if let Some(engine) = forced() {
+        return engine;
+    }
+    if preference() != Preference::Whisper && apple_knows(locale) {
+        Engine::Apple
+    } else {
+        Engine::Whisper
+    }
+}
+
+/// Whether this Mac has Apple's helper at all (macOS 26 or later).
+pub fn apple_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| helper().is_some())
+}
+
+/// What the helper said about each locale. It doesn't depend on the
+/// preference, so changing that needs nothing forgotten here.
+fn apple_locales() -> &'static Mutex<std::collections::HashMap<String, bool>> {
+    static LOCALES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
         std::sync::OnceLock::new();
-    let engines = ENGINES.get_or_init(Mutex::default);
-    if let Ok(engines) = engines.lock()
-        && let Some(engine) = engines.get(locale)
-    {
-        return *engine;
+    LOCALES.get_or_init(Mutex::default)
+}
+
+/// Whether Apple's helper can transcribe `locale`, asking it once per locale.
+fn apple_knows(locale: &str) -> bool {
+    if let Some(known) = apple_known(locale) {
+        return known;
     }
-    if helper().is_none() {
-        return Engine::Whisper;
+    if !apple_available() {
+        return false;
     }
     let mut unsupported = false;
     let result = run(&["status", locale], &|| false, |value| {
         unsupported = value["status"].as_str() == Some("unsupported");
     });
-    let engine = if unsupported || result.as_ref().is_err_and(|error| error == UNSUPPORTED) {
-        Engine::Whisper
-    } else {
-        Engine::Apple
-    };
-    if let Ok(mut engines) = engines.lock() {
-        engines.insert(locale.into(), engine);
+    let known = !(unsupported || result.as_ref().is_err_and(|error| error == UNSUPPORTED));
+    if let Ok(mut locales) = apple_locales().lock() {
+        locales.insert(locale.into(), known);
     }
-    engine
+    known
+}
+
+/// [`apple_knows`] without asking the helper, for the main thread: `None`
+/// until something has asked about `locale`.
+pub fn apple_known(locale: &str) -> Option<bool> {
+    if !apple_available() {
+        return Some(false);
+    }
+    apple_locales().lock().ok()?.get(locale).copied()
 }
 
 /// Runs the helper and hands each JSON line to `on_line`. A `{"error": …}`
@@ -357,20 +423,35 @@ fn cached(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<Vec<Line
     let read = |path: PathBuf| -> Option<Vec<Line>> {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     };
-    // Every place a transcript of this span can be, without asking which
-    // engine applies: that asks the Apple helper, and this runs on the main
-    // thread. A chapter has only ever been transcribed by one engine here.
-    [Engine::Apple, Engine::Whisper]
-        .into_iter()
-        .filter_map(|engine| engine_cache_path(engine, key, asin, locale, start_ms))
-        .chain(transcripts_directory(key).map(|directory| {
-            directory
-                .join(asin)
-                .join(locale)
-                .join(format!("{start_ms}.json"))
-        }))
+    // Only the engine in use, so switching engines in Settings reads the
+    // chapter again with the new one. That's found without asking the
+    // helper, as this runs on the main thread: until it has been asked
+    // about the language, either engine's transcript will do.
+    let engines: &[Engine] = match (forced(), preference(), apple_known(locale)) {
+        (Some(Engine::Whisper), ..) | (None, Preference::Whisper, _) | (None, _, Some(false)) => {
+            &[Engine::Whisper]
+        }
+        (Some(Engine::Apple), ..) | (None, _, Some(true)) => &[Engine::Apple],
+        (None, _, None) => &[Engine::Apple, Engine::Whisper],
+    };
+    // Transcripts saved before they were kept per engine came from Apple's.
+    let older = engines.contains(&Engine::Apple);
+    engines
+        .iter()
+        .filter_map(|engine| engine_cache_path(*engine, key, asin, locale, start_ms))
         .chain(
-            (locale == "en-US")
+            older
+                .then(|| transcripts_directory(key))
+                .flatten()
+                .map(|directory| {
+                    directory
+                        .join(asin)
+                        .join(locale)
+                        .join(format!("{start_ms}.json"))
+                }),
+        )
+        .chain(
+            (older && locale == "en-US")
                 .then(|| legacy_cache_path(key, asin, start_ms))
                 .flatten(),
         )
@@ -980,6 +1061,18 @@ mod tests {
             vec![(0., 120.), (120., 240.), (240., 280.)]
         );
         assert!(fetch_pieces(5., 5.).is_empty());
+    }
+
+    #[test]
+    fn settings_saved_before_the_engine_choice_read_as_automatic() {
+        let prefs: crate::backend::PlaybackPrefs =
+            serde_json::from_str(r#"{"speed": 1.0, "volume": null}"#).unwrap();
+        assert_eq!(prefs.read_along_engine, Preference::Automatic);
+        let prefs: crate::backend::PlaybackPrefs = serde_json::from_str(
+            r#"{"speed": null, "volume": null, "read_along_engine": "Whisper"}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.read_along_engine, Preference::Whisper);
     }
 
     #[test]

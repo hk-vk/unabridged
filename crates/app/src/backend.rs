@@ -1100,6 +1100,9 @@ pub struct PlaybackPrefs {
     /// Which speech model read along downloads where it uses Whisper.
     #[serde(default)]
     pub speech_model: crate::whisper::Model,
+    /// Which engine read along transcribes with: Automatic, Apple or Whisper.
+    #[serde(default)]
+    pub read_along_engine: crate::transcript::Preference,
     /// macOS: the Dock icon shows the cover and progress of the book loaded.
     #[serde(default)]
     pub dock_cover: bool,

@@ -886,6 +886,33 @@ impl Shell {
             .set_offset(point(px(0.), px(0.)));
     }
 
+    /// Remembers which engine read along uses. True when it changed; the
+    /// caller then starts the chapter's read along again.
+    pub(crate) fn set_read_along_engine(
+        &mut self,
+        preference: transcript::Preference,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if transcript::preference() == preference {
+            return false;
+        }
+        self.prefs.read_along_engine = preference;
+        self.save_prefs(cx);
+        transcript::set_preference(preference);
+        true
+    }
+
+    /// Switches read along to `preference` and reads the chapter again with it.
+    pub(crate) fn switch_read_along_engine(
+        &mut self,
+        preference: transcript::Preference,
+        cx: &mut Context<Self>,
+    ) {
+        if self.set_read_along_engine(preference, cx) {
+            self.retry_read_along(cx);
+        }
+    }
+
     /// Downloads the speech model, then transcribes the chapter.
     /// Downloads `model` for read along where it uses Whisper, remembering
     /// the choice (and deleting any other model) first.

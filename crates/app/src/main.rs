@@ -544,7 +544,9 @@ fn main() {
             self_update::install_on_quit();
         })
         .detach();
-        whisper::select(backend::load_playback().speech_model);
+        let prefs = backend::load_playback();
+        whisper::select(prefs.speech_model);
+        transcript::set_preference(prefs.read_along_engine);
         start_updater();
         open_main_window(cx);
     });

@@ -1014,6 +1014,23 @@ pub(crate) fn read_along_list(
                         content: palette.on_field,
                     })
             };
+            // The other engine, for a listener who'd rather not download
+            // this one: Whisper, or back to Apple's where it knows the
+            // language and Whisper was picked on purpose.
+            let switch = |id: &'static str, label: &'static str, to: transcript::Preference| {
+                let entity = entity.clone();
+                Chip::new(id)
+                    .label(label)
+                    .icon(Icon::Refresh, palette.on_field)
+                    .height(ui::metrics::size::POPUP)
+                    .style(ChipStyle::Outline {
+                        outline: palette.on_field_track,
+                        content: palette.on_field,
+                    })
+                    .on_click(move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.switch_read_along_engine(to, cx));
+                    })
+            };
             // Where read along uses Whisper, the listener picks the model as
             // they download it: the recommended option appears first.
             let actions = if whisper {
@@ -1044,6 +1061,23 @@ pub(crate) fn read_along_list(
                     ),
                 ]
             };
+            let other = if !whisper {
+                Some(switch(
+                    "read-along-use-whisper",
+                    "Use Whisper instead",
+                    transcript::Preference::Whisper,
+                ))
+            } else if transcript::preference() == transcript::Preference::Whisper
+                && transcript::apple_known(read.locale) != Some(false)
+            {
+                Some(switch(
+                    "read-along-use-apple",
+                    "Use built-in speech instead",
+                    transcript::Preference::Apple,
+                ))
+            } else {
+                None
+            };
             return div()
                 .flex()
                 .flex_col()
@@ -1060,7 +1094,14 @@ pub(crate) fn read_along_list(
                             )
                         }),
                 )
-                .child(div().flex().flex_wrap().gap(px(8.)).children(actions))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .children(actions)
+                        .children(other),
+                )
                 .into_any_element();
         }
         transcript::Phase::Downloading(progress) => {
