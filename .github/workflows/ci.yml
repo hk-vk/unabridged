@@ -104,6 +104,13 @@ jobs:
       - name: Install build dependencies
         run: tools/linux/ci-dependencies.sh
 
+      # The player tests play real audio: GStreamer's playbin and AAC decoder,
+      # and ffmpeg to make their test audiobook.
+      - name: Install test dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends ffmpeg \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+
       - name: Install Rust
         run: rustup show active-toolchain || rustup toolchain install
 
