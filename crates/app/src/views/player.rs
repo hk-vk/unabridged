@@ -28,10 +28,7 @@ impl Shell {
             .book_palette(self.palettes.get(&active.asin).copied());
         let timeline = active.timeline();
         let fraction = timeline.fraction();
-        // The search field above the transcript is open (focused, or holding
-        // a search); then the top bar's search button steps aside.
-        let search_field_open = !self.transcript_search.read(cx).value().trim().is_empty()
-            || gpui_kit::Focusable::focus_handle(&self.transcript_search, cx).is_focused(window);
+        let search_field_open = self.transcript_search_is_open(window, cx);
         // The bar is the chapter: time into it on the left, time left in it
         // on the right, and underneath, when it ends on the clock (at the
         // current speed) and how much of the book is left.
@@ -106,16 +103,13 @@ impl Shell {
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
             // Now Playing renders outside the window frame, so it handles
-            // the text size and search shortcuts itself.
+            // the text size shortcuts itself.
             .on_action(
                 cx.listener(|this, _: &ReadAlongLarger, _, cx| this.step_read_along_size(1, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ReadAlongSmaller, _, cx| this.step_read_along_size(-1, cx)),
             )
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.open_transcript_search(window, cx);
-            }))
             .flex()
             .flex_col()
             .font_family(ui::typography::family::UI)
@@ -331,43 +325,23 @@ impl Shell {
                                     })),
                             )
                             .child({
-                                let query =
-                                    self.transcript_search.read(cx).value().trim().to_string();
-                                let search_summary = self.read_along.as_ref().and_then(|read| {
-                                    let job = read.job.lock().ok()?;
-                                    (!job.lines.is_empty()).then(|| {
-                                        if query.is_empty() {
-                                            None
-                                        } else {
+                                let search_bar = search_field_open.then(|| {
+                                    let query = self.transcript_search.read(cx).value();
+                                    let query = query.trim();
+                                    let match_count = if query.is_empty() {
+                                        None
+                                    } else {
+                                        self.read_along.as_ref().and_then(|read| {
+                                            let job = read.job.lock().ok()?;
                                             Some(
-                                                transcript_matches(&job.lines, &query).len()
-                                                    + chapter_matches(
-                                                        self.player
-                                                            .as_ref()
-                                                            .map_or(&[][..], |a| &a.chapters),
-                                                        &query,
-                                                    )
-                                                    .len(),
+                                                transcript_matches(&job.lines, query).len()
+                                                    + chapter_matches(&active.chapters, query)
+                                                        .len(),
                                             )
-                                        }
-                                    })
+                                        })
+                                    };
+                                    self.transcript_search_bar(&palette, match_count, window, cx)
                                 });
-                                // The bar shows while searching.
-                                let search_open = !query.is_empty()
-                                    || gpui_kit::Focusable::focus_handle(
-                                        &self.transcript_search,
-                                        cx,
-                                    )
-                                    .is_focused(window);
-                                let search_bar =
-                                    search_summary.filter(|_| search_open).map(|match_count| {
-                                        self.transcript_search_bar(
-                                            &palette,
-                                            match_count,
-                                            window,
-                                            cx,
-                                        )
-                                    });
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -758,18 +732,6 @@ impl Shell {
                     .text_color(palette.on_field_muted)
                     .child(label)
             }))
-            .when(searching, |bar| {
-                bar.child(
-                    IconButton::new("clear-transcript-search", Icon::Cancel, 13.)
-                        .hit_area(24.)
-                        .color(palette.on_field_muted)
-                        .hover_fill(palette.on_field_track)
-                        .tooltip("Clear search (Esc)")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_transcript_search(window, cx);
-                        })),
-                )
-            })
             .when(!searching, |bar| {
                 bar.child(
                     div()
@@ -780,9 +742,45 @@ impl Shell {
                         .bg(palette.on_field_track)
                         .type_style(ui::text::FOOTNOTE)
                         .text_color(palette.on_field_muted)
-                        .child("⌘F"),
+                        .child(if cfg!(target_os = "macos") {
+                            "⌘F"
+                        } else {
+                            "Ctrl+F"
+                        }),
                 )
             })
+            .child(
+                IconButton::new("close-transcript-search", Icon::Cancel, 13.)
+                    .hit_area(24.)
+                    .color(palette.on_field_muted)
+                    .hover_fill(palette.on_field_track)
+                    .tooltip("Close search")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_transcript_search(window, cx);
+                    })),
+            )
+    }
+
+    fn transcript_search_is_open(&self, window: &Window, cx: &Context<Self>) -> bool {
+        let has_transcript_lines = self
+            .read_along
+            .as_ref()
+            .is_some_and(|read| read.job.lock().is_ok_and(|job| !job.lines.is_empty()));
+        transcript_search_open(
+            self.read_along_open,
+            has_transcript_lines,
+            &self.transcript_search.read(cx).value(),
+            gpui_kit::Focusable::focus_handle(&self.transcript_search, cx).is_focused(window),
+        )
+    }
+
+    pub(crate) fn toggle_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.transcript_search_is_open(window, cx) {
+            self.close_transcript_search(window, cx);
+        } else {
+            self.open_transcript_search(window, cx);
+        }
     }
 
     /// Opens read along if needed and puts the cursor in its search field.
@@ -864,6 +862,15 @@ impl Shell {
             .child(div().w(px(1.)).h_full().bg(palette.on_field_track))
             .child(half("read-along-larger", 18., 1, at_max))
     }
+}
+
+fn transcript_search_open(
+    read_along_open: bool,
+    has_transcript_lines: bool,
+    query: &str,
+    focused: bool,
+) -> bool {
+    read_along_open && has_transcript_lines && (focused || !query.trim().is_empty())
 }
 
 /// Audible's chapter titles often repeat their own number ("13. Increase
@@ -1617,7 +1624,9 @@ fn highlight_matches(
 
 #[cfg(test)]
 mod tests {
-    use super::{chapter_matches, chapter_name, match_ranges, transcript_matches};
+    use super::{
+        chapter_matches, chapter_name, match_ranges, transcript_matches, transcript_search_open,
+    };
     use crate::transcript::Line;
 
     #[test]
@@ -1647,6 +1656,16 @@ mod tests {
         ];
         assert_eq!(chapter_matches(&chapters, "storm"), vec![1, 2]);
         assert!(chapter_matches(&chapters, "  ").is_empty());
+    }
+
+    #[test]
+    fn transcript_search_stays_open_with_focus_or_a_query() {
+        assert!(transcript_search_open(true, true, "", true));
+        assert!(transcript_search_open(true, true, "focus", false));
+        assert!(!transcript_search_open(true, true, "  ", false));
+        assert!(!transcript_search_open(false, true, "focus", true));
+        assert!(!transcript_search_open(true, false, "", true));
+        assert!(!transcript_search_open(true, false, "focus", false));
     }
 
     #[test]
