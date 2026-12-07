@@ -2,6 +2,14 @@
 
 What changed in each release of Unabridged. The release workflow copies a version's section into its GitHub release notes, so add one before tagging.
 
+## 0.3.5
+
+- **Read along without spoilers.** Lines ahead of the narrator can be shown, faded, blurred, dotted, covered with blocks or hidden, and each one is revealed as it's read. The line being read can sit at the top, middle or bottom of the view.
+- **One Aa menu for read along.** Text size, where the current line sits and how lines ahead look are all in the Aa button under the transcript.
+- **Choose the speech engine.** Settings, Speech recognition picks Automatic, Apple or a Whisper model. A Whisper model that isn't downloaded yet asks before downloading.
+- **Keyboard shortcuts.** Space plays and pauses, and the left and right arrows skip back and forward 30 seconds.
+- **Close the transcript search.** The search bar has a close button, and ⌘F (Ctrl+F) opens and closes it.
+
 ## 0.3.4
 
 - **What's playing shows up in your system's media controls.** The book, its cover and your place in it appear in Control Center and the Now Playing widget on macOS, in Windows' media controls with play, pause and skip buttons on the taskbar preview, and in the media controls of Linux desktops.
