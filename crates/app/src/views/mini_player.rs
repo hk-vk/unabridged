@@ -7,14 +7,18 @@ pub(crate) const SIZE: (f32, f32) = (420., 132.);
 pub(crate) struct MiniPlayer {
     shell: Entity<Shell>,
     _subscription: gpui_kit::Subscription,
+    #[cfg(target_os = "linux")]
+    shortcuts: crate::playback::PlaybackShortcutSurface,
 }
 
 impl MiniPlayer {
-    pub(crate) fn new(shell: Entity<Shell>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(shell: Entity<Shell>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&shell, |_, _, cx| cx.notify());
         Self {
             shell,
             _subscription: subscription,
+            #[cfg(target_os = "linux")]
+            shortcuts: crate::playback::PlaybackShortcutSurface::new(_window, cx),
         }
     }
 }
@@ -160,7 +164,14 @@ const TRANSPORT_HEIGHT: f32 = 57.;
 
 impl Render for MiniPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_player(window, cx)
+        let player = self.render_player(window, cx);
+        #[cfg(target_os = "linux")]
+        {
+            self.shortcuts.prepare(window, cx);
+            self.shortcuts.wrap(player)
+        }
+        #[cfg(not(target_os = "linux"))]
+        player
     }
 }
 

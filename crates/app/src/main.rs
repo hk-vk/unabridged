@@ -523,6 +523,8 @@ fn main() {
     app.on_reopen(reopen);
     app.run(|cx| {
         gpui_kit::init(cx);
+        cx.set_global(playback::HeldSpace::default());
+        Root::register_plugin(cx, playback::PlaybackShortcutSurface::new);
         cx.bind_keys([
             gpui_kit::KeyBinding::new(shortcut!("f"), FocusSearch, None),
             gpui_kit::KeyBinding::new(shortcut!("="), ReadAlongLarger, None),
@@ -530,7 +532,9 @@ fn main() {
             gpui_kit::KeyBinding::new(shortcut!("-"), ReadAlongSmaller, None),
         ]);
         cx.observe_keystrokes(|event, _, cx| {
-            if let Some(command) = playback::shortcut_command(event) {
+            if let Some(command) =
+                playback::shortcut_command(event, cx.global::<playback::HeldSpace>().0)
+            {
                 run_main_playback_command(command, cx);
             }
         })

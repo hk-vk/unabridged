@@ -1,11 +1,77 @@
 //! Playback control: the active player, position sync, chapters, sleep timer,
 //! speed and volume.
 use crate::*;
+use gpui_kit::{FocusHandle, KeystrokeEvent};
 
 /// How many chapters after the one playing read along prepares ahead.
 const READ_AHEAD_CHAPTERS: usize = 2;
 
-pub(crate) fn shortcut_command(event: &gpui_kit::KeystrokeEvent) -> Option<media::Command> {
+#[derive(Default)]
+pub(crate) struct HeldSpace(pub(crate) bool);
+
+impl gpui_kit::Global for HeldSpace {}
+
+pub(crate) struct PlaybackShortcutSurface(FocusHandle);
+
+impl PlaybackShortcutSurface {
+    pub(crate) fn new<T: 'static>(window: &mut Window, cx: &mut Context<T>) -> Self {
+        let focus = cx.focus_handle();
+        let fallback = focus.clone();
+        cx.on_focus_lost(window, move |_, window, cx| {
+            window
+                .focus_lost_restore_target(cx)
+                .unwrap_or_else(|| fallback.clone())
+                .focus(window, cx);
+        })
+        .detach();
+        Self(focus)
+    }
+
+    pub(crate) fn prepare(&self, window: &mut Window, cx: &mut gpui_kit::App) {
+        // Without a focus target, GPUI dispatches only to the window's view node.
+        if window.focused(cx).is_none() {
+            self.0.focus(window, cx);
+        }
+    }
+
+    pub(crate) fn wrap(&self, content: impl IntoElement) -> gpui_kit::Stateful<gpui_kit::Div> {
+        div()
+            .id("playback-shortcut-surface")
+            .size_full()
+            .track_focus(&self.0)
+            .capture_key_down(|event, _, cx| {
+                if event.is_held && event.keystroke.key == "space" {
+                    cx.global_mut::<HeldSpace>().0 = true;
+                    cx.defer(|cx| cx.global_mut::<HeldSpace>().0 = false);
+                }
+            })
+            .child(content)
+    }
+}
+
+impl gpui_kit::base::RootPlugin for PlaybackShortcutSurface {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        PlaybackShortcutSurface::prepare(self, window, cx);
+    }
+
+    fn decorate(
+        &self,
+        surface: gpui_kit::AnyElement,
+        _: &Root,
+        _: &mut Window,
+        _: &mut gpui_kit::App,
+    ) -> impl IntoElement {
+        self.wrap(surface)
+    }
+}
+
+impl Render for PlaybackShortcutSurface {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::Empty
+    }
+}
+
+pub(crate) fn shortcut_command(event: &KeystrokeEvent, held: bool) -> Option<media::Command> {
     // GPUI text fields set the Input context while focused.
     if event.action.is_some()
         || event.input_preference == gpui_kit::InputPreference::CharacterInput
@@ -18,7 +84,7 @@ pub(crate) fn shortcut_command(event: &gpui_kit::KeystrokeEvent) -> Option<media
         return None;
     }
     match event.keystroke.key.as_str() {
-        "space" => Some(media::Command::Toggle),
+        "space" if !held => Some(media::Command::Toggle),
         "left" => Some(media::Command::Skip(-30.)),
         "right" => Some(media::Command::Skip(30.)),
         _ => None,
@@ -1181,7 +1247,7 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{InputPreference, KeyContext, Keystroke, KeystrokeEvent};
+    use gpui_kit::{InputPreference, KeyContext, Keystroke};
 
     #[test]
     fn playback_shortcuts_leave_text_input_and_existing_shortcuts_alone() {
@@ -1198,24 +1264,28 @@ mod tests {
                 action: None,
                 context_stack: Vec::new(),
             };
-            assert_eq!(shortcut_command(&event), Some(command));
+            assert_eq!(shortcut_command(&event, false), Some(command));
+            assert_eq!(
+                shortcut_command(&event, true),
+                (key != "space").then_some(command)
+            );
 
             event
                 .context_stack
                 .push(KeyContext::parse("Input").unwrap());
-            assert_eq!(shortcut_command(&event), None);
+            assert_eq!(shortcut_command(&event, false), None);
             event.context_stack.clear();
 
             event.input_preference = InputPreference::CharacterInput;
-            assert_eq!(shortcut_command(&event), None);
+            assert_eq!(shortcut_command(&event, false), None);
             event.input_preference = InputPreference::KeyBindings;
 
             event.action = Some(Box::new(FocusSearch));
-            assert_eq!(shortcut_command(&event), None);
+            assert_eq!(shortcut_command(&event, false), None);
             event.action = None;
 
             event.keystroke.modifiers.shift = true;
-            assert_eq!(shortcut_command(&event), None);
+            assert_eq!(shortcut_command(&event, false), None);
         }
     }
 
