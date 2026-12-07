@@ -408,6 +408,32 @@ fn dock_command(command: media::Command, cx: &mut gpui_kit::App) {
     }
 }
 
+fn toggle_player_search(_: &FocusSearch, cx: &mut gpui_kit::App) {
+    let Some(shell) = cx
+        .try_global::<MainShell>()
+        .and_then(|main| main.0.upgrade())
+    else {
+        cx.propagate();
+        return;
+    };
+    let state = shell.read(cx);
+    let Some(window) = cx.active_window().filter(|&window| {
+        state.main_window == Some(window)
+            && state.page == Page::NowPlaying
+            && state.player.is_some()
+    }) else {
+        cx.propagate();
+        return;
+    };
+    // Closing the search blurs its input; reopening also has to work without
+    // a focused descendant of the player view.
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.toggle_transcript_search(window, cx));
+        });
+    });
+}
+
 /// Opens the main window with a fresh shell.
 fn open_main_window(cx: &mut gpui_kit::App) {
     match cx.open_window(windows::main_window_options(), |window, cx| {
@@ -535,6 +561,7 @@ fn main() {
             return;
         }
         sync_app_icon(cx.window_appearance(), cx);
+        cx.on_action(toggle_player_search);
         cx.on_action(|_: &DockTogglePlayback, cx| dock_command(media::Command::Toggle, cx));
         cx.on_action(|_: &DockSkipBack, cx| dock_command(media::Command::Skip(-30.), cx));
         cx.on_action(|_: &DockSkipForward, cx| dock_command(media::Command::Skip(30.), cx));
