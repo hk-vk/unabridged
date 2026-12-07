@@ -230,136 +230,231 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The downloaded Whisper model: switch between Fast and Most accurate,
-    /// or remove it. With nothing downloaded there is nothing to show here
+    /// Read along's engine and the downloaded Whisper model. Where this Mac
+    /// has Apple's speech recognition, the listener picks Automatic, Apple or
+    /// a Whisper model; elsewhere only the downloaded model can be switched
+    /// or removed. With no choice to make there is nothing to show here
     /// (first-time download happens in Read along with progress).
     fn speech_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        use crate::transcript::Preference;
         let ready = matches!(crate::whisper::status(), Ok(crate::whisper::Status::Ready));
-        if !ready && !self.speech_model_busy {
+        let apple = crate::transcript::apple_available();
+        if !apple && !ready && !self.speech_model_busy {
             return None;
         }
+        let theme = cx.theme().clone();
         let current = crate::whisper::selected();
-        let caption = if self.speech_model_busy {
-            let progress = self.speech_model_progress.as_ref().map_or(0., |p| {
-                f32::from_bits(p.load(std::sync::atomic::Ordering::Relaxed))
-            });
-            format!("Downloading {}… {:.0}%", current.label(), progress * 100.)
-        } else {
-            format!("{}, {} MB", current.label(), current.megabytes())
-        };
-        let model_buttons = crate::whisper::Model::choices()
-            .into_iter()
-            .map(|model| {
-                let selected = current == model;
-                Button::new(format!("settings-speech-model-{}", model.id()))
-                    .label(model.choice_label())
-                    .variant(if selected {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.speech_model_busy || crate::whisper::selected() == model {
-                            return;
-                        }
-                        this.prefs.speech_model = model;
-                        this.save_prefs(cx);
-                        crate::whisper::select(model);
-                        // Already downloaded: switching is instant.
-                        if crate::whisper::installed(model) {
-                            this.retry_read_along(cx);
-                            cx.notify();
-                            return;
-                        }
-                        this.speech_model_busy = true;
-                        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-                        this.speech_model_progress = Some(progress.clone());
-                        cx.notify();
-                        // Redraws the percentage while the download runs.
-                        cx.spawn(async move |this, cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(300))
-                                    .await;
-                                let busy = this
-                                    .update(cx, |this, cx| {
-                                        cx.notify();
-                                        this.speech_model_busy
-                                    })
-                                    .unwrap_or(false);
-                                if !busy {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                        cx.spawn(async move |this, cx| {
-                            let result = cx
-                                .background_spawn(async move {
-                                    crate::whisper::download(|fraction| {
-                                        progress.store(
-                                            fraction.to_bits(),
-                                            std::sync::atomic::Ordering::Relaxed,
-                                        )
-                                    })
-                                })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.speech_model_busy = false;
-                                if let Err(error) = result {
-                                    this.download_notice = Some(error.to_string());
-                                } else {
-                                    this.retry_read_along(cx);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let action = Button::new("settings-speech-model")
-            .label("Remove")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.speech_model_busy {
-                    return;
-                }
-                this.speech_model_busy = true;
-                cx.notify();
-                cx.spawn(async move |this, cx| {
-                    let result = cx
-                        .background_spawn(async move { crate::whisper::remove() })
-                        .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.speech_model_busy = false;
-                        if let Err(error) = result {
-                            this.download_notice = Some(error.to_string());
-                        } else {
-                            this.retry_read_along(cx);
-                        }
-                        cx.notify();
-                    });
+        let preference = crate::transcript::preference();
+        let model_button = |model: crate::whisper::Model, label: String, selected: bool| {
+            Button::new(format!("settings-speech-model-{}", model.id()))
+                .label(label)
+                .variant(if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
                 })
-                .detach();
+        };
+        let mut body = div().flex().flex_col().gap(px(14.));
+        if apple {
+            // Apple's is offered unless the book playing is in a language it
+            // doesn't know (or it's already the choice, so that shows).
+            let locale = self.read_along.as_ref().map(|read| read.locale);
+            let apple_offered = preference == Preference::Apple
+                || locale
+                    .filter(|locale| !locale.is_empty())
+                    .is_none_or(|locale| crate::transcript::apple_known(locale) != Some(false));
+            let engine_button = |preference_choice: Preference, label: &'static str| {
+                Button::new(match preference_choice {
+                    Preference::Automatic => "settings-engine-automatic",
+                    Preference::Apple => "settings-engine-apple",
+                    Preference::Whisper => "settings-engine-whisper",
+                })
+                .label(label)
+                .variant(if preference == preference_choice {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.switch_read_along_engine(preference_choice, cx);
+                    cx.notify();
+                }))
+            };
+            let mut buttons = vec![engine_button(Preference::Automatic, "Automatic")];
+            if apple_offered {
+                buttons.push(engine_button(Preference::Apple, "Apple"));
+            }
+            buttons.extend(crate::whisper::Model::choices().into_iter().map(|model| {
+                let label = if crate::whisper::installed(model) {
+                    format!("Whisper {}", model.label())
+                } else {
+                    format!("Whisper {} ({} MB)", model.label(), model.megabytes())
+                };
+                model_button(
+                    model,
+                    label,
+                    preference == Preference::Whisper && current == model,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.speech_model_busy {
+                        return;
+                    }
+                    let switched = this.set_read_along_engine(Preference::Whisper, cx);
+                    if crate::whisper::selected() != model {
+                        this.choose_speech_model(model, cx);
+                    } else if switched {
+                        this.retry_read_along(cx);
+                    }
+                    cx.notify();
+                }))
             }));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .child(setting_row(
+            let caption = match preference {
+                Preference::Automatic => {
+                    "Uses your Mac’s built-in speech recognition, and Whisper for languages it doesn’t know."
+                }
+                Preference::Apple => {
+                    "Your Mac’s built-in speech recognition. Books in languages it doesn’t know use Whisper."
+                }
+                Preference::Whisper => {
+                    "Whisper, an open speech model, for every book. Fast runs smoothly on most computers; Most accurate is better with accents and names."
+                }
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(setting_row(
+                        "Speech recognition".into(),
+                        caption.into(),
+                        div(),
+                        &theme,
+                    ))
+                    .child(div().flex().flex_wrap().gap(px(10.)).children(buttons)),
+            );
+        }
+        if ready || self.speech_model_busy {
+            let caption = if self.speech_model_busy {
+                let progress = self.speech_model_progress.as_ref().map_or(0., |p| {
+                    f32::from_bits(p.load(std::sync::atomic::Ordering::Relaxed))
+                });
+                format!("Downloading {}… {:.0}%", current.label(), progress * 100.)
+            } else {
+                format!("{}, {} MB", current.label(), current.megabytes())
+            };
+            let action = Button::new("settings-speech-model")
+                .label("Remove")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.speech_model_busy {
+                        return;
+                    }
+                    this.speech_model_busy = true;
+                    cx.notify();
+                    cx.spawn(async move |this, cx| {
+                        let result = cx
+                            .background_spawn(async move { crate::whisper::remove() })
+                            .await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.speech_model_busy = false;
+                            if let Err(error) = result {
+                                this.download_notice = Some(error.to_string());
+                            } else {
+                                this.retry_read_along(cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }));
+            let mut model_row = div().flex().flex_col().gap(px(14.)).child(setting_row(
                 "Whisper speech model".into(),
                 caption,
                 action,
-                cx.theme(),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(10.))
-                    .children(model_buttons),
-            );
+                &theme,
+            ));
+            // With Apple's on offer the models are picked in the row above.
+            if !apple {
+                let model_buttons = crate::whisper::Model::choices()
+                    .into_iter()
+                    .map(|model| {
+                        model_button(model, model.choice_label(), current == model).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if this.speech_model_busy || crate::whisper::selected() == model {
+                                    return;
+                                }
+                                this.choose_speech_model(model, cx);
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                model_row = model_row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .children(model_buttons),
+                );
+            }
+            if apple {
+                body = body.child(div().h(px(1.)).bg(theme.colors.hairline));
+            }
+            body = body.child(model_row);
+        }
         Some(settings_section(Icon::Download, "Read along", body, cx))
+    }
+
+    /// Uses Whisper `model` from now on: straight away when it's downloaded,
+    /// otherwise after downloading it here, with progress in the model row.
+    fn choose_speech_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
+        self.prefs.speech_model = model;
+        self.save_prefs(cx);
+        crate::whisper::select(model);
+        // Already downloaded: switching is instant.
+        if crate::whisper::installed(model) {
+            self.retry_read_along(cx);
+            return;
+        }
+        self.speech_model_busy = true;
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.speech_model_progress = Some(progress.clone());
+        // Redraws the percentage while the download runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let busy = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.speech_model_busy
+                    })
+                    .unwrap_or(false);
+                if !busy {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::whisper::download(|fraction| {
+                        progress.store(fraction.to_bits(), std::sync::atomic::Ordering::Relaxed)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.speech_model_busy = false;
+                if let Err(error) = result {
+                    this.download_notice = Some(error.to_string());
+                } else {
+                    this.retry_read_along(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn account_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
