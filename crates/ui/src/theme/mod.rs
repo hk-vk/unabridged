@@ -82,6 +82,40 @@ pub struct ThemeSettings {
     pub app_icon: Mode,
     /// Read along text size, an index into [`READ_ALONG_SCALES`].
     pub read_along_step: u8,
+    /// Where read along keeps the spoken line as it scrolls.
+    pub read_along_anchor: ReadAlongAnchor,
+    /// Read along veils the lines after the spoken one until they are read.
+    pub read_along_hide_ahead: bool,
+}
+
+/// Where read along holds the spoken line in its view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadAlongAnchor {
+    /// At the top: the most lines ahead in view.
+    Top,
+    /// Under the line or two just heard (the original placement).
+    #[default]
+    Middle,
+    /// Near the bottom: the lines just heard above it, little ahead.
+    Bottom,
+}
+
+impl ReadAlongAnchor {
+    /// Every placement, top to bottom.
+    pub const ALL: [ReadAlongAnchor; 3] = [
+        ReadAlongAnchor::Top,
+        ReadAlongAnchor::Middle,
+        ReadAlongAnchor::Bottom,
+    ];
+
+    /// Sentence-case label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ReadAlongAnchor::Top => "Top",
+            ReadAlongAnchor::Middle => "Middle",
+            ReadAlongAnchor::Bottom => "Bottom",
+        }
+    }
 }
 
 /// Read along text sizes, as multiples of the design size.
@@ -114,6 +148,8 @@ impl Default for ThemeSettings {
             tint_with_cover: true,
             app_icon: Mode::Automatic,
             read_along_step: READ_ALONG_DEFAULT_STEP,
+            read_along_anchor: ReadAlongAnchor::Middle,
+            read_along_hide_ahead: false,
         }
     }
 }

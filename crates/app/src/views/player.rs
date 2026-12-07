@@ -603,10 +603,18 @@ impl Shell {
                     .items_center()
                     .justify_end()
                     .gap(px(18.))
-                    // Text size sits on this side: with a sleep timer's label
-                    // the left side had no room and ran into the transport.
+                    // Read along's view menu (text size, where the spoken line
+                    // sits, lines ahead) sits on this side: with a sleep
+                    // timer's label the left side had no room and ran into the
+                    // transport.
                     .when(self.read_along_open, |el| {
-                        el.child(self.read_along_size_control(palette, cx))
+                        el.child(self.read_along_view_picker(
+                            "read-along-view-menu",
+                            gpui_kit::Anchor::BottomRight,
+                            menus::PickerColors::field(palette),
+                            read_along_view_trigger(palette),
+                            cx,
+                        ))
                     })
                     .children(
                         active
@@ -816,52 +824,74 @@ impl Shell {
         }
     }
 
-    /// Smaller and larger "A" buttons for the read along text, in one pill.
-    fn read_along_size_control(
-        &self,
-        palette: &ui::theme::BookPalette,
+    /// Moves where read along holds the spoken line, and saves it.
+    pub(crate) fn set_read_along_anchor(
+        &mut self,
+        anchor: ui::theme::ReadAlongAnchor,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
-        let settings = cx.theme().settings;
-        let at_min = settings.with_read_along_step(-1) == settings;
-        let at_max = settings.with_read_along_step(1) == settings;
-        let half = |id: &'static str, size: f32, delta: i8, disabled: bool| {
-            div()
-                .id(id)
-                .w(px(30.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(ui::typography::family::BOOK)
-                .text_size(px(size))
-                .text_color(if disabled {
-                    palette.on_field_muted.opacity(0.45)
-                } else {
-                    palette.on_field
-                })
-                .when(!disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(palette.on_field_track))
-                        .active(|style| style.opacity(0.72))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.step_read_along_size(delta, cx)),
-                        )
-                })
-                .child("A")
-        };
-        div()
-            .h(px(ui::metrics::size::FIELD_PILL))
-            .flex_none()
-            .flex()
-            .rounded_full()
-            .overflow_hidden()
-            .border_1()
-            .border_color(palette.on_field_track)
-            .child(half("read-along-smaller", 13., -1, at_min))
-            .child(div().w(px(1.)).h_full().bg(palette.on_field_track))
-            .child(half("read-along-larger", 18., 1, at_max))
+    ) {
+        let current = cx.theme().settings;
+        if current.read_along_anchor == anchor {
+            return;
+        }
+        self.apply_appearance(
+            ui::ThemeSettings {
+                read_along_anchor: anchor,
+                ..current
+            },
+            cx,
+        );
+        // Scroll to the new place now, and again once the list has been laid
+        // out with its new padding.
+        self.read_along_follow.followed = None;
+        self.mini_follow.followed = None;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(60))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.read_along_follow.followed = None;
+                this.mini_follow.followed = None;
+                this.follow_read_along(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
+
+    /// Veils or shows the lines ahead of the spoken one, and saves it.
+    pub(crate) fn set_read_along_hide_ahead(&mut self, hide: bool, cx: &mut Context<Self>) {
+        let current = cx.theme().settings;
+        if current.read_along_hide_ahead != hide {
+            self.apply_appearance(
+                ui::ThemeSettings {
+                    read_along_hide_ahead: hide,
+                    ..current
+                },
+                cx,
+            );
+        }
+    }
+}
+
+/// The trigger for read along's view menu: "Aa" in the book face, in the
+/// field pill the dock's other controls use.
+fn read_along_view_trigger(palette: &ui::theme::BookPalette) -> gpui_kit::Div {
+    div()
+        .h(px(ui::metrics::size::FIELD_PILL))
+        .px(px(12.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(palette.on_field_track)
+        .cursor_pointer()
+        .hover(|style| style.bg(palette.on_field_track))
+        .font_family(ui::typography::family::BOOK)
+        .text_color(palette.on_field)
+        .child(div().text_size(px(17.)).child("A"))
+        .child(div().text_size(px(13.)).child("a"))
 }
 
 fn transcript_search_open(
@@ -921,6 +951,10 @@ pub(crate) enum ReadAlongPlace {
 ///
 /// In the mini player the spoken line also fills in word by word as it is
 /// read, lines already heard fall back, and lines further ahead fade out.
+///
+/// With lines ahead set to "Hide until read", lines not yet read are veiled in a still
+/// grain the shape of their words, and uncover as they are spoken. Search
+/// results always show their text: searching is asking to see it.
 pub(crate) fn read_along_list(
     shell: &Shell,
     place: ReadAlongPlace,
@@ -936,7 +970,8 @@ pub(crate) fn read_along_list(
         &shell.read_along_follow
     };
     let reduce_motion = cx.reduce_motion();
-    let text_scale = cx.theme().settings.read_along_scale();
+    let settings = cx.theme().settings;
+    let text_scale = settings.read_along_scale();
     let message = |text: &str| {
         div()
             .type_style(ui::text::BODY)
@@ -1380,7 +1415,8 @@ pub(crate) fn read_along_list(
     let viewport = follow.scroll.bounds();
     let offset = follow.scroll.offset().y;
     let edge_fade = |index: usize| -> f32 {
-        if viewport.size.height <= px(0.) {
+        // The spoken line never fades, wherever its anchor puts it.
+        if viewport.size.height <= px(0.) || current == Some(index) {
             return 1.;
         }
         let Some(item) = follow.scroll.bounds_for_item(index) else {
@@ -1399,6 +1435,32 @@ pub(crate) fn read_along_list(
         let smooth = |t: f32| t * t * (3. - 2. * t);
         smooth(from_top.min(from_bottom))
     };
+    // Whether a line sat in or near the view last frame; veils off screen
+    // skip their grain.
+    let near_view = |index: usize| -> bool {
+        let height = viewport.size.height;
+        let Some(item) = follow.scroll.bounds_for_item(index) else {
+            return true;
+        };
+        let top = item.origin.y + offset - viewport.origin.y;
+        top < height * 1.2 && top + item.size.height > -(height * 0.2)
+    };
+    let anchor = settings.read_along_anchor;
+    let hide_ahead = settings.read_along_hide_ahead;
+    // The grain holds still: a fixed texture per line.
+    let phase = 0;
+    // Room above (Bottom) or below (Top) the lines, so the spoken line holds
+    // its place at the start and the end of a chapter too.
+    let view_height = f32::from(viewport.size.height);
+    let (pad_top, pad_bottom) = if mini { (40., 240.) } else { (0., 120.) };
+    let pad_top = match anchor {
+        ui::theme::ReadAlongAnchor::Bottom => f32::max(pad_top, view_height * 0.7),
+        _ => pad_top,
+    };
+    let pad_bottom = match anchor {
+        ui::theme::ReadAlongAnchor::Top => f32::max(pad_bottom, view_height),
+        _ => pad_bottom,
+    };
     let mut list = div()
         .id(id)
         .size_full()
@@ -1407,8 +1469,8 @@ pub(crate) fn read_along_list(
         .flex()
         .flex_col()
         .gap(px(if mini { 10. } else { 14. }))
-        .when(mini, |list| list.pt(px(40.)).pb(px(240.)))
-        .when(!mini, |list| list.pb(px(120.)));
+        .pt(px(pad_top))
+        .pb(px(pad_bottom));
     for (index, line) in job.lines.iter().enumerate() {
         let target = (line.start / duration).clamp(0., 1.) as f32;
         let resting = |at_line: Option<usize>| match at_line {
@@ -1452,11 +1514,35 @@ pub(crate) fn read_along_list(
             });
         // The spoken line fills in word by word, timed to the sentence.
         let filling = mini && !reduce_motion && current == Some(index);
+        // Lines ahead stay veiled; the one just reached uncovers with the
+        // highlight crossfade.
+        let veil = if !hide_ahead {
+            0.
+        } else if current.is_none_or(|at| index > at) {
+            1.
+        } else if current == Some(index)
+            && follow.followed == current
+            && follow.previous.is_some_and(|previous| previous < index)
+        {
+            1. - fade
+        } else {
+            0.
+        };
         list = list.child(if filling {
             let span = (line.end - line.start).max(0.1);
             let progress = ((position - line.start) / span).clamp(0., 1.) as f32;
             let unread = playback::mix(upcoming, spoken, 0.35);
             row.child(word_fill(&line.text, progress, unread, color))
+        } else if veil > 0. {
+            let phase = near_view(index).then_some(phase);
+            row.child(veiled(
+                &line.text,
+                index,
+                phase,
+                veil,
+                color,
+                palette.on_field,
+            ))
         } else {
             row.child(line.text.clone())
         });
@@ -1518,6 +1604,58 @@ fn word_fill(
         push(start, text.len(), first_char, chars_before - first_char);
     }
     gpui_kit::StyledText::new(text.to_string()).with_highlights(highlights)
+}
+
+/// A line hidden under grain: each character keeps its place but draws as a
+/// cell of `grain` at its own strength, so the words keep their shape and
+/// lose their letters, like a chat app's spoiler. `amount` runs from 1
+/// (veiled) to 0 (read). `phase` varies the texture; `None` (off screen)
+/// leaves the cells out.
+fn veiled(
+    text: &str,
+    seed: usize,
+    phase: Option<u64>,
+    amount: f32,
+    ink: gpui_kit::Hsla,
+    grain: gpui_kit::Hsla,
+) -> gpui_kit::StyledText {
+    let letters = ink.opacity(ink.a * (1. - amount));
+    let Some(phase) = phase else {
+        return gpui_kit::StyledText::new(text.to_string()).with_highlights([(
+            0..text.len(),
+            gpui_kit::HighlightStyle {
+                color: Some(letters),
+                ..Default::default()
+            },
+        )]);
+    };
+    let mut highlights = Vec::new();
+    for (cell, (byte, ch)) in text.char_indices().enumerate() {
+        let background = (!ch.is_whitespace()).then(|| {
+            let level = 0.6 * grain_noise(seed, cell, 0) + 0.4 * grain_noise(seed, cell, phase);
+            grain.opacity((0.08 + 0.18 * level) * amount)
+        });
+        highlights.push((
+            byte..byte + ch.len_utf8(),
+            gpui_kit::HighlightStyle {
+                color: Some(letters),
+                background_color: background,
+                ..Default::default()
+            },
+        ));
+    }
+    gpui_kit::StyledText::new(text.to_string()).with_highlights(highlights)
+}
+
+/// A steady pseudo-random value in 0..1 for one grain cell at one tick.
+fn grain_noise(line: usize, cell: usize, phase: u64) -> f32 {
+    let mut hash = (line as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (cell as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ phase.wrapping_mul(0x1656_67B1_9E37_79F9);
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    hash ^= hash >> 33;
+    (hash >> 40) as f32 / (1u64 << 24) as f32
 }
 
 /// Shimmering label and line-shaped bars while a transcript is on its way.

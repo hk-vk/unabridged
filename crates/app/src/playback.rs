@@ -1061,9 +1061,11 @@ impl Shell {
         self.mini_follow.followed = None;
     }
 
-    /// Scrolls the transcript so the spoken line sits in the upper third.
+    /// Scrolls the transcript so the spoken line sits where the listener
+    /// chose: top, upper third or near the bottom.
     pub(crate) fn follow_read_along(&mut self, cx: &Context<Self>) {
         let reduce_motion = cx.reduce_motion();
+        let anchor = cx.theme().settings.read_along_anchor;
         let searching = !self.transcript_search.read(cx).value().trim().is_empty();
         let Some(active) = &self.player else {
             return;
@@ -1082,10 +1084,11 @@ impl Shell {
         };
         if self.read_along_open && self.page == Page::NowPlaying && !searching {
             self.read_along_follow
-                .follow(current, prepended, reduce_motion);
+                .follow(current, prepended, anchor, reduce_motion);
         }
         if self.mini_lyrics && self.mini_window.is_some() {
-            self.mini_follow.follow(current, prepended, reduce_motion);
+            self.mini_follow
+                .follow(current, prepended, anchor, reduce_motion);
         }
     }
 
@@ -1149,8 +1152,14 @@ impl Follow {
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
-    /// Scrolls so the spoken line sits 30% down the view.
-    fn follow(&mut self, current: usize, prepended: usize, reduce_motion: bool) {
+    /// Scrolls so the spoken line sits where `anchor` puts it.
+    fn follow(
+        &mut self,
+        current: usize,
+        prepended: usize,
+        anchor: ui::theme::ReadAlongAnchor,
+        reduce_motion: bool,
+    ) {
         let shifted = prepended > self.prepended_seen;
         if shifted {
             let delta = prepended - self.prepended_seen;
@@ -1171,9 +1180,9 @@ impl Follow {
             return;
         };
         // Child bounds are laid out without the scroll applied, so the offset
-        // that puts the line 30% down the viewport doesn't depend on the
-        // current one.
-        let target = viewport.origin.y - item.origin.y + viewport.size.height * 0.3;
+        // that puts the line at its anchor doesn't depend on the current one.
+        let target = viewport.origin.y - item.origin.y
+            + anchor_top(anchor, viewport.size.height, item.size.height);
         let target = target.clamp(-handle.max_offset().y, px(0.));
         if reduce_motion || shifted {
             handle.set_offset(point(handle.offset().x, target));
@@ -1191,6 +1200,24 @@ impl Follow {
             self.changed_at = std::time::Instant::now();
         }
         self.followed = Some(current);
+    }
+}
+
+/// How far down the view the top of the spoken line sits for `anchor`.
+pub(crate) fn anchor_top(
+    anchor: ui::theme::ReadAlongAnchor,
+    viewport: gpui_kit::Pixels,
+    line: gpui_kit::Pixels,
+) -> gpui_kit::Pixels {
+    match anchor {
+        ui::theme::ReadAlongAnchor::Top => px(0.),
+        ui::theme::ReadAlongAnchor::Middle => viewport * 0.3,
+        // The line's foot rests just above where the list fades out, so a
+        // long line grows upward instead of into the fade.
+        ui::theme::ReadAlongAnchor::Bottom => {
+            let top = viewport * 0.78 - line;
+            if top > px(0.) { top } else { px(0.) }
+        }
     }
 }
 
@@ -1315,6 +1342,19 @@ mod tests {
             event.keystroke.modifiers.shift = true;
             assert_eq!(shortcut_command(&event, false), None);
         }
+    }
+
+    #[test]
+    fn the_spoken_line_sits_where_its_anchor_says() {
+        use ui::theme::ReadAlongAnchor;
+        let view = px(500.);
+        let line = px(60.);
+        assert_eq!(anchor_top(ReadAlongAnchor::Top, view, line), px(0.));
+        assert_eq!(anchor_top(ReadAlongAnchor::Middle, view, line), px(150.));
+        // Bottom rests the line's foot at 78%, above the fade.
+        assert_eq!(anchor_top(ReadAlongAnchor::Bottom, view, line), px(330.));
+        // A line taller than the room above that stays in view from the top.
+        assert_eq!(anchor_top(ReadAlongAnchor::Bottom, view, px(450.)), px(0.));
     }
 
     #[test]
