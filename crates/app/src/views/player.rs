@@ -629,24 +629,18 @@ impl Shell {
                     .items_center()
                     .justify_end()
                     .gap(px(18.))
-                    // Text size sits on this side: with a sleep timer's label
-                    // the left side had no room and ran into the transport.
-                    // Where the spoken line sits goes with it.
+                    // Read along's view menu (text size, where the spoken line
+                    // sits, lines ahead) sits on this side: with a sleep
+                    // timer's label the left side had no room and ran into the
+                    // transport.
                     .when(self.read_along_open, |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(self.read_along_view_picker(
-                                    "read-along-view-menu",
-                                    gpui_kit::Anchor::BottomRight,
-                                    menus::PickerColors::field(palette),
-                                    read_along_view_glyph(palette, cx.theme().settings),
-                                    cx,
-                                ))
-                                .child(self.read_along_size_control(palette, cx)),
-                        )
+                        el.child(self.read_along_view_picker(
+                            "read-along-view-menu",
+                            gpui_kit::Anchor::BottomRight,
+                            menus::PickerColors::field(palette),
+                            read_along_view_trigger(palette),
+                            cx,
+                        ))
                     })
                     .children(
                         active
@@ -880,108 +874,26 @@ impl Shell {
             );
         }
     }
-
-    /// Smaller and larger "A" buttons for the read along text, in one pill.
-    fn read_along_size_control(
-        &self,
-        palette: &ui::theme::BookPalette,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::Div {
-        let settings = cx.theme().settings;
-        let at_min = settings.with_read_along_step(-1) == settings;
-        let at_max = settings.with_read_along_step(1) == settings;
-        let half = |id: &'static str, size: f32, delta: i8, disabled: bool| {
-            div()
-                .id(id)
-                .w(px(30.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(ui::typography::family::BOOK)
-                .text_size(px(size))
-                .text_color(if disabled {
-                    palette.on_field_muted.opacity(0.45)
-                } else {
-                    palette.on_field
-                })
-                .when(!disabled, |el| {
-                    el.cursor_pointer()
-                        .hover(|style| style.bg(palette.on_field_track))
-                        .active(|style| style.opacity(0.72))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.step_read_along_size(delta, cx)),
-                        )
-                })
-                .child("A")
-        };
-        div()
-            .h(px(ui::metrics::size::FIELD_PILL))
-            .flex_none()
-            .flex()
-            .rounded_full()
-            .overflow_hidden()
-            .border_1()
-            .border_color(palette.on_field_track)
-            .child(half("read-along-smaller", 13., -1, at_min))
-            .child(div().w(px(1.)).h_full().bg(palette.on_field_track))
-            .child(half("read-along-larger", 18., 1, at_max))
-    }
 }
 
-/// The trigger for read along's view picker: three rules, the bright one
-/// where the spoken line sits, the ones after it dotted while lines ahead
-/// are hidden.
-fn read_along_view_glyph(
-    palette: &ui::theme::BookPalette,
-    settings: ui::ThemeSettings,
-) -> gpui_kit::Div {
-    let at = ui::theme::ReadAlongAnchor::ALL
-        .iter()
-        .position(|place| *place == settings.read_along_anchor)
-        .unwrap_or(1);
-    let rule = |index: usize| {
-        if settings.read_along_hide_ahead && index > at {
-            div()
-                .w_full()
-                .h(px(2.))
-                .flex()
-                .justify_between()
-                .children((0..4).map(|_| {
-                    div()
-                        .size(px(2.))
-                        .rounded(px(1.))
-                        .bg(palette.on_field_muted)
-                }))
-        } else {
-            div().w_full().h(px(2.)).rounded(px(1.)).bg(if index == at {
-                palette.on_field
-            } else {
-                palette.on_field_muted.opacity(0.55)
-            })
-        }
-    };
+/// The trigger for read along's view menu: "Aa" in the book face, in the
+/// field pill the dock's other controls use.
+fn read_along_view_trigger(palette: &ui::theme::BookPalette) -> gpui_kit::Div {
     div()
         .h(px(ui::metrics::size::FIELD_PILL))
-        .w(px(36.))
+        .px(px(12.))
         .flex_none()
         .flex()
         .items_center()
-        .justify_center()
         .rounded_full()
         .border_1()
         .border_color(palette.on_field_track)
         .cursor_pointer()
         .hover(|style| style.bg(palette.on_field_track))
-        .child(
-            div()
-                .w(px(14.))
-                .h(px(12.))
-                .flex()
-                .flex_col()
-                .justify_between()
-                .children((0..3).map(rule)),
-        )
+        .font_family(ui::typography::family::BOOK)
+        .text_color(palette.on_field)
+        .child(div().text_size(px(17.)).child("A"))
+        .child(div().text_size(px(13.)).child("a"))
 }
 
 /// Audible's chapter titles often repeat their own number ("13. Increase
@@ -1033,7 +945,7 @@ pub(crate) enum ReadAlongPlace {
 /// In the mini player the spoken line also fills in word by word as it is
 /// read, lines already heard fall back, and lines further ahead fade out.
 ///
-/// With lines ahead set to "Hide until read", lines not yet read are veiled in a twinkling
+/// With lines ahead set to "Hide until read", lines not yet read are veiled in a still
 /// grain the shape of their words, and uncover as they are spoken. Search
 /// results always show their text: searching is asking to see it.
 pub(crate) fn read_along_list(
@@ -1487,15 +1399,8 @@ pub(crate) fn read_along_list(
     };
     let anchor = settings.read_along_anchor;
     let hide_ahead = settings.read_along_hide_ahead;
-    // The grain twinkles on the shell's 200 ms tick, and holds still for
-    // reduced motion.
-    let phase = if reduce_motion {
-        0
-    } else {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| (since.as_millis() / 200) as u64)
-    };
+    // The grain holds still: a fixed texture per line.
+    let phase = 0;
     // Room above (Bottom) or below (Top) the lines, so the spoken line holds
     // its place at the start and the end of a chapter too.
     let view_height = f32::from(viewport.size.height);
@@ -1656,7 +1561,7 @@ fn word_fill(
 /// A line hidden under grain: each character keeps its place but draws as a
 /// cell of `grain` at its own strength, so the words keep their shape and
 /// lose their letters, like a chat app's spoiler. `amount` runs from 1
-/// (veiled) to 0 (read). `phase` twinkles the cells; `None` (off screen)
+/// (veiled) to 0 (read). `phase` varies the texture; `None` (off screen)
 /// leaves the cells out.
 fn veiled(
     text: &str,
@@ -1679,8 +1584,6 @@ fn veiled(
     let mut highlights = Vec::new();
     for (cell, (byte, ch)) in text.char_indices().enumerate() {
         let background = (!ch.is_whitespace()).then(|| {
-            // Mostly a fixed texture, partly redrawn each tick: a shimmer,
-            // not static.
             let level = 0.6 * grain_noise(seed, cell, 0) + 0.4 * grain_noise(seed, cell, phase);
             grain.opacity((0.08 + 0.18 * level) * amount)
         });

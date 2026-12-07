@@ -551,8 +551,8 @@ impl Shell {
         )
     }
 
-    /// Read along's view: where the spoken line sits, and whether the lines
-    /// ahead of it show.
+    /// Read along's view: text size, where the spoken line sits, and whether
+    /// the lines ahead of it show.
     pub(crate) fn read_along_view_picker(
         &self,
         id: &'static str,
@@ -573,20 +573,19 @@ impl Shell {
                 indent: 0,
                 expand: None,
             };
-            let mut rows: Vec<Choice> = ui::theme::ReadAlongAnchor::ALL
-                .into_iter()
-                .map(|place| {
-                    radio(
-                        place.label(),
-                        settings.read_along_anchor == place,
-                        Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
-                    )
-                })
-                .collect();
-            rows.push(Choice {
+            let section = |label: &str| Choice {
                 style: RowStyle::Section,
-                ..radio("Lines ahead", false, Rc::new(|_, _| {}))
-            });
+                ..radio(label, false, Rc::new(|_, _| {}))
+            };
+            let mut rows = vec![section("Current line")];
+            rows.extend(ui::theme::ReadAlongAnchor::ALL.into_iter().map(|place| {
+                radio(
+                    place.label(),
+                    settings.read_along_anchor == place,
+                    Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
+                )
+            }));
+            rows.push(section("Lines ahead"));
             for (label, hide) in [("Show", false), ("Hide until read", true)] {
                 rows.push(radio(
                     label,
@@ -596,13 +595,64 @@ impl Shell {
             }
             rows
         });
+        // Text size on top, smaller and larger "A" either side, like the
+        // speed picker's − and +.
+        let at_min = settings.with_read_along_step(-1) == settings;
+        let at_max = settings.with_read_along_step(1) == settings;
+        let header: Header = Rc::new(move |_: &Shell, colors, weak| {
+            let step = |id: &'static str, size: f32, delta: i8, disabled: bool| {
+                let weak = weak.clone();
+                div()
+                    .id(id)
+                    .size(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .font_family(ui::typography::family::BOOK)
+                    .text_size(px(size))
+                    .text_color(if disabled {
+                        colors.muted.opacity(0.45)
+                    } else {
+                        colors.ink
+                    })
+                    .when(!disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|style| style.bg(colors.selected))
+                            .on_click(move |_, _, cx| {
+                                let _ = weak
+                                    .update(cx, |shell, cx| shell.step_read_along_size(delta, cx));
+                            })
+                    })
+                    .child("A")
+            };
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(6.))
+                .pt(px(6.))
+                .pb(px(8.))
+                .mb(px(2.))
+                .border_b_1()
+                .border_color(colors.hairline)
+                .child(step("read-along-smaller", 13., -1, at_min))
+                .child(
+                    div()
+                        .type_style(ui::text::FOOTNOTE_STRONG)
+                        .text_color(colors.muted)
+                        .child("Text size"),
+                )
+                .child(step("read-along-larger", 19., 1, at_max))
+                .into_any_element()
+        });
         picker(
             id,
             anchor,
             220.,
             colors,
             trigger,
-            Some(Rc::new(|_, colors, _| title("Current line", colors))),
+            Some(header),
             choices,
             None,
             cx,
