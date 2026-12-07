@@ -398,8 +398,8 @@ struct MainShell(gpui_kit::WeakEntity<Shell>);
 
 impl gpui_kit::Global for MainShell {}
 
-/// Runs a Dock menu command on the main window's shell.
-fn dock_command(command: media::Command, cx: &mut gpui_kit::App) {
+/// Runs a playback command on the shell shared by the main and mini windows.
+fn run_main_playback_command(command: media::Command, cx: &mut gpui_kit::App) {
     if let Some(shell) = cx
         .try_global::<MainShell>()
         .and_then(|main| main.0.upgrade())
@@ -523,21 +523,37 @@ fn main() {
     app.on_reopen(reopen);
     app.run(|cx| {
         gpui_kit::init(cx);
+        cx.set_global(playback::HeldSpace::default());
+        Root::register_plugin(cx, playback::PlaybackShortcutSurface::new);
         cx.bind_keys([
             gpui_kit::KeyBinding::new(shortcut!("f"), FocusSearch, None),
             gpui_kit::KeyBinding::new(shortcut!("="), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("+"), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("-"), ReadAlongSmaller, None),
         ]);
+        cx.observe_keystrokes(|event, _, cx| {
+            if let Some(command) =
+                playback::shortcut_command(event, cx.global::<playback::HeldSpace>().0)
+            {
+                run_main_playback_command(command, cx);
+            }
+        })
+        .detach();
         if let Err(error) = ui::init(backend::load_appearance(), cx) {
             eprintln!("Could not initialize the interface: {error:#}");
             cx.quit();
             return;
         }
         sync_app_icon(cx.window_appearance(), cx);
-        cx.on_action(|_: &DockTogglePlayback, cx| dock_command(media::Command::Toggle, cx));
-        cx.on_action(|_: &DockSkipBack, cx| dock_command(media::Command::Skip(-30.), cx));
-        cx.on_action(|_: &DockSkipForward, cx| dock_command(media::Command::Skip(30.), cx));
+        cx.on_action(|_: &DockTogglePlayback, cx| {
+            run_main_playback_command(media::Command::Toggle, cx)
+        });
+        cx.on_action(|_: &DockSkipBack, cx| {
+            run_main_playback_command(media::Command::Skip(-30.), cx)
+        });
+        cx.on_action(|_: &DockSkipForward, cx| {
+            run_main_playback_command(media::Command::Skip(30.), cx)
+        });
         cx.on_app_quit(|_| async {
             whisper::shutdown();
             #[cfg(not(target_os = "macos"))]

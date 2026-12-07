@@ -107,14 +107,14 @@ impl Shell {
                     window.set_window_title("Unabridged");
                     chrome::set_window_icon(window);
                     mini_player::float_everywhere(window);
-                    cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx))
+                    cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx))
                 })
                 .map(Into::into);
             #[cfg(not(target_os = "linux"))]
             let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
                 .open_window(options, |window, cx| {
                     mini_player::float_everywhere(window);
-                    let mini = cx.new(|cx| mini_player::MiniPlayer::new(view_shell, cx));
+                    let mini = cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx));
                     cx.new(|cx| Root::new(mini, window, cx))
                 })
                 .map(Into::into);
