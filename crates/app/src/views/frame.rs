@@ -187,8 +187,9 @@ impl Shell {
             let timeline = active.timeline();
             let fraction = timeline.fraction();
             let elapsed = model::format::clock(timeline.elapsed());
-            let remaining = model::format::countdown(timeline.remaining());
             let speed = active.player.rate();
+            let remaining =
+                model::format::countdown(model::format::at_speed(timeline.remaining(), speed));
             let subtitle = if active.player.is_buffering() {
                 "Buffering…".to_string()
             } else {

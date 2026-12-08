@@ -230,7 +230,7 @@ impl Shell {
                 .map(|seconds| {
                     format!(
                         "{}.",
-                        model::format::book_left_long(std::time::Duration::from_secs(seconds))
+                        model::format::book_left_long(self.listening_left(seconds))
                     )
                 })
         };

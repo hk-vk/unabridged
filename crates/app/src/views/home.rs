@@ -50,11 +50,12 @@ impl Shell {
                             .listening_status
                             .as_ref()
                             .and_then(|status| status.time_remaining_seconds)
-                            .filter(|_| in_progress);
+                            .filter(|_| in_progress)
+                            .map(|seconds| self.listening_left(seconds));
                         // "38% · 5 hr 10 min left"; the last quarter hour reads
                         // "Almost done" in the accent colour.
                         let detail = match remaining {
-                            Some(seconds) if seconds < 15 * 60 => div()
+                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => div()
                                 .flex()
                                 .gap(px(4.))
                                 .child(
@@ -63,15 +64,10 @@ impl Shell {
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .child("Almost done"),
                                 )
-                                .child(format!(
-                                    "· {}",
-                                    model::format::time_left(std::time::Duration::from_secs(
-                                        seconds
-                                    ))
-                                )),
-                            Some(seconds) => div().child(format!(
+                                .child(format!("· {}", model::format::time_left(left))),
+                            Some(left) => div().child(format!(
                                 "{percent:.0}% · {}",
-                                model::format::time_left(std::time::Duration::from_secs(seconds))
+                                model::format::time_left(left)
                             )),
                             None => div().child(author),
                         };
@@ -345,7 +341,7 @@ impl Shell {
             .listening_status
             .as_ref()
             .and_then(|status| status.time_remaining_seconds)
-            .map(|seconds| model::format::time_left(std::time::Duration::from_secs(seconds)));
+            .map(|seconds| model::format::time_left(self.listening_left(seconds)));
         let cover = self.covers.get(&asin).cloned();
         div()
             .flex()
@@ -463,7 +459,7 @@ impl Shell {
                 .listening_status
                 .as_ref()
                 .and_then(|status| status.time_remaining_seconds)
-                .map(|seconds| model::format::time_left(std::time::Duration::from_secs(seconds)));
+                .map(|seconds| model::format::time_left(self.listening_left(seconds)));
             // When this book is in the player the bar shows its chapters,
             // weighted by length: done, the one playing (the tree's whole
             // chapter, sections included), still to come.
@@ -605,7 +601,7 @@ impl Shell {
                     "{} {} · {}",
                     others.len(),
                     if others.len() == 1 { "book" } else { "books" },
-                    model::format::time_left(std::time::Duration::from_secs(seconds))
+                    model::format::time_left(self.listening_left(seconds))
                 )
             });
             view = view.child(self.shelf(
@@ -666,7 +662,7 @@ impl Shell {
                         .text_color(color)
                         .child(model::format::library_summary(
                             items.len(),
-                            std::time::Duration::from_secs(remaining),
+                            self.listening_left(remaining),
                         )),
                 )
                 .children(
