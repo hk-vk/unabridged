@@ -47,10 +47,11 @@ pub fn hours_minutes(d: Duration) -> String {
     }
 }
 
-/// How long `d` of audio takes to hear at `rate` (2× halves it). Rates at
-/// or below zero read as 1×.
+/// How long `d` of audio takes to hear at `rate` (2× halves it). Rates
+/// that aren't finite or are below 0.1× read as 1×, so a damaged saved speed
+/// can't blow the result up.
 pub fn at_speed(d: Duration, rate: f32) -> Duration {
-    if rate > 0.0 && rate.is_finite() {
+    if rate.is_finite() && rate >= 0.1 {
         d.div_f64(f64::from(rate))
     } else {
         d
@@ -285,6 +286,8 @@ mod tests {
         );
         assert_eq!(at_speed(mins(90), 1.5), mins(60));
         assert_eq!(at_speed(mins(90), 0.0), mins(90));
+        assert_eq!(at_speed(mins(90), 1e-30), mins(90));
+        assert_eq!(at_speed(mins(90), f32::NAN), mins(90));
         assert_eq!(time_left(mins(47)), "47 min left");
         assert_eq!(hours_minutes(mins(9 * 60)), "9 hr");
         assert_eq!(hours_minutes(Duration::from_secs(30)), "under 1 min");
