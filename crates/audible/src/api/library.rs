@@ -26,6 +26,7 @@ pub const DEFAULT_RESPONSE_GROUPS: &[&str] = &[
     "is_finished",
     "listening_status",
     "percent_complete",
+    "pdf_url",
 ];
 
 /// Cover sizes requested by default (grid and detail/retina).

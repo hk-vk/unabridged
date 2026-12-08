@@ -1,6 +1,19 @@
 //! Shell setup and navigation between pages.
 use crate::*;
 
+/// How wide the PDF's pages are drawn, in points: fitted to the area (up to
+/// a comfortable width), times the zoom.
+pub(crate) fn pdf_page_width(view: &BookPdf) -> f32 {
+    const PAGE_MAX: f32 = 960.;
+    let area = view.area_width.get();
+    let fitted = if area > 0. {
+        (area - 72.).clamp(200., PAGE_MAX)
+    } else {
+        PAGE_MAX
+    };
+    fitted * view.zoom
+}
+
 impl Shell {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search =
@@ -100,6 +113,7 @@ impl Shell {
             previous_page: Page::Library,
             selected_book: None,
             selected_catalog_book: None,
+            book_pdf: None,
             seek_generation: 0,
             navigation_generation: 0,
             bookmarks: Vec::new(),
@@ -271,6 +285,423 @@ impl Shell {
         self.page = Page::Book;
         self.navigation_generation += 1;
         cx.notify();
+    }
+
+    /// Shows a book's PDF, downloading it and drawing its pages the first time.
+    pub(crate) fn open_book_pdf(
+        &mut self,
+        asin: audible::Asin,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Account::Ready(library) = &self.account else {
+            return;
+        };
+        let key = library.account_key.clone();
+        if self.page != Page::BookPdf {
+            self.previous_page = self.page;
+        }
+        self.page = Page::BookPdf;
+        self.navigation_generation += 1;
+        cx.notify();
+        // Already open (or still loading): show it as it is rather than load
+        // it a second time alongside.
+        if self
+            .book_pdf
+            .as_ref()
+            .is_some_and(|view| view.asin == asin && view.error.is_none())
+        {
+            return;
+        }
+        self.book_pdf = Some(BookPdf {
+            asin: asin.clone(),
+            title,
+            file: None,
+            pages: Vec::new(),
+            list: gpui_kit::ListState::new(0, gpui_kit::ListAlignment::Top, px(600.)),
+            page: Default::default(),
+            error: None,
+            zoom: 1.,
+            sharp: None,
+            sharp_requested: false,
+            area_width: Default::default(),
+            text: Default::default(),
+            selection: None,
+            selecting: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let fetch_asin = asin.clone();
+            let fetch_key = key.clone();
+            let file = cx
+                .background_spawn(async move { backend::book_pdf(&fetch_key, &fetch_asin) })
+                .await;
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(view) = this.book_pdf.as_mut().filter(|view| view.asin == asin)
+                        {
+                            view.error = Some(format!("Could not get the companion PDF: {error}"));
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(view) = this.book_pdf.as_mut().filter(|view| view.asin == asin) {
+                    view.file = Some(file.clone());
+                }
+                cx.notify();
+            });
+            let draw_asin = asin.clone();
+            let key_for_place = key.clone();
+            let pages = cx
+                .background_spawn(async move {
+                    backend::book_pdf_pages(&key, &draw_asin, &file, pdf::PAGE_WIDTH)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut restore_zoom = None;
+                if let Some(view) = this.book_pdf.as_mut().filter(|view| view.asin == asin) {
+                    match pages {
+                        Ok(pages) => {
+                            view.list.reset(pages.len());
+                            view.pages = pages;
+                            // The list is mid-scroll when it calls this, so the
+                            // place is read once it's done.
+                            let shell = cx.entity().downgrade();
+                            view.list.set_scroll_handler(move |_, _, cx| {
+                                let shell = shell.clone();
+                                cx.defer(move |cx| {
+                                    let _ = shell.update(cx, |this, cx| this.note_pdf_place(cx));
+                                });
+                            });
+                            // Back where you left off.
+                            let place = backend::pdf_place(&key_for_place, &asin);
+                            if let Some((page, _)) = place
+                                && page < view.pages.len()
+                            {
+                                view.page.set(page);
+                                view.list.scroll_to(gpui_kit::ListOffset {
+                                    item_ix: page,
+                                    offset_in_item: px(0.),
+                                });
+                            }
+                            if let Some((_, zoom)) = place
+                                && zoom != 1.
+                            {
+                                restore_zoom = Some(zoom);
+                            }
+                        }
+                        Err(error) => view.error = Some(error.to_string()),
+                    }
+                }
+                if let Some(zoom) = restore_zoom {
+                    this.zoom_pdf(zoom, cx);
+                }
+                cx.notify();
+            });
+            // Then the text on each page, for selecting and copying.
+            let Some((key, file)) = this
+                .read_with(cx, |this, _| {
+                    let view = this.book_pdf.as_ref().filter(|view| view.asin == asin)?;
+                    let Account::Ready(library) = &this.account else {
+                        return None;
+                    };
+                    Some((library.account_key.clone(), view.file.clone()?))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let text_asin = asin.clone();
+            let text = cx
+                .background_spawn(async move { backend::book_pdf_text(&key, &text_asin, &file) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(view) = this.book_pdf.as_mut().filter(|view| view.asin == asin)
+                    && let Ok(text) = text
+                    && text.len() == view.pages.len()
+                {
+                    view.text = std::rc::Rc::new(text);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Zooms the PDF view to `zoom` (1 fits the window), keeping the same
+    /// spot of the page at the top.
+    pub(crate) fn zoom_pdf(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        let Some(view) = self.book_pdf.as_mut() else {
+            return;
+        };
+        let mut zoom = zoom.clamp(0.5, 4.);
+        // Settle on "fit" when a gesture passes close by it.
+        if (zoom - 1.).abs() < 0.03 {
+            zoom = 1.;
+        }
+        if zoom == view.zoom || view.pages.is_empty() {
+            return;
+        }
+        let top = view.list.logical_scroll_top();
+        let ratio = zoom / view.zoom;
+        view.zoom = zoom;
+        self.save_pdf_place(cx);
+        let Some(view) = self.book_pdf.as_mut() else {
+            return;
+        };
+        view.list.remeasure();
+        view.list.scroll_to(gpui_kit::ListOffset {
+            item_ix: top.item_ix,
+            offset_in_item: top.offset_in_item * ratio,
+        });
+        let wants_sharp = zoom > 1.05 && !view.sharp_requested;
+        if wants_sharp {
+            view.sharp_requested = true;
+        }
+        let pending = wants_sharp
+            .then(|| view.file.clone())
+            .flatten()
+            .zip(match &self.account {
+                Account::Ready(library) => Some(library.account_key.clone()),
+                _ => None,
+            });
+        if let Some((file, key)) = pending {
+            let asin = view.asin.clone();
+            cx.spawn(async move |this, cx| {
+                let draw_asin = asin.clone();
+                let sharp = cx
+                    .background_spawn(async move {
+                        backend::book_pdf_pages(&key, &draw_asin, &file, pdf::SHARP_WIDTH)
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(view) = this.book_pdf.as_mut().filter(|view| view.asin == asin)
+                        && let Ok(sharp) = sharp
+                        && sharp.len() == view.pages.len()
+                    {
+                        view.sharp = Some(sharp);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Reads which page is in the middle of the view, for "Page 3 of 12",
+    /// and remembers it for next time.
+    pub(crate) fn note_pdf_place(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.book_pdf.as_ref() else {
+            return;
+        };
+        let top = view.list.logical_scroll_top();
+        let page_height = |index: usize| {
+            view.pages
+                .get(index)
+                .map(|page| pdf_page_width(view) * page.height as f32 / page.width.max(1) as f32)
+                .unwrap_or(0.)
+        };
+        // The page counts as current once its top half has scrolled by.
+        let mut current = top.item_ix;
+        if f32::from(top.offset_in_item) > page_height(current) / 2. {
+            current += 1;
+        }
+        let current = current.min(view.pages.len().saturating_sub(1));
+        if view.page.replace(current) != current {
+            self.save_pdf_place(cx);
+            cx.notify();
+        }
+    }
+
+    fn save_pdf_place(&self, cx: &mut Context<Self>) {
+        let (Some(view), Account::Ready(library)) = (&self.book_pdf, &self.account) else {
+            return;
+        };
+        let key = library.account_key.clone();
+        let asin = view.asin.clone();
+        let (page, zoom) = (view.page.get(), view.zoom);
+        cx.background_spawn(async move { backend::save_pdf_place(&key, &asin, page, zoom) })
+            .detach();
+    }
+
+    /// The arrow keys, Page Up and Page Down, Home and End, on the PDF.
+    pub(crate) fn scroll_pdf(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.book_pdf.as_ref().filter(|view| !view.pages.is_empty()) else {
+            return false;
+        };
+        let screen = f32::from(view.list.viewport_bounds().size.height).max(200.);
+        match key {
+            "up" => view.list.scroll_by(px(-60.)),
+            "down" => view.list.scroll_by(px(60.)),
+            "pageup" => view.list.scroll_by(px(-(screen - 60.))),
+            "pagedown" => view.list.scroll_by(px(screen - 60.)),
+            "home" => view.list.scroll_to(gpui_kit::ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            }),
+            "end" => view.list.scroll_to_reveal_item(view.pages.len() - 1),
+            _ => return false,
+        }
+        self.note_pdf_place(cx);
+        cx.notify();
+        true
+    }
+
+    /// Which page a window position is over, and where on it, as fractions
+    /// of the page from its top left (held to the page's edges).
+    fn pdf_point(&self, position: gpui_kit::Point<gpui_kit::Pixels>) -> Option<pdf::TextPoint> {
+        let view = self.book_pdf.as_ref()?;
+        let width = pdf_page_width(view);
+        let viewport = view.list.viewport_bounds();
+        let mut best: Option<(f32, usize, f32, f32)> = None;
+        for index in view.list.logical_scroll_top().item_ix..view.pages.len() {
+            let Some(item) = view.list.bounds_for_item(index) else {
+                break;
+            };
+            if item.origin.y > viewport.origin.y + viewport.size.height {
+                break;
+            }
+            let page = &view.pages[index];
+            let height = width * page.height as f32 / page.width.max(1) as f32;
+            let left = f32::from(item.origin.x) + (f32::from(item.size.width) - width) / 2.;
+            let top = f32::from(item.origin.y);
+            let (x, y) = (f32::from(position.x), f32::from(position.y));
+            let off = (top - y).max(y - (top + height)).max(0.);
+            if best.is_none_or(|(closest, ..)| off < closest) {
+                best = Some((
+                    off,
+                    index,
+                    ((x - left) / width).clamp(0., 1.),
+                    ((y - top) / height).clamp(0., 1.),
+                ));
+            }
+        }
+        let (_, page, x, y) = best?;
+        let index = pdf::nearest_char(view.text.get(page)?, x, y)?;
+        Some(pdf::TextPoint { page, index })
+    }
+
+    /// A press on a page: starts a selection, or with two or three clicks
+    /// selects the word or the line.
+    pub(crate) fn pdf_press(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        clicks: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let point = self.pdf_point(position);
+        let Some(view) = self.book_pdf.as_mut() else {
+            return;
+        };
+        let Some(point) = point else {
+            view.selection = None;
+            cx.notify();
+            return;
+        };
+        let page = &view.text[point.page];
+        let range = match clicks {
+            2 => Some(pdf::word_at(page, point.index)),
+            3.. => Some(pdf::line_at(page, point.index)),
+            _ => None,
+        };
+        view.selection = Some(match range {
+            Some((start, end)) => (
+                pdf::TextPoint {
+                    page: point.page,
+                    index: start,
+                },
+                pdf::TextPoint {
+                    page: point.page,
+                    index: end,
+                },
+            ),
+            None => (point, point),
+        });
+        view.selecting = Some(clicks > 1);
+        cx.notify();
+    }
+
+    /// Dragging extends the selection to the character under the pointer.
+    pub(crate) fn pdf_drag(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .book_pdf
+            .as_ref()
+            .is_none_or(|view| view.selecting.is_none())
+        {
+            return;
+        }
+        let point = self.pdf_point(position);
+        if let Some(view) = self.book_pdf.as_mut()
+            && let (Some(point), Some((anchor, focus))) = (point, view.selection.as_mut())
+            && *focus != point
+        {
+            // A word or line picked by clicking stays whole as it grows.
+            if point < *anchor && focus >= anchor {
+                std::mem::swap(anchor, focus);
+            }
+            *focus = point;
+            view.selecting = Some(true);
+            cx.notify();
+        }
+    }
+
+    /// Letting go: a click that never moved clears the selection.
+    pub(crate) fn pdf_release(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.book_pdf.as_mut()
+            && let Some(moved) = view.selecting.take()
+        {
+            if !moved {
+                view.selection = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_pdf_text(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.book_pdf.as_ref() else {
+            return;
+        };
+        let Some((anchor, focus)) = view.selection else {
+            return;
+        };
+        let text = pdf::selected_text(&view.text, anchor.min(focus), anchor.max(focus));
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        }
+    }
+
+    pub(crate) fn select_all_pdf(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.book_pdf.as_mut() else {
+            return;
+        };
+        let Some(last) = view.text.iter().rposition(|page| !page.is_empty()) else {
+            return;
+        };
+        view.selection = Some((
+            pdf::TextPoint { page: 0, index: 0 },
+            pdf::TextPoint {
+                page: last,
+                index: view.text[last].len() - 1,
+            },
+        ));
+        cx.notify();
+    }
+
+    /// ⌘+ and ⌘− zoom by a quarter.
+    pub(crate) fn step_pdf_zoom(&mut self, larger: bool, cx: &mut Context<Self>) {
+        if let Some(zoom) = self.book_pdf.as_ref().map(|view| view.zoom) {
+            self.zoom_pdf(if larger { zoom * 1.25 } else { zoom / 1.25 }, cx);
+        }
     }
 
     pub(crate) fn open_catalog_book(

@@ -136,6 +136,297 @@ impl Shell {
             .into_any_element()
     }
 
+    /// A book's companion PDF: every page in one scrolling column, fitted
+    /// to the window, with a way to open it in the system's PDF viewer.
+    pub(crate) fn book_pdf_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.colors.ink_secondary;
+        let Some(view) = &self.book_pdf else {
+            return page_base()
+                .child(heading("PDF not found"))
+                .into_any_element();
+        };
+        let total = view.pages.len();
+        let status = if let Some(error) = &view.error {
+            error.clone()
+        } else if view.file.is_none() {
+            "Getting the companion PDF from Audible…".into()
+        } else if total == 0 {
+            "Preparing pages…".into()
+        } else {
+            format!(
+                "Extras that come with the audiobook · Page {} of {total}",
+                view.page.get().min(total - 1) + 1
+            )
+        };
+        let loading = view.error.is_none() && total == 0;
+        let viewer_label = if cfg!(target_os = "macos") {
+            "Open in Preview"
+        } else {
+            "Open in PDF viewer"
+        };
+        // One slim row, so the pages get the height: back, what this is, and
+        // the way out to the system viewer.
+        let header = div()
+            .flex_none()
+            .px(px(36.))
+            .pt(px(4.))
+            .pb(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .child(
+                BackLink::new("pdf-back", self.back_label())
+                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .type_style(ui::text::CAPTION)
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(320.))
+                            .truncate()
+                            .text_color(theme.colors.ink)
+                            .child(view.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(muted)
+                            .child(if loading {
+                                ShimmerText::new(status).into_any_element()
+                            } else {
+                                status.into_any_element()
+                            }),
+                    ),
+            )
+            .when(total > 0, |row| {
+                let zoom = view.zoom;
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            IconButton::new("pdf-zoom-out", Icon::Minus, 14.)
+                                .hit_area(28.)
+                                .color(theme.colors.ink)
+                                .hover_fill(theme.colors.fill)
+                                .tooltip("Zoom out")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.step_pdf_zoom(false, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("pdf-zoom-fit")
+                                .w(px(48.))
+                                .text_center()
+                                .type_style(ui::text::CAPTION)
+                                .text_color(muted)
+                                .cursor_pointer()
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new("Fit to window")
+                                        .build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.zoom_pdf(1., cx)))
+                                .child(format!("{:.0}%", zoom * 100.)),
+                        )
+                        .child(
+                            IconButton::new("pdf-zoom-in", Icon::Plus, 14.)
+                                .hit_area(28.)
+                                .color(theme.colors.ink)
+                                .hover_fill(theme.colors.fill)
+                                .tooltip("Zoom in")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.step_pdf_zoom(true, cx)),
+                                ),
+                        ),
+                )
+            })
+            .children(view.file.clone().map(|file| {
+                Button::new("pdf-open")
+                    .label(viewer_label)
+                    .icon(Icon::External)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(error) = crate::file_browser::open(&file, false) {
+                            this.download_notice = Some(format!("Could not open the PDF: {error}"));
+                            cx.notify();
+                        }
+                    }))
+            }));
+        // Fitted, the page fills the area up to PAGE_MAX; zoomed, it grows
+        // from there and the area scrolls sideways when it's wider.
+        let area = view.area_width.get();
+        let page_width = crate::shell::pdf_page_width(view);
+        let content_width = (page_width + 72.).max(area);
+        // The sharper drawing only while zoomed in: at fit it's twice the
+        // memory for nothing.
+        let pages = view
+            .sharp
+            .clone()
+            .filter(|_| view.zoom > 1.)
+            .unwrap_or_else(|| view.pages.clone());
+        let hairline = theme.colors.hairline;
+        let press_shell = cx.entity().downgrade();
+        let text = view.text.clone();
+        let selection = view
+            .selection
+            .map(|(anchor, focus)| (anchor.min(focus), anchor.max(focus)));
+        // The system's text selection blue, see-through over the page.
+        let selected = gpui_kit::hsla(211. / 360., 0.9, 0.5, 0.28);
+        let body = (total > 0).then(|| {
+            let pages = gpui_kit::list(view.list.clone(), move |index, _, _| {
+                let press_shell = press_shell.clone();
+                let Some(page) = pages.get(index) else {
+                    return div().into_any_element();
+                };
+                let page_height = page_width * page.height as f32 / page.width.max(1) as f32;
+                let page_text = text.get(index);
+                let highlight = selection
+                    .filter(|(start, end)| (start.page..=end.page).contains(&index))
+                    .zip(page_text)
+                    .map(|((start, end), glyphs)| {
+                        let from = if start.page == index { start.index } else { 0 };
+                        let to = if end.page == index {
+                            end.index
+                        } else {
+                            usize::MAX
+                        };
+                        crate::pdf::highlight(glyphs, from, to)
+                    })
+                    .unwrap_or_default();
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(px(36.))
+                    .pb(px(20.))
+                    .child(
+                        div()
+                            .id(("pdf-page", index))
+                            .relative()
+                            .flex_none()
+                            .w(px(page_width))
+                            .h(px(page_height))
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(hairline)
+                            .bg(gpui_kit::white())
+                            .when(page_text.is_some_and(|glyphs| !glyphs.is_empty()), |page| {
+                                page.cursor_text()
+                            })
+                            .on_mouse_down(gpui_kit::MouseButton::Left, move |event, _, cx| {
+                                let _ = press_shell.update(cx, |this, cx| {
+                                    this.pdf_press(event.position, event.click_count, cx);
+                                });
+                            })
+                            .child(gpui_kit::img(page.path.clone()).size_full())
+                            .children(highlight.into_iter().map(|[x, y, width, height]| {
+                                div()
+                                    .absolute()
+                                    .left(px(x * page_width))
+                                    .top(px(y * page_height))
+                                    .w(px(width * page_width))
+                                    .h(px(height * page_height))
+                                    .bg(selected)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .size_full();
+            let measured = view.area_width.clone();
+            let shell = cx.entity().downgrade();
+            let wheel_shell = shell.clone();
+            div()
+                .image_cache(crate::pdf::PageImagesProvider)
+                .id("pdf-pages")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_x_scroll()
+                // Notes the area's width as it's laid out; the first time,
+                // and when the window is resized, the pages refit to it.
+                .child(
+                    gpui_kit::canvas(
+                        move |bounds, _, cx| {
+                            let width = f32::from(bounds.size.width);
+                            if (measured.replace(width) - width).abs() > 0.5 {
+                                let _ = shell.update(cx, |this, cx| {
+                                    if let Some(view) = &this.book_pdf {
+                                        view.list.remeasure();
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        },
+                        // ⌘ (Ctrl) with the scroll wheel zooms. Caught on the way
+                        // in, before the list below takes it as a scroll.
+                        move |bounds, _, window, _| {
+                            window.on_mouse_event(
+                                move |event: &gpui_kit::ScrollEvent, phase, window, cx| {
+                                    let zooming =
+                                        event.modifiers.platform || event.modifiers.control;
+                                    if phase != gpui_kit::DispatchPhase::Capture
+                                        || !zooming
+                                        || !bounds.contains(&event.position)
+                                    {
+                                        return;
+                                    }
+                                    cx.stop_propagation();
+                                    let delta =
+                                        f32::from(event.delta.pixel_delta(window.line_height()).y);
+                                    let _ = wheel_shell.update(cx, |this, cx| {
+                                        if let Some(zoom) =
+                                            this.book_pdf.as_ref().map(|view| view.zoom)
+                                        {
+                                            this.zoom_pdf(zoom * (1. + delta / 300.), cx);
+                                        }
+                                    });
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(div().h_full().w(px(content_width)).child(pages))
+                // Selecting by dragging, across pages too.
+                .on_mouse_move(
+                    cx.listener(|this, event: &gpui_kit::MouseMoveEvent, _, cx| {
+                        if event.dragging() {
+                            this.pdf_drag(event.position, cx);
+                        }
+                    }),
+                )
+                .on_mouse_up(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.pdf_release(cx)),
+                )
+                // Pinch on a trackpad, or ⌘ (Ctrl) with the scroll wheel.
+                .on_pinch(cx.listener(|this, event: &gpui_kit::PinchEvent, _, cx| {
+                    if let Some(zoom) = this.book_pdf.as_ref().map(|view| view.zoom) {
+                        this.zoom_pdf(zoom * (1. + event.delta), cx);
+                    }
+                }))
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(body)
+            .into_any_element()
+    }
+
     pub(crate) fn catalog_book_view(
         &self,
         library: &backend::Library,
@@ -239,6 +530,16 @@ impl Shell {
             .items_center()
             .gap(px(10.))
             .child(self.resume_action("book", &library.account_key, item, true, cx))
+            .children(item.pdf_url.is_some().then(|| {
+                let asin = item.asin.clone();
+                let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+                Button::new("book-pdf")
+                    .label("Companion PDF")
+                    .icon(Icon::Pdf)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_book_pdf(asin.clone(), title.clone(), cx);
+                    }))
+            }))
             .children(local_path.map(|path| {
                 Button::new("book-reveal")
                     .label(crate::file_browser::SHOW_LABEL)

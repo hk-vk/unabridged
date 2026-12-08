@@ -48,6 +48,10 @@ pub struct LibraryItem {
     /// Parent ASIN for podcast episodes and parts of multi-part books.
     #[serde(default)]
     pub parent_asin: Option<String>,
+    /// Set when the title comes with a companion PDF (maps, charts, notes);
+    /// fetch it with [`crate::client::Audible::download_pdf`] (`pdf_url` group).
+    #[serde(default)]
+    pub pdf_url: Option<String>,
 }
 
 impl std::ops::Deref for LibraryItem {

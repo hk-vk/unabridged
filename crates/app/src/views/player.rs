@@ -231,6 +231,23 @@ impl Shell {
                         back
                     })
                     .child(div().flex_1().min_w_0())
+                    .children(book.filter(|item| item.pdf_url.is_some()).map(|item| {
+                        let asin = item.asin.clone();
+                        let title = active.title.clone();
+                        let pdf = div().child(
+                            IconButton::new("open-pdf", Icon::Pdf, 18.)
+                                .hit_area(28.)
+                                .color(palette.on_field_muted)
+                                .hover_fill(palette.on_field_track)
+                                .tooltip("Companion PDF")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_book_pdf(asin.clone(), title.clone(), cx);
+                                })),
+                        );
+                        #[cfg(any(target_os = "windows", target_os = "linux"))]
+                        let pdf = chrome::no_drag(pdf);
+                        pdf
+                    }))
                     .child({
                         let mini = div().child(
                             IconButton::new("open-mini", Icon::Pip, 17.)
