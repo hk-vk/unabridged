@@ -50,11 +50,12 @@ impl Shell {
                             .listening_status
                             .as_ref()
                             .and_then(|status| status.time_remaining_seconds)
-                            .filter(|_| in_progress);
+                            .filter(|_| in_progress)
+                            .map(|seconds| self.listening_left(seconds));
                         // "38% · 5 hr 10 min left"; the last quarter hour reads
                         // "Almost done" in the accent colour.
                         let detail = match remaining {
-                            Some(seconds) if seconds < 15 * 60 => div()
+                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => div()
                                 .flex()
                                 .gap(px(4.))
                                 .child(
@@ -63,13 +64,10 @@ impl Shell {
                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                         .child("Almost done"),
                                 )
-                                .child(format!(
-                                    "· {}",
-                                    model::format::time_left(self.listening_left(seconds))
-                                )),
-                            Some(seconds) => div().child(format!(
+                                .child(format!("· {}", model::format::time_left(left))),
+                            Some(left) => div().child(format!(
                                 "{percent:.0}% · {}",
-                                model::format::time_left(self.listening_left(seconds))
+                                model::format::time_left(left)
                             )),
                             None => div().child(author),
                         };

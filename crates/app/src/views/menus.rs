@@ -511,7 +511,10 @@ impl Shell {
                         ("End of chapter", _) => chapters.map(|(_, left)| {
                             format!(
                                 "in {}",
-                                model::format::clock(std::time::Duration::from_secs(left as u64))
+                                model::format::clock(model::format::at_speed(
+                                    std::time::Duration::from_secs(left as u64),
+                                    shell.listening_rate()
+                                ))
                             )
                         }),
                         _ => None,
