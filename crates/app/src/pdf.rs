@@ -59,6 +59,8 @@ pub fn pages(pdf: &Path, dir: &Path, width: u32) -> anyhow::Result<Vec<Page>> {
         .collect()
 }
 
+/// Linux's pdftoppm names its pages itself.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn page_name(number: usize) -> String {
     format!("page-{number:04}.png")
 }
