@@ -72,7 +72,7 @@ jobs:
       # the dependencies compiled between releases.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-vulkan-avx2-v1
+          shared-key: whisper-vulkan-avx2-release-v1
 
       - name: Check the version
         run: |
@@ -183,7 +183,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-vulkan-avx2-v1
+          shared-key: whisper-vulkan-avx2-release-v1
           workspaces: ". -> C:\\t"
 
       - name: Build
@@ -249,7 +249,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-vulkan-linux-v1
+          shared-key: whisper-vulkan-linux-release-v1
 
       - name: Build
         run: cargo build --release -p better-audible
