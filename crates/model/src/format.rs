@@ -47,6 +47,16 @@ pub fn hours_minutes(d: Duration) -> String {
     }
 }
 
+/// How long `d` of audio takes to hear at `rate` (2× halves it). Rates at
+/// or below zero read as 1×.
+pub fn at_speed(d: Duration, rate: f32) -> Duration {
+    if rate > 0.0 && rate.is_finite() {
+        d.div_f64(f64::from(rate))
+    } else {
+        d
+    }
+}
+
 /// "9 hr 12 min left".
 pub fn time_left(d: Duration) -> String {
     format!("{} left", hours_minutes(d))
@@ -269,6 +279,12 @@ mod tests {
     #[test]
     fn hours_and_minutes() {
         assert_eq!(time_left(mins(9 * 60 + 12)), "9 hr 12 min left");
+        assert_eq!(
+            book_left_long(at_speed(mins(4 * 60), 2.0)),
+            "About 2 hours left in the book"
+        );
+        assert_eq!(at_speed(mins(90), 1.5), mins(60));
+        assert_eq!(at_speed(mins(90), 0.0), mins(90));
         assert_eq!(time_left(mins(47)), "47 min left");
         assert_eq!(hours_minutes(mins(9 * 60)), "9 hr");
         assert_eq!(hours_minutes(Duration::from_secs(30)), "under 1 min");

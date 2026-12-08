@@ -529,6 +529,23 @@ impl Shell {
         self.save_prefs(cx);
     }
 
+    /// The speed time left is read at: the player's, else the saved one.
+    pub(crate) fn listening_rate(&self) -> f32 {
+        self.player
+            .as_ref()
+            .map(|active| active.player.rate())
+            .or(self.prefs.speed)
+            .unwrap_or(1.)
+    }
+
+    /// Seconds of audio left, as listening time at the current speed.
+    pub(crate) fn listening_left(&self, seconds: u64) -> std::time::Duration {
+        model::format::at_speed(
+            std::time::Duration::from_secs(seconds),
+            self.listening_rate(),
+        )
+    }
+
     pub(crate) fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
         if let Some(active) = &self.player {
             active.player.set_rate(speed);

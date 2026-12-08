@@ -65,13 +65,11 @@ impl Shell {
                                 )
                                 .child(format!(
                                     "· {}",
-                                    model::format::time_left(std::time::Duration::from_secs(
-                                        seconds
-                                    ))
+                                    model::format::time_left(self.listening_left(seconds))
                                 )),
                             Some(seconds) => div().child(format!(
                                 "{percent:.0}% · {}",
-                                model::format::time_left(std::time::Duration::from_secs(seconds))
+                                model::format::time_left(self.listening_left(seconds))
                             )),
                             None => div().child(author),
                         };
@@ -345,7 +343,7 @@ impl Shell {
             .listening_status
             .as_ref()
             .and_then(|status| status.time_remaining_seconds)
-            .map(|seconds| model::format::time_left(std::time::Duration::from_secs(seconds)));
+            .map(|seconds| model::format::time_left(self.listening_left(seconds)));
         let cover = self.covers.get(&asin).cloned();
         div()
             .flex()
@@ -463,7 +461,7 @@ impl Shell {
                 .listening_status
                 .as_ref()
                 .and_then(|status| status.time_remaining_seconds)
-                .map(|seconds| model::format::time_left(std::time::Duration::from_secs(seconds)));
+                .map(|seconds| model::format::time_left(self.listening_left(seconds)));
             // When this book is in the player the bar shows its chapters,
             // weighted by length: done, the one playing (the tree's whole
             // chapter, sections included), still to come.
@@ -605,7 +603,7 @@ impl Shell {
                     "{} {} · {}",
                     others.len(),
                     if others.len() == 1 { "book" } else { "books" },
-                    model::format::time_left(std::time::Duration::from_secs(seconds))
+                    model::format::time_left(self.listening_left(seconds))
                 )
             });
             view = view.child(self.shelf(
@@ -666,7 +664,7 @@ impl Shell {
                         .text_color(color)
                         .child(model::format::library_summary(
                             items.len(),
-                            std::time::Duration::from_secs(remaining),
+                            self.listening_left(remaining),
                         )),
                 )
                 .children(

@@ -219,7 +219,13 @@ impl MiniPlayer {
             chapter_timeline
         };
         let fraction = timeline.fraction();
-        let left = format!("{} left", model::format::clock(timeline.remaining()));
+        let left = format!(
+            "{} left",
+            model::format::clock(model::format::at_speed(
+                timeline.remaining(),
+                active.player.rate()
+            ))
+        );
         let left_tip = match (has_chapter, book_time) {
             (false, _) => "Time left in the book",
             (true, false) => "Time left in this chapter. Click for the book",

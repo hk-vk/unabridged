@@ -33,9 +33,14 @@ impl Shell {
         // on the right, and underneath, when it ends on the clock (at the
         // current speed) and how much of the book is left.
         let time = model::format::clock(timeline.elapsed());
-        let chapter_countdown = model::format::countdown(timeline.remaining());
-        let ends = ends_at(timeline.remaining(), active.player.rate());
-        let book_left = model::format::book_left_long(timeline.book_remaining());
+        // Time left reads in listening time: at 2× an hour of audio is half
+        // an hour away.
+        let rate = active.player.rate();
+        let chapter_left = model::format::at_speed(timeline.remaining(), rate);
+        let chapter_countdown = model::format::countdown(chapter_left);
+        let ends = ends_at(chapter_left);
+        let book_left =
+            model::format::book_left_long(model::format::at_speed(timeline.book_remaining(), rate));
         let progress_note = if active.player.is_buffering() {
             "Loading…".to_string()
         } else if timeline.chapter.is_some() {
@@ -923,10 +928,10 @@ fn chapter_name(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-/// The wall-clock time that `remaining` audio finishes at `rate`: "9:32 PM".
-fn ends_at(remaining: std::time::Duration, rate: f32) -> String {
+/// The wall-clock time `remaining` listening time from now: "9:32 PM".
+fn ends_at(remaining: std::time::Duration) -> String {
     use chrono::Timelike;
-    let seconds = remaining.as_secs_f64() / f64::from(rate.max(0.1));
+    let seconds = remaining.as_secs_f64();
     let at = chrono::Local::now() + chrono::Duration::seconds(seconds.round() as i64);
     model::format::time_of_day(model::book::TimeOfDay {
         hour: at.hour() as u8,
