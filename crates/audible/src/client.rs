@@ -372,6 +372,19 @@ impl Audible {
         Ok(output)
     }
 
+    /// Download a title's companion PDF to `dest`. Audible serves it from
+    /// `www.audible.<tld>/companion-file/<asin>`, which redirects to the file
+    /// (the address audible-cli uses).
+    pub async fn download_pdf(&self, asin: &Asin, dest: &Path) -> Result<u64> {
+        let url = self
+            .http
+            .url(Host::AudibleWww, &format!("/companion-file/{asin}"), &[])?;
+        let headers = self.http.sign(&Method::GET, &url, b"");
+        self.downloader
+            .download(url.as_str(), &headers, dest, None)
+            .await
+    }
+
     async fn fetch(
         &self,
         url: &str,

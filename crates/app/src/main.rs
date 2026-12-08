@@ -10,6 +10,7 @@ mod library;
 mod malayalam;
 mod media;
 mod paths;
+mod pdf;
 mod playback;
 mod player;
 mod region;
@@ -67,6 +68,8 @@ enum Page {
     SeriesBooks,
     Book,
     CatalogBook,
+    /// A book's companion PDF, drawn page by page.
+    BookPdf,
     NowPlaying,
     Settings,
 }
@@ -95,7 +98,7 @@ fn page_name(page: Page) -> &'static str {
         Page::Finished => "Finished",
         Page::Authors | Page::AuthorBooks => "Authors",
         Page::Series | Page::SeriesBooks => "Series",
-        Page::Book | Page::CatalogBook => "Book",
+        Page::Book | Page::CatalogBook | Page::BookPdf => "Book",
         Page::AllBooks => "All books",
         Page::Settings => "Settings",
         Page::Library | Page::NowPlaying => "Library",
@@ -237,6 +240,33 @@ impl Default for Follow {
     }
 }
 
+/// A book's companion PDF on its page.
+struct BookPdf {
+    asin: audible::Asin,
+    title: String,
+    /// The downloaded file, once it's here.
+    file: Option<std::path::PathBuf>,
+    pages: Vec<pdf::Page>,
+    /// The scrolling column of pages.
+    list: gpui_kit::ListState,
+    /// The first page in view, from 0, for "Page 3 of 12".
+    page: std::rc::Rc<std::cell::Cell<usize>>,
+    error: Option<String>,
+    /// 1 fits the page to the window (up to a comfortable width).
+    zoom: f32,
+    /// The pages drawn again at twice the size, for zooming in.
+    sharp: Option<Vec<pdf::Page>>,
+    sharp_requested: bool,
+    /// How wide the pages' area is, measured as it's drawn.
+    area_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Each page's text and where it sits, once read (macOS only).
+    text: std::rc::Rc<Vec<pdf::PageText>>,
+    /// Selected text: where the press started, and where it is now.
+    selection: Option<(pdf::TextPoint, pdf::TextPoint)>,
+    /// A press on a page is selecting, and whether it has moved yet.
+    selecting: Option<bool>,
+}
+
 /// An eased scroll from one offset to another.
 #[derive(Clone, Copy)]
 struct Glide {
@@ -256,6 +286,8 @@ struct Shell {
     previous_page: Page,
     selected_book: Option<audible::Asin>,
     selected_catalog_book: Option<audible::models::Product>,
+    /// The book PDF being shown, or loading.
+    book_pdf: Option<BookPdf>,
     seek_generation: u64,
     navigation_generation: u64,
     bookmarks: Vec<(audible::Asin, u64)>,
@@ -390,6 +422,12 @@ gpui_kit::actions!(
         ReadAlongLarger,
         /// Smaller read along text (⌘−).
         ReadAlongSmaller,
+        /// Back to the fitted size, in the PDF view (⌘0).
+        ResetZoom,
+        /// Copies the text selected in the PDF view (⌘C).
+        CopyPdfText,
+        /// Selects all of the PDF's text (⌘A).
+        SelectAllPdf,
         /// Play or pause, from the Dock menu.
         DockTogglePlayback,
         /// Back 30 seconds, from the Dock menu.
@@ -411,6 +449,52 @@ fn run_main_playback_command(command: media::Command, cx: &mut gpui_kit::App) {
         .and_then(|main| main.0.upgrade())
     {
         shell.update(cx, |shell, cx| shell.run_media_command(command, cx));
+    }
+}
+
+/// Scrolls the companion PDF with the keyboard when it's showing in the main
+/// window and no text field has the keys.
+fn pdf_scroll_key(
+    event: &gpui_kit::KeystrokeEvent,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> bool {
+    if event.action.is_some()
+        || event.keystroke.modifiers.number_of_modifiers() != 0
+        || event
+            .context_stack
+            .iter()
+            .any(|context| context.contains("Input"))
+    {
+        return false;
+    }
+    let Some(shell) = cx
+        .try_global::<MainShell>()
+        .and_then(|main| main.0.upgrade())
+    else {
+        return false;
+    };
+    let state = shell.read(cx);
+    if state.page != Page::BookPdf || state.main_window != Some(window.window_handle()) {
+        return false;
+    }
+    let key = event.keystroke.key.clone();
+    shell.update(cx, |shell, cx| shell.scroll_pdf(&key, cx))
+}
+
+/// Runs `action` when the main window shows the companion PDF; otherwise
+/// passes the shortcut on.
+fn on_pdf(cx: &mut gpui_kit::App, action: impl FnOnce(&mut Shell, &mut Context<Shell>)) {
+    let active = cx.active_window();
+    match cx
+        .try_global::<MainShell>()
+        .and_then(|main| main.0.upgrade())
+        .filter(|shell| {
+            let shell = shell.read(cx);
+            shell.page == Page::BookPdf && active.is_some() && shell.main_window == active
+        }) {
+        Some(shell) => shell.update(cx, action),
+        None => cx.propagate(),
     }
 }
 
@@ -562,8 +646,14 @@ fn main() {
             gpui_kit::KeyBinding::new(shortcut!("="), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("+"), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("-"), ReadAlongSmaller, None),
+            gpui_kit::KeyBinding::new(shortcut!("0"), ResetZoom, None),
+            gpui_kit::KeyBinding::new(shortcut!("c"), CopyPdfText, None),
+            gpui_kit::KeyBinding::new(shortcut!("a"), SelectAllPdf, None),
         ]);
-        cx.observe_keystrokes(|event, _, cx| {
+        cx.observe_keystrokes(|event, window, cx| {
+            if pdf_scroll_key(event, window, cx) {
+                return;
+            }
             if let Some(command) =
                 playback::shortcut_command(event, cx.global::<playback::HeldSpace>().0)
             {
@@ -578,6 +668,16 @@ fn main() {
         }
         sync_app_icon(cx.window_appearance(), cx);
         cx.on_action(toggle_player_search);
+        // The PDF's shortcuts, wherever focus is; other pages pass them on.
+        cx.on_action(|_: &CopyPdfText, cx| on_pdf(cx, |shell, cx| shell.copy_pdf_text(cx)));
+        cx.on_action(|_: &SelectAllPdf, cx| on_pdf(cx, |shell, cx| shell.select_all_pdf(cx)));
+        cx.on_action(|_: &ResetZoom, cx| on_pdf(cx, |shell, cx| shell.zoom_pdf(1., cx)));
+        cx.on_action(|_: &ReadAlongLarger, cx| {
+            on_pdf(cx, |shell, cx| shell.step_pdf_zoom(true, cx))
+        });
+        cx.on_action(|_: &ReadAlongSmaller, cx| {
+            on_pdf(cx, |shell, cx| shell.step_pdf_zoom(false, cx))
+        });
         cx.on_action(|_: &DockTogglePlayback, cx| {
             run_main_playback_command(media::Command::Toggle, cx)
         });

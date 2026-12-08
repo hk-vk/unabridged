@@ -148,6 +148,7 @@ impl Shell {
             Page::Progress => self.progress_view(library, cx),
             Page::CatalogBook => self.catalog_book_view(library, cx),
             Page::Book => self.book_view(library, cx),
+            Page::BookPdf => self.book_pdf_view(cx),
             Page::Explore => self.explore_view(window, cx),
             Page::Authors | Page::Series => self.groups_view(library, cx),
             _ => self.book_list_view(library, cx),

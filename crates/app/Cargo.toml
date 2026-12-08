@@ -45,6 +45,13 @@ zbus = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"] }
+# Book PDFs: CoreGraphics draws each page to an image.
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+# Book PDFs: the text on each page and where it sits, for selecting and copying.
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSGeometry"] }
+objc2 = "0.6"
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["vulkan"] }
@@ -53,7 +60,7 @@ whisper-rs = { version = "0.16", features = ["vulkan"] }
 dunce = "1"
 windows-core = "0.61"
 windows-future = "0.2"
-windows = { version = "0.61.3", features = ["Media", "Media_Playback", "Media_Core", "Storage", "Storage_Streams", "Foundation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Registry", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61.3", features = ["Media", "Media_Playback", "Media_Core", "Storage", "Storage_Streams", "Foundation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Registry", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Data_Pdf"] }
 
 [features]
 # Lets self_update read a test feed and key from the environment, to rehearse

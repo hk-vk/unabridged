@@ -110,6 +110,8 @@ icons! {
     Plus => "plus",
     /// Read along (`subtitle`).
     Subtitle => "subtitle",
+    /// A book's companion PDF (`pdf-02`).
+    Pdf => "pdf",
     /// Appearance settings (`paint-board`).
     PaintBoard => "paint-board",
     /// Account (`user-circle`).

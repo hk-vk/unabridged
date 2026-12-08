@@ -1008,6 +1008,92 @@ pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::mode
     }
 }
 
+/// A book's companion PDF, fetched once to `Accounts/<key>/PDFs/<asin>.pdf`.
+pub fn book_pdf(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
+    let directory = account_directory(key)?.join("PDFs");
+    let path = directory.join(format!("{asin}.pdf"));
+    if path.exists() {
+        return Ok(path);
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to open this PDF"))?;
+    let fetched = directory.join(format!("{asin}.pdf.download"));
+    rt.block_on(client.download_pdf(asin, &fetched))?;
+    let mut start = [0u8; 8];
+    let read = std::io::Read::read(&mut std::fs::File::open(&fetched)?, &mut start)?;
+    if !crate::pdf::looks_like_pdf(&start[..read]) {
+        let _ = std::fs::remove_file(&fetched);
+        anyhow::bail!("Audible didn’t send the PDF. Try again in a moment.");
+    }
+    std::fs::rename(&fetched, &path)?;
+    Ok(path)
+}
+
+/// The text on each page of a book's PDF, read once and kept next to it.
+pub fn book_pdf_text(
+    key: &str,
+    asin: &audible::Asin,
+    pdf: &std::path::Path,
+) -> anyhow::Result<Vec<crate::pdf::PageText>> {
+    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
+    std::fs::create_dir_all(&directory)?;
+    crate::pdf::text(pdf, &directory.join("text.json"))
+}
+
+/// Where you were in a book's PDF: the page, from 0, and the zoom.
+pub fn pdf_place(key: &str, asin: &audible::Asin) -> Option<(usize, f32)> {
+    let path = account_directory(key)
+        .ok()?
+        .join("PDFs")
+        .join(asin.as_str())
+        .join("place.json");
+    let place: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some((
+        place.get("page")?.as_u64()? as usize,
+        place.get("zoom")?.as_f64()? as f32,
+    ))
+}
+
+pub fn save_pdf_place(
+    key: &str,
+    asin: &audible::Asin,
+    page: usize,
+    zoom: f32,
+) -> anyhow::Result<()> {
+    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
+    std::fs::create_dir_all(&directory)?;
+    // Written aside and moved into place, so a save cut short (or two at
+    // once, mid-pinch) never leaves half a file.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let temporary = directory.join(format!("place.{unique}.tmp"));
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec(&serde_json::json!({ "page": page, "zoom": zoom }))?,
+    )?;
+    std::fs::rename(temporary, directory.join("place.json"))?;
+    Ok(())
+}
+
+/// The drawn pages of a book's PDF, `width` pixels wide, kept next to it.
+pub fn book_pdf_pages(
+    key: &str,
+    asin: &audible::Asin,
+    pdf: &std::path::Path,
+    width: u32,
+) -> anyhow::Result<Vec<crate::pdf::Page>> {
+    let directory = account_directory(key)?
+        .join("PDFs")
+        .join(asin.as_str())
+        .join(width.to_string());
+    crate::pdf::pages(pdf, &directory, width)
+}
+
 static BOOKMARK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn bookmark_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
