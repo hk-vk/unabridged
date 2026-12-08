@@ -140,8 +140,11 @@ jobs:
     runs-on: windows-latest
     env:
       # Whisper's Vulkan shader build nests deep enough under the checkout's
-      # target folder to pass Windows' 260-character path limit.
-      CARGO_TARGET_DIR: C:\t
+      # target folder to pass Windows' 260-character path limit. It sits at the
+      # root of the checkout's drive (D:), because rust-cache can only cache a
+      # target folder given relative to the workspace: an absolute C:\t was
+      # glued onto the checkout path and never cached.
+      CARGO_TARGET_DIR: D:\t
     defaults:
       run:
         shell: bash
@@ -183,8 +186,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-vulkan-avx2-release-v1
-          workspaces: ". -> C:\\t"
+          shared-key: whisper-vulkan-avx2-release-v2
+          workspaces: ". -> ..\\..\\..\\t"
 
       - name: Build
         run: cargo build --release -p better-audible
