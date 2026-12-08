@@ -85,7 +85,8 @@ the zip click Open Anyway once.
 1. Bump the version in `Cargo.toml` (`[workspace.package] version`) and
    `CFBundleShortVersionString` in `assets/macos/Info.plist`. The workflow
    refuses to run if they don't match the tag.
-2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
+2. In `CHANGELOG.md`, rename `## Unreleased` to `## <version>` and add a new
+   empty `## Unreleased` above it. That section becomes the release notes.
 3. Commit, then tag and push:
 
    ```sh

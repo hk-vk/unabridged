@@ -1,6 +1,16 @@
 # Changelog
 
-What changed in each release of Unabridged. The release workflow copies a version's section into its GitHub release notes, so add one before tagging.
+What changed in each release of Unabridged. The release workflow copies a version's section into its GitHub release notes.
+
+Add each change to **Unreleased** when it lands. When tagging, rename that heading to the version (for example `## 0.3.6`) and start a new empty Unreleased section above it.
+
+## Unreleased
+
+- **Companion PDFs.** Books that come with a PDF of maps, charts, notes or course material have a Companion PDF button on the book page and a PDF icon in Now playing, so you can open it while you listen. It downloads once and opens in a full-page reader with the player still at the bottom.
+- **A reader that feels like a PDF viewer.** Pages fit the window and scroll in one column. Zoom with a pinch, ⌘+ and ⌘− (⌘0 fits the page again), ⌘ and scroll, or the − and + in the header. Pages are redrawn sharper when you zoom in. The arrow keys, Page Up, Page Down, Home and End scroll, the header shows the page you're on, and each book remembers its page and zoom.
+- **Select and copy text from the PDF** on macOS: drag to select, double-click a word, triple-click a line, or ⌘A for everything, then ⌘C.
+- **Open the PDF elsewhere.** Open in Preview (Open in PDF viewer on Windows and Linux) hands the file to your usual app. On Linux, pages are drawn with `pdftoppm` from poppler-utils; without it the reader says so and opens the PDF in your default viewer instead.
+- **Time left follows your speed.** At 2×, a 4-hour book now shows about 2 hours left. The sleep timer's end-of-chapter wait and the Almost done tag count time the same way.
 
 ## 0.3.5
 
