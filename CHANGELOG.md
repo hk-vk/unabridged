@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.3.6
+
 - **Companion PDFs.** Books that come with a PDF of maps, charts, notes or course material have a Companion PDF button on the book page and a PDF icon in Now playing, so you can open it while you listen. It downloads once and opens in a full-page reader with the player still at the bottom.
 - **A reader that feels like a PDF viewer.** Pages fit the window and scroll in one column. Zoom with a pinch, ⌘+ and ⌘− (⌘0 fits the page again), ⌘ and scroll, or the − and + in the header. Pages are redrawn sharper when you zoom in. The arrow keys, Page Up, Page Down, Home and End scroll, the header shows the page you're on, and each book remembers its page and zoom.
 - **Select and copy text from the PDF** on macOS: drag to select, double-click a word, triple-click a line, or ⌘A for everything, then ⌘C.
