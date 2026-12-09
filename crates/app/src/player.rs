@@ -1485,6 +1485,143 @@ mod clamp_tests {
     }
 }
 
+/// Windows can't make the AAC books the other tests play (no afconvert or
+/// ffmpeg), but its player reads WAV, which is written here.
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::{Player, StreamRead};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// `seconds` of a quiet 440 Hz tone, 16 kHz mono 16-bit.
+    fn wav(seconds: u32) -> Vec<u8> {
+        let rate = 16_000u32;
+        let samples = rate * seconds;
+        let mut data = Vec::with_capacity(samples as usize * 2);
+        for i in 0..samples {
+            let sample = (200.
+                * (f64::from(i) * 440. * std::f64::consts::TAU / f64::from(rate)).sin())
+                as i16;
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut out = Vec::with_capacity(44 + data.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    /// Bytes in memory, each read after `delay`, at most `max_read` at a time.
+    struct Memory {
+        bytes: Vec<u8>,
+        delay: Duration,
+        max_read: usize,
+    }
+
+    impl StreamRead for Memory {
+        fn read_at(
+            &self,
+            offset: u64,
+            buf: &mut [u8],
+            _closed: &dyn Fn() -> bool,
+        ) -> anyhow::Result<usize> {
+            std::thread::sleep(self.delay);
+            let start = (offset as usize).min(self.bytes.len());
+            let end = (start + buf.len().min(self.max_read)).min(self.bytes.len());
+            buf[..end - start].copy_from_slice(&self.bytes[start..end]);
+            Ok(end - start)
+        }
+    }
+
+    fn wait_until(timeout: f64, mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f64() < timeout {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        done()
+    }
+
+    fn open(memory: Memory) -> Player {
+        let length = memory.bytes.len() as u64;
+        Player::open_stream(Arc::new(memory), length, "audio/wav", None).unwrap()
+    }
+
+    /// A stream played out stops at its end with no error: what the app
+    /// reads as the book finishing.
+    #[test]
+    fn a_stream_stops_at_its_end() {
+        let player = open(Memory {
+            bytes: wav(3),
+            delay: Duration::ZERO,
+            max_read: usize::MAX,
+        });
+        player.set_volume(0.);
+        assert!(
+            wait_until(10., || player.duration() > 0.),
+            "never became ready"
+        );
+        player.seek(player.duration() - 1.);
+        player.set_rate(2.);
+        player.play().unwrap();
+        assert!(
+            wait_until(10., || !player.is_playing()),
+            "did not stop at the end"
+        );
+        assert!(player.error().is_none());
+        assert!(
+            (player.position() - player.duration()).abs() < 0.25,
+            "stopped at {} of {}",
+            player.position(),
+            player.duration()
+        );
+    }
+
+    /// Waiting on slow reads isn't stopping: playback stays wanted until the
+    /// end, so the app doesn't take a stall for the book ending early.
+    #[test]
+    fn a_slow_stream_keeps_playing_to_its_end() {
+        let player = open(Memory {
+            bytes: wav(4),
+            delay: Duration::from_millis(120),
+            max_read: 16 * 1024,
+        });
+        player.set_volume(0.);
+        assert!(
+            wait_until(20., || player.duration() > 0.),
+            "never became ready"
+        );
+        let duration = player.duration();
+        player.set_rate(2.);
+        player.play().unwrap();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            if !player.is_playing() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!player.is_playing(), "never reached the end");
+        assert!(
+            player.position() >= duration - 0.25,
+            "stopped early at {} of {duration}",
+            player.position()
+        );
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::{Player, StreamRead};
