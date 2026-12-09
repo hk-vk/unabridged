@@ -178,6 +178,7 @@ impl Shell {
         start_at: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        self.completed = None;
         // A book whose audio failed opens again, from where it got to.
         let retry = self
             .player

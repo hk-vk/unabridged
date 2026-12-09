@@ -197,6 +197,7 @@ impl Shell {
         let theme_ink = cx.theme().colors.ink;
         let theme_fill = cx.theme().colors.fill;
         let hairline = cx.theme().colors.hairline;
+        let accent = cx.theme().accent.text;
         let hover_fill = cx.theme().colors.fill;
         let copy = |text: String| copy(text, color);
         let base = page_base;
@@ -309,9 +310,21 @@ impl Shell {
                 let download_title = title.clone();
                 let open_asin = asin.clone();
                 let open_id = format!("book-{asin}");
-                let progress = book_progress(item)
-                    .map(|v| format!("{v:.0}% complete"))
-                    .unwrap_or_else(|| "Not started".into());
+                let finished = book_finished(item);
+                let finish_asin = asin.clone();
+                // "Finished" reads like Home's "Almost done": the accent colour.
+                let progress = if finished {
+                    div()
+                        .text_color(accent)
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child("Finished")
+                } else {
+                    div().text_color(color).child(
+                        book_progress(item)
+                            .map(|v| format!("{v:.0}% complete"))
+                            .unwrap_or_else(|| "Not started".into()),
+                    )
+                };
                 div()
                     .flex()
                     .items_center()
@@ -320,8 +333,7 @@ impl Shell {
                     .border_b_1()
                     .border_color(hairline)
                     .child(
-                        div()
-                            .id(open_id)
+                        views::book_menu::on_right_click(div().id(open_id), asin.clone(), cx)
                             .cursor_pointer()
                             .rounded(px(8.))
                             .hover(|style| style.bg(hover_fill))
@@ -360,12 +372,7 @@ impl Shell {
                                     ),
                             ),
                     )
-                    .child(
-                        div()
-                            .type_style(ui::text::BODY)
-                            .text_color(color)
-                            .child(progress),
-                    )
+                    .child(div().type_style(ui::text::BODY).child(progress))
                     .child(
                         div()
                             .flex()
@@ -394,6 +401,26 @@ impl Shell {
                             } else {
                                 self.download_icon(&button_id, &key, &asin, &download_title, cx)
                             })
+                            .child(
+                                IconButton::new(
+                                    format!("finished-{asin}"),
+                                    Icon::CheckmarkCircle,
+                                    16.,
+                                )
+                                .hit_area(30.)
+                                .color(theme_ink)
+                                .hover_fill(theme_fill)
+                                .tooltip(if finished {
+                                    "Mark as unfinished"
+                                } else {
+                                    "Mark as finished"
+                                })
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.set_finished(finish_asin.clone(), !finished, cx)
+                                    },
+                                )),
+                            )
                             .child(
                                 IconButton::new(format!("play-{asin}"), Icon::Play, 16.)
                                     .hit_area(30.)

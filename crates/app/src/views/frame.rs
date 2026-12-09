@@ -487,6 +487,8 @@ impl Shell {
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
+        let book_menu = self.book_menu_view(cx);
+        let completed_popup = self.completed_popup(cx);
         let pdf = self.page == Page::BookPdf;
         let content = div()
             .w_full()
@@ -601,6 +603,8 @@ impl Shell {
                     })
                     .children(bar),
             )
+            .children(completed_popup)
+            .children(book_menu)
             .into_any_element()
     }
 }

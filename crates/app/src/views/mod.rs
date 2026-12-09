@@ -2,7 +2,9 @@
 //! methods that build that screen from the current state.
 
 mod book;
+pub(crate) mod book_menu;
 mod browse;
+mod completed;
 mod explore;
 mod frame;
 mod home;

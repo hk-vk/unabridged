@@ -142,6 +142,8 @@ impl Shell {
             searching: false,
             search_message: None,
             download_notice: None,
+            book_menu: None,
+            completed: None,
             download: None,
             player: None,
             library_fetched: None,
@@ -217,6 +219,20 @@ impl Shell {
                             .as_ref()
                             .is_some_and(|p| p.was_playing && !p.player.is_playing());
                         if ended {
+                            // Playback ran out at the end of the book (the last
+                            // chapter's end): mark it finished, as Audible does.
+                            let reached_end = this
+                                .player
+                                .as_ref()
+                                .filter(|p| p.player.error().is_none())
+                                .filter(|p| {
+                                    let duration = p.player.duration();
+                                    duration > 0. && p.player.position() >= duration - 2.
+                                })
+                                .map(|p| p.asin.clone());
+                            if let Some(asin) = reached_end {
+                                this.book_completed(asin, cx);
+                            }
                             if let Some(player) = &mut this.player {
                                 player.was_playing = false;
                                 // A stream that lost its connection stops too.

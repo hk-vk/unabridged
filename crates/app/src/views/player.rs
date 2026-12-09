@@ -10,6 +10,14 @@ impl Shell {
         let Some(active) = &self.player else {
             return div().into_any_element();
         };
+        if self
+            .completed
+            .as_ref()
+            .is_some_and(|done| done.asin == active.asin)
+            && let Some(view) = self.completed_view(window, cx)
+        {
+            return view;
+        }
         let compact = f32::from(window.viewport_size().width) < 1000.;
         let cover_size = if compact { 190. } else { 320. };
         let content_gap = if compact { 24. } else { 64. };

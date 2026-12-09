@@ -401,11 +401,17 @@ mod platform {
                 });
             }
         }
+        /// Playback is wanted: playing, or waiting for data (as on macOS and
+        /// Linux). A stream that buffers mid-book hasn't stopped.
         pub fn is_playing(&self) -> bool {
             self.0
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackState())
-                .is_ok_and(|s| s == MediaPlaybackState::Playing)
+                .is_ok_and(|s| {
+                    s == MediaPlaybackState::Playing
+                        || s == MediaPlaybackState::Buffering
+                        || s == MediaPlaybackState::Opening
+                })
         }
         pub fn open_stream(
             source: std::sync::Arc<dyn super::StreamRead>,
@@ -442,7 +448,10 @@ mod platform {
             Self::finish_opening(&source, "Could not open this audio stream")
         }
         pub fn is_buffering(&self) -> bool {
-            false
+            self.0
+                .PlaybackSession()
+                .and_then(|s| s.PlaybackState())
+                .is_ok_and(|s| s == MediaPlaybackState::Buffering)
         }
         pub fn error(&self) -> Option<String> {
             None
@@ -1476,6 +1485,182 @@ mod clamp_tests {
     }
 }
 
+/// Windows can't make the AAC books the other tests play (no afconvert or
+/// ffmpeg), but its player reads WAV, which is written here.
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::{Player, StreamRead};
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// One player at a time: the runner has a single virtual sound card.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    /// `seconds` of a quiet 440 Hz tone, 16 kHz mono 16-bit.
+    fn wav(seconds: u32) -> Vec<u8> {
+        let rate = 16_000u32;
+        let samples = rate * seconds;
+        let mut data = Vec::with_capacity(samples as usize * 2);
+        for i in 0..samples {
+            let sample = (200.
+                * (f64::from(i) * 440. * std::f64::consts::TAU / f64::from(rate)).sin())
+                as i16;
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut out = Vec::with_capacity(44 + data.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&rate.to_le_bytes());
+        out.extend_from_slice(&(rate * 2).to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    /// Bytes in memory. Once `slow` is set, reads arrive at
+    /// `bytes_per_second`.
+    struct Memory {
+        bytes: Vec<u8>,
+        bytes_per_second: f64,
+        slow: AtomicBool,
+    }
+
+    impl StreamRead for Memory {
+        fn read_at(
+            &self,
+            offset: u64,
+            buf: &mut [u8],
+            _closed: &dyn Fn() -> bool,
+        ) -> anyhow::Result<usize> {
+            let start = (offset as usize).min(self.bytes.len());
+            let end = (start + buf.len()).min(self.bytes.len());
+            if self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs_f64(
+                    (end - start) as f64 / self.bytes_per_second,
+                ));
+            }
+            buf[..end - start].copy_from_slice(&self.bytes[start..end]);
+            Ok(end - start)
+        }
+    }
+
+    fn memory(seconds: u32, bytes_per_second: f64) -> Arc<Memory> {
+        Arc::new(Memory {
+            bytes: wav(seconds),
+            bytes_per_second,
+            slow: AtomicBool::new(false),
+        })
+    }
+
+    fn open(memory: Arc<Memory>) -> Player {
+        let length = memory.bytes.len() as u64;
+        Player::open_stream(memory, length, "audio/wav", None).unwrap()
+    }
+
+    /// Polls until `done`, noting the player's state as it goes, which the
+    /// tests print when they fail.
+    fn wait_until(
+        player: &Player,
+        trace: &mut Vec<String>,
+        timeout: f64,
+        mut done: impl FnMut(&Player) -> bool,
+    ) -> bool {
+        let start = Instant::now();
+        loop {
+            let note = format!(
+                "{:.2}s playing={} buffering={} at {:.3}/{:.3}",
+                start.elapsed().as_secs_f64(),
+                player.is_playing(),
+                player.is_buffering(),
+                player.position(),
+                player.duration()
+            );
+            if trace.last().map(|l| l.split_once(' ').map(|p| p.1))
+                != Some(note.split_once(' ').map(|p| p.1))
+            {
+                trace.push(note);
+            }
+            if done(player) {
+                return true;
+            }
+            if start.elapsed().as_secs_f64() > timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A stream played out stops at its end with no error: what the app
+    /// reads as the book finishing.
+    #[test]
+    fn a_stream_stops_at_its_end() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let player = open(memory(3, 1.));
+        let mut trace = Vec::new();
+        player.set_volume(0.);
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| p.duration() > 0.),
+            "never ready: {trace:#?}"
+        );
+        player.seek(player.duration() - 1.);
+        player.set_rate(2.);
+        player.play().unwrap();
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| p.is_playing()),
+            "did not start: {trace:#?}"
+        );
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| !p.is_playing()),
+            "did not stop: {trace:#?}"
+        );
+        assert!(player.error().is_none());
+        assert!(
+            (player.position() - player.duration()).abs() < 0.25,
+            "stopped short: {trace:#?}"
+        );
+    }
+
+    /// Waiting on slow reads isn't stopping: playback stays wanted until the
+    /// end, so the app doesn't take a stall for the book ending early.
+    #[test]
+    fn a_slow_stream_keeps_playing_to_its_end() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // 2× playback of 16-bit 16 kHz audio needs 64 KB/s; this brings 40.
+        let source = memory(4, 40_000.);
+        let player = open(source.clone());
+        let mut trace = Vec::new();
+        player.set_volume(0.);
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| p.duration() > 0.),
+            "never ready: {trace:#?}"
+        );
+        player.set_rate(2.);
+        source.slow.store(true, Ordering::SeqCst);
+        player.play().unwrap();
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| p.is_playing()),
+            "did not start: {trace:#?}"
+        );
+        assert!(
+            wait_until(&player, &mut trace, 40., |p| !p.is_playing()),
+            "never ended: {trace:#?}"
+        );
+        assert!(
+            player.position() >= player.duration() - 0.25,
+            "stopped early: {trace:#?}"
+        );
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::{Player, StreamRead};
@@ -1607,6 +1792,7 @@ mod tests {
             "stream_drops_mid_book" => stream_drops_mid_book,
             "real_stream_plays" => real_stream_plays,
             "failed_open_keeps_its_place" => failed_open_keeps_its_place,
+            "stream_runs_to_the_end" => stream_runs_to_the_end,
             _ => panic!("unknown scenario {name}"),
         }
     }
@@ -1890,6 +2076,33 @@ mod tests {
         assert!(player.position() < 50., "skipped past the loaded audio");
     }
 
+    /// A stream played out stops at its end, like a file: what the app reads
+    /// as the book finishing.
+    fn stream_runs_to_the_end() {
+        let memory = Arc::new(Memory::new(m4b_bytes("end", 3)));
+        let player =
+            Player::open_stream(memory.clone(), memory.bytes.len() as u64, M4A, None).unwrap();
+        player.set_volume(0.);
+        assert!(
+            wait_until(10., || player.duration() > 0.),
+            "never became ready"
+        );
+        player.seek(player.duration() - 1.);
+        player.set_rate(2.);
+        player.play().unwrap();
+        assert!(
+            wait_until(10., || !player.is_playing()),
+            "did not stop at the end"
+        );
+        assert!(player.error().is_none(), "{:?}", player.error());
+        assert!(
+            (player.position() - player.duration()).abs() < 0.1,
+            "stopped at {} of {}",
+            player.position(),
+            player.duration()
+        );
+    }
+
     fn drop_while_reading() {
         let bytes = m4b_bytes("drop", 3);
         let memory = Arc::new(Memory {
@@ -1972,6 +2185,11 @@ mod tests {
     #[test]
     fn stream_that_drops_mid_book_plays_what_loaded_then_reports() {
         on_main_thread("stream_drops_mid_book");
+    }
+
+    #[test]
+    fn a_stream_stops_at_its_end() {
+        on_main_thread("stream_runs_to_the_end");
     }
 
     #[test]

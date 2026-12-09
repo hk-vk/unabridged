@@ -241,6 +241,15 @@ impl Default for Follow {
 }
 
 /// A book's companion PDF on its page.
+/// A book whose last chapter just ended.
+struct Completed {
+    asin: audible::Asin,
+    /// Whether Audible took the finished mark: `None` while it is sent.
+    synced: Option<bool>,
+    /// Counts completions, so each one plays its entrance afresh.
+    generation: u64,
+}
+
 struct BookPdf {
     asin: audible::Asin,
     title: String,
@@ -322,6 +331,11 @@ struct Shell {
     searching: bool,
     search_message: Option<String>,
     download_notice: Option<String>,
+    /// The right-click menu of a book, and where it opened in the window.
+    book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// A book playback just finished: Now Playing shows the book-complete
+    /// screen, and other pages a popup leading to it.
+    completed: Option<Completed>,
     download: Option<ActiveDownload>,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.

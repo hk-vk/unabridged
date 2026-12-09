@@ -113,13 +113,23 @@ pub(crate) fn download_display(
     }
 }
 
+/// Marked finished on Audible. Either of the library's two flags counts:
+/// they can disagree, and a `false` in one doesn't undo a `true` in the other.
 pub(crate) fn book_finished(item: &audible::models::LibraryItem) -> bool {
-    item.is_finished
-        .or(item
+    item.is_finished == Some(true)
+        || item
             .listening_status
             .as_ref()
-            .and_then(|status| status.is_finished))
-        .unwrap_or(false)
+            .is_some_and(|status| status.is_finished == Some(true))
+}
+
+/// Sets both of the library's finished flags, so [`book_finished`] follows
+/// a mark made here or read from Audible's finished list.
+pub(crate) fn set_book_finished(item: &mut audible::models::LibraryItem, finished: bool) {
+    item.is_finished = Some(finished);
+    item.listening_status
+        .get_or_insert_with(Default::default)
+        .is_finished = Some(finished);
 }
 
 pub(crate) fn book_progress(item: &audible::models::LibraryItem) -> Option<f64> {
@@ -611,6 +621,18 @@ mod progress_tests {
             book.listening_status.unwrap().time_remaining_seconds,
             Some(90 * 60)
         );
+    }
+
+    #[test]
+    fn either_flag_marks_a_book_finished() {
+        let mut book = item(60, 100., 0);
+        book.is_finished = Some(false);
+        book.listening_status.as_mut().unwrap().is_finished = Some(true);
+        assert!(book_finished(&book));
+        set_book_finished(&mut book, false);
+        assert!(!book_finished(&book));
+        set_book_finished(&mut book, true);
+        assert!(book_finished(&book));
     }
 
     #[test]
