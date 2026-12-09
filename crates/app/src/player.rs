@@ -1607,6 +1607,7 @@ mod tests {
             "stream_drops_mid_book" => stream_drops_mid_book,
             "real_stream_plays" => real_stream_plays,
             "failed_open_keeps_its_place" => failed_open_keeps_its_place,
+            "stream_runs_to_the_end" => stream_runs_to_the_end,
             _ => panic!("unknown scenario {name}"),
         }
     }
@@ -1890,6 +1891,33 @@ mod tests {
         assert!(player.position() < 50., "skipped past the loaded audio");
     }
 
+    /// A stream played out stops at its end, like a file: what the app reads
+    /// as the book finishing.
+    fn stream_runs_to_the_end() {
+        let memory = Arc::new(Memory::new(m4b_bytes("end", 3)));
+        let player =
+            Player::open_stream(memory.clone(), memory.bytes.len() as u64, M4A, None).unwrap();
+        player.set_volume(0.);
+        assert!(
+            wait_until(10., || player.duration() > 0.),
+            "never became ready"
+        );
+        player.seek(player.duration() - 1.);
+        player.set_rate(2.);
+        player.play().unwrap();
+        assert!(
+            wait_until(10., || !player.is_playing()),
+            "did not stop at the end"
+        );
+        assert!(player.error().is_none(), "{:?}", player.error());
+        assert!(
+            (player.position() - player.duration()).abs() < 0.1,
+            "stopped at {} of {}",
+            player.position(),
+            player.duration()
+        );
+    }
+
     fn drop_while_reading() {
         let bytes = m4b_bytes("drop", 3);
         let memory = Arc::new(Memory {
@@ -1972,6 +2000,11 @@ mod tests {
     #[test]
     fn stream_that_drops_mid_book_plays_what_loaded_then_reports() {
         on_main_thread("stream_drops_mid_book");
+    }
+
+    #[test]
+    fn a_stream_stops_at_its_end() {
+        on_main_thread("stream_runs_to_the_end");
     }
 
     #[test]
