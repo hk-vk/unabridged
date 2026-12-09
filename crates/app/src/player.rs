@@ -1491,8 +1491,12 @@ mod clamp_tests {
 mod windows_tests {
     use super::{Player, StreamRead};
     use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+
+    /// One player at a time: the runner has a single virtual sound card.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     /// `seconds` of a quiet 440 Hz tone, 16 kHz mono 16-bit.
     fn wav(seconds: u32) -> Vec<u8> {
@@ -1522,12 +1526,11 @@ mod windows_tests {
         out
     }
 
-    /// Bytes in memory, at most `max_read` a read; once `slow` is set, each
-    /// read waits `delay` first.
+    /// Bytes in memory. Once `slow` is set, reads arrive at
+    /// `bytes_per_second`.
     struct Memory {
         bytes: Vec<u8>,
-        delay: Duration,
-        max_read: usize,
+        bytes_per_second: f64,
         slow: AtomicBool,
     }
 
@@ -1538,25 +1541,24 @@ mod windows_tests {
             buf: &mut [u8],
             _closed: &dyn Fn() -> bool,
         ) -> anyhow::Result<usize> {
-            if self.slow.load(Ordering::SeqCst) {
-                std::thread::sleep(self.delay);
-            }
             let start = (offset as usize).min(self.bytes.len());
-            let end = (start + buf.len().min(self.max_read)).min(self.bytes.len());
+            let end = (start + buf.len()).min(self.bytes.len());
+            if self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_secs_f64(
+                    (end - start) as f64 / self.bytes_per_second,
+                ));
+            }
             buf[..end - start].copy_from_slice(&self.bytes[start..end]);
             Ok(end - start)
         }
     }
 
-    fn wait_until(timeout: f64, mut done: impl FnMut() -> bool) -> bool {
-        let start = Instant::now();
-        while start.elapsed().as_secs_f64() < timeout {
-            if done() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        done()
+    fn memory(seconds: u32, bytes_per_second: f64) -> Arc<Memory> {
+        Arc::new(Memory {
+            bytes: wav(seconds),
+            bytes_per_second,
+            slow: AtomicBool::new(false),
+        })
     }
 
     fn open(memory: Arc<Memory>) -> Player {
@@ -1564,44 +1566,66 @@ mod windows_tests {
         Player::open_stream(memory, length, "audio/wav", None).unwrap()
     }
 
-    fn memory(seconds: u32, delay: Duration, max_read: usize) -> Arc<Memory> {
-        Arc::new(Memory {
-            bytes: wav(seconds),
-            delay,
-            max_read,
-            slow: AtomicBool::new(false),
-        })
-    }
-
-    /// `play` returns before Windows reports playing; wait until it does.
-    fn start(player: &Player) {
-        player.play().unwrap();
-        assert!(wait_until(10., || player.is_playing()), "did not start");
+    /// Polls until `done`, noting the player's state as it goes, which the
+    /// tests print when they fail.
+    fn wait_until(
+        player: &Player,
+        trace: &mut Vec<String>,
+        timeout: f64,
+        mut done: impl FnMut(&Player) -> bool,
+    ) -> bool {
+        let start = Instant::now();
+        loop {
+            let note = format!(
+                "{:.2}s playing={} buffering={} at {:.3}/{:.3}",
+                start.elapsed().as_secs_f64(),
+                player.is_playing(),
+                player.is_buffering(),
+                player.position(),
+                player.duration()
+            );
+            if trace.last().map(|l| l.split_once(' ').map(|p| p.1))
+                != Some(note.split_once(' ').map(|p| p.1))
+            {
+                trace.push(note);
+            }
+            if done(player) {
+                return true;
+            }
+            if start.elapsed().as_secs_f64() > timeout {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// A stream played out stops at its end with no error: what the app
     /// reads as the book finishing.
     #[test]
     fn a_stream_stops_at_its_end() {
-        let player = open(memory(3, Duration::ZERO, usize::MAX));
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let player = open(memory(3, 1.));
+        let mut trace = Vec::new();
         player.set_volume(0.);
         assert!(
-            wait_until(10., || player.duration() > 0.),
-            "never became ready"
+            wait_until(&player, &mut trace, 10., |p| p.duration() > 0.),
+            "never ready: {trace:#?}"
         );
         player.seek(player.duration() - 1.);
         player.set_rate(2.);
         player.play().unwrap();
         assert!(
-            wait_until(10., || !player.is_playing()),
-            "did not stop at the end"
+            wait_until(&player, &mut trace, 10., |p| p.is_playing()),
+            "did not start: {trace:#?}"
+        );
+        assert!(
+            wait_until(&player, &mut trace, 10., |p| !p.is_playing()),
+            "did not stop: {trace:#?}"
         );
         assert!(player.error().is_none());
         assert!(
             (player.position() - player.duration()).abs() < 0.25,
-            "stopped at {} of {}",
-            player.position(),
-            player.duration()
+            "stopped short: {trace:#?}"
         );
     }
 
@@ -1609,31 +1633,30 @@ mod windows_tests {
     /// end, so the app doesn't take a stall for the book ending early.
     #[test]
     fn a_slow_stream_keeps_playing_to_its_end() {
-        // Reads of 16 KB every 400 ms bring 40 KB/s; 2× playback of
-        // 16-bit 16 kHz audio needs 64 KB/s, so it has to wait for data.
-        let source = memory(4, Duration::from_millis(400), 16 * 1024);
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        // 2× playback of 16-bit 16 kHz audio needs 64 KB/s; this brings 40.
+        let source = memory(4, 40_000.);
         let player = open(source.clone());
+        let mut trace = Vec::new();
         player.set_volume(0.);
         assert!(
-            wait_until(20., || player.duration() > 0.),
-            "never became ready"
+            wait_until(&player, &mut trace, 10., |p| p.duration() > 0.),
+            "never ready: {trace:#?}"
         );
-        let duration = player.duration();
         player.set_rate(2.);
         source.slow.store(true, Ordering::SeqCst);
-        start(&player);
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(40) {
-            if !player.is_playing() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!player.is_playing(), "never reached the end");
+        player.play().unwrap();
         assert!(
-            player.position() >= duration - 0.25,
-            "stopped early at {} of {duration}",
-            player.position()
+            wait_until(&player, &mut trace, 10., |p| p.is_playing()),
+            "did not start: {trace:#?}"
+        );
+        assert!(
+            wait_until(&player, &mut trace, 40., |p| !p.is_playing()),
+            "never ended: {trace:#?}"
+        );
+        assert!(
+            player.position() >= player.duration() - 0.25,
+            "stopped early: {trace:#?}"
         );
     }
 }
