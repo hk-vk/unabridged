@@ -401,11 +401,17 @@ mod platform {
                 });
             }
         }
+        /// Playback is wanted: playing, or waiting for data (as on macOS and
+        /// Linux). A stream that buffers mid-book hasn't stopped.
         pub fn is_playing(&self) -> bool {
             self.0
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackState())
-                .is_ok_and(|s| s == MediaPlaybackState::Playing)
+                .is_ok_and(|s| {
+                    s == MediaPlaybackState::Playing
+                        || s == MediaPlaybackState::Buffering
+                        || s == MediaPlaybackState::Opening
+                })
         }
         pub fn open_stream(
             source: std::sync::Arc<dyn super::StreamRead>,
@@ -442,7 +448,10 @@ mod platform {
             Self::finish_opening(&source, "Could not open this audio stream")
         }
         pub fn is_buffering(&self) -> bool {
-            false
+            self.0
+                .PlaybackSession()
+                .and_then(|s| s.PlaybackState())
+                .is_ok_and(|s| s == MediaPlaybackState::Buffering)
         }
         pub fn error(&self) -> Option<String> {
             None

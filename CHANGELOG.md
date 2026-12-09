@@ -8,6 +8,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 - **Sharper numbers.** The percentages on the In progress page and the value in the speed picker now use the regular interface font instead of the pixel font, so they no longer look blocky.
 - **Finished books sync with Audible.** Books you mark as finished in the Audible app or on the website now show as finished here, under Finished and with a Finished label in your library. A book page has Mark as finished and Mark as unfinished, and the change reaches Audible too. If you're offline it's sent the next time the library refreshes.
+- **Windows: buffering isn't stopping.** While a streamed book waits for data, the app now shows Loading… and still knows it's playing. Before, it treated the wait as a stop, so reaching the end of the book later wasn't noticed.
 - **Right-click a book** in your library, on Home or in In progress for Play, Details, Mark as finished, Download or Show in Finder, and Companion PDF. Library rows also have a check button to mark a book finished.
 - **Finishing a book marks it finished.** When playback reaches the end of the last chapter, the book is marked finished here and on Audible, and Now Playing turns into a book-complete screen with books to go on to from your library. On another page, a popup in the corner leads to it.
 
