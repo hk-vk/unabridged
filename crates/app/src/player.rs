@@ -1491,6 +1491,7 @@ mod clamp_tests {
 mod windows_tests {
     use super::{Player, StreamRead};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     /// `seconds` of a quiet 440 Hz tone, 16 kHz mono 16-bit.
@@ -1521,11 +1522,13 @@ mod windows_tests {
         out
     }
 
-    /// Bytes in memory, each read after `delay`, at most `max_read` at a time.
+    /// Bytes in memory, at most `max_read` a read; once `slow` is set, each
+    /// read waits `delay` first.
     struct Memory {
         bytes: Vec<u8>,
         delay: Duration,
         max_read: usize,
+        slow: AtomicBool,
     }
 
     impl StreamRead for Memory {
@@ -1535,7 +1538,9 @@ mod windows_tests {
             buf: &mut [u8],
             _closed: &dyn Fn() -> bool,
         ) -> anyhow::Result<usize> {
-            std::thread::sleep(self.delay);
+            if self.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(self.delay);
+            }
             let start = (offset as usize).min(self.bytes.len());
             let end = (start + buf.len().min(self.max_read)).min(self.bytes.len());
             buf[..end - start].copy_from_slice(&self.bytes[start..end]);
@@ -1554,20 +1559,31 @@ mod windows_tests {
         done()
     }
 
-    fn open(memory: Memory) -> Player {
+    fn open(memory: Arc<Memory>) -> Player {
         let length = memory.bytes.len() as u64;
-        Player::open_stream(Arc::new(memory), length, "audio/wav", None).unwrap()
+        Player::open_stream(memory, length, "audio/wav", None).unwrap()
+    }
+
+    fn memory(seconds: u32, delay: Duration, max_read: usize) -> Arc<Memory> {
+        Arc::new(Memory {
+            bytes: wav(seconds),
+            delay,
+            max_read,
+            slow: AtomicBool::new(false),
+        })
+    }
+
+    /// `play` returns before Windows reports playing; wait until it does.
+    fn start(player: &Player) {
+        player.play().unwrap();
+        assert!(wait_until(10., || player.is_playing()), "did not start");
     }
 
     /// A stream played out stops at its end with no error: what the app
     /// reads as the book finishing.
     #[test]
     fn a_stream_stops_at_its_end() {
-        let player = open(Memory {
-            bytes: wav(3),
-            delay: Duration::ZERO,
-            max_read: usize::MAX,
-        });
+        let player = open(memory(3, Duration::ZERO, usize::MAX));
         player.set_volume(0.);
         assert!(
             wait_until(10., || player.duration() > 0.),
@@ -1593,11 +1609,10 @@ mod windows_tests {
     /// end, so the app doesn't take a stall for the book ending early.
     #[test]
     fn a_slow_stream_keeps_playing_to_its_end() {
-        let player = open(Memory {
-            bytes: wav(4),
-            delay: Duration::from_millis(120),
-            max_read: 16 * 1024,
-        });
+        // Reads of 16 KB every 400 ms bring 40 KB/s; 2× playback of
+        // 16-bit 16 kHz audio needs 64 KB/s, so it has to wait for data.
+        let source = memory(4, Duration::from_millis(400), 16 * 1024);
+        let player = open(source.clone());
         player.set_volume(0.);
         assert!(
             wait_until(20., || player.duration() > 0.),
@@ -1605,9 +1620,10 @@ mod windows_tests {
         );
         let duration = player.duration();
         player.set_rate(2.);
-        player.play().unwrap();
+        source.slow.store(true, Ordering::SeqCst);
+        start(&player);
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(30) {
+        while started.elapsed() < Duration::from_secs(40) {
             if !player.is_playing() {
                 break;
             }
