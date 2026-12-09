@@ -786,8 +786,7 @@ impl Shell {
                 .child(step("speed-slower", Icon::Minus, -SPEED_STEP, weak.clone()))
                 .child(
                     div()
-                        .font_family("Geist Pixel")
-                        .text_size(px(30.))
+                        .type_style(ui::text::SPEED)
                         .text_color(colors.ink)
                         .child(model::format::speed(rate)),
                 )

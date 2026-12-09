@@ -407,7 +407,7 @@ impl Shell {
                     .whitespace_nowrap()
                     .child(
                         div()
-                            .type_style(ui::text::PIXEL_STAT)
+                            .type_style(ui::text::STAT)
                             .child(model::format::percent(percent.round() as u32)),
                     )
                     .children(left.map(|left| {

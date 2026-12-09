@@ -13,7 +13,7 @@ Native macOS Audible client in Rust + GPUI. Sign in to the user's own Audible ac
 ## Fonts (all open source, bundle in the app)
 - UI: Allo by Josh Puckett (Regular 400, Medium 500, SemiBold 600; OFL, https://allo.joshpuckett.me)
 - Book titles and the "time left" sentence: Literata (serif)
-- Time readouts (big time-left numeral, percentages, menu bar time): Geist Pixel
+- Time readouts (percentages, speed): Allo, tabular figures (the early Geist Pixel font was dropped)
 
 ## Icons
 Hugeicons free set (MIT, `@hugeicons/core-free-icons`), stroke-rounded style at the set's 1.5 stroke, bundled as SVG in
@@ -64,7 +64,7 @@ Sidebar groups: [Search, Explore] / "Your library": Library, In progress, On thi
    one serif sentence "Nine minutes left in The Glass Orchard, and about nine hours in the book.", primary Resume + secondary Chapters),
    "Still listening" shelf (6 covers, 160 tall) and "Added this month" shelf (8 covers, 118 tall).
 2. In progress: summary line, then 5 rows: cover 88, serif title 20, credit, "Chapter N of M, name", chapter-segmented progress bar (done / current / rest, 5px, 3px gaps),
-   right: percent in Geist Pixel 30, time left, last device and when; Resume button (primary for the most recent, secondary for the rest).
+   right: percent in Allo 17 semibold, time left, last device and when; Resume button (primary for the most recent, secondary for the rest).
 3. Explore: credits chip, featured banner (cover colour gradient, cover 168, title 38, blurb, "Get with 1 credit" light button + "Listen to sample"),
    "Browse by genre" 6 tinted tiles, "New and noteworthy" 6 covers with price.
 4. Now Playing: whole window gradient from cover colour; cover 420; title 24 serif; HUGE time-left numeral "8:57" in Geist Pixel ~168px;
