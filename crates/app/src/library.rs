@@ -33,6 +33,48 @@ impl Shell {
         .detach();
     }
 
+    /// Playback reached the end of the book.
+    pub(crate) fn book_completed(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
+        let already = matches!(&self.account, Account::Ready(library)
+            if library.items.iter().any(|item| item.asin == asin && crate::books::book_finished(item)));
+        if !already {
+            self.set_finished(asin, true, cx);
+        }
+    }
+
+    /// Marks a book finished or unfinished here at once and on Audible in the
+    /// background. A mark that can't be sent now is kept and sent on a later
+    /// refresh.
+    pub(crate) fn set_finished(
+        &mut self,
+        asin: audible::Asin,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Account::Ready(library) = &mut self.account else {
+            return;
+        };
+        let key = library.account_key.clone();
+        if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+            crate::books::set_book_finished(item, finished);
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { backend::set_finished(&key, &asin, finished) })
+                .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.download_notice = Some(format!(
+                        "Could not update Audible yet, will try again: {error}"
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Re-fetches the library (progress, new books) and, when the loaded book
     /// is paused, its position, at most once a minute. Failures keep what is
     /// on screen.

@@ -322,6 +322,8 @@ struct Shell {
     searching: bool,
     search_message: Option<String>,
     download_notice: Option<String>,
+    /// The right-click menu of a book, and where it opened in the window.
+    book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
     download: Option<ActiveDownload>,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.

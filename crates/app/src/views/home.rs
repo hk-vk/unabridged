@@ -69,6 +69,10 @@ impl Shell {
                                 "{percent:.0}% · {}",
                                 model::format::time_left(left)
                             )),
+                            None if book_finished(item) => div()
+                                .text_color(theme.accent.text)
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child("Finished"),
                             None => div().child(author),
                         };
                         let group: gpui_kit::SharedString = format!("{id}-card-{asin}").into();
@@ -102,8 +106,8 @@ impl Shell {
                                     this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
                                 }))
                         });
-                        div()
-                            .id(format!("{id}-{asin}"))
+                        let card = div().id(format!("{id}-{asin}"));
+                        views::book_menu::on_right_click(card, asin.clone(), cx)
                             .group(group.clone())
                             .w(px(cover_side))
                             .flex_none()
@@ -351,51 +355,52 @@ impl Shell {
             .border_b_1()
             .border_color(theme.colors.hairline)
             .child(
-                div()
-                    .id(format!("progress-open-{asin}"))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(20.))
-                    .cursor_pointer()
-                    .active(|style| style.opacity(0.8))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)),
+                views::book_menu::on_right_click(
+                    div().id(format!("progress-open-{asin}")),
+                    asin.clone(),
+                    cx,
+                )
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .cursor_pointer()
+                .active(|style| style.opacity(0.8))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .child(
+                    Cover::new(
+                        cover
+                            .map(gpui_kit::ImageSource::from)
+                            .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
+                        CoverSize::Square(88.),
+                        ui::metrics::radius::COVER,
                     )
-                    .child(
-                        Cover::new(
-                            cover
-                                .map(gpui_kit::ImageSource::from)
-                                .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                            CoverSize::Square(88.),
-                            ui::metrics::radius::COVER,
-                        )
-                        .elevation(Elevation::Cover),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(420.))
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().type_style(ui::text::BOOK_ROW).child(title))
-                            .child(
-                                super::credits(
-                                    item,
-                                    ui::text::BODY,
-                                    theme.colors.ink_secondary,
-                                    theme.colors.ink,
-                                )
-                                .mt(px(3.)),
+                    .elevation(Elevation::Cover),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(420.))
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().type_style(ui::text::BOOK_ROW).child(title))
+                        .child(
+                            super::credits(
+                                item,
+                                ui::text::BODY,
+                                theme.colors.ink_secondary,
+                                theme.colors.ink,
                             )
-                            .child(div().mt(px(14.)).child(SegmentedProgress::new(
-                                0.,
-                                (percent / 100.) as f32,
-                                0.,
-                            ))),
-                    ),
+                            .mt(px(3.)),
+                        )
+                        .child(div().mt(px(14.)).child(SegmentedProgress::new(
+                            0.,
+                            (percent / 100.) as f32,
+                            0.,
+                        ))),
+                ),
             )
             .child(
                 div()

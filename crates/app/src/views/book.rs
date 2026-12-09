@@ -530,6 +530,20 @@ impl Shell {
             .items_center()
             .gap(px(10.))
             .child(self.resume_action("book", &library.account_key, item, true, cx))
+            .child({
+                let finished = book_finished(item);
+                let asin = item.asin.clone();
+                Button::new("book-finished")
+                    .label(if finished {
+                        "Mark as unfinished"
+                    } else {
+                        "Mark as finished"
+                    })
+                    .icon(Icon::CheckmarkCircle)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_finished(asin.clone(), !finished, cx);
+                    }))
+            })
             .children(item.pdf_url.is_some().then(|| {
                 let asin = item.asin.clone();
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());

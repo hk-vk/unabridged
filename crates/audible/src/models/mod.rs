@@ -3,6 +3,7 @@
 mod catalog;
 mod content;
 mod de;
+mod finished;
 mod ids;
 mod library;
 mod position;
@@ -14,6 +15,8 @@ pub use content::{
     Quality,
 };
 pub(crate) use content::{ContentMetadataResponse, LicenseResponse, RawContentLicense};
+pub use finished::FinishedStatus;
+pub(crate) use finished::FinishedStatusPage;
 pub use ids::{Asin, CategoryId};
 pub use library::{LibraryItem, LibraryPage, LibraryStatus};
 pub(crate) use position::LastPositionsResponse;

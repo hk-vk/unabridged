@@ -256,9 +256,12 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 listened: Default::default(),
             };
             library.listened = audible_listened(rt, client, &library.items);
+            apply_audible_finished(rt, client, &mut library.items);
             let _ = write_json(&cache, &library);
             remember_account(&library.account_key);
+            send_pending_finished(rt, client, &library.account_key);
             apply_local_positions(&mut library);
+            apply_pending_finished(&mut library);
             Ok(library)
         }
         Err(error) => {
@@ -268,11 +271,116 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             {
                 library.offline = true;
                 apply_local_positions(&mut library);
+                apply_pending_finished(&mut library);
                 return Ok(library);
             }
             Err(error.into())
         }
     }
+}
+
+/// Audible's "Mark as finished" list is the record of what the listener
+/// marked, on any device; the library's own flags can lag behind it. Titles
+/// never marked keep the library's flags. Unreachable: the flags stand.
+fn apply_audible_finished(
+    rt: &tokio::runtime::Runtime,
+    client: &Audible,
+    items: &mut [LibraryItem],
+) {
+    let Ok(statuses) = rt.block_on(client.finished_statuses()) else {
+        return;
+    };
+    let marks: std::collections::HashMap<_, _> = statuses
+        .into_iter()
+        .map(|status| (status.asin, status.is_marked_as_finished))
+        .collect();
+    for item in items {
+        if let Some(finished) = marks.get(&item.asin) {
+            crate::books::set_book_finished(item, *finished);
+        }
+    }
+}
+
+/// Finished marks made on this Mac that Audible hasn't taken yet, by ASIN.
+fn pending_finished_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("finished-pending.json"))
+}
+
+fn pending_finished(key: &str) -> std::collections::BTreeMap<String, bool> {
+    pending_finished_path(key)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+static FINISHED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn update_pending_finished(
+    key: &str,
+    change: impl FnOnce(&mut std::collections::BTreeMap<String, bool>),
+) {
+    let _guard = FINISHED_LOCK.lock();
+    let mut pending = pending_finished(key);
+    change(&mut pending);
+    if let Ok(path) = pending_finished_path(key) {
+        if pending.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let _ = write_json(&path, &pending);
+        }
+    }
+}
+
+/// A mark still waiting to reach Audible shows as made.
+fn apply_pending_finished(library: &mut Library) {
+    let pending = pending_finished(&library.account_key);
+    for item in &mut library.items {
+        if let Some(finished) = pending.get(item.asin.as_ref()) {
+            crate::books::set_book_finished(item, *finished);
+        }
+    }
+}
+
+/// Retries marks that failed to send earlier (offline, say).
+fn send_pending_finished(rt: &tokio::runtime::Runtime, client: &Audible, key: &str) {
+    for (asin, finished) in pending_finished(key) {
+        let Ok(parsed) = audible::Asin::new(asin.clone()) else {
+            update_pending_finished(key, |pending| {
+                pending.remove(&asin);
+            });
+            continue;
+        };
+        if rt.block_on(client.set_finished(&parsed, finished)).is_ok() {
+            update_pending_finished(key, |pending| {
+                if pending.get(&asin) == Some(&finished) {
+                    pending.remove(&asin);
+                }
+            });
+        }
+    }
+}
+
+/// Marks a book finished or unfinished on Audible. The mark is kept on this
+/// Mac first, so it holds through a refresh and is sent again later if
+/// Audible can't be reached now.
+pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
+    update_pending_finished(key, |pending| {
+        pending.insert(asin.to_string(), finished);
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to sync finished books"))?;
+    rt.block_on(client.set_finished(asin, finished))?;
+    update_pending_finished(key, |pending| {
+        if pending.get(asin.as_ref()) == Some(&finished) {
+            pending.remove(asin.as_ref());
+        }
+    });
+    Ok(())
 }
 
 /// When Audible last received a place for each book in progress, from

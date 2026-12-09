@@ -318,6 +318,26 @@ impl Audible {
         Ok(creds.access_token.clone())
     }
 
+    /// Every title's "finished" mark on Audible (titles never marked are
+    /// missing).
+    pub async fn finished_statuses(&self) -> Result<Vec<crate::models::FinishedStatus>> {
+        crate::api::finished::statuses(&self.http).await
+    }
+
+    /// Mark a title finished or unfinished on Audible, as the website's
+    /// "Mark as Finished" button does.
+    pub async fn set_finished(&self, asin: &Asin, finished: bool) -> Result<()> {
+        let refresh_token = self.credentials.lock().await.refresh_token.clone();
+        crate::api::finished::set(
+            &self.http,
+            self.marketplace.domain(),
+            &refresh_token,
+            asin,
+            finished,
+        )
+        .await
+    }
+
     /// Activation bytes for AAX files: cached in the credentials, fetched
     /// and persisted on first use.
     pub async fn activation_bytes(&self) -> Result<ActivationBytes> {
