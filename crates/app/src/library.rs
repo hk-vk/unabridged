@@ -33,11 +33,26 @@ impl Shell {
         .detach();
     }
 
-    /// Playback reached the end of the book.
+    /// Playback reached the end of the book: mark it finished and show the
+    /// book-complete screen (or, away from Now Playing, a popup).
     pub(crate) fn book_completed(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
+        let generation = self
+            .completed
+            .as_ref()
+            .map_or(0, |done| done.generation + 1);
+        self.completed = Some(Completed {
+            asin: asin.clone(),
+            synced: None,
+            generation,
+        });
         let already = matches!(&self.account, Account::Ready(library)
             if library.items.iter().any(|item| item.asin == asin && crate::books::book_finished(item)));
-        if !already {
+        if already {
+            if let Some(done) = &mut self.completed {
+                done.synced = Some(true);
+            }
+            cx.notify();
+        } else {
             self.set_finished(asin, true, cx);
         }
     }
@@ -59,18 +74,23 @@ impl Shell {
             crate::books::set_book_finished(item, finished);
         }
         cx.notify();
+        let asin_for_result = asin.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { backend::set_finished(&key, &asin, finished) })
                 .await;
-            if let Err(error) = result {
-                let _ = this.update(cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(done) = &mut this.completed
+                    && done.asin == asin_for_result
+                {
+                    done.synced = Some(result.is_ok());
+                } else if let Err(error) = &result {
                     this.download_notice = Some(format!(
                         "Could not update Audible yet, will try again: {error}"
                     ));
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }

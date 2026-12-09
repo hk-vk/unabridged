@@ -143,6 +143,7 @@ impl Shell {
             search_message: None,
             download_notice: None,
             book_menu: None,
+            completed: None,
             download: None,
             player: None,
             library_fetched: None,

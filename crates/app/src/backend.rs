@@ -351,7 +351,10 @@ fn send_pending_finished(rt: &tokio::runtime::Runtime, client: &Audible, key: &s
             });
             continue;
         };
-        if rt.block_on(client.set_finished(&parsed, finished)).is_ok() {
+        let result = rt.block_on(client.set_finished(&parsed, finished));
+        // Sent, or a book the website has no button for (no longer in the
+        // library, say): either way, stop retrying.
+        if matches!(result, Ok(()) | Err(audible::Error::NotFound { .. })) {
             update_pending_finished(key, |pending| {
                 if pending.get(&asin) == Some(&finished) {
                     pending.remove(&asin);
