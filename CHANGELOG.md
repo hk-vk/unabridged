@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Sharper numbers.** The percentages on the In progress page and the value in the speed picker now use the regular interface font instead of the pixel font, so they no longer look blocky.
+
 ## 0.3.6
 
 - **Companion PDFs.** Books that come with a PDF of maps, charts, notes or course material have a Companion PDF button on the book page and a PDF icon in Now playing, so you can open it while you listen. It downloads once and opens in a full-page reader with the player still at the bottom.

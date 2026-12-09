@@ -16,8 +16,6 @@ pub mod family {
     pub const UI: &str = "Allo";
     /// Book titles and listening sentences: Literata.
     pub const BOOK: &str = "Literata";
-    /// Time readouts: Geist Pixel (Square).
-    pub const PIXEL: &str = "Geist Pixel";
 }
 
 /// Line height used where the design says `normal` for interface text.
@@ -58,17 +56,6 @@ impl TypeStyle {
             weight: FontWeight::NORMAL,
             leading,
             tabular: false,
-        }
-    }
-
-    /// Geist Pixel at `size` with the given leading; always tabular.
-    pub const fn pixel(size: f32, leading: f32) -> Self {
-        Self {
-            family: family::PIXEL,
-            size,
-            weight: FontWeight::NORMAL,
-            leading,
-            tabular: true,
         }
     }
 
@@ -162,12 +149,16 @@ pub mod text {
     /// Mini player title (Literata 15 / 1.2).
     pub const BOOK_MINI: TypeStyle = TypeStyle::book(15.0, 1.2);
 
-    /// Now Playing time-left numeral (Geist Pixel 168 / 0.95).
-    pub const PIXEL_HERO: TypeStyle = TypeStyle::pixel(168.0, 0.95);
-    /// In progress percentage (Geist Pixel 30 / 1).
-    pub const PIXEL_STAT: TypeStyle = TypeStyle::pixel(30.0, 1.0);
-    /// Menu bar time (Geist Pixel 13).
-    pub const PIXEL_MENU: TypeStyle = TypeStyle::pixel(13.0, 1.25);
+    /// In progress percentage (Allo 17 / 1.15, semibold, tabular).
+    pub const STAT: TypeStyle = TypeStyle {
+        leading: 1.15,
+        ..TypeStyle::ui(17.0).semibold().tabular()
+    };
+    /// Speed picker value (Allo 22 / 1.15, semibold, tabular).
+    pub const SPEED: TypeStyle = TypeStyle {
+        leading: 1.15,
+        ..TypeStyle::ui(22.0).semibold().tabular()
+    };
 }
 
 /// Applies a [`TypeStyle`] to any styled element.
@@ -195,11 +186,10 @@ pub fn tabular_figures() -> FontFeatures {
 }
 
 /// The bundled font files (OFL; licences next to them in `assets/fonts`).
-const FONT_FILES: [&[u8]; 5] = [
+const FONT_FILES: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/allo/Allo-Regular.otf"),
     include_bytes!("../../../assets/fonts/allo/Allo-Medium.otf"),
     include_bytes!("../../../assets/fonts/allo/Allo-SemiBold.otf"),
-    include_bytes!("../../../assets/fonts/geist-pixel/GeistPixel-Square.ttf"),
     include_bytes!("../../../assets/fonts/literata/Literata-Regular.ttf"),
 ];
 

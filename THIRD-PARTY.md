@@ -11,7 +11,6 @@ includes or builds on the following, each under its own license.
 | [gpui-pre-macos](https://crates.io/crates/gpui-pre-macos) 0.3.12, from [Zed](https://github.com/zed-industries/zed) | Apache-2.0 | `vendor/gpui-pre-macos`, with a three-line patch described in `vendor/README.md` |
 | [Allo](https://allo.joshpuckett.me) by Josh Puckett | SIL OFL 1.1 | `assets/fonts/allo` |
 | [Literata](https://github.com/googlefonts/literata) | SIL OFL 1.1 | `assets/fonts/literata` |
-| Geist Pixel | SIL OFL 1.1 | `assets/fonts/geist-pixel` |
 | [Hugeicons](https://hugeicons.com) free set | MIT | `assets/icons` |
 | Rust crates listed in `Cargo.lock` | Their own licenses, mostly MIT and/or Apache-2.0 | Compiled into the app |
 | [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Unlicense / MIT | Local speech inference |
