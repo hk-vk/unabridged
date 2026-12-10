@@ -4,7 +4,8 @@ name: Release
 # the same time, and once all three succeed publishes one GitHub release with
 # every file, notes from CHANGELOG.md, the signed appcast.xml and the
 # one-line installers, then points the Homebrew cask (and, with a
-# WINGET_TOKEN secret, winget) at it:
+# WINGET_TOKEN secret, winget) at it, and copies CHANGELOG.md to the site
+# repo so unabridged.hari.works/changelog redeploys:
 #   macOS/Linux: curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
 #   Windows:     powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
 # Nothing is published unless all three builds pass.
@@ -319,6 +320,47 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "Unabridged $VERSION"
           git push
+
+  site:
+    # Copies this release's CHANGELOG.md into the site repo (hk-vk/unabridged-site).
+    # That push makes Cloudflare Workers Builds rebuild and deploy
+    # unabridged.hari.works, so /changelog shows the new version.
+    runs-on: ubuntu-latest
+    needs: publish
+    env:
+      SITE_DEPLOY_KEY: ${{ secrets.SITE_DEPLOY_KEY }}
+    steps:
+      - name: Skip without a key
+        if: env.SITE_DEPLOY_KEY == ''
+        run: echo "No SITE_DEPLOY_KEY secret, so the site's changelog isn't updated."
+
+      - uses: actions/checkout@v4
+        if: env.SITE_DEPLOY_KEY != ''
+        with:
+          path: app
+
+      - name: Check out the site
+        if: env.SITE_DEPLOY_KEY != ''
+        uses: actions/checkout@v4
+        with:
+          repository: hk-vk/unabridged-site
+          ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
+          path: site
+
+      - name: Update the changelog
+        if: env.SITE_DEPLOY_KEY != ''
+        working-directory: site
+        run: |
+          cp ../app/CHANGELOG.md CHANGELOG.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "The site's changelog is already up to date."
+          else
+            git commit -m "Changelog for Unabridged ${GITHUB_REF_NAME#v}"
+            git push
+          fi
 
   winget:
     # Updates the hk-vk.Unabridged package once winget-pkgs has its first
