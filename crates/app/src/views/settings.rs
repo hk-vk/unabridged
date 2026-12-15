@@ -618,21 +618,47 @@ impl Shell {
             action,
             &theme,
         );
-        // A standing invitation, never a prompt: it only shows here.
-        let star_row = setting_row(
-            "Enjoying Unabridged?".into(),
-            if cfg!(target_os = "macos") {
-                "A star on GitHub helps other Mac listeners find it."
-            } else {
-                "A star on GitHub helps other PC listeners find it."
-            }
-            .into(),
-            Button::new("star-on-github")
-                .label("Star on GitHub")
-                .icon(Icon::External)
-                .on_click(|_, _, cx| cx.open_url(crate::REPOSITORY_URL)),
-            &theme,
-        );
+        // A standing invitation, never a prompt: it only shows here. The same
+        // links as the website's "Like Unabridged?" line.
+        let links = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(10.))
+            .child(
+                Button::new("star-on-github")
+                    .label("Star on GitHub")
+                    .icon(Icon::Github)
+                    .on_click(|_, _, cx| cx.open_url(crate::REPOSITORY_URL)),
+            )
+            .child(
+                Button::new("buy-me-a-coffee")
+                    .label("Buy me a coffee")
+                    .image(COFFEE.clone())
+                    .on_click(|_, _, cx| cx.open_url(crate::COFFEE_URL)),
+            )
+            .child(
+                Button::new("sponsor-on-github")
+                    .label("Sponsor")
+                    .icon(Icon::Heart)
+                    .icon_color(gpui_kit::rgb(0xdb61a2).into())
+                    .on_click(|_, _, cx| cx.open_url(crate::SPONSOR_URL)),
+            );
+        let star_row = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(setting_row(
+                "Enjoying Unabridged?".into(),
+                if cfg!(target_os = "macos") {
+                    "It’s free and open source. A star helps other Mac listeners find it, and a coffee keeps it going."
+                } else {
+                    "It’s free and open source. A star helps other PC listeners find it, and a coffee keeps it going."
+                }
+                .into(),
+                div(),
+                &theme,
+            ))
+            .child(links);
         let content = div()
             .flex()
             .flex_col()
@@ -936,6 +962,15 @@ fn settings_section(
         )
         .into_any_element()
 }
+
+/// Buy Me a Coffee's own cup, as the website shows it.
+static COFFEE: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../../../assets/images/buymeacoffee.png").to_vec(),
+        ))
+    });
 
 /// A label with a caption on the left and an action on the right.
 fn setting_row(

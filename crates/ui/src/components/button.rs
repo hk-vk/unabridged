@@ -95,6 +95,7 @@ pub struct Button {
     label: Option<SharedString>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
+    image: Option<std::sync::Arc<gpui_kit::Image>>,
     variant: ButtonVariant,
     shape: ButtonShape,
     width: Option<f32>,
@@ -109,6 +110,7 @@ impl Button {
             label: None,
             icon: None,
             icon_color: None,
+            image: None,
             variant: ButtonVariant::Secondary,
             shape: ButtonShape::Regular,
             width: None,
@@ -137,6 +139,12 @@ impl Button {
     /// Sets the variant.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
+        self
+    }
+
+    /// Shows `image`, such as a brand's own logo, where the glyph would be.
+    pub fn image(mut self, image: std::sync::Arc<gpui_kit::Image>) -> Self {
+        self.image = Some(image);
         self
     }
 
@@ -227,6 +235,14 @@ impl RenderOnce for Button {
                         .flex_none()
                         .size(px(glyph_size))
                         .text_color(glyph_color),
+                )
+            })
+            .when_some(self.image, |el, image| {
+                el.child(
+                    gpui_kit::img(image)
+                        .flex_none()
+                        .size(px(glyph_size + 2.))
+                        .rounded(px(3.)),
                 )
             })
             .when_some(self.label, |el, label| {

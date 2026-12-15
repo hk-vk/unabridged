@@ -1,4 +1,5 @@
-//! The icon set: Hugeicons free, stroke-rounded at 1.5 (MIT, `assets/icons/LICENSE.md`).
+//! The icon set: Hugeicons free, stroke-rounded at 1.5 (MIT, `assets/icons/LICENSE.md`),
+//! plus GitHub's mark and heart from GitHub's Octicons (MIT), as on the website.
 //!
 //! Every glyph is a variant of [`Icon`]; its SVG is compiled into the binary and
 //! served by [`crate::assets::Assets`]. Draw one with [`icon`], then size and tint
@@ -133,6 +134,10 @@ icons! {
     Previous => "previous",
     /// Next chapter (`next`).
     Next => "next",
+    /// GitHub's mark, filled (Octicons `mark-github`).
+    Github => "github",
+    /// Sponsor, filled (Octicons `heart`).
+    Heart => "heart",
 }
 
 /// An SVG element drawing `icon`. Give it a size and a `text_color`.

@@ -599,6 +599,9 @@ fn reopen(cx: &mut gpui_kit::App) {
 
 /// The project's home on GitHub.
 pub(crate) const REPOSITORY_URL: &str = "https://github.com/hk-vk/unabridged";
+/// Support links, the same as the website's.
+pub(crate) const COFFEE_URL: &str = "https://buymeacoffee.com/hkvk";
+pub(crate) const SPONSOR_URL: &str = "https://github.com/sponsors/hk-vk";
 
 /// Whether this build can update itself: a release build with Sparkle on
 /// macOS, or one the Windows installer or `install.sh` put in place.
