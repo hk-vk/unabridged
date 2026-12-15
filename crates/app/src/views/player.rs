@@ -889,6 +889,24 @@ impl Shell {
         .detach();
     }
 
+    /// Switches read along between whole sentences and word by word, and saves it.
+    pub(crate) fn set_read_along_word_by_word(&mut self, on: bool, cx: &mut Context<Self>) {
+        let current = cx.theme().settings;
+        if current.read_along_word_by_word == on {
+            return;
+        }
+        self.apply_appearance(
+            ui::ThemeSettings {
+                read_along_word_by_word: on,
+                ..current
+            },
+            cx,
+        );
+        // The lines are made as the transcript loads, so load it again.
+        transcript::set_word_by_word(on);
+        self.retry_read_along(cx);
+    }
+
     /// Sets how the lines ahead of the spoken one draw, and saves it.
     pub(crate) fn set_read_along_ahead(
         &mut self,
@@ -983,8 +1001,10 @@ pub(crate) enum ReadAlongPlace {
 /// The read-along transcript: the spoken line bright, the rest soft,
 /// following playback. Click a line to jump there.
 ///
-/// The spoken line fills in word by word as it is read, and lines recede the
-/// further they are from it. Scrolling by hand holds the list still for a
+/// Word by word, sentences are broken into short lines, the spoken line
+/// fills in word by word as it is read, and lines recede the further they are
+/// from it. Otherwise each sentence is a line, and only the mini player fills
+/// it in. Scrolling by hand holds the list still for a
 /// moment and brings every line up.
 ///
 /// With lines ahead set to "Hide until read", lines not yet read are veiled in a still
@@ -1007,6 +1027,7 @@ pub(crate) fn read_along_list(
     let reduce_motion = cx.reduce_motion();
     let settings = cx.theme().settings;
     let text_scale = settings.read_along_scale();
+    let word_by_word = settings.read_along_word_by_word;
     let message = |text: &str| {
         div()
             .type_style(ui::text::BODY)
@@ -1437,6 +1458,7 @@ pub(crate) fn read_along_list(
     let gliding = follow.step_glide(window.scale_factor());
     let fade = follow.changed_at.elapsed().as_secs_f32() / playback::HIGHLIGHT_FADE.as_secs_f32();
     let speaking = !reduce_motion
+        && (word_by_word || mini)
         && active.player.is_playing()
         && current.is_some_and(|at| position < job.lines[at].end + GLOW_LEAVING + STEADY);
     if gliding || fade < 1. || speaking {
@@ -1459,6 +1481,12 @@ pub(crate) fn read_along_list(
     let same_sentence =
         |heard: usize, at: usize| !job.lines[heard + 1..=at].iter().any(|line| line.opens);
     let resting = |index: usize, at_line: Option<usize>| match at_line {
+        // Whole sentences: the spoken line bright, the rest soft. The mini
+        // player lets heard lines and those further ahead fall back.
+        Some(at) if !word_by_word && at == index => spoken,
+        Some(at) if !word_by_word && mini && index < at => upcoming.opacity(0.55),
+        Some(at) if !word_by_word && mini && index > at + 2 => upcoming.opacity(0.6),
+        _ if !word_by_word => upcoming,
         Some(at) if at == index => spoken,
         Some(at) if index < at && at < job.lines.len() && same_sentence(index, at) => spoken,
         _ if browsing => upcoming,
@@ -1562,6 +1590,13 @@ pub(crate) fn read_along_list(
         // The phrases of a sentence sit together; a new sentence stands off.
         let slot = div().flex_none().mt(px(match (index, line.opens, mini) {
             (0, ..) => 0.,
+            _ if !word_by_word => {
+                if mini {
+                    10.
+                } else {
+                    14.
+                }
+            }
             (_, true, true) => 12.,
             (_, true, false) => 18.,
             (_, false, _) => 2.,
@@ -1593,8 +1628,10 @@ pub(crate) fn read_along_list(
             .type_style(
                 if mini {
                     ui::text::BOOK_READ_ALONG
-                } else {
+                } else if word_by_word {
                     ui::text::BOOK_LYRIC
+                } else {
+                    ui::text::BOOK_CAPTION
                 }
                 .scaled(text_scale),
             )
@@ -1611,7 +1648,9 @@ pub(crate) fn read_along_list(
             });
         // The spoken line fills in word by word, as each is spoken. The line
         // before it keeps its last word's colour until that has cooled.
+        // Whole sentences fill in only in the mini player, without the glow.
         let filling = !reduce_motion
+            && (word_by_word || mini)
             && (current == Some(index)
                 || (follow.previous == Some(index) && current == Some(index + 1)));
         // Lines ahead draw in the chosen style until they are reached; the
@@ -1636,7 +1675,15 @@ pub(crate) fn read_along_list(
             } else {
                 color
             };
-            word_fill(line, position, ink, unread, palette.glow()).into_any_element()
+            let glow = if word_by_word {
+                palette.glow()
+            } else {
+                ui::theme::Glow {
+                    tail: ink,
+                    edge: ink,
+                }
+            };
+            word_fill(line, position, ink, unread, glow).into_any_element()
         } else if veiled {
             line_ahead(
                 ahead_style,

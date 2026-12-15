@@ -125,6 +125,11 @@ impl Shell {
                     this.apply_appearance(settings, cx);
                 });
             });
+        let weak = cx.entity().downgrade();
+        let word_toggle = Switch::new("read-along-word-by-word", settings.read_along_word_by_word)
+            .on_toggle(move |on, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
+            });
         let appearance = div().flex().flex_col().gap(px(20.)).child(
             div()
                 .flex()
@@ -177,6 +182,33 @@ impl Shell {
                             ),
                     )
                     .child(toggle),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .type_style(ui::text::CALLOUT)
+                                    .child("Read along word by word"),
+                            )
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(theme.colors.ink_secondary)
+                                    .child(
+                                        "Short lines in larger type, each word lit as it is spoken.",
+                                    ),
+                            ),
+                    )
+                    .child(word_toggle),
             );
         #[cfg(target_os = "macos")]
         let appearance = {

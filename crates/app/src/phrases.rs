@@ -1,5 +1,5 @@
 //! Breaks recognised sentences into the short phrases read along shows, so it
-//! moves like lyrics: a line at a time, each word lit as it is spoken.
+//! follows word by word: a line at a time, each word lit as it is spoken.
 //!
 //! Only for display. The cache keeps whole sentences, so chapters transcribed
 //! before this need no second pass.
@@ -60,6 +60,17 @@ pub fn split(line: &Line) -> Vec<Phrase> {
             }
         })
         .collect()
+}
+
+/// One recognised sentence as a single line.
+pub fn whole(line: &Line) -> Phrase {
+    Phrase {
+        start: line.start,
+        end: line.end,
+        text: line.text.clone(),
+        words: timed_words(line),
+        opens: true,
+    }
 }
 
 /// Byte ranges of the whitespace-separated words of `text`.
@@ -212,6 +223,19 @@ mod tests {
             text: text.into(),
             words: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_whole_sentence_is_one_line_with_its_word_times() {
+        let sentence = line(
+            0.,
+            8.,
+            "Review rough drafts of the reports, then look again at the finished ones.",
+        );
+        let phrase = whole(&sentence);
+        assert_eq!(phrase.text, sentence.text);
+        assert!(phrase.opens);
+        assert_eq!(phrase.words.len(), sentence.text.split_whitespace().count());
     }
 
     #[test]

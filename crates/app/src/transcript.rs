@@ -143,6 +143,14 @@ pub fn set_preference(preference: Preference) {
     PREFERENCE.store(index as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
+static WORD_BY_WORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Breaks sentences into short lines from the next read along on, or keeps
+/// them whole. The caller starts the chapter's read along again.
+pub fn set_word_by_word(on: bool) {
+    WORD_BY_WORD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Testing: `UNABRIDGED_READ_ALONG_ENGINE=whisper` (or `apple`) picks the
 /// engine on a Mac that has both, whatever Settings say.
 fn forced() -> Option<Engine> {
@@ -672,12 +680,17 @@ fn stream_windows(from: f64, to: f64) -> Vec<(f64, f64)> {
 /// The cache keeps what the model wrote; this is what read along shows.
 /// Apple's Malayalam model writes Manglish, so it goes back into Malayalam
 /// script here (and improving the conversion never needs a re-transcribe).
-/// Sentences are broken into phrases here for the same reason.
+/// Sentences are broken into phrases here for the same reason, when read
+/// along follows word by word.
 fn for_display(locale: &str, mut line: Line) -> Vec<Phrase> {
     if locale == "ml-IN" && engine(locale) == Engine::Apple {
         line.text = crate::malayalam::from_manglish(&line.text);
     }
-    phrases::split(&line)
+    if WORD_BY_WORD.load(std::sync::atomic::Ordering::Relaxed) {
+        phrases::split(&line)
+    } else {
+        vec![phrases::whole(&line)]
+    }
 }
 
 /// Puts `added` among `lines`, in the order they are spoken.

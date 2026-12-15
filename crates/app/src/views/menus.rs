@@ -559,8 +559,8 @@ impl Shell {
         )
     }
 
-    /// Read along's view: text size, where the spoken line sits, and whether
-    /// the lines ahead of it show.
+    /// Read along's view: text size, sentences or word by word, where the spoken
+    /// line sits, and whether the lines ahead of it show.
     pub(crate) fn read_along_view_picker(
         &self,
         id: &'static str,
@@ -601,7 +601,18 @@ impl Shell {
                     expand: Some((open, toggle)),
                 }
             };
-            let mut rows = vec![group(0, "Current line", settings.read_along_anchor.label())];
+            let style = |on: bool| if on { "Word by word" } else { "Sentences" };
+            let mut rows = vec![group(2, "Style", style(settings.read_along_word_by_word))];
+            if shell.read_along_menu_open == Some(2) {
+                rows.extend([false, true].into_iter().map(|on| {
+                    radio(
+                        style(on),
+                        settings.read_along_word_by_word == on,
+                        Rc::new(move |shell, cx| shell.set_read_along_word_by_word(on, cx)),
+                    )
+                }));
+            }
+            rows.push(group(0, "Current line", settings.read_along_anchor.label()));
             if shell.read_along_menu_open == Some(0) {
                 rows.extend(ui::theme::ReadAlongAnchor::ALL.into_iter().map(|place| {
                     radio(

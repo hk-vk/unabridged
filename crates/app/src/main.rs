@@ -369,7 +369,7 @@ struct Shell {
     /// for the listener to confirm the download.
     confirm_speech_model: Option<crate::whisper::Model>,
     /// Which group of read along's Aa menu is open: 0 for where the spoken
-    /// line sits, 1 for lines ahead.
+    /// line sits, 1 for lines ahead, 2 for the style.
     read_along_menu_open: Option<u8>,
     read_along_open: bool,
     /// The sleep timer choice behind `sleep`, for the menu's checkmark.
@@ -693,7 +693,9 @@ fn main() {
             }
         })
         .detach();
-        if let Err(error) = ui::init(backend::load_appearance(), cx) {
+        let appearance = backend::load_appearance();
+        transcript::set_word_by_word(appearance.read_along_word_by_word);
+        if let Err(error) = ui::init(appearance, cx) {
             eprintln!("Could not initialize the interface: {error:#}");
             cx.quit();
             return;

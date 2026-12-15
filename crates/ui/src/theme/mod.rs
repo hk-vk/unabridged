@@ -86,6 +86,9 @@ pub struct ThemeSettings {
     pub read_along_anchor: ReadAlongAnchor,
     /// How read along shows the lines after the spoken one.
     pub read_along_ahead: ReadAlongAhead,
+    /// Whether read along follows word by word: short lines, larger type and
+    /// a glow through each word. Off, it shows whole sentences.
+    pub read_along_word_by_word: bool,
 }
 
 /// Where read along holds the spoken line in its view.
@@ -193,6 +196,7 @@ impl Default for ThemeSettings {
             read_along_step: READ_ALONG_DEFAULT_STEP,
             read_along_anchor: ReadAlongAnchor::Middle,
             read_along_ahead: ReadAlongAhead::Show,
+            read_along_word_by_word: false,
         }
     }
 }

@@ -1030,6 +1030,7 @@ mod tests {
                     read_along_step: 3,
                     read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
                     read_along_ahead: ui::theme::ReadAlongAhead::Blurred,
+                    read_along_word_by_word: true,
                 };
                 let bytes = serde_json::to_vec(&AppearanceRecord::from(settings)).unwrap();
                 let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
@@ -1045,6 +1046,7 @@ mod tests {
             read_along_anchor: Some("unknown".into()),
             read_along_hide_ahead: false,
             read_along_ahead: None,
+            read_along_word_by_word: false,
         };
         assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
         assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
@@ -1070,6 +1072,13 @@ mod tests {
             old.settings().read_along_ahead,
             ui::theme::ReadAlongAhead::Show
         );
+        assert!(!old.settings().read_along_word_by_word);
+        // Saved while it was called lyrics.
+        let named_lyrics: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_lyrics":true}"#,
+        )
+        .unwrap();
+        assert!(named_lyrics.settings().read_along_word_by_word);
         // Files from when lines ahead could only be hidden: dots.
         let hidden: AppearanceRecord = serde_json::from_slice(
             br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_hide_ahead":true}"#,
@@ -1283,6 +1292,9 @@ struct AppearanceRecord {
     /// Missing in files saved before read along had a choice of styles.
     #[serde(default)]
     read_along_ahead: Option<String>,
+    /// Missing in files saved before read along could follow word by word.
+    #[serde(default, alias = "read_along_lyrics")]
+    read_along_word_by_word: bool,
 }
 
 impl From<ui::ThemeSettings> for AppearanceRecord {
@@ -1296,6 +1308,7 @@ impl From<ui::ThemeSettings> for AppearanceRecord {
             read_along_anchor: Some(settings.read_along_anchor.label().into()),
             read_along_hide_ahead: settings.read_along_ahead != ui::theme::ReadAlongAhead::Show,
             read_along_ahead: Some(settings.read_along_ahead.label().into()),
+            read_along_word_by_word: settings.read_along_word_by_word,
         }
     }
 }
@@ -1332,6 +1345,7 @@ impl AppearanceRecord {
                 } else {
                     ui::theme::ReadAlongAhead::Show
                 }),
+            read_along_word_by_word: self.read_along_word_by_word,
         }
         .with_read_along_step(self.read_along_step.map_or(0, |step| {
             step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8
