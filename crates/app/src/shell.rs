@@ -156,6 +156,9 @@ impl Shell {
             read_along_open: false,
             sleep_choice: "Off",
             prefs: backend::load_playback(),
+            whats_new_row: false,
+            whats_new_since: None,
+            whats_new_open: false,
             read_along: None,
             speech_model_busy: false,
             speech_model_progress: None,
@@ -172,6 +175,7 @@ impl Shell {
             media: Default::default(),
         };
         shell.restore(cx);
+        shell.offer_whats_new(cx);
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             let mut shown_second = None;

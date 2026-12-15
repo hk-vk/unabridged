@@ -23,6 +23,7 @@ mod streaming;
 mod tour;
 mod transcript;
 mod views;
+mod whats_new;
 mod whisper;
 mod windows;
 
@@ -376,6 +377,13 @@ struct Shell {
     sleep_choice: &'static str,
     /// Speed and volume, saved between launches.
     prefs: backend::PlaybackPrefs,
+    /// The first launch after an update: the sidebar offers What's new.
+    whats_new_row: bool,
+    /// The version run before this update, so What's new covers every
+    /// release since.
+    whats_new_since: Option<String>,
+    /// The What's new sheet is open.
+    whats_new_open: bool,
     read_along: Option<ReadAlong>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.

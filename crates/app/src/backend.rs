@@ -1373,6 +1373,9 @@ pub struct PlaybackPrefs {
     /// macOS: the Dock icon shows the cover and progress of the book loaded.
     #[serde(default)]
     pub dock_cover: bool,
+    /// The version whose What's new was last offered.
+    #[serde(default)]
+    pub whats_new_seen: Option<String>,
 }
 
 /// How good, and how big, new downloads are.
@@ -1405,6 +1408,14 @@ impl DownloadQuality {
 
 fn playback_path() -> anyhow::Result<std::path::PathBuf> {
     Ok(appearance_path()?.with_file_name("playback.json"))
+}
+
+/// Whether this Mac has run the app before: settings were saved here.
+pub fn returning_user() -> bool {
+    [playback_path(), appearance_path()]
+        .into_iter()
+        .flatten()
+        .any(|path| path.exists())
 }
 
 pub fn load_playback() -> PlaybackPrefs {

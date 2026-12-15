@@ -134,6 +134,8 @@ icons! {
     Previous => "previous",
     /// Next chapter (`next`).
     Next => "next",
+    /// What's new (`sparkles`).
+    Sparkles => "sparkles",
     /// GitHub's mark, filled (Octicons `mark-github`).
     Github => "github",
     /// Sponsor, filled (Octicons `heart`).

@@ -615,7 +615,17 @@ impl Shell {
         let version_row = setting_row(
             format!("Unabridged {}", env!("CARGO_PKG_VERSION")),
             caption,
-            action,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    Button::new("whats-new-settings")
+                        .label("What’s New")
+                        .icon(Icon::Sparkles)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_whats_new(cx))),
+                )
+                .child(action),
             &theme,
         );
         // A standing invitation, never a prompt: it only shows here. The same

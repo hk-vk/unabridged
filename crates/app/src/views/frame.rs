@@ -428,6 +428,7 @@ impl Shell {
             .child(self.nav("Series", Icon::Layers, Page::Series, cx))
             .child(self.nav("Finished", Icon::CheckmarkCircle, Page::Finished, cx))
             .child(div().flex_1())
+            .children(self.whats_new_row(cx))
             .children(self.update_row(cx))
             .child(self.nav("Settings", Icon::Settings, Page::Settings, cx))
             .child(div().h(px(18.)))
@@ -605,6 +606,7 @@ impl Shell {
             )
             .children(completed_popup)
             .children(book_menu)
+            .children(self.whats_new_sheet(window, cx))
             .into_any_element()
     }
 }

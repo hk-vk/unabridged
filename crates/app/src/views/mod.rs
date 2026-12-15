@@ -12,6 +12,7 @@ pub(crate) mod menus;
 pub(crate) mod mini_player;
 pub(crate) mod player;
 mod settings;
+mod whats_new;
 
 use crate::*;
 
