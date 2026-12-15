@@ -840,7 +840,7 @@ impl Shell {
         self.transcript_search
             .update(cx, |state, cx| state.clean(window, cx));
         self.transcript_match_cursor = None;
-        self.read_along_follow.followed = None;
+        self.read_along_follow.recenter();
         window.blur(cx);
         cx.notify();
     }
@@ -873,15 +873,15 @@ impl Shell {
         );
         // Scroll to the new place now, and again once the list has been laid
         // out with its new padding.
-        self.read_along_follow.followed = None;
-        self.mini_follow.followed = None;
+        self.read_along_follow.recenter();
+        self.mini_follow.recenter();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(60))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.read_along_follow.followed = None;
-                this.mini_follow.followed = None;
+                this.read_along_follow.recenter();
+                this.mini_follow.recenter();
                 this.follow_read_along(cx);
                 cx.notify();
             });
@@ -983,8 +983,9 @@ pub(crate) enum ReadAlongPlace {
 /// The read-along transcript: the spoken line bright, the rest soft,
 /// following playback. Click a line to jump there.
 ///
-/// In the mini player the spoken line also fills in word by word as it is
-/// read, lines already heard fall back, and lines further ahead fade out.
+/// The spoken line fills in word by word as it is read, and lines recede the
+/// further they are from it. Scrolling by hand holds the list still for a
+/// moment and brings every line up.
 ///
 /// With lines ahead set to "Hide until read", lines not yet read are veiled in a still
 /// grain the shape of their words, and uncover as they are spoken. Search
@@ -1253,7 +1254,15 @@ pub(crate) fn read_along_list(
     }
     let position = active.player.position();
     let duration = active.player.duration().max(1.);
-    let current = transcript::current_line(&job.lines, position);
+    // The line the list last moved to, so the highlight and the scroll set off
+    // together; worked out afresh after a jump or when lines were added above.
+    let current = follow
+        .followed
+        .filter(|at| follow.prepended_seen == job.prepended && *at < job.lines.len())
+        .or_else(|| {
+            let ahead = playback::spoken_lead(active);
+            transcript::current_line(&job.lines, position + ahead)
+        });
     let still_working = job.phase == transcript::Phase::Transcribing;
     let query = if mini {
         String::new()
@@ -1321,7 +1330,7 @@ pub(crate) fn read_along_list(
                         move |_, window, cx| {
                             let _ = entity.update(cx, |this, cx| {
                                 this.seek_fraction(target, cx);
-                                this.mini_follow.followed = None;
+                                this.mini_follow.recenter();
                                 this.close_transcript_search(window, cx);
                             });
                         }
@@ -1354,6 +1363,7 @@ pub(crate) fn read_along_list(
         }
         for (match_pos, line_index) in matches.into_iter().enumerate() {
             let line = &job.lines[line_index];
+            let text = match_text(&job.lines, line_index, &query);
             let target = (line.start / duration).clamp(0., 1.) as f32;
             let timestamp = model::format::clock(std::time::Duration::from_secs_f64(
                 (line.start - chapter_start).max(0.),
@@ -1383,7 +1393,7 @@ pub(crate) fn read_along_list(
                         move |_, window, cx| {
                             let _ = entity.update(cx, |this, cx| {
                                 this.seek_fraction(target, cx);
-                                this.mini_follow.followed = None;
+                                this.mini_follow.recenter();
                                 this.close_transcript_search(window, cx);
                             });
                         }
@@ -1403,7 +1413,7 @@ pub(crate) fn read_along_list(
                             .type_style(ui::text::BOOK_CAPTION.scaled(text_scale))
                             .text_color(base_color)
                             .child(highlight_matches(
-                                &line.text,
+                                &text,
                                 &query,
                                 base_color,
                                 palette.on_field,
@@ -1422,10 +1432,14 @@ pub(crate) fn read_along_list(
         }
         return results.into_any_element();
     }
-    // Glide the list and crossfade the highlight between lines.
-    let gliding = follow.step_glide();
+    // Glide the list, crossfade the highlight between lines and light up the
+    // words as they are spoken.
+    let gliding = follow.step_glide(window.scale_factor());
     let fade = follow.changed_at.elapsed().as_secs_f32() / playback::HIGHLIGHT_FADE.as_secs_f32();
-    if gliding || fade < 1. {
+    let speaking = !reduce_motion
+        && active.player.is_playing()
+        && current.is_some_and(|at| position < job.lines[at].end + GLOW_LEAVING + STEADY);
+    if gliding || fade < 1. || speaking {
         window.request_animation_frame();
     }
     let fade = fade.min(1.);
@@ -1437,12 +1451,24 @@ pub(crate) fn read_along_list(
     }
     let spoken = palette.on_field;
     let upcoming = palette.on_field_muted;
-    // Now Playing keeps heard lines at full secondary contrast; the mini
-    // player lets them fall back.
-    let heard = if mini {
-        palette.on_field_muted.opacity(0.55)
-    } else {
-        upcoming
+    // While the listener looks around, every line is easy to read.
+    let browsing = follow.held();
+    // Lines recede the further they are from the spoken one, heard lines
+    // sooner than the ones coming up.
+    // What has been heard of the sentence stays lit until the sentence is over.
+    let same_sentence =
+        |heard: usize, at: usize| !job.lines[heard + 1..=at].iter().any(|line| line.opens);
+    let resting = |index: usize, at_line: Option<usize>| match at_line {
+        Some(at) if at == index => spoken,
+        Some(at) if index < at && at < job.lines.len() && same_sentence(index, at) => spoken,
+        _ if browsing => upcoming,
+        Some(at) if index < at => upcoming.opacity(0.5),
+        Some(at) => upcoming.opacity(match index - at {
+            1 | 2 => UNREAD,
+            3 => 0.55,
+            _ => 0.45,
+        }),
+        None => upcoming,
     };
     let id = if mini {
         "mini-read-along"
@@ -1450,8 +1476,7 @@ pub(crate) fn read_along_list(
         "read-along"
     };
     // Each line fades itself near the edges of the list, by where it sat last
-    // frame (laid out without the scroll, so add the offset back): top and
-    // bottom in the mini player, the bottom only in Now Playing.
+    // frame (laid out without the scroll, so add the offset back).
     let viewport = follow.scroll.bounds();
     let offset = follow.scroll.offset().y;
     let edge_fade = |index: usize| -> f32 {
@@ -1465,11 +1490,12 @@ pub(crate) fn read_along_list(
         let height = viewport.size.height;
         let top = (item.origin.y + offset - viewport.origin.y) / height;
         let bottom = (item.origin.y + item.size.height + offset - viewport.origin.y) / height;
-        // Now Playing only fades toward the progress row below it.
+        // Now Playing lines up with the top of the cover, so a line there
+        // only fades as it leaves.
         let from_top = if mini {
             (bottom / 0.16).clamp(0., 1.)
         } else {
-            1.
+            (bottom * height / item.size.height).clamp(0., 1.)
         };
         let from_bottom = ((1. - top) / 0.22).clamp(0., 1.);
         let smooth = |t: f32| t * t * (3. - 2. * t);
@@ -1499,29 +1525,62 @@ pub(crate) fn read_along_list(
         ui::theme::ReadAlongAnchor::Top => f32::max(pad_bottom, view_height),
         _ => pad_bottom,
     };
+    // Rows out of view are blanks of the height they last had, so a long
+    // chapter costs no more to animate than a short one. Anything that could
+    // change the heights draws every row again once.
+    let layout = RowLayout {
+        width: viewport.size.width,
+        text_scale,
+        rows: job.lines.len(),
+        ahead: ahead_style,
+    };
+    let heights_known = follow.measured.replace(Some(layout)) == Some(layout);
     let mut list = div()
         .id(id)
         .size_full()
         .overflow_y_scroll()
         .track_scroll(&follow.scroll)
+        .on_scroll({
+            let entity = entity.clone();
+            move |_, _, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    if mini {
+                        this.mini_follow.hold();
+                    } else {
+                        this.read_along_follow.hold();
+                    }
+                    cx.notify();
+                });
+            }
+        })
         .flex()
         .flex_col()
-        .gap(px(if mini { 10. } else { 14. }))
         .pt(px(pad_top))
         .pb(px(pad_bottom));
     for (index, line) in job.lines.iter().enumerate() {
         let target = (line.start / duration).clamp(0., 1.) as f32;
-        let resting = |at_line: Option<usize>| match at_line {
-            Some(at) if at == index => spoken,
-            Some(at) if index < at => heard,
-            // In the mini player, lines further ahead recede.
-            Some(at) if mini && index > at + 2 => upcoming.opacity(0.6),
-            _ => upcoming,
-        };
-        let color = if follow.followed == current {
-            playback::mix(resting(follow.previous), resting(current), fade)
+        // The phrases of a sentence sit together; a new sentence stands off.
+        let slot = div().flex_none().mt(px(match (index, line.opens, mini) {
+            (0, ..) => 0.,
+            (_, true, true) => 12.,
+            (_, true, false) => 18.,
+            (_, false, _) => 2.,
+        }));
+        if heights_known
+            && !near_view(index)
+            && let Some(item) = follow.scroll.bounds_for_item(index)
+        {
+            list = list.child(slot.h(item.size.height));
+            continue;
+        }
+        let color = if follow.followed == current && follow.previous.is_some() {
+            playback::mix(
+                resting(index, follow.previous),
+                resting(index, current),
+                fade,
+            )
         } else {
-            resting(current)
+            resting(index, current)
         };
         let row = div()
             .id((id, index))
@@ -1535,7 +1594,7 @@ pub(crate) fn read_along_list(
                 if mini {
                     ui::text::BOOK_READ_ALONG
                 } else {
-                    ui::text::BOOK_CAPTION
+                    ui::text::BOOK_LYRIC
                 }
                 .scaled(text_scale),
             )
@@ -1545,13 +1604,16 @@ pub(crate) fn read_along_list(
                 move |_, _, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.seek_fraction(target, cx);
-                        this.read_along_follow.followed = None;
-                        this.mini_follow.followed = None;
+                        this.read_along_follow.recenter();
+                        this.mini_follow.recenter();
                     });
                 }
             });
-        // The spoken line fills in word by word, timed to the sentence.
-        let filling = mini && !reduce_motion && current == Some(index);
+        // The spoken line fills in word by word, as each is spoken. The line
+        // before it keeps its last word's colour until that has cooled.
+        let filling = !reduce_motion
+            && (current == Some(index)
+                || (follow.previous == Some(index) && current == Some(index + 1)));
         // Lines ahead draw in the chosen style until they are reached; the
         // spoken line and the ones before it always show in full.
         let veiled =
@@ -1565,12 +1627,16 @@ pub(crate) fn read_along_list(
         .then_some(reveal)
         .filter(|reveal| *reveal < 1.);
         let content = if filling {
-            let span = (line.end - line.start).max(0.1);
-            let progress = ((position - line.start) / span).clamp(0., 1.) as f32;
-            let unread = playback::mix(upcoming, spoken, 0.35);
-            div()
-                .child(word_fill(&line.text, progress, unread, color))
-                .into_any_element()
+            // Words to come read like the next line, which this one just was.
+            // It sets off exactly as bright as it waited, so reaching it
+            // doesn't flicker.
+            let unread = UNREAD * upcoming.a / spoken.a.max(0.01);
+            let ink = if current == Some(index) {
+                spoken
+            } else {
+                color
+            };
+            word_fill(line, position, ink, unread, palette.glow()).into_any_element()
         } else if veiled {
             line_ahead(
                 ahead_style,
@@ -1582,7 +1648,7 @@ pub(crate) fn read_along_list(
         } else {
             div().child(line.text.clone()).into_any_element()
         };
-        list = list.child(match revealing {
+        list = list.child(slot.child(match revealing {
             Some(t) => {
                 // Strong ease-out: most of the change lands at once, then settles.
                 let eased = 1. - (1. - t).powi(3);
@@ -1609,7 +1675,7 @@ pub(crate) fn read_along_list(
                 )
             }
             None => row.child(content),
-        });
+        }));
     }
     if still_working {
         let catching_up = job
@@ -1618,6 +1684,7 @@ pub(crate) fn read_along_list(
             .is_some_and(|last| position > last.end + 3.);
         list = list.child(
             div()
+                .mt(px(14.))
                 .px(px(8.))
                 .type_style(ui::text::CAPTION)
                 .text_color(palette.on_field_muted)
@@ -1631,43 +1698,161 @@ pub(crate) fn read_along_list(
     list.into_any_element()
 }
 
-/// A line whose words light up from `unread` to `read` as `progress` sweeps
-/// across it, each word easing in over its own share of the line.
+/// How strong words still to come are, as a share of the soft text colour.
+const UNREAD: f32 = 0.65;
+
+/// A line lit as far as it has been spoken. The light moves through the
+/// letters as a gradient: heard words are solid, the ones just said glow from
+/// `glow.tail` into `glow.edge` at the voice, and the glow runs out into the
+/// words still to come, which wait at `unread` strength of `ink`.
+///
+/// The letters are laid out once, in one colour, and tinted as they are
+/// painted. Styling them as separate runs would have GPUI shape each run on its
+/// own, which drops the kerning between them: words would shift sideways as
+/// the light passed.
 fn word_fill(
-    text: &str,
-    progress: f32,
-    unread: gpui_kit::Hsla,
-    read: gpui_kit::Hsla,
-) -> gpui_kit::StyledText {
-    let total = text.chars().count().max(1) as f32;
-    let reached = progress * total;
-    let mut highlights = Vec::new();
-    let mut chars_before = 0usize;
-    let mut word_start: Option<(usize, usize)> = None;
-    let mut push = |start: usize, end: usize, first_char: usize, chars: usize| {
-        let share = ((reached - first_char as f32) / chars.max(1) as f32).clamp(0., 1.);
-        highlights.push((
-            start..end,
-            gpui_kit::HighlightStyle {
-                color: Some(playback::mix(unread, read, share)),
-                ..Default::default()
-            },
-        ));
-    };
-    for (byte, ch) in text.char_indices() {
-        if ch.is_whitespace() {
-            if let Some((start, first_char)) = word_start.take() {
-                push(start, byte, first_char, chars_before - first_char);
+    line: &phrases::Phrase,
+    position: f64,
+    ink: gpui_kit::Hsla,
+    unread: f32,
+    glow: ui::theme::Glow,
+) -> gpui_kit::Div {
+    let edge = steady_edge(line, position);
+    let tints: Vec<(usize, gpui_kit::Hsla)> = line
+        .text
+        .char_indices()
+        .enumerate()
+        .map(|(letter, (byte, _))| {
+            let (lit, warmth) = light_on(edge - letter as f32);
+            let glow = ui::color::mix(glow.tail, glow.edge, warmth);
+            // Short of solid, so the line's own fading still shows.
+            let tint = ink.blend(glow.opacity(warmth.sqrt() * 0.95));
+            (byte, tint.opacity(1. - (1. - unread) * (1. - lit)))
+        })
+        .collect();
+    let text = gpui_kit::StyledText::new(line.text.clone());
+    let layout = text.layout().clone();
+    div()
+        .relative()
+        .child(
+            div()
+                .text_color(gpui_kit::Hsla::transparent_black())
+                .child(text),
+        )
+        .child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| paint_tinted(&layout, &tints, window),
+            )
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0(),
+        )
+}
+
+/// How lit a letter is, and how strongly it glows, with the light `past`
+/// letters beyond it; negative is still to come.
+fn light_on(past: f32) -> (f32, f32) {
+    let smooth = |t: f32| t * t * (3. - 2. * t);
+    if past >= 0. {
+        (1., smooth(1. - (past / GLOW_BEHIND).min(1.)))
+    } else {
+        let near = smooth(1. - (-past / GLOW_AHEAD).min(1.));
+        (near, near)
+    }
+}
+
+/// Paints text already laid out by `layout`, each letter in the tint of the
+/// byte it starts at.
+fn paint_tinted(
+    layout: &gpui_kit::TextLayout,
+    tints: &[(usize, gpui_kit::Hsla)],
+    window: &mut Window,
+) {
+    let (bounds, line_height) = (layout.bounds(), layout.line_height());
+    window.paint_layer(bounds, |window| {
+        // A phrase has no line breaks of its own, so it is one wrapped line.
+        for wrapped in layout.line_layouts() {
+            let shaped = &wrapped.unwrapped_layout;
+            let baseline = (line_height - shaped.ascent - shaped.descent) / 2. + shaped.ascent;
+            let mut wraps = wrapped.wrap_boundaries.iter().peekable();
+            let mut row = point(px(0.), baseline);
+            for (run_ix, run) in shaped.runs.iter().enumerate() {
+                for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                    if wraps
+                        .next_if(|wrap| wrap.run_ix == run_ix && wrap.glyph_ix == glyph_ix)
+                        .is_some()
+                    {
+                        row.x = -glyph.position.x;
+                        row.y += line_height;
+                    }
+                    let letter = tints.partition_point(|(byte, _)| *byte <= glyph.index);
+                    let Some((_, tint)) = tints.get(letter.saturating_sub(1)) else {
+                        continue;
+                    };
+                    let origin = bounds.origin + row + glyph.position;
+                    let _ = if glyph.is_emoji {
+                        window.paint_emoji(origin, run.font_id, glyph.id, shaped.font_size)
+                    } else {
+                        window.paint_glyph(origin, run.font_id, glyph.id, shaped.font_size, *tint)
+                    };
+                }
             }
-        } else if word_start.is_none() {
-            word_start = Some((byte, chars_before));
         }
-        chars_before += 1;
+    });
+}
+
+/// How many letters the glow trails behind the voice, and runs ahead of it.
+const GLOW_BEHIND: f32 = 18.;
+const GLOW_AHEAD: f32 = 7.;
+/// How long the glow takes to leave a finished line, in seconds.
+const GLOW_LEAVING: f64 = 0.45;
+/// The light's pace is evened out over this long either side, in seconds.
+const STEADY: f64 = 0.15;
+
+/// Where the light is, moving at an even pace: speech runs, stops and starts
+/// from word to word, and light that did the same would jerk along.
+fn steady_edge(line: &phrases::Phrase, position: f64) -> f32 {
+    const SAMPLES: i32 = 8;
+    let sum: f32 = (-SAMPLES..=SAMPLES)
+        .map(|at| light_edge(line, position + STEADY * f64::from(at) / f64::from(SAMPLES)))
+        .sum();
+    sum / (2 * SAMPLES + 1) as f32
+}
+
+/// How many letters into the line the voice is. It crosses each word in the
+/// time the word takes and waits out the pauses. The glow comes in from
+/// before the first letter, and once the line is over runs on past the end.
+fn light_edge(line: &phrases::Phrase, position: f64) -> f32 {
+    /// A clipped word still takes this long to cross, in seconds.
+    const QUICKEST: f64 = 0.18;
+    /// How long before the first word the glow comes in, in seconds.
+    const ARRIVING: f64 = 0.15;
+    let letters = |byte: usize| line.text[..byte].chars().count() as f32;
+    let length = letters(line.text.len());
+    let first = line.words.first().map_or(line.start, |word| word.start);
+    if position < first {
+        return -GLOW_AHEAD * ((first - position) / ARRIVING).min(1.) as f32;
     }
-    if let Some((start, first_char)) = word_start {
-        push(start, text.len(), first_char, chars_before - first_char);
+    let mut edge = 0.;
+    for (index, word) in line.words.iter().enumerate() {
+        if position < word.start {
+            return edge;
+        }
+        let next = line.words.get(index + 1);
+        // Up to the next word, so the light doesn't hop over the space.
+        let to = next.map_or(length, |next| letters(next.range.start));
+        let mut span = (word.end - word.start).max(QUICKEST);
+        if let Some(next) = next {
+            span = span.min((next.start - word.start).max(0.01));
+        }
+        let said = ((position - word.start) / span).clamp(0., 1.) as f32;
+        let from = letters(word.range.start);
+        edge = from + (to - from) * said;
     }
-    gpui_kit::StyledText::new(text.to_string()).with_highlights(highlights)
+    let left = ((position - line.end) / GLOW_LEAVING).clamp(0., 1.) as f32;
+    edge + GLOW_BEHIND * left
 }
 
 /// How long a hidden line takes to uncover once it is reached.
@@ -1846,16 +2031,34 @@ pub(crate) fn chapter_matches(chapters: &[audible::models::Chapter], query: &str
         .collect()
 }
 
-/// Indices of transcript lines matching `query` (case-insensitive).
-pub(crate) fn transcript_matches(lines: &[transcript::Line], query: &str) -> Vec<usize> {
+/// Indices of transcript lines matching `query` (case-insensitive), counting
+/// a match that runs on into the next line of the same sentence.
+pub(crate) fn transcript_matches(lines: &[phrases::Phrase], query: &str) -> Vec<usize> {
     if query.trim().is_empty() {
         return Vec::new();
     }
-    lines
-        .iter()
-        .enumerate()
-        .filter_map(|(index, line)| (!match_ranges(&line.text, query).is_empty()).then_some(index))
+    let found = |text: &str| !match_ranges(text, query).is_empty();
+    (0..lines.len())
+        .filter(|&index| {
+            found(&lines[index].text)
+                || lines
+                    .get(index + 1)
+                    .is_some_and(|next| !next.opens && !found(&next.text))
+                    && found(&match_text(lines, index, query))
+        })
         .collect()
+}
+
+/// The text to show for a match at `index`: the line, with the next one added
+/// when the match runs on into it.
+fn match_text(lines: &[phrases::Phrase], index: usize, query: &str) -> String {
+    let line = &lines[index].text;
+    match lines.get(index + 1) {
+        Some(next) if !next.opens && match_ranges(line, query).is_empty() => {
+            format!("{line} {}", next.text)
+        }
+        _ => line.clone(),
+    }
 }
 
 /// Non-overlapping byte ranges in `text` matching `query` case-insensitively,
@@ -1940,8 +2143,10 @@ fn highlight_matches(
 #[cfg(test)]
 mod tests {
     use super::{
-        chapter_matches, chapter_name, match_ranges, transcript_matches, transcript_search_open,
+        GLOW_AHEAD, chapter_matches, chapter_name, match_ranges, steady_edge, transcript_matches,
+        transcript_search_open,
     };
+    use crate::phrases::{Phrase, split};
     use crate::transcript::Line;
 
     #[test]
@@ -1954,6 +2159,38 @@ mod tests {
         assert_eq!(chapter_name("Chapter 3"), "Chapter 3");
         assert_eq!(chapter_name("1984"), "1984");
         assert_eq!(chapter_name("12 Rules"), "12 Rules");
+    }
+
+    #[test]
+    fn the_light_crosses_a_line_without_stepping_back_and_then_leaves() {
+        let line = Line {
+            start: 10.,
+            end: 13.,
+            text: "This is not too bad.".into(),
+            words: vec![
+                (10., 10.3),
+                (10.3, 10.35),
+                (10.4, 11.),
+                (12., 12.3),
+                (12.3, 13.),
+            ],
+        };
+        let phrase = &split(&line)[0];
+        let length = phrase.text.chars().count() as f32;
+        // Nothing is lit until the line is reached.
+        assert_eq!(steady_edge(phrase, 9.), -GLOW_AHEAD);
+        let mut last = -GLOW_AHEAD;
+        let mut pace = 0.;
+        for step in 0..=480 {
+            let edge = steady_edge(phrase, 9.5 + f64::from(step) / 120.);
+            let moved = edge - last;
+            assert!(moved >= -1e-3, "stepped back from {last} to {edge}");
+            assert!(moved < 0.6, "jumped from {last} to {edge}");
+            assert!((moved - pace).abs() < 0.12, "jerked at {edge}");
+            (last, pace) = (edge, moved);
+        }
+        assert!(steady_edge(phrase, 13.2) >= length);
+        assert!(last > length + 10., "the glow stayed on a finished line");
     }
 
     #[test]
@@ -2000,25 +2237,31 @@ mod tests {
         assert_eq!(ml_ranges.len(), 1);
         assert_eq!(&unicode[ml_ranges[0].clone()], "മലയാളം");
 
-        let lines = vec![
-            Line {
+        let sentence = |text: &str| {
+            split(&Line {
                 start: 0.,
                 end: 3.,
-                text: "First line about habits.".into(),
-            },
-            Line {
-                start: 3.,
-                end: 6.,
-                text: "Second line about focus.".into(),
-            },
-            Line {
-                start: 6.,
-                end: 9.,
-                text: "Building a better HABIT loop.".into(),
-            },
-        ];
+                text: text.into(),
+                words: Vec::new(),
+            })
+        };
+        let lines: Vec<Phrase> = [
+            "First line about habits.",
+            "Second line about focus.",
+            "Building a better HABIT loop.",
+        ]
+        .into_iter()
+        .flat_map(sentence)
+        .collect();
         assert_eq!(transcript_matches(&lines, "habit"), vec![0, 2]);
         assert!(transcript_matches(&lines, "   ").is_empty());
         assert!(transcript_matches(&lines, "nonexistent").is_empty());
+
+        // A search still finds words the line break came between.
+        let broken =
+            sentence("Review rough drafts of the reports, then look again at the finished ones.");
+        assert_eq!(broken.len(), 2);
+        assert_eq!(transcript_matches(&broken, "reports, then"), vec![0]);
+        assert_eq!(transcript_matches(&broken, "then look"), vec![1]);
     }
 }

@@ -8,12 +8,19 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use crate::phrases::{self, Phrase};
+
 /// One recognised sentence, with absolute book times in seconds.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// When each whitespace-separated word of `text` is spoken (start, end).
+    /// Empty when the engine didn't say, or in transcripts saved before
+    /// these were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<(f64, f64)>,
 }
 
 /// Where a chapter's read-along stands.
@@ -35,7 +42,8 @@ pub enum Phase {
 /// A chapter's transcript in progress, shared with the worker thread.
 pub struct Job {
     pub phase: Phase,
-    pub lines: Vec<Line>,
+    /// What is shown: the sentences, broken into phrases.
+    pub lines: Vec<Phrase>,
     /// How many lines were spliced onto the front of `lines` once the audio
     /// before the playhead finished, so views can keep their scroll steady.
     pub prepended: usize,
@@ -573,16 +581,45 @@ fn transcribe(
         &["transcribe", &audio, &start, &end, span.locale],
         stop,
         |value| {
+            let text = value["text"].as_str().unwrap_or_default().to_string();
             let line = Line {
                 start: value["start"].as_f64().unwrap_or(0.),
                 end: value["end"].as_f64().unwrap_or(0.),
-                text: value["text"].as_str().unwrap_or_default().to_string(),
+                words: word_times(&text, &value["words"]),
+                text,
             };
             lines.push(line.clone());
             on_line(line);
         },
     )?;
     Ok(lines)
+}
+
+/// Times for each whitespace-separated word of `text`, from the helper's
+/// `[["It", 12.3, 12.5], …]`. Its pieces don't always match the words
+/// (punctuation can stand alone), so they are matched letter by letter.
+/// Empty if the letters don't add up.
+fn word_times(text: &str, pieces: &serde_json::Value) -> Vec<(f64, f64)> {
+    let mut letters = Vec::new();
+    for piece in pieces.as_array().into_iter().flatten() {
+        let (Some(word), Some(start), Some(end)) =
+            (piece[0].as_str(), piece[1].as_f64(), piece[2].as_f64())
+        else {
+            return Vec::new();
+        };
+        let count = word.chars().filter(|ch| !ch.is_whitespace()).count();
+        letters.extend(std::iter::repeat_n((start, end), count));
+    }
+    let mut at = 0;
+    let times: Option<Vec<_>> = text
+        .split_whitespace()
+        .map(|word| {
+            let first = letters.get(at)?.0;
+            at += word.chars().count();
+            Some((first, letters.get(at - 1)?.1))
+        })
+        .collect();
+    times.filter(|_| at == letters.len()).unwrap_or_default()
 }
 
 /// How far before the playhead transcription starts, so the sentence being
@@ -635,11 +672,20 @@ fn stream_windows(from: f64, to: f64) -> Vec<(f64, f64)> {
 /// The cache keeps what the model wrote; this is what read along shows.
 /// Apple's Malayalam model writes Manglish, so it goes back into Malayalam
 /// script here (and improving the conversion never needs a re-transcribe).
-fn for_display(locale: &str, mut line: Line) -> Line {
+/// Sentences are broken into phrases here for the same reason.
+fn for_display(locale: &str, mut line: Line) -> Vec<Phrase> {
     if locale == "ml-IN" && engine(locale) == Engine::Apple {
         line.text = crate::malayalam::from_manglish(&line.text);
     }
-    line
+    phrases::split(&line)
+}
+
+/// Puts `added` among `lines`, in the order they are spoken.
+fn insert(lines: &mut Vec<Phrase>, added: Vec<Phrase>) {
+    for phrase in added {
+        let index = lines.partition_point(|l| l.start <= phrase.start);
+        lines.insert(index, phrase);
+    }
 }
 
 /// Starts reading along `span`: from the cache, or by checking the model and
@@ -656,7 +702,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
             phase: Phase::Ready,
             lines: lines
                 .into_iter()
-                .map(|line| for_display(span.locale, line))
+                .flat_map(|line| for_display(span.locale, line))
                 .collect(),
             prepended: 0,
         }));
@@ -690,7 +736,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                 .lines
                 .iter()
                 .cloned()
-                .map(|line| for_display(span.locale, line))
+                .flat_map(|line| for_display(span.locale, line))
                 .collect();
         }
         set_phase(&worker, Phase::Transcribing);
@@ -813,12 +859,10 @@ fn transcribe_ranges(
             match show {
                 Show::Live(job) => {
                     if let Ok(mut job) = job.lock() {
-                        let line = for_display(span.locale, line);
-                        let index = job.lines.partition_point(|l| l.start <= line.start);
-                        job.lines.insert(index, line);
+                        insert(&mut job.lines, for_display(span.locale, line));
                     }
                 }
-                Show::Batch(_) => batch.push(for_display(span.locale, line)),
+                Show::Batch(_) => batch.extend(for_display(span.locale, line)),
                 Show::Hidden => {}
             }
         });
@@ -827,10 +871,7 @@ fn transcribe_ranges(
             && let Ok(mut job) = job.lock()
         {
             job.prepended += batch.len();
-            for line in batch {
-                let index = job.lines.partition_point(|l| l.start <= line.start);
-                job.lines.insert(index, line);
-            }
+            insert(&mut job.lines, batch);
         }
         if let Err(message) = transcribed {
             result = Err(message);
@@ -1001,7 +1042,7 @@ pub fn install_model(locale: &'static str, job: SharedJob) {
 }
 
 /// The index of the line being spoken at `position`, or the last one before it.
-pub fn current_line(lines: &[Line], position: f64) -> Option<usize> {
+pub fn current_line(lines: &[Phrase], position: f64) -> Option<usize> {
     let index = lines.partition_point(|line| line.start <= position);
     index.checked_sub(1)
 }
@@ -1048,6 +1089,7 @@ mod tests {
                 start,
                 end: start + 1.,
                 text: String::new(),
+                words: Vec::new(),
             });
         }
         let starts: Vec<f64> = progress.lines.iter().map(|line| line.start).collect();
@@ -1097,10 +1139,12 @@ mod tests {
 
     #[test]
     fn current_line_tracks_the_playhead() {
-        let line = |start, end| Line {
+        let line = |start, end| Phrase {
             start,
             end,
             text: String::new(),
+            words: Vec::new(),
+            opens: true,
         };
         let lines = [line(10., 12.), line(12.5, 15.), line(16., 20.)];
         assert_eq!(current_line(&lines, 5.), None);
@@ -1108,6 +1152,30 @@ mod tests {
         assert_eq!(current_line(&lines, 12.2), Some(0));
         assert_eq!(current_line(&lines, 13.), Some(1));
         assert_eq!(current_line(&lines, 99.), Some(2));
+    }
+
+    #[test]
+    fn helper_pieces_become_word_times() {
+        let pieces = serde_json::json!([
+            ["Well", 1.0, 1.4],
+            [",", 1.4, 1.4],
+            ["don't", 2.0, 2.3],
+            ["stop", 2.3, 2.8],
+            [".", 2.8, 2.9]
+        ]);
+        assert_eq!(
+            word_times("Well, don't stop.", &pieces),
+            vec![(1.0, 1.4), (2.0, 2.3), (2.3, 2.9)]
+        );
+        // Letters that don't add up give no times rather than wrong ones.
+        assert!(word_times("Well, stop.", &pieces).is_empty());
+        assert!(word_times("Well", &serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn transcripts_saved_without_word_times_still_read() {
+        let line: Line = serde_json::from_str(r#"{"start":1.0,"end":2.0,"text":"Hi"}"#).unwrap();
+        assert!(line.words.is_empty());
     }
 
     #[test]

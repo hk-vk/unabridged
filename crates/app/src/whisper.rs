@@ -802,6 +802,7 @@ fn absolute_line(offset: f64, start: i64, end: i64, limit: f64, text: String) ->
         start: (offset + start as f64 * 0.01).min(limit),
         end: (offset + end as f64 * 0.01).min(limit),
         text,
+        words: Vec::new(),
     }
 }
 

@@ -1075,8 +1075,8 @@ impl Shell {
             (line.start / duration).clamp(0., 1.) as f32
         };
         self.seek_fraction(target, cx);
-        self.read_along_follow.followed = None;
-        self.mini_follow.followed = None;
+        self.read_along_follow.recenter();
+        self.mini_follow.recenter();
     }
 
     /// Scrolls the transcript so the spoken line sits where the listener
@@ -1092,21 +1092,20 @@ impl Shell {
         let Some(read) = &self.read_along else {
             return;
         };
-        let Some((current, prepended)) = read.job.lock().ok().and_then(|job| {
-            Some((
-                transcript::current_line(&job.lines, position)?,
-                job.prepended,
-            ))
+        let ahead = spoken_lead(active);
+        let Some((current, opens, prepended)) = read.job.lock().ok().and_then(|job| {
+            let current = transcript::current_line(&job.lines, position + ahead)?;
+            Some((current, job.lines[current].opens, job.prepended))
         }) else {
             return;
         };
         if self.read_along_open && self.page == Page::NowPlaying && !searching {
             self.read_along_follow
-                .follow(current, prepended, anchor, reduce_motion);
+                .follow(current, opens, prepended, anchor, reduce_motion);
         }
         if self.mini_lyrics && self.mini_window.is_some() {
             self.mini_follow
-                .follow(current, prepended, anchor, reduce_motion);
+                .follow(current, opens, prepended, anchor, reduce_motion);
         }
     }
 
@@ -1167,13 +1166,35 @@ impl Follow {
         self.previous = None;
         self.prepended_seen = 0;
         self.glide.set(None);
+        self.scrolled_at = None;
+        self.measured.set(None);
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
-    /// Scrolls so the spoken line sits where `anchor` puts it.
+    /// The listener scrolled by hand: stay where they went for a while.
+    pub(crate) fn hold(&mut self) {
+        self.glide.set(None);
+        self.scrolled_at = Some(std::time::Instant::now());
+    }
+
+    /// Whether the listener is looking around, so the list doesn't follow.
+    pub(crate) fn held(&self) -> bool {
+        self.scrolled_at.is_some_and(|at| at.elapsed() < HOLD)
+    }
+
+    /// Goes back to the spoken line on the next tick, wherever the list is.
+    pub(crate) fn recenter(&mut self) {
+        self.followed = None;
+        self.scrolled_at = None;
+    }
+
+    /// Moves to the spoken line. The list glides to put it where `anchor`
+    /// says when the line `opens` a sentence or has got too far down;
+    /// otherwise it stays still and only the highlight moves on.
     fn follow(
         &mut self,
         current: usize,
+        opens: bool,
         prepended: usize,
         anchor: ui::theme::ReadAlongAnchor,
         reduce_motion: bool,
@@ -1202,7 +1223,15 @@ impl Follow {
         let target = viewport.origin.y - item.origin.y
             + anchor_top(anchor, viewport.size.height, item.size.height);
         let target = target.clamp(-handle.max_offset().y, px(0.));
-        if reduce_motion || shifted {
+        // Where the line is, or will be once a glide under way lands.
+        let offset = self.glide.get().map_or(handle.offset().y, |glide| glide.to);
+        let top = item.origin.y + offset - viewport.origin.y;
+        let rests = !opens
+            && self.followed.is_some()
+            && rests_at(anchor, viewport.size.height, top, item.size.height);
+        if !shifted && (self.held() || rests) {
+            // Only the highlight moves on.
+        } else if reduce_motion || shifted {
             handle.set_offset(point(handle.offset().x, target));
         } else {
             // Start from wherever the list is now, so quick line changes
@@ -1215,7 +1244,11 @@ impl Follow {
         }
         if !shifted {
             self.previous = self.followed;
-            self.changed_at = std::time::Instant::now();
+            // With no line before it (a jump, or just opened) there is
+            // nothing to fade from.
+            if self.previous.is_some() {
+                self.changed_at = std::time::Instant::now();
+            }
         }
         self.followed = Some(current);
     }
@@ -1237,6 +1270,23 @@ pub(crate) fn anchor_top(
             if top > px(0.) { top } else { px(0.) }
         }
     }
+}
+
+/// Whether a line carrying on a sentence can stay where it is, `top` down the
+/// view: anywhere from its anchor to a few lines below it. Near the bottom
+/// there is no room below, so every line moves up.
+fn rests_at(
+    anchor: ui::theme::ReadAlongAnchor,
+    viewport: gpui_kit::Pixels,
+    top: gpui_kit::Pixels,
+    line: gpui_kit::Pixels,
+) -> bool {
+    let lowest = match anchor {
+        ui::theme::ReadAlongAnchor::Top => 0.35,
+        ui::theme::ReadAlongAnchor::Middle => 0.62,
+        ui::theme::ReadAlongAnchor::Bottom => return false,
+    };
+    top >= anchor_top(anchor, viewport, line) - px(1.) && top + line <= viewport * lowest
 }
 
 /// How long the mini player takes to open into read along.
@@ -1270,21 +1320,18 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     curve(y1, y2, (lo + hi) / 2.)
 }
 
+/// How far ahead of the voice a line lights up, in seconds of book time, so
+/// it is there as the first word is spoken rather than just after.
+pub(crate) fn spoken_lead(active: &ActivePlayer) -> f64 {
+    0.15 * f64::from(active.player.rate())
+}
+
+/// How long a hand scroll keeps the transcript from following.
+const HOLD: std::time::Duration = std::time::Duration::from_secs(4);
 /// How long the transcript takes to glide to the next line.
-pub(crate) const GLIDE: std::time::Duration = std::time::Duration::from_millis(520);
+pub(crate) const GLIDE: std::time::Duration = std::time::Duration::from_millis(800);
 /// How long the highlight takes to move to the next line.
 pub(crate) const HIGHLIGHT_FADE: std::time::Duration = std::time::Duration::from_millis(260);
-
-/// Ease-in-out cubic: the list is already on screen, so it accelerates
-/// gently and settles instead of snapping.
-pub(crate) fn ease_in_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    if t < 0.5 {
-        4. * t * t * t
-    } else {
-        1. - (-2. * t + 2.).powi(3) / 2.
-    }
-}
 
 /// Linear blend between two colours.
 pub(crate) fn mix(from: gpui_kit::Hsla, to: gpui_kit::Hsla, t: f32) -> gpui_kit::Hsla {
@@ -1299,21 +1346,38 @@ pub(crate) fn mix(from: gpui_kit::Hsla, to: gpui_kit::Hsla, t: f32) -> gpui_kit:
 
 impl Follow {
     /// Advances the scroll glide; true while it still needs frames.
-    pub(crate) fn step_glide(&self) -> bool {
+    ///
+    /// It moves by whole screen pixels. Text is drawn on whole pixels down the
+    /// screen, so anything between has each line round its own way and the
+    /// gaps between them shimmer.
+    pub(crate) fn step_glide(&self, scale: f32) -> bool {
         let handle = &self.scroll;
         let Some(glide) = self.glide.get() else {
             return false;
         };
-        let t = glide.started.elapsed().as_secs_f32() / GLIDE.as_secs_f32();
-        let eased = ease_in_out_cubic(t);
-        let y = glide.from + (glide.to - glide.from) * eased;
-        handle.set_offset(point(handle.offset().x, y));
-        if t >= 1. {
+        let elapsed = glide.started.elapsed();
+        handle.set_offset(point(
+            handle.offset().x,
+            whole_pixels(glide.at(elapsed), scale),
+        ));
+        if elapsed >= GLIDE {
             self.glide.set(None);
             false
         } else {
             true
         }
+    }
+}
+
+fn whole_pixels(offset: gpui_kit::Pixels, scale: f32) -> gpui_kit::Pixels {
+    px((f32::from(offset) * scale).round() / scale)
+}
+
+impl Glide {
+    /// Where the list is `elapsed` after setting off.
+    fn at(&self, elapsed: std::time::Duration) -> gpui_kit::Pixels {
+        let eased = ease_sheet(elapsed.as_secs_f32() / GLIDE.as_secs_f32());
+        self.from + (self.to - self.from) * eased
     }
 }
 
@@ -1373,6 +1437,21 @@ mod tests {
         assert_eq!(anchor_top(ReadAlongAnchor::Bottom, view, line), px(330.));
         // A line taller than the room above that stays in view from the top.
         assert_eq!(anchor_top(ReadAlongAnchor::Bottom, view, px(450.)), px(0.));
+    }
+
+    #[test]
+    fn the_list_stays_still_while_a_sentence_carries_on() {
+        use ui::theme::ReadAlongAnchor::{Bottom, Middle, Top};
+        let view = px(500.);
+        let line = px(40.);
+        // From the anchor down to a few lines below it.
+        assert!(rests_at(Middle, view, px(150.), line));
+        assert!(rests_at(Middle, view, px(250.), line));
+        assert!(!rests_at(Middle, view, px(290.), line));
+        assert!(!rests_at(Middle, view, px(60.), line));
+        assert!(rests_at(Top, view, px(0.), line));
+        assert!(!rests_at(Top, view, px(150.), line));
+        assert!(!rests_at(Bottom, view, px(350.), line));
     }
 
     #[test]

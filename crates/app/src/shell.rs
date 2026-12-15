@@ -69,7 +69,7 @@ impl Shell {
                         this.transcript_search_scroll
                             .set_offset(point(px(0.), px(0.)));
                         if input.read(cx).value().trim().is_empty() {
-                            this.read_along_follow.followed = None;
+                            this.read_along_follow.recenter();
                         }
                         cx.notify();
                     }

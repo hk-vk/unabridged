@@ -11,6 +11,7 @@ mod malayalam;
 mod media;
 mod paths;
 mod pdf;
+mod phrases;
 mod playback;
 mod player;
 mod region;
@@ -225,6 +226,21 @@ struct Follow {
     changed_at: std::time::Instant,
     /// The scroll glide in progress, if any. A `Cell` so render can finish it.
     glide: std::cell::Cell<Option<Glide>>,
+    /// When the listener last scrolled by hand: the list stays put for a
+    /// while after, instead of pulling back to the spoken line.
+    scrolled_at: Option<std::time::Instant>,
+    /// What row heights depended on in the last full layout. While it holds,
+    /// rows out of view are drawn as blanks of their known height.
+    measured: std::cell::Cell<Option<RowLayout>>,
+}
+
+/// Everything that changes how tall read along's rows are.
+#[derive(Clone, Copy, PartialEq)]
+struct RowLayout {
+    width: gpui_kit::Pixels,
+    text_scale: f32,
+    rows: usize,
+    ahead: ui::theme::ReadAlongAhead,
 }
 
 impl Default for Follow {
@@ -236,6 +252,8 @@ impl Default for Follow {
             prepended_seen: 0,
             changed_at: std::time::Instant::now(),
             glide: Default::default(),
+            scrolled_at: None,
+            measured: Default::default(),
         }
     }
 }

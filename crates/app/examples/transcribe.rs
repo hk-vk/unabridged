@@ -6,6 +6,7 @@ mod paths;
 #[allow(dead_code)]
 mod whisper;
 
+#[allow(dead_code)]
 mod transcript {
     #[derive(Clone, Debug)]
     /// One streamed recognition segment.
@@ -16,6 +17,8 @@ mod transcript {
         pub end: f64,
         /// Recognised text.
         pub text: String,
+        /// When each word is spoken; Whisper doesn't say.
+        pub words: Vec<(f64, f64)>,
     }
 }
 

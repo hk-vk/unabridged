@@ -8,7 +8,7 @@ mod accent;
 mod book;
 
 pub use accent::{Accent, AccentTheme};
-pub use book::BookPalette;
+pub use book::{BookPalette, Glow};
 
 use gpui_kit::{App, Global, Hsla, WindowAppearance};
 
