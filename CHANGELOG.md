@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.3.8
+
 - **Read along can follow word by word.** Choose Word by word in read along's Aa menu, or turn on Read along word by word in Settings. Long sentences are broken into short lines, in bigger type in Now Playing, and in the mini player too. A soft gradient made from the background colour moves through the words as they're spoken. What you've heard of the sentence stays lit, and the rest waits faintly. The list stays still while a sentence is read, then glides to the next one.
 - **Look around while you listen.** Scroll read along by hand and it stays where you put it for a few seconds, then returns to the line being read.
 - **What's new after an update.** The first time you open the app after an update, What's new in the sidebar lists what changed, including any versions you skipped. It works offline and is always in Settings, under About.
