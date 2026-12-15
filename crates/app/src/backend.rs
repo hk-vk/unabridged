@@ -1410,9 +1410,10 @@ fn playback_path() -> anyhow::Result<std::path::PathBuf> {
     Ok(appearance_path()?.with_file_name("playback.json"))
 }
 
-/// Whether this Mac has run the app before: settings were saved here.
+/// Whether this Mac has run the app before: an account signed in, or
+/// settings saved here.
 pub fn returning_user() -> bool {
-    [playback_path(), appearance_path()]
+    [last_account_path(), playback_path(), appearance_path()]
         .into_iter()
         .flatten()
         .any(|path| path.exists())

@@ -134,10 +134,10 @@ impl Shell {
             .border_color(colors.hairline)
             .shadow_lg()
             .overflow_hidden()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.whats_new_open = false;
-                cx.notify();
-            }))
+            // Clicks inside stay inside; the backdrop closes the sheet.
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation()
+            })
             .child(
                 div()
                     .flex()
@@ -204,6 +204,15 @@ impl Shell {
         Some(
             gpui_kit::deferred(
                 div()
+                    .id("whats-new-backdrop")
+                    .occlude()
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.whats_new_open = false;
+                            cx.notify();
+                        }),
+                    )
                     .absolute()
                     .top_0()
                     .left_0()

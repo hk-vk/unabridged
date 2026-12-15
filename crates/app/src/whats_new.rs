@@ -106,10 +106,12 @@ fn change(bullet: &str) -> Change {
     }
 }
 
-/// Takes the `**` and backtick marks out of `text`, remembering where they were.
+/// Takes the `**` and backtick marks out of `text`, remembering where they
+/// were. Links keep only their words.
 fn marked(text: &str) -> Text {
+    let text = unlinked(text);
     let mut out = Text::default();
-    let mut rest = text;
+    let mut rest = text.as_str();
     loop {
         let strong = rest.find("**");
         let code = rest.find('`');
@@ -130,6 +132,29 @@ fn marked(text: &str) -> Text {
         rest = &inner[end + open.len()..];
     }
     out.plain.push_str(rest);
+    out
+}
+
+/// `[words](url)` as `words`.
+fn unlinked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let Some((words, tail)) = after
+            .split_once("](")
+            .filter(|(words, _)| !words.contains('['))
+            .and_then(|(words, tail)| Some((words, &tail[tail.find(')')? + 1..])))
+        else {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(words);
+        rest = tail;
+    }
+    out.push_str(rest);
     out
 }
 
@@ -174,8 +199,16 @@ mod tests {
     }
 
     #[test]
+    fn links_keep_their_words() {
+        let text = marked("See [the site](https://example.com) and [x] or **[bold](u)**.");
+        assert_eq!(text.plain, "See the site and [x] or bold.");
+        assert_eq!(text.marks, vec![(24..28, Mark::Strong)]);
+    }
+
+    #[test]
     fn skipped_releases_are_all_shown() {
-        let releases = parse("# Changelog\n\n## 0.4.0\n- A\n## 0.3.9\n- B\n## 0.3.8\n- C\n## 0.3.7\n- D\n");
+        let releases =
+            parse("# Changelog\n\n## 0.4.0\n- A\n## 0.3.9\n- B\n## 0.3.8\n- C\n## 0.3.7\n- D\n");
         let versions = |last| {
             since(&releases, last)
                 .iter()
