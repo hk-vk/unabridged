@@ -1211,7 +1211,13 @@ impl Follow {
             }
             self.glide.set(None);
         }
-        if !shifted && self.followed == Some(current) {
+        // A hand scroll's hold that has run out sends the list back to the
+        // spoken line, even while that line is still being read.
+        let released = self.scrolled_at.is_some() && !self.held();
+        if released {
+            self.scrolled_at = None;
+        }
+        if !shifted && !released && self.followed == Some(current) {
             return;
         }
         let handle = &self.scroll;
