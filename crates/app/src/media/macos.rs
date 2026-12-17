@@ -62,7 +62,8 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
                 .map_or(std::ptr::null(), |cover| cover.as_ptr()),
             now.duration,
             now.position,
-            f64::from(now.rate),
+            // The times are listening time, so they tick at 1× at any speed.
+            1.,
             now.playing,
             now.dock_cover,
             now.progress(),

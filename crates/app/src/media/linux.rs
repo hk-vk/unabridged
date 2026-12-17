@@ -125,9 +125,6 @@ fn serve(receiver: mpsc::Receiver<Message>) -> zbus::Result<()> {
             }) {
                 let _ = iface.metadata_changed(emitter).await;
             }
-            if changed(|a, b| a.rate == b.rate) {
-                let _ = iface.rate_changed(emitter).await;
-            }
             if seeked && let Some(next) = &next {
                 let _ = Player::seeked(emitter, micros(next.position)).await;
             }
@@ -244,9 +241,10 @@ impl Player {
         }
         .into()
     }
+    /// The times are listening time, so they move at 1× at any speed.
     #[zbus(property)]
     fn rate(&self) -> f64 {
-        self.now().map_or(1., |(now, _)| f64::from(now.rate))
+        1.
     }
     #[zbus(property)]
     fn minimum_rate(&self) -> f64 {

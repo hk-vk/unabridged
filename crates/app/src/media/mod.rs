@@ -31,6 +31,9 @@ const HEARTBEAT: f64 = 5.;
 /// The book playing, as the system shows it. Its timeline is the one the
 /// app's own player shows: the chapter playing, or the whole book without
 /// chapters, so Now Playing, the flyout and MPRIS agree with the window.
+/// Times are listening time, as the app's countdown reads: at 2× a
+/// 30-minute chapter shows as 15 minutes, and the system's clock ticks at
+/// 1× through it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NowPlaying {
     pub id: String,
@@ -42,21 +45,23 @@ pub(crate) struct NowPlaying {
     pub book: String,
     pub author: String,
     pub cover: Option<std::path::PathBuf>,
-    /// Seconds in the timeline; zero while unknown.
+    /// Listening seconds in the timeline; zero while unknown.
     pub duration: f64,
-    /// Seconds into the timeline.
+    /// Listening seconds into the timeline.
     pub position: f64,
     pub playing: bool,
+    /// The playback speed, already counted into the times above.
     pub rate: f32,
     /// macOS: show the cover and progress as the Dock icon.
     pub dock_cover: bool,
 }
 
 impl NowPlaying {
-    /// Where the book is expected to be `elapsed` seconds after this.
+    /// Where the timeline is expected to be `elapsed` seconds after this.
+    /// It is in listening time, so it moves at 1× whatever the speed.
     pub(super) fn position_after(&self, elapsed: f64) -> f64 {
         if self.playing {
-            self.position + elapsed * f64::from(self.rate)
+            self.position + elapsed
         } else {
             self.position
         }
@@ -87,16 +92,26 @@ impl NowPlaying {
     }
 }
 
+/// Listening seconds for `audio` seconds of the book at `rate`.
+fn listening(audio: f64, rate: f32) -> f64 {
+    audio / f64::from(rate).max(0.1)
+}
+
+/// Seconds of the book `listening` seconds take at `rate`.
+fn audio(listening: f64, rate: f32) -> f64 {
+    listening * f64::from(rate).max(0.1)
+}
+
 /// A request from outside the app's windows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
     Play,
     Pause,
     Toggle,
-    /// Seconds to move, back when negative.
+    /// Seconds of the book to move, back when negative.
     Skip(f64),
-    /// Seconds into the timeline the system shows: the chapter playing, or
-    /// the whole book without chapters.
+    /// Listening seconds into the timeline the system shows: the chapter
+    /// playing, or the whole book without chapters.
     SeekTo(f64),
     /// Bring the app forward.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -161,6 +176,8 @@ impl Shell {
                 Some((_, name)) => (name, active.title.clone()),
                 None => (active.title.clone(), author.clone()),
             };
+            let rate = active.player.rate();
+            let into = (timeline.position - timeline.start).clamp(0., timeline.length());
             NowPlaying {
                 id: active.asin.to_string(),
                 title,
@@ -168,10 +185,10 @@ impl Shell {
                 book: active.title.clone(),
                 author,
                 cover: self.covers.get(&active.asin).cloned(),
-                duration: timeline.length(),
-                position: (timeline.position - timeline.start).clamp(0., timeline.length()),
+                duration: listening(timeline.length(), rate),
+                position: listening(into, rate),
                 playing: active.player.is_playing(),
-                rate: active.player.rate(),
+                rate,
                 dock_cover: self.prefs.dock_cover,
             }
         });
@@ -226,11 +243,16 @@ impl Shell {
             Command::Toggle => self.toggle_playback(cx),
             Command::Skip(seconds) => self.skip(seconds, cx),
             Command::SeekTo(seconds) => {
-                let Some(timeline) = self.player.as_ref().map(ActivePlayer::timeline) else {
+                let Some((timeline, rate)) = self
+                    .player
+                    .as_ref()
+                    .map(|active| (active.timeline(), active.player.rate()))
+                else {
                     return;
                 };
                 if timeline.duration > 0. && timeline.length() > 0. {
-                    let target = seconds.clamp(0., timeline.length()) / timeline.length();
+                    let into = audio(seconds, rate).clamp(0., timeline.length());
+                    let target = into / timeline.length();
                     self.seek_fraction(timeline.book_fraction(target as f32), cx);
                 }
             }
@@ -279,6 +301,21 @@ mod tests {
         // The heartbeat refreshes the place.
         let beat = start + std::time::Duration::from_secs(5);
         assert_eq!(published.due(&book(15., true), beat), Some(false));
+    }
+
+    #[test]
+    fn the_timeline_counts_listening_time_at_the_speed_playing() {
+        // At 2× a ten-minute chapter is five minutes away, and the system's
+        // clock moves at 1× through it.
+        assert_eq!(listening(600., 2.), 300.);
+        assert_eq!(listening(600., 0.5), 1200.);
+        // A seek in the menu bar maps back to the book.
+        assert_eq!(audio(150., 2.), 300.);
+        let fast = NowPlaying {
+            rate: 2.,
+            ..book(100., true)
+        };
+        assert_eq!(fast.position_after(10.), 110.);
     }
 
     #[test]
