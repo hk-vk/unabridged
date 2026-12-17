@@ -8,6 +8,8 @@ unsafe extern "C" {
     fn ba_media_update(
         title: *const c_char,
         artist: *const c_char,
+        album: *const c_char,
+        album_artist: *const c_char,
         cover: *const c_char,
         duration: f64,
         position: f64,
@@ -41,7 +43,9 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
     // SAFETY: registers a plain function; called on the main thread.
     STARTED.call_once(|| unsafe { ba_media_start(on_command) });
     let title = c_string(&now.title);
-    let artist = c_string(&now.author);
+    let artist = c_string(&now.artist);
+    let album = c_string(&now.book);
+    let album_artist = c_string(&now.author);
     let cover = now
         .cover
         .as_ref()
@@ -51,6 +55,8 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
         ba_media_update(
             title.as_ptr(),
             artist.as_ptr(),
+            album.as_ptr(),
+            album_artist.as_ptr(),
             cover
                 .as_ref()
                 .map_or(std::ptr::null(), |cover| cover.as_ptr()),
@@ -59,8 +65,8 @@ pub(super) fn update(now: &NowPlaying, _seeked: bool) {
             f64::from(now.rate),
             now.playing,
             now.dock_cover,
-            f64::from(now.chapter_progress),
-            now.chapter_length,
+            now.progress(),
+            now.duration,
         );
     }
 }
@@ -78,7 +84,7 @@ pub(super) fn set_dock_menu(now: Option<&NowPlaying>, cx: &mut gpui_kit::App) {
         return;
     };
     cx.set_dock_menu(vec![
-        MenuItem::action(now.title.clone(), gpui_kit::NoAction).disabled(true),
+        MenuItem::action(now.book.clone(), gpui_kit::NoAction).disabled(true),
         MenuItem::separator(),
         MenuItem::action(
             if now.playing { "Pause" } else { "Play" },

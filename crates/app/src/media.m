@@ -392,7 +392,8 @@ static void BAClearDock(void) {
     });
 }
 
-void ba_media_update(const char *title, const char *artist, const char *cover, double duration, double position,
+void ba_media_update(const char *title, const char *artist, const char *album, const char *album_artist,
+                     const char *cover, double duration, double position,
                      double rate, bool playing, bool dock_cover, double dock_progress,
                      double dock_length) {
     BALoadCover(cover);
@@ -401,6 +402,14 @@ void ba_media_update(const char *title, const char *artist, const char *cover, d
     NSString *author = [NSString stringWithUTF8String:artist];
     if (author.length > 0) {
         info[MPMediaItemPropertyArtist] = author;
+    }
+    NSString *book = [NSString stringWithUTF8String:album];
+    if (book.length > 0) {
+        info[MPMediaItemPropertyAlbumTitle] = book;
+    }
+    NSString *writer = [NSString stringWithUTF8String:album_artist];
+    if (writer.length > 0) {
+        info[MPMediaItemPropertyAlbumArtist] = writer;
     }
     if (duration > 0) {
         info[MPMediaItemPropertyPlaybackDuration] = @(duration);

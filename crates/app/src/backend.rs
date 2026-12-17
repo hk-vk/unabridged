@@ -1106,10 +1106,21 @@ mod tests {
     }
 }
 
-pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
-    let path = account_directory(key)?
+fn chapters_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?
         .join("Chapters")
-        .join(format!("{asin}.json"));
+        .join(format!("{asin}.json")))
+}
+
+/// The chapters saved the last time this book's were fetched, read from
+/// disk without touching the network, so the player can show them at once.
+pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
+    let bytes = std::fs::read(chapters_path(key, asin).ok()?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
+    let path = chapters_path(key, asin)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

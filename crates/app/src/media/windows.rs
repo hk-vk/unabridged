@@ -75,8 +75,8 @@ struct Session {
     controls: SystemMediaTransportControls,
     pressed: i64,
     seek: i64,
-    /// Title, author and cover last shown.
-    shown: Option<(String, String, Option<PathBuf>)>,
+    /// Title, artist, book, author and cover last shown.
+    shown: Option<(String, String, String, String, Option<PathBuf>)>,
 }
 
 impl Drop for Session {
@@ -234,13 +234,21 @@ fn update_session(session: &mut Session, now: &NowPlaying) -> ::windows::core::R
     } else {
         MediaPlaybackStatus::Paused
     })?;
-    let item = (now.title.clone(), now.author.clone(), now.cover.clone());
+    let item = (
+        now.title.clone(),
+        now.artist.clone(),
+        now.book.clone(),
+        now.author.clone(),
+        now.cover.clone(),
+    );
     if session.shown.as_ref() != Some(&item) {
         let display = controls.DisplayUpdater()?;
         display.SetType(MediaPlaybackType::Music)?;
         let music = display.MusicProperties()?;
         music.SetTitle(&HSTRING::from(&now.title))?;
-        music.SetArtist(&HSTRING::from(&now.author))?;
+        music.SetArtist(&HSTRING::from(&now.artist))?;
+        music.SetAlbumTitle(&HSTRING::from(&now.book))?;
+        music.SetAlbumArtist(&HSTRING::from(&now.author))?;
         if let Some(thumbnail) = now.cover.clone().and_then(thumbnail) {
             display.SetThumbnail(&thumbnail)?;
         }

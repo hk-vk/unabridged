@@ -229,6 +229,12 @@ impl Shell {
         if cancelled_timer {
             self.sleep = SleepTimer::Off;
         }
+        // The chapters saved last time show straight away, so the timeline
+        // opens on the chapter rather than the whole book; the fetch below
+        // only refreshes them.
+        let (chapters, outline) = backend::cached_chapters(&key, &asin)
+            .map(|info| crate::books::playable_chapters(&info))
+            .unwrap_or_default();
         self.player = Some(ActivePlayer {
             asin: asin.clone(),
             account_key: key.clone(),
@@ -240,8 +246,8 @@ impl Shell {
                 self.prefs.volume.unwrap_or(1.),
             ),
             was_playing: true,
-            chapters: Vec::new(),
-            outline: Vec::new(),
+            chapters,
+            outline,
             chapters_loading: true,
             streaming,
             stream: None,

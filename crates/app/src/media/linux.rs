@@ -117,6 +117,8 @@ fn serve(receiver: mpsc::Receiver<Message>) -> zbus::Result<()> {
             if changed(|a, b| {
                 a.id == b.id
                     && a.title == b.title
+                    && a.artist == b.artist
+                    && a.book == b.book
                     && a.author == b.author
                     && a.cover == b.cover
                     && (a.duration - b.duration).abs() < 0.5
@@ -272,6 +274,13 @@ impl Player {
             ("xesam:title", value(now.title.as_str())),
             (
                 "xesam:artist",
+                (!now.artist.is_empty())
+                    .then(|| value(vec![now.artist.as_str()]))
+                    .flatten(),
+            ),
+            ("xesam:album", value(now.book.as_str())),
+            (
+                "xesam:albumArtist",
                 (!now.author.is_empty())
                     .then(|| value(vec![now.author.as_str()]))
                     .flatten(),
@@ -296,7 +305,7 @@ impl Player {
         }
         metadata
     }
-    /// Microseconds into the book, moving on from the last update.
+    /// Microseconds into the timeline shown, moving on from the last update.
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
         self.now().map_or(0, |(now, at)| {

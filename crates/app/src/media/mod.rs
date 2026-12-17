@@ -28,26 +28,28 @@ const SEEK_TOLERANCE: f64 = 2.;
 /// the Dock tile's progress and the flyout's timeline.
 const HEARTBEAT: f64 = 5.;
 
-/// The book playing, as the system shows it.
+/// The book playing, as the system shows it. Its timeline is the one the
+/// app's own player shows: the chapter playing, or the whole book without
+/// chapters, so Now Playing, the flyout and MPRIS agree with the window.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NowPlaying {
     pub id: String,
+    /// The chapter playing, or the book's title without chapters.
     pub title: String,
+    /// The second line: the book's title under a chapter, else the author.
+    pub artist: String,
+    /// The book's title.
+    pub book: String,
     pub author: String,
     pub cover: Option<std::path::PathBuf>,
-    /// Seconds; zero while unknown.
+    /// Seconds in the timeline; zero while unknown.
     pub duration: f64,
-    /// Seconds into the book.
+    /// Seconds into the timeline.
     pub position: f64,
     pub playing: bool,
     pub rate: f32,
     /// macOS: show the cover and progress as the Dock icon.
     pub dock_cover: bool,
-    /// How far through the chapter playing, 0 to 1 (the whole book without
-    /// chapters). The Dock icon's bar shows it.
-    pub chapter_progress: f32,
-    /// Seconds in that chapter, so the bar can move between updates.
-    pub chapter_length: f64,
 }
 
 impl NowPlaying {
@@ -60,10 +62,22 @@ impl NowPlaying {
         }
     }
 
+    /// How far through the timeline, 0 to 1.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn progress(&self) -> f64 {
+        if self.duration > 0. {
+            (self.position / self.duration).clamp(0., 1.)
+        } else {
+            0.
+        }
+    }
+
     /// Everything but the place, which moves on its own.
     fn same_item(&self, other: &Self) -> bool {
         self.id == other.id
             && self.title == other.title
+            && self.artist == other.artist
+            && self.book == other.book
             && self.author == other.author
             && self.cover == other.cover
             && self.playing == other.playing
@@ -81,7 +95,8 @@ pub(crate) enum Command {
     Toggle,
     /// Seconds to move, back when negative.
     Skip(f64),
-    /// Seconds into the book.
+    /// Seconds into the timeline the system shows: the chapter playing, or
+    /// the whole book without chapters.
     SeekTo(f64),
     /// Bring the app forward.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -141,18 +156,23 @@ impl Shell {
                     .unwrap_or_default(),
                 _ => String::new(),
             };
+            let timeline = active.timeline();
+            let (title, artist) = match timeline.chapter.clone() {
+                Some((_, name)) => (name, active.title.clone()),
+                None => (active.title.clone(), author.clone()),
+            };
             NowPlaying {
                 id: active.asin.to_string(),
-                title: active.title.clone(),
+                title,
+                artist,
+                book: active.title.clone(),
                 author,
                 cover: self.covers.get(&active.asin).cloned(),
-                duration: active.player.duration().max(0.),
-                position: active.player.position().max(0.),
+                duration: timeline.length(),
+                position: (timeline.position - timeline.start).clamp(0., timeline.length()),
                 playing: active.player.is_playing(),
                 rate: active.player.rate(),
                 dock_cover: self.prefs.dock_cover,
-                chapter_progress: active.timeline().fraction(),
-                chapter_length: active.timeline().length(),
             }
         });
         #[cfg(target_os = "windows")]
@@ -178,7 +198,7 @@ impl Shell {
             .media
             .shown
             .as_ref()
-            .is_none_or(|(shown, _)| shown.title != next.title || shown.playing != next.playing)
+            .is_none_or(|(shown, _)| shown.book != next.book || shown.playing != next.playing)
         {
             macos::set_dock_menu(Some(&next), cx);
         }
@@ -206,12 +226,12 @@ impl Shell {
             Command::Toggle => self.toggle_playback(cx),
             Command::Skip(seconds) => self.skip(seconds, cx),
             Command::SeekTo(seconds) => {
-                let duration = self
-                    .player
-                    .as_ref()
-                    .map_or(0., |active| active.player.duration());
-                if duration > 0. {
-                    self.seek_fraction((seconds / duration) as f32, cx);
+                let Some(timeline) = self.player.as_ref().map(ActivePlayer::timeline) else {
+                    return;
+                };
+                if timeline.duration > 0. && timeline.length() > 0. {
+                    let target = seconds.clamp(0., timeline.length()) / timeline.length();
+                    self.seek_fraction(timeline.book_fraction(target as f32), cx);
                 }
             }
             Command::Raise => {
@@ -231,6 +251,8 @@ mod tests {
         NowPlaying {
             id: "B1".into(),
             title: "Book".into(),
+            artist: "Author".into(),
+            book: "Book".into(),
             author: "Author".into(),
             cover: None,
             duration: 600.,
@@ -238,8 +260,6 @@ mod tests {
             playing,
             rate: 1.,
             dock_cover: false,
-            chapter_progress: 0.,
-            chapter_length: 600.,
         }
     }
 
