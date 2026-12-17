@@ -5,6 +5,7 @@ mod books;
 mod browser_tab;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
+mod feedback;
 mod file_browser;
 mod library;
 mod malayalam;
@@ -407,6 +408,13 @@ struct Shell {
     palettes: std::collections::HashMap<audible::Asin, ui::theme::BookPalette>,
     /// What the system was last told is playing.
     media: media::Published,
+    /// The feedback sheet, when open.
+    feedback: Option<views::feedback::FeedbackForm>,
+    /// Counts openings of the feedback sheet.
+    feedback_generation: u64,
+    /// The email last sent with feedback, offered again until the app quits.
+    /// Never written to disk.
+    feedback_email: String,
 }
 
 #[cfg(debug_assertions)]

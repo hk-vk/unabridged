@@ -628,6 +628,14 @@ impl Shell {
                 .child(action),
             &theme,
         );
+        let feedback_row = setting_row(
+            "Feedback".into(),
+            "Found a bug or have an idea? Tell the developer here. No account needed.".into(),
+            Button::new("send-feedback")
+                .label("Send Feedback…")
+                .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
+            &theme,
+        );
         // A standing invitation, never a prompt: it only shows here. The same
         // links as the website's "Like Unabridged?" line.
         let links = div()
@@ -674,6 +682,8 @@ impl Shell {
             .flex_col()
             .gap(px(16.))
             .child(version_row)
+            .child(div().h(px(1.)).bg(theme.colors.hairline))
+            .child(feedback_row)
             .child(div().h(px(1.)).bg(theme.colors.hairline))
             .child(star_row);
         settings_section(Icon::Settings, "About", content, cx)

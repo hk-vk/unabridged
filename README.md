@@ -142,9 +142,12 @@ On any platform, running the install line again reinstalls the latest version.
 
 ## Privacy
 
-Unabridged talks only to Amazon and Audible. There are no analytics and no
-servers of ours. Your sign-in stays on your Mac, and read along transcribes on
-your Mac too.
+Unabridged talks to Amazon and Audible for your books. Apart from that it only
+checks GitHub for updates, downloads a speech model from Hugging Face if read
+along uses Whisper, and, when you choose Send Feedback in Settings, sends your
+message to the Unabridged website, which files it in a private GitHub
+repository. There are no analytics. Your sign-in stays on your computer, and
+read along transcribes on your computer too.
 
 Downloads are unlocked with your own account's keys so they play offline. Use
 it only for books you've bought.

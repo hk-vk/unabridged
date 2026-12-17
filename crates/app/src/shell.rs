@@ -173,6 +173,9 @@ impl Shell {
             covers_pending: Default::default(),
             palettes: Default::default(),
             media: Default::default(),
+            feedback: None,
+            feedback_generation: 0,
+            feedback_email: String::new(),
         };
         shell.restore(cx);
         shell.offer_whats_new(cx);

@@ -28,12 +28,12 @@ const SEEK_TOLERANCE: f64 = 2.;
 /// the Dock tile's progress and the flyout's timeline.
 const HEARTBEAT: f64 = 5.;
 
-/// The book playing, as the system shows it. Its timeline is the one the
-/// app's own player shows: the chapter playing, or the whole book without
-/// chapters, so Now Playing, the flyout and MPRIS agree with the window.
-/// Times are listening time, as the app's countdown reads: at 2× a
-/// 30-minute chapter shows as 15 minutes, and the system's clock ticks at
-/// 1× through it.
+/// The book playing, as the system shows it. Its timeline spans what the
+/// app's own player bar spans: the chapter playing, or the whole book
+/// without chapters. Times are listening time, so the time left matches the
+/// app's countdown: at 2× a 30-minute chapter shows as 15 minutes, and the
+/// system's clock ticks at 1× through it. (The app's elapsed time stays in
+/// audio time; the system can't show the two apart.)
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NowPlaying {
     pub id: String,
@@ -52,6 +52,10 @@ pub(crate) struct NowPlaying {
     pub playing: bool,
     /// The playback speed, already counted into the times above.
     pub rate: f32,
+    /// Where the timeline starts, in seconds into the book.
+    pub span_start: f64,
+    /// Seconds of the book the timeline spans.
+    pub span_length: f64,
     /// macOS: show the cover and progress as the Dock icon.
     pub dock_cover: bool,
 }
@@ -65,6 +69,13 @@ impl NowPlaying {
         } else {
             self.position
         }
+    }
+
+    /// Seconds into the book for `listening` seconds into this timeline,
+    /// kept within it. Seeks map against what the system was shown, so one
+    /// queued as a chapter ends still lands in the chapter it was meant for.
+    pub(super) fn book_seconds(&self, listening: f64) -> f64 {
+        self.span_start + audio(listening, self.rate).clamp(0., self.span_length)
     }
 
     /// How far through the timeline, 0 to 1.
@@ -87,19 +98,30 @@ impl NowPlaying {
             && self.cover == other.cover
             && self.playing == other.playing
             && self.rate == other.rate
+            && self.span_start == other.span_start
             && self.dock_cover == other.dock_cover
             && (self.duration - other.duration).abs() < 0.5
     }
 }
 
+/// `rate` as the times use it: like the app's countdown, a speed that isn't
+/// finite or is below 0.1× reads as 1×.
+fn speed(rate: f32) -> f64 {
+    if rate.is_finite() && rate >= 0.1 {
+        f64::from(rate)
+    } else {
+        1.
+    }
+}
+
 /// Listening seconds for `audio` seconds of the book at `rate`.
 fn listening(audio: f64, rate: f32) -> f64 {
-    audio / f64::from(rate).max(0.1)
+    audio / speed(rate)
 }
 
 /// Seconds of the book `listening` seconds take at `rate`.
-fn audio(listening: f64, rate: f32) -> f64 {
-    listening * f64::from(rate).max(0.1)
+pub(super) fn audio(listening: f64, rate: f32) -> f64 {
+    listening * speed(rate)
 }
 
 /// A request from outside the app's windows.
@@ -189,6 +211,8 @@ impl Shell {
                 position: listening(into, rate),
                 playing: active.player.is_playing(),
                 rate,
+                span_start: timeline.start,
+                span_length: timeline.length(),
                 dock_cover: self.prefs.dock_cover,
             }
         });
@@ -243,17 +267,16 @@ impl Shell {
             Command::Toggle => self.toggle_playback(cx),
             Command::Skip(seconds) => self.skip(seconds, cx),
             Command::SeekTo(seconds) => {
-                let Some((timeline, rate)) = self
-                    .player
-                    .as_ref()
-                    .map(|active| (active.timeline(), active.player.rate()))
-                else {
-                    return;
-                };
-                if timeline.duration > 0. && timeline.length() > 0. {
-                    let into = audio(seconds, rate).clamp(0., timeline.length());
-                    let target = into / timeline.length();
-                    self.seek_fraction(timeline.book_fraction(target as f32), cx);
+                let Some(active) = &self.player else { return };
+                let duration = active.player.duration();
+                if let Some((shown, _)) = &self.media.shown
+                    && shown.id == active.asin.as_str()
+                    && seconds.is_finite()
+                    && duration > 0.
+                    && shown.span_length > 0.
+                {
+                    let book = shown.book_seconds(seconds);
+                    self.seek_fraction((book / duration) as f32, cx);
                 }
             }
             Command::Raise => {
@@ -281,6 +304,8 @@ mod tests {
             position,
             playing,
             rate: 1.,
+            span_start: 0.,
+            span_length: 600.,
             dock_cover: false,
         }
     }
@@ -316,6 +341,27 @@ mod tests {
             ..book(100., true)
         };
         assert_eq!(fast.position_after(10.), 110.);
+        // A damaged speed reads as 1×, as in the app's countdown.
+        assert_eq!(listening(600., f32::NAN), 600.);
+        assert_eq!(listening(600., 0.), 600.);
+    }
+
+    #[test]
+    fn seeks_map_back_to_the_book_through_the_chapter_shown() {
+        // A ten-minute chapter starting 20 minutes in, at 2×: the system
+        // shows it as five minutes long.
+        let chapter = NowPlaying {
+            rate: 2.,
+            span_start: 1200.,
+            span_length: 600.,
+            duration: 300.,
+            ..book(0., true)
+        };
+        // Halfway along the system's bar is halfway through the chapter.
+        assert_eq!(chapter.book_seconds(150.), 1500.);
+        // Past either end stays within the chapter shown.
+        assert_eq!(chapter.book_seconds(-5.), 1200.);
+        assert_eq!(chapter.book_seconds(900.), 1800.);
     }
 
     #[test]

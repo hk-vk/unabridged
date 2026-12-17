@@ -1132,10 +1132,7 @@ pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::mode
             let _ = write_json(&path, &chapters);
             Ok(chapters)
         }
-        Err(error) => std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| error.into()),
+        Err(error) => cached_chapters(key, asin).ok_or_else(|| error.into()),
     }
 }
 

@@ -6,6 +6,7 @@ pub(crate) mod book_menu;
 mod browse;
 mod completed;
 mod explore;
+pub(crate) mod feedback;
 mod frame;
 mod home;
 pub(crate) mod menus;

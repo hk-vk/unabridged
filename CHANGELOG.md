@@ -6,6 +6,10 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Send feedback from Settings.** About has Send Feedback…, which opens a short form: your message, an email if you'd like a reply, and the app details (version, system and speed, shown before you send). It goes privately to the developer. You don't need a GitHub account, and nothing you send is made public.
+- **Now Playing follows the chapter.** The menu bar, Control Center, the Windows media flyout and Linux media controls now show the chapter playing, with the book under it, and their progress bar covers that chapter. Times count at your playback speed, so the time left matches the app's.
+- **Books open on their chapter.** A book you've played before opens straight on the chapter's progress bar, instead of showing the whole book for a few seconds first.
+
 ## 0.3.8
 
 - **Read along can follow word by word.** Choose Word by word in read along's Aa menu, or turn on Read along word by word in Settings. Long sentences are broken into short lines, in bigger type in Now Playing, and in the mini player too. A soft gradient made from the background colour moves through the words as they're spoken. What you've heard of the sentence stays lit, and the rest waits faintly. The list stays still while a sentence is read, then glides to the next one.

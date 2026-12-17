@@ -121,6 +121,7 @@ fn serve(receiver: mpsc::Receiver<Message>) -> zbus::Result<()> {
                     && a.book == b.book
                     && a.author == b.author
                     && a.cover == b.cover
+                    && a.span_start == b.span_start
                     && (a.duration - b.duration).abs() < 0.5
             }) {
                 let _ = iface.metadata_changed(emitter).await;
@@ -215,16 +216,25 @@ impl Player {
     fn play(&self) {
         super::send(Command::Play);
     }
-    /// `offset` is in microseconds.
+    /// `offset` is in microseconds of the timeline shown, which is listening
+    /// time: at 2× ten seconds of it is twenty of the book.
     fn seek(&self, offset: i64) {
-        super::send(Command::Skip(offset as f64 / 1_000_000.));
+        let rate = self.now().map_or(1., |(now, _)| now.rate);
+        super::send(Command::Skip(super::audio(
+            offset as f64 / 1_000_000.,
+            rate,
+        )));
     }
+    /// Ignored for a chapter no longer playing, or a place outside it, as
+    /// the spec asks.
     fn set_position(&self, track: ObjectPath<'_>, position: i64) {
-        if self
-            .now()
-            .is_some_and(|(now, _)| track.as_str() == track_id(&now.id))
-        {
-            super::send(Command::SeekTo(position as f64 / 1_000_000.));
+        let seconds = position as f64 / 1_000_000.;
+        if self.now().is_some_and(|(now, _)| {
+            track.as_str() == track_id(&now.id, now.span_start)
+                && seconds >= 0.
+                && seconds <= now.duration
+        }) {
+            super::send(Command::SeekTo(seconds));
         }
     }
     fn open_uri(&self, _uri: String) {}
@@ -248,11 +258,11 @@ impl Player {
     }
     #[zbus(property)]
     fn minimum_rate(&self) -> f64 {
-        0.5
+        1.
     }
     #[zbus(property)]
     fn maximum_rate(&self) -> f64 {
-        3.
+        1.
     }
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, OwnedValue> {
@@ -263,7 +273,7 @@ impl Player {
             }
             return metadata;
         };
-        let id = track_id(&now.id);
+        let id = track_id(&now.id, now.span_start);
         let entries = [
             (
                 "mpris:trackid",
@@ -276,7 +286,12 @@ impl Player {
                     .then(|| value(vec![now.artist.as_str()]))
                     .flatten(),
             ),
-            ("xesam:album", value(now.book.as_str())),
+            (
+                "xesam:album",
+                (!now.book.is_empty())
+                    .then(|| value(now.book.as_str()))
+                    .flatten(),
+            ),
             (
                 "xesam:albumArtist",
                 (!now.author.is_empty())
@@ -307,7 +322,13 @@ impl Player {
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
         self.now().map_or(0, |(now, at)| {
-            micros(now.position_after(at.elapsed().as_secs_f64()))
+            let position = now.position_after(at.elapsed().as_secs_f64());
+            // Not past the end while the next chapter is on its way.
+            micros(if now.duration > 0. {
+                position.min(now.duration)
+            } else {
+                position
+            })
         })
     }
     #[zbus(property)]
@@ -337,12 +358,15 @@ impl Player {
 }
 
 /// A D-Bus object path for the book `id` (an ASIN: letters and digits).
-fn track_id(id: &str) -> String {
+/// One track per chapter, named by the book and where the chapter starts, so
+/// a client sees a new track at each chapter and drops a stale seek.
+fn track_id(id: &str, span_start: f64) -> String {
     let safe: String = id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    format!("/org/unabridged/book/{safe}")
+    let start = (span_start.max(0.) * 1000.) as u64;
+    format!("/org/unabridged/book/{safe}/{start}")
 }
 
 #[cfg(test)]
@@ -351,7 +375,9 @@ mod tests {
 
     #[test]
     fn track_ids_are_valid_object_paths() {
-        assert!(ObjectPath::try_from(track_id("B0D1X2Y3Z4").as_str()).is_ok());
-        assert!(ObjectPath::try_from(track_id("weird id/..").as_str()).is_ok());
+        assert!(ObjectPath::try_from(track_id("B0D1X2Y3Z4", 0.).as_str()).is_ok());
+        assert!(ObjectPath::try_from(track_id("weird id/..", 1234.5).as_str()).is_ok());
+        // Each chapter is its own track.
+        assert_ne!(track_id("B0D1X2Y3Z4", 0.), track_id("B0D1X2Y3Z4", 600.));
     }
 }

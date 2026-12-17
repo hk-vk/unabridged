@@ -607,6 +607,7 @@ impl Shell {
             .children(completed_popup)
             .children(book_menu)
             .children(self.whats_new_sheet(window, cx))
+            .children(self.feedback_sheet(window, cx))
             .into_any_element()
     }
 }

@@ -76,7 +76,19 @@ struct Session {
     pressed: i64,
     seek: i64,
     /// Title, artist, book, author and cover last shown.
-    shown: Option<(String, String, String, String, Option<PathBuf>)>,
+    shown: Option<DisplayItem>,
+    /// The cover's thumbnail, opened once per cover: the title changes at
+    /// every chapter, and opening the file waits on a worker thread.
+    thumbnail: Option<(PathBuf, Option<RandomAccessStreamReference>)>,
+}
+
+#[derive(PartialEq)]
+struct DisplayItem {
+    title: String,
+    artist: String,
+    book: String,
+    author: String,
+    cover: Option<PathBuf>,
 }
 
 impl Drop for Session {
@@ -202,6 +214,7 @@ fn start_session(controls: SystemMediaTransportControls) -> ::windows::core::Res
         pressed,
         seek,
         shown: None,
+        thumbnail: None,
     })
 }
 
@@ -234,23 +247,33 @@ fn update_session(session: &mut Session, now: &NowPlaying) -> ::windows::core::R
     } else {
         MediaPlaybackStatus::Paused
     })?;
-    let item = (
-        now.title.clone(),
-        now.artist.clone(),
-        now.book.clone(),
-        now.author.clone(),
-        now.cover.clone(),
-    );
+    let item = DisplayItem {
+        title: now.title.clone(),
+        artist: now.artist.clone(),
+        book: now.book.clone(),
+        author: now.author.clone(),
+        cover: now.cover.clone(),
+    };
     if session.shown.as_ref() != Some(&item) {
         let display = controls.DisplayUpdater()?;
         display.SetType(MediaPlaybackType::Music)?;
         let music = display.MusicProperties()?;
         music.SetTitle(&HSTRING::from(&now.title))?;
         music.SetArtist(&HSTRING::from(&now.artist))?;
-        music.SetAlbumTitle(&HSTRING::from(&now.book))?;
-        music.SetAlbumArtist(&HSTRING::from(&now.author))?;
-        if let Some(thumbnail) = now.cover.clone().and_then(thumbnail) {
-            display.SetThumbnail(&thumbnail)?;
+        // Extras: the title and artist still show if these are refused.
+        let _ = music.SetAlbumTitle(&HSTRING::from(&now.book));
+        let _ = music.SetAlbumArtist(&HSTRING::from(&now.author));
+        if let Some(cover) = &now.cover {
+            if session
+                .thumbnail
+                .as_ref()
+                .is_none_or(|(path, _)| path != cover)
+            {
+                session.thumbnail = Some((cover.clone(), thumbnail(cover.clone())));
+            }
+            if let Some((_, Some(thumbnail))) = &session.thumbnail {
+                display.SetThumbnail(thumbnail)?;
+            }
         }
         display.Update()?;
         session.shown = Some(item);
