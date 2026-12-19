@@ -8,6 +8,7 @@ mod chrome;
 mod feedback;
 mod file_browser;
 mod library;
+mod local;
 mod malayalam;
 mod media;
 mod paths;
@@ -350,6 +351,7 @@ struct Shell {
     explore_loading: bool,
     searching: bool,
     search_message: Option<String>,
+    importing: bool,
     download_notice: Option<String>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,

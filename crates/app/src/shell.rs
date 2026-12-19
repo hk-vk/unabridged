@@ -141,6 +141,7 @@ impl Shell {
             explore_loading: false,
             searching: false,
             search_message: None,
+            importing: false,
             download_notice: None,
             book_menu: None,
             completed: None,

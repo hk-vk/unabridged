@@ -213,7 +213,8 @@ impl Shell {
             .filter(|item| match self.page {
                 Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
                 Page::OnThisMac => {
-                    backend::downloaded_path(&library.account_key, &item.asin).is_some()
+                    crate::local::is_local(&item.asin)
+                        || backend::downloaded_path(&library.account_key, &item.asin).is_some()
                         || self
                             .download
                             .as_ref()
@@ -244,7 +245,62 @@ impl Shell {
         if self.page == Page::Progress {
             library.sort_by_listened(&mut items);
         }
+        let add_local = (cfg!(target_os = "macos") && self.page == Page::OnThisMac).then(|| {
+            div()
+                .id("import-audio")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .p(px(16.))
+                .rounded(px(12.))
+                .border_1()
+                .border_color(hairline)
+                .when(!self.importing, |area| {
+                    area.drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
+                        style.bg(hover_fill).border_color(accent)
+                    })
+                    .on_drop(cx.listener(
+                        |this, files: &gpui_kit::ExternalPaths, _, cx| {
+                            this.import_local_books(files.paths().to_vec(), cx);
+                        },
+                    ))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .type_style(ui::text::BOOK_ROW)
+                                .child(if self.importing {
+                                    "Adding audiobooks…"
+                                } else {
+                                    "Drop audiobooks or folders here"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::CAPTION)
+                                .text_color(color)
+                                .child("Files stay in their original location."),
+                        ),
+                )
+                .when(!self.importing, |area| {
+                    area.child(
+                        Button::new("add-local-books")
+                            .label("Choose files…")
+                            .icon(Icon::Plus)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx))),
+                    )
+                })
+        });
         if items.is_empty() {
+            if let Some(area) = add_local {
+                return area.into_any_element();
+            }
             return base()
                 .child(heading(match self.page {
                     Page::Progress => "Nothing in progress",
@@ -292,11 +348,16 @@ impl Shell {
                         )
                 }),
             )
+            .children(add_local)
             .child(
                 div()
                     .type_style(ui::text::BODY)
                     .text_color(color)
-                    .child(format!("{} titles", items.len())),
+                    .child(if items.len() == 1 {
+                        "1 title".to_owned()
+                    } else {
+                        format!("{} titles", items.len())
+                    }),
             )
             .children(items.into_iter().map(|item| {
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
@@ -393,6 +454,15 @@ impl Shell {
                                                 cx.notify();
                                             }
                                         }))
+                                        .into_any_element(),
+                                )
+                            } else if crate::local::is_local(&asin) {
+                                Some(
+                                    Button::new(button_id)
+                                        .label("Locate file…")
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.add_local_books(cx)),
+                                        )
                                         .into_any_element(),
                                 )
                             } else {

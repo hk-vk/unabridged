@@ -20,12 +20,14 @@ fn main() {
     println!("cargo:rerun-if-changed=src/window.m");
     println!("cargo:rerun-if-changed=src/updater.m");
     println!("cargo:rerun-if-changed=src/media.m");
+    println!("cargo:rerun-if-changed=src/local.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
             .file("src/player.m")
             .file("src/window.m")
             .file("src/updater.m")
             .file("src/media.m")
+            .file("src/local.m")
             .flag("-fobjc-arc")
             // The app's floor (LSMinimumSystemVersion): newer APIs then need
             // an availability check and are weak-linked, instead of being

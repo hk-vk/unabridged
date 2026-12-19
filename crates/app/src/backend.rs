@@ -260,6 +260,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             let _ = write_json(&cache, &library);
             remember_account(&library.account_key);
             send_pending_finished(rt, client, &library.account_key);
+            crate::local::merge(&mut library.items);
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
             Ok(library)
@@ -270,6 +271,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 && library.account_key == account_key
             {
                 library.offline = true;
+                crate::local::merge(&mut library.items);
                 apply_local_positions(&mut library);
                 apply_pending_finished(&mut library);
                 return Ok(library);
@@ -368,6 +370,9 @@ fn send_pending_finished(rt: &tokio::runtime::Runtime, client: &Audible, key: &s
 /// Mac first, so it holds through a refresh and is sent again later if
 /// Audible can't be reached now.
 pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
+    if crate::local::is_local(asin) {
+        return crate::local::set_finished(asin, finished);
+    }
     update_pending_finished(key, |pending| {
         pending.insert(asin.to_string(), finished);
     });
@@ -483,6 +488,7 @@ pub fn cached() -> Option<Library> {
     if library.account_key != key {
         return None;
     }
+    crate::local::merge(&mut library.items);
     apply_local_positions(&mut library);
     apply_pending_finished(&mut library);
     Some(library)
@@ -555,6 +561,9 @@ pub fn books_directory(key: &str) -> Option<std::path::PathBuf> {
 }
 
 pub fn downloaded_path(key: &str, asin: &audible::Asin) -> Option<std::path::PathBuf> {
+    if crate::local::is_local(asin) {
+        return crate::local::file(asin);
+    }
     let directory = books_directory(key)?;
     playable_path(&directory, asin)
 }
@@ -680,6 +689,9 @@ fn local_position(key: &str, asin: &audible::Asin) -> Option<SavedPosition> {
 
 pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
     let local = local_position(key, asin);
+    if crate::local::is_local(asin) {
+        return Ok(local.map(|p| p.millis));
+    }
     if let Some(position) = &local
         && position.pending
     {
@@ -737,9 +749,12 @@ pub fn save_position(
         &path,
         &SavedPosition {
             millis,
-            pending: true,
+            pending: !crate::local::is_local(asin),
         },
     )?;
+    if crate::local::is_local(asin) {
+        return Ok(());
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -769,6 +784,9 @@ pub fn save_position(
 /// Fetch a cover to the disposable caches directory. Covers are public images;
 /// credentials are never sent with this request.
 pub fn cover(asin: &audible::Asin, url: &str) -> anyhow::Result<std::path::PathBuf> {
+    if crate::local::is_local(asin) {
+        return crate::local::cover(asin).ok_or_else(|| anyhow::anyhow!("No cover"));
+    }
     let directory = crate::paths::cache()?.join("Covers");
     let path = directory.join(format!("{asin}.image"));
     if path.is_file() {
@@ -1116,11 +1134,17 @@ fn chapters_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::P
 /// The chapters saved the last time this book's were fetched, read from
 /// disk without touching the network, so the player can show them at once.
 pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
+    if crate::local::is_local(asin) {
+        return crate::local::chapter_info(asin);
+    }
     let bytes = std::fs::read(chapters_path(key, asin).ok()?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
+    if crate::local::is_local(asin) {
+        return crate::local::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
+    }
     let path = chapters_path(key, asin)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

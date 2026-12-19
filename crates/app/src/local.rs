@@ -1,0 +1,722 @@
+//! Audiobooks imported from files on this Mac (m4b, m4a, mp3), outside
+//! Audible.
+//!
+//! Each imported book gets an id shaped like an ASIN ("LOCAL" and 15 hex
+//! digits from the file's size and first megabyte), so the library, player,
+//! bookmarks and read along treat it like any other book. Files stay where
+//! they are; the list lives in "Local/books.json" in the app's support
+//! folder, apart from any Audible account.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const PREFIX: &str = "LOCAL";
+const AUDIO: [&str; 5] = ["m4b", "m4a", "mp3", "aac", "mp4"];
+/// Books without chapters are split into parts this long, so chapter skips,
+/// the chapter sleep timer and read along (which works a chapter at a time)
+/// still have something to hold on to.
+const PART_MS: u64 = 20 * 60 * 1000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocalChapter {
+    pub title: String,
+    pub start_ms: u64,
+    pub length_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocalBook {
+    pub asin: String,
+    pub path: PathBuf,
+    pub title: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    #[serde(default)]
+    pub narrators: Vec<String>,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub chapters: Vec<LocalChapter>,
+    #[serde(default)]
+    pub cover: Option<PathBuf>,
+    /// The cover was drawn here, not found; looked up again now and then.
+    #[serde(default)]
+    pub cover_generated: bool,
+    /// When a cover was last looked up online (Unix seconds).
+    #[serde(default)]
+    pub cover_checked: i64,
+    /// Unix seconds.
+    pub added: i64,
+    #[serde(default)]
+    pub finished: bool,
+}
+
+/// What an import did.
+#[derive(Debug, Default)]
+pub struct Imported {
+    pub added: Vec<String>,
+    pub already: usize,
+    pub failed: Vec<String>,
+}
+
+impl Imported {
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        match self.added.as_slice() {
+            [] => {}
+            [one] => parts.push(format!("Added {one}")),
+            many => parts.push(format!("Added {} books", many.len())),
+        }
+        if self.already > 0 {
+            parts.push(format!("{} already in your library", self.already));
+        }
+        if let Some(first) = self.failed.first() {
+            parts.push(format!("Couldn’t add {} · {first}", self.failed.len()));
+        }
+        if parts.is_empty() {
+            return "No audio found. Choose M4B, M4A, MP3, AAC or MP4 files.".into();
+        }
+        parts.join(" · ")
+    }
+}
+
+pub fn is_local(asin: &audible::Asin) -> bool {
+    asin.as_str().starts_with(PREFIX)
+}
+
+fn directory() -> anyhow::Result<PathBuf> {
+    Ok(crate::paths::support()?.join("Local"))
+}
+
+fn store_path() -> anyhow::Result<PathBuf> {
+    Ok(directory()?.join("books.json"))
+}
+
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn books() -> Vec<LocalBook> {
+    store_path()
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save(books: &[LocalBook]) -> anyhow::Result<()> {
+    let path = store_path()?;
+    std::fs::create_dir_all(directory()?)?;
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    std::fs::write(&temporary, serde_json::to_vec_pretty(books)?)?;
+    std::fs::rename(temporary, path)?;
+    Ok(())
+}
+
+fn update(change: impl FnOnce(&mut Vec<LocalBook>)) -> anyhow::Result<()> {
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Local library lock failed"))?;
+    let mut list = match std::fs::read(store_path()?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    change(&mut list);
+    save(&list)
+}
+
+fn book(asin: &audible::Asin) -> Option<LocalBook> {
+    books().into_iter().find(|book| book.asin == asin.as_str())
+}
+
+/// The book's file, if it is still there.
+pub fn file(asin: &audible::Asin) -> Option<PathBuf> {
+    book(asin)
+        .map(|book| book.path)
+        .filter(|path| path.is_file())
+}
+
+pub fn cover(asin: &audible::Asin) -> Option<PathBuf> {
+    book(asin)?.cover.filter(|path| path.is_file())
+}
+
+pub fn set_finished(asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
+    update(|list| {
+        for book in list.iter_mut().filter(|book| book.asin == asin.as_str()) {
+            book.finished = finished;
+        }
+    })
+}
+
+/// Forgets the book. Its file is left alone.
+pub fn remove(asin: &audible::Asin) -> anyhow::Result<()> {
+    let cover = book(asin).and_then(|book| book.cover);
+    update(|list| list.retain(|book| book.asin != asin.as_str()))?;
+    if let Some(path) = cover {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(())
+}
+
+pub fn chapter_info(asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
+    let book = book(asin)?;
+    serde_json::from_value(serde_json::json!({
+        "chapters": book.chapters.iter().map(|chapter| serde_json::json!({
+            "title": chapter.title,
+            "start_offset_ms": chapter.start_ms,
+            "length_ms": chapter.length_ms,
+        })).collect::<Vec<_>>(),
+        "runtime_length_ms": book.duration_ms,
+        "is_accurate": true,
+    }))
+    .ok()
+}
+
+/// The imported books as library items.
+pub fn library_items() -> Vec<audible::models::LibraryItem> {
+    books()
+        .iter()
+        .filter_map(|book| {
+            let added = chrono::DateTime::from_timestamp(book.added, 0)
+                .unwrap_or_default()
+                .to_rfc3339();
+            serde_json::from_value(serde_json::json!({
+                "asin": book.asin,
+                "title": book.title,
+                "authors": book.authors.iter().map(|name| serde_json::json!({"name": name})).collect::<Vec<_>>(),
+                "narrators": book.narrators.iter().map(|name| serde_json::json!({"name": name})).collect::<Vec<_>>(),
+                "runtime_length_min": book.duration_ms.div_ceil(60_000),
+                "content_type": "Product",
+                "content_delivery_type": "SinglePartBook",
+                "format_type": "unabridged",
+                "product_images": if book.cover.is_some() {
+                    serde_json::json!({"500": format!("local:{}", book.asin)})
+                } else {
+                    serde_json::json!({})
+                },
+                "purchase_date": added,
+                "is_finished": book.finished,
+                "status": "Active",
+                "origin_type": "Local",
+            }))
+            .ok()
+        })
+        .collect()
+}
+
+/// Adds the imported books to an Audible library, replacing any copies a
+/// saved library already holds.
+pub fn merge(items: &mut Vec<audible::models::LibraryItem>) {
+    items.retain(|item| !is_local(&item.asin));
+    items.extend(library_items());
+}
+
+fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+fn collect(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if path.is_dir() {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for entry in entries {
+            collect(&entry, out, depth + 1);
+        }
+    } else if is_audio(path) {
+        out.push(path.to_path_buf());
+    }
+}
+
+fn identify(path: &Path) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut head = vec![0; 1024 * 1024];
+    let mut read = 0;
+    while read < head.len() {
+        let n = file.read(&mut head[read..])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    head.truncate(read);
+    let mut hash = Sha256::new();
+    hash.update(length.to_le_bytes());
+    hash.update(&head);
+    Ok(format!("{PREFIX}{}", &hex::encode(hash.finalize())[..15]).to_uppercase())
+}
+
+/// Adds every audio file in `paths` (folders are searched). Blocking.
+pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
+    let mut files = Vec::new();
+    for path in &paths {
+        collect(path, &mut files, 0);
+    }
+    let mut result = Imported::default();
+    let mut found = Vec::new();
+    for path in files {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match read_book(&path) {
+            Ok(book) => found.push(book),
+            Err(error) => result.failed.push(format!("{name}: {error}")),
+        }
+    }
+    update(|list| {
+        for book in found {
+            if let Some(existing) = list.iter_mut().find(|b| b.asin == book.asin) {
+                // Same audio, maybe moved: follow it.
+                existing.path = book.path;
+                result.already += 1;
+            } else {
+                result.added.push(book.title.clone());
+                list.push(book);
+            }
+        }
+    })?;
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+struct Metadata {
+    title: Option<String>,
+    album: Option<String>,
+    author: Option<String>,
+    narrator: Option<String>,
+    duration: f64,
+    #[serde(default)]
+    chapters: Vec<MetadataChapter>,
+    #[serde(default)]
+    cover: bool,
+}
+
+#[derive(Deserialize)]
+struct MetadataChapter {
+    title: String,
+    start: f64,
+    duration: f64,
+}
+
+#[cfg(target_os = "macos")]
+fn metadata(path: &Path, cover: &Path) -> anyhow::Result<Metadata> {
+    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn ba_local_metadata(path: *const c_char, cover: *const c_char) -> *mut c_char;
+        fn free(ptr: *mut c_void);
+    }
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let cover = CString::new(cover.as_os_str().as_bytes())?;
+    // SAFETY: both are valid C strings; the result is malloc'd JSON or null.
+    let raw = unsafe { ba_local_metadata(path.as_ptr(), cover.as_ptr()) };
+    anyhow::ensure!(!raw.is_null(), "Could not read the file");
+    // SAFETY: raw is a NUL-terminated string from ba_local_metadata.
+    let json = unsafe { CStr::from_ptr(raw) }.to_bytes().to_vec();
+    // SAFETY: allocated with malloc on the Objective-C side.
+    unsafe { free(raw.cast()) };
+    Ok(serde_json::from_slice(&json)?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn metadata(_: &Path, _: &Path) -> anyhow::Result<Metadata> {
+    anyhow::bail!("Importing files works on macOS only")
+}
+
+fn split_names(text: Option<String>) -> Vec<String> {
+    text.map(|text| {
+        text.split([';', '/', '&'])
+            .flat_map(|part| part.split(", "))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(String::from)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn read_book(path: &Path) -> anyhow::Result<LocalBook> {
+    let asin = identify(path)?;
+    let covers = directory()?.join("Covers");
+    std::fs::create_dir_all(&covers)?;
+    let cover = covers.join(format!("{asin}.image"));
+    let meta = metadata(path, &cover)?;
+    let duration_ms = (meta.duration.max(0.) * 1000.) as u64;
+    anyhow::ensure!(duration_ms > 0, "No audio found");
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Untitled".into());
+    let title = meta
+        .title
+        .or(meta.album)
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(stem);
+    let mut chapters: Vec<LocalChapter> = meta
+        .chapters
+        .iter()
+        .map(|c| LocalChapter {
+            title: c.title.trim().to_string(),
+            start_ms: (c.start.max(0.) * 1000.) as u64,
+            length_ms: (c.duration.max(0.) * 1000.) as u64,
+        })
+        .filter(|c| c.length_ms > 0)
+        .collect();
+    if chapters.len() <= 1 {
+        chapters = (0..duration_ms.div_ceil(PART_MS))
+            .map(|n| LocalChapter {
+                title: format!("Part {}", n + 1),
+                start_ms: n * PART_MS,
+                length_ms: PART_MS.min(duration_ms - n * PART_MS),
+            })
+            .collect();
+    }
+    Ok(LocalBook {
+        asin,
+        path: path.to_path_buf(),
+        title,
+        authors: split_names(meta.author),
+        narrators: split_names(meta.narrator),
+        duration_ms,
+        chapters,
+        cover: meta.cover.then_some(cover),
+        cover_generated: false,
+        cover_checked: 0,
+        added: chrono::Utc::now().timestamp(),
+        finished: false,
+    })
+}
+
+// ---- Covers for books that came without one -------------------------------
+
+/// Books with a drawn cover are looked up online again after this long.
+const RECHECK_SECONDS: i64 = 7 * 24 * 60 * 60;
+static FILLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn wants_cover(book: &LocalBook, now: i64) -> bool {
+    let missing = !book.cover.as_ref().is_some_and(|path| path.is_file());
+    missing || (book.cover_generated && now - book.cover_checked > RECHECK_SECONDS)
+}
+
+/// Claims the cover fill, so only one runs at a time.
+pub fn begin_cover_fill() -> bool {
+    !FILLING.swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Finds a cover online (Open Library, then Google Books) for each book
+/// without one, or draws one. Blocking. Returns whether any cover changed.
+/// Call after [begin_cover_fill] returned true.
+pub fn fill_covers() -> bool {
+    let changed = fill_covers_inner().unwrap_or(false);
+    FILLING.store(false, std::sync::atomic::Ordering::SeqCst);
+    changed
+}
+
+fn fill_covers_inner() -> anyhow::Result<bool> {
+    let now = chrono::Utc::now().timestamp();
+    let wanted: Vec<LocalBook> = books()
+        .into_iter()
+        .filter(|b| wants_cover(b, now))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let covers = directory()?.join("Covers");
+    std::fs::create_dir_all(&covers)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("Unabridged (audiobook player)")
+        .build()?;
+    let mut results = Vec::new();
+    for book in wanted {
+        let author = book.authors.first().cloned().unwrap_or_default();
+        // A new file name each time, so a cover already on screen reloads.
+        let found = covers.join(format!("{}-{now}.image", book.asin));
+        let online = rt
+            .block_on(find_cover(&client, &book.title, &author))
+            .ok()
+            .flatten()
+            .and_then(|bytes| {
+                let raw = covers.join(format!("{}-{now}.download", book.asin));
+                std::fs::write(&raw, bytes).ok()?;
+                let ok = square_cover(&raw, &found);
+                let _ = std::fs::remove_file(&raw);
+                ok.then_some(found.clone())
+            });
+        let (cover, generated) = match online {
+            Some(path) => (Some(path), false),
+            None if book.cover.as_ref().is_some_and(|p| p.is_file()) => {
+                (book.cover.clone(), book.cover_generated)
+            }
+            None => {
+                let drawn = covers.join(format!("{}-drawn.image", book.asin));
+                let ok = generate_cover(&book.title, &author, seed(&book.title), &drawn);
+                (ok.then_some(drawn), true)
+            }
+        };
+        if let (Some(old), Some(new)) = (&book.cover, &cover)
+            && old != new
+        {
+            let _ = std::fs::remove_file(old);
+        }
+        results.push((book.asin, cover, generated));
+    }
+    let mut changed = false;
+    update(|list| {
+        for (asin, cover, generated) in results {
+            if let Some(book) = list.iter_mut().find(|b| b.asin == asin) {
+                changed |= book.cover != cover;
+                book.cover = cover;
+                book.cover_generated = generated;
+                book.cover_checked = now;
+            }
+        }
+    })?;
+    Ok(changed)
+}
+
+fn seed(title: &str) -> u64 {
+    // FNV-1a, so a title always draws the same cover.
+    title
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf29ce484222325, |hash, byte| {
+            (hash ^ byte as u64).wrapping_mul(0x100000001b3)
+        })
+}
+
+/// The words of a title, without edition notes like "(Unabridged)".
+fn title_words(title: &str) -> Vec<String> {
+    let mut plain = String::new();
+    let mut depth = 0;
+    for c in title.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => plain.push(c),
+            _ => {}
+        }
+    }
+    let plain = plain.split([':', '|']).next().unwrap_or_default();
+    plain
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .filter(|w| !w.is_empty() && !["unabridged", "abridged", "audiobook"].contains(&w.as_str()))
+        .collect()
+}
+
+/// Whether a search result's title is this book's: the same words, allowing
+/// for a subtitle on either side.
+fn same_title(ours: &[String], theirs: &str) -> bool {
+    let theirs = title_words(theirs);
+    !ours.is_empty() && theirs.starts_with(ours)
+}
+
+async fn get(client: &reqwest::Client, url: reqwest::Url) -> anyhow::Result<Vec<u8>> {
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(bytes.len() + chunk.len() <= LIMIT, "Too large");
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Cover art worth showing: decodes, and is not a thumbnail or placeholder.
+fn usable(bytes: &[u8]) -> bool {
+    image::load_from_memory(bytes).is_ok_and(|image| image.width() >= 180 && image.height() >= 180)
+}
+
+async fn find_cover(
+    client: &reqwest::Client,
+    title: &str,
+    author: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let words = title_words(title);
+    if words.is_empty() {
+        return Ok(None);
+    }
+    let query = words.join(" ");
+    if let Ok(Some(bytes)) = open_library(client, &words, &query, author).await {
+        return Ok(Some(bytes));
+    }
+    google_books(client, &words, &query, author).await
+}
+
+async fn open_library(
+    client: &reqwest::Client,
+    words: &[String],
+    query: &str,
+    author: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut url = reqwest::Url::parse("https://openlibrary.org/search.json")?;
+    url.query_pairs_mut()
+        .append_pair("title", query)
+        .append_pair("limit", "8")
+        .append_pair("fields", "title,cover_i");
+    if !author.is_empty() {
+        url.query_pairs_mut().append_pair("author", author);
+    }
+    let found: serde_json::Value = serde_json::from_slice(&get(client, url).await?)?;
+    let docs = found["docs"].as_array().cloned().unwrap_or_default();
+    for doc in docs {
+        let (Some(their_title), Some(id)) = (doc["title"].as_str(), doc["cover_i"].as_i64()) else {
+            continue;
+        };
+        if !same_title(words, their_title) {
+            continue;
+        }
+        let url = reqwest::Url::parse(&format!(
+            "https://covers.openlibrary.org/b/id/{id}-L.jpg?default=false"
+        ))?;
+        if let Ok(bytes) = get(client, url).await
+            && usable(&bytes)
+        {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+async fn google_books(
+    client: &reqwest::Client,
+    words: &[String],
+    query: &str,
+    author: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut q = format!("intitle:{query}");
+    if !author.is_empty() {
+        q.push_str(&format!(" inauthor:{author}"));
+    }
+    let mut url = reqwest::Url::parse("https://www.googleapis.com/books/v1/volumes")?;
+    url.query_pairs_mut()
+        .append_pair("q", &q)
+        .append_pair("maxResults", "8")
+        .append_pair("printType", "books");
+    let found: serde_json::Value = serde_json::from_slice(&get(client, url).await?)?;
+    let items = found["items"].as_array().cloned().unwrap_or_default();
+    for item in items {
+        let info = &item["volumeInfo"];
+        let Some(their_title) = info["title"].as_str() else {
+            continue;
+        };
+        let Some(link) = info["imageLinks"]["thumbnail"]
+            .as_str()
+            .or(info["imageLinks"]["smallThumbnail"].as_str())
+        else {
+            continue;
+        };
+        if !same_title(words, their_title) {
+            continue;
+        }
+        // Ask for a larger rendition than the thumbnail, without the page curl.
+        let link = link
+            .replacen("http://", "https://", 1)
+            .replace("&edge=curl", "")
+            + "&fife=w800";
+        let Ok(url) = reqwest::Url::parse(&link) else {
+            continue;
+        };
+        if let Ok(bytes) = get(client, url).await
+            && usable(&bytes)
+        {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+fn square_cover(from: &Path, to: &Path) -> bool {
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn ba_local_square_cover(input: *const c_char, output: *const c_char) -> i32;
+    }
+    let (Ok(from), Ok(to)) = (
+        CString::new(from.as_os_str().as_bytes()),
+        CString::new(to.as_os_str().as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: both are valid C strings for the call's duration.
+    unsafe { ba_local_square_cover(from.as_ptr(), to.as_ptr()) == 1 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn square_cover(from: &Path, to: &Path) -> bool {
+    std::fs::copy(from, to).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn generate_cover(title: &str, author: &str, seed: u64, to: &Path) -> bool {
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn ba_local_generate_cover(
+            title: *const c_char,
+            author: *const c_char,
+            seed: u64,
+            output: *const c_char,
+        ) -> i32;
+    }
+    let clean = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+    let (title, author) = (clean(title), clean(author));
+    let Ok(to) = CString::new(to.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: all are valid C strings for the call's duration.
+    unsafe { ba_local_generate_cover(title.as_ptr(), author.as_ptr(), seed, to.as_ptr()) == 1 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn generate_cover(_: &str, _: &str, _: u64, _: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_look_like_asins() {
+        let dir = std::env::temp_dir().join(format!("local-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp3");
+        std::fs::write(&path, b"hello").unwrap();
+        let id = identify(&path).unwrap();
+        assert!(audible::Asin::new(id.clone()).is_ok());
+        assert!(is_local(&audible::Asin::new(id).unwrap()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn titles_match_loosely() {
+        let ours = title_words("High Output Management (Unabridged)");
+        assert_eq!(ours, vec!["high", "output", "management"]);
+        assert!(same_title(&ours, "High output management"));
+        assert!(same_title(&ours, "High Output Management: A Guide"));
+        assert!(!same_title(&ours, "High Output"));
+        assert!(!same_title(&ours, "Management"));
+    }
+
+    #[test]
+    fn names_split() {
+        assert_eq!(split_names(Some("A; B & C".into())), vec!["A", "B", "C"]);
+    }
+}

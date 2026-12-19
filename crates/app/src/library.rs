@@ -12,7 +12,7 @@ impl Shell {
             if let Some(library) = cx.background_spawn(async { backend::cached() }).await {
                 let _ = this.update(cx, |this, cx| {
                     this.account = Account::Ready(library);
-                    this.index_covers();
+                    this.index_covers(cx);
                     cx.notify();
                 });
             }
@@ -24,7 +24,7 @@ impl Shell {
                     Ok(None) => Account::SignedOut,
                     Err(error) => Account::Error(error.to_string()),
                 };
-                this.index_covers();
+                this.index_covers(cx);
                 if this.page == Page::Explore {
                     this.load_explore(cx);
                 }
@@ -146,7 +146,7 @@ impl Shell {
                         .clone()
                         .filter(|asin| library.items.iter().any(|item| &item.asin == asin));
                     this.account = Account::Ready(library);
-                    this.index_covers();
+                    this.index_covers(cx);
                     if let Some(asin) = bought {
                         this.pending_purchase = None;
                         let showing = this.page == Page::CatalogBook
@@ -379,7 +379,7 @@ impl Shell {
                     Ok(library) => Account::Ready(library),
                     Err(error) => Account::Error(error.to_string()),
                 };
-                this.index_covers();
+                this.index_covers(cx);
                 if this.page == Page::Explore {
                     this.load_explore(cx);
                 }
@@ -414,7 +414,7 @@ impl Shell {
                             format!("{} results for “{display_query}”", products.len())
                         });
                         this.search_results = products;
-                        this.index_covers();
+                        this.index_covers(cx);
                     }
                     Err(error) => this.search_message = Some(format!("Search failed: {error}")),
                 }
@@ -439,7 +439,7 @@ impl Shell {
                 match result {
                     Ok(feed) => {
                         this.explore_feed = Some(feed);
-                        this.index_covers();
+                        this.index_covers(cx);
                     }
                     Err(error) => {
                         this.search_message = Some(format!("Could not load Explore: {error}"))
@@ -479,7 +479,7 @@ impl Shell {
                             format!("{name} · {} books", products.len())
                         });
                         this.search_results = products;
-                        this.index_covers();
+                        this.index_covers(cx);
                     }
                     Err(error) => {
                         this.search_message = Some(format!("Could not load {name}: {error}"))
@@ -492,11 +492,28 @@ impl Shell {
     }
 
     // A failed request stays out of the index until the next data refresh.
-    fn index_covers(&mut self) {
+    fn index_covers(&mut self, cx: &mut Context<Self>) {
         self.cover_urls.clear();
         let Account::Ready(library) = &self.account else {
             return;
         };
+        // Imported books without a cover: find one online or draw one.
+        if library
+            .items
+            .iter()
+            .any(|item| crate::local::is_local(&item.asin))
+            && crate::local::begin_cover_fill()
+        {
+            cx.spawn(async move |this, cx| {
+                let changed = cx
+                    .background_spawn(async move { crate::local::fill_covers() })
+                    .await;
+                if changed {
+                    let _ = this.update(cx, |this, cx| this.reload_local_books(cx));
+                }
+            })
+            .detach();
+        }
         let releases = self.explore_feed.iter().flat_map(|feed| &feed.new_releases);
         let products = library
             .items
@@ -644,6 +661,12 @@ impl Shell {
         title: String,
         cx: &mut Context<Self>,
     ) {
+        if crate::local::is_local(&asin) {
+            self.download_notice =
+                Some("File missing. Choose its new location in On this Mac.".into());
+            cx.notify();
+            return;
+        }
         if self.download.is_some() {
             return;
         }
@@ -770,4 +793,98 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
     );
     let _ = std::fs::write(&saved, text);
     color
+}
+
+/// Books imported from files on this Mac.
+impl Shell {
+    /// Asks for audiobook files or folders and adds them to the library.
+    pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picked.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => this.import_local_books(paths, cx),
+                Ok(Err(error)) => {
+                    this.download_notice = Some(format!("Couldn’t choose files: {error}"));
+                    cx.notify();
+                }
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn import_local_books(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.importing {
+            return;
+        }
+        self.importing = true;
+        self.download_notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::local::import(paths) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.importing = false;
+                this.download_notice = Some(match result {
+                    Ok(result) => {
+                        this.reload_local_books(cx);
+                        result.summary()
+                    }
+                    Err(error) => format!("Couldn’t save your imported books: {error}"),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Brings the library's imported books in line with the saved list,
+    /// keeping the progress already shown for books that stay.
+    pub(crate) fn reload_local_books(&mut self, cx: &mut Context<Self>) {
+        let Account::Ready(library) = &mut self.account else {
+            return;
+        };
+        let fresh = crate::local::library_items();
+        library.items.retain(|item| {
+            !crate::local::is_local(&item.asin) || fresh.iter().any(|f| f.asin == item.asin)
+        });
+        for item in fresh {
+            if let Some(existing) = library.items.iter_mut().find(|i| i.asin == item.asin) {
+                existing.product.product_images = item.product.product_images;
+            } else {
+                library.items.push(item);
+            }
+        }
+        // A cover found or drawn since: drop the old one so it loads again.
+        self.covers.retain(|asin, path| {
+            !crate::local::is_local(asin) || crate::local::cover(asin).as_ref() == Some(path)
+        });
+        self.index_covers(cx);
+        cx.notify();
+    }
+
+    /// Forgets an imported book. The file stays where it is.
+    pub(crate) fn remove_local_book(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
+        if self.player.as_ref().is_some_and(|p| p.asin == asin) {
+            self.download_notice = Some("Stop this book before removing it.".into());
+            cx.notify();
+            return;
+        }
+        self.download_notice = Some(match crate::local::remove(&asin) {
+            Ok(()) => "Removed from your library. The file is still on this Mac.".into(),
+            Err(error) => format!("Could not remove the book: {error}"),
+        });
+        self.reload_local_books(cx);
+    }
 }

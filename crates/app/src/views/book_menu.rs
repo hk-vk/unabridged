@@ -91,7 +91,7 @@ impl Shell {
                     }
                 }),
             )),
-            None if self.download.is_none() => {
+            None if self.download.is_none() && !crate::local::is_local(&asin) => {
                 let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
                 rows.push((
                     "Download to this Mac",
@@ -102,6 +102,14 @@ impl Shell {
                 ));
             }
             None => {}
+        }
+        if crate::local::is_local(&asin) {
+            let asin = asin.clone();
+            rows.push((
+                "Remove from library",
+                Icon::Delete,
+                Box::new(move |this, cx| this.remove_local_book(asin.clone(), cx)),
+            ));
         }
         if item.pdf_url.is_some() {
             let (asin, title) = (asin.clone(), title.clone());
