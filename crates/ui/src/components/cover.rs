@@ -28,6 +28,7 @@ pub struct Cover {
     size: CoverSize,
     radius: f32,
     elevation: Elevation,
+    fade: bool,
 }
 
 impl Cover {
@@ -38,7 +39,14 @@ impl Cover {
             size,
             radius,
             elevation: Elevation::Cover,
+            fade: false,
         }
+    }
+
+    /// Fade in newly decoded artwork.
+    pub fn fade_in(mut self, enabled: bool) -> Self {
+        self.fade = enabled;
+        self
     }
 
     /// Sets the elevation level (one of the `Cover*` levels).
@@ -57,6 +65,7 @@ impl RenderOnce for Cover {
         };
         // Covers on disk go through the cover cache, decoded at the size drawn
         // and freed once off screen; see `cover_cache`.
+        let mut opacity = 1.;
         let source = match &self.source {
             ImageSource::Resource(Resource::Path(path)) if !path.as_os_str().is_empty() => {
                 let path = path.clone();
@@ -68,6 +77,9 @@ impl RenderOnce for Cover {
                     }
                     CoverSize::FillWidth { .. } => 0,
                 };
+                if self.fade {
+                    opacity = super::cover_cache::opacity(&path, pixels, window, cx);
+                }
                 ImageSource::Custom(std::sync::Arc::new(move |window, cx| {
                     super::cover_cache::load(&path, pixels, window, cx)
                 }))
@@ -81,6 +93,7 @@ impl RenderOnce for Cover {
             .elevation(self.elevation, cx.theme(), window)
             .child(
                 img(source)
+                    .opacity(opacity)
                     .size_full()
                     .rounded(px(self.radius))
                     .object_fit(ObjectFit::Cover),

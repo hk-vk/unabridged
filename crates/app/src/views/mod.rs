@@ -215,12 +215,30 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         if let Some(path) = self.covers.get(asin) {
             return Cover::new(path.clone(), CoverSize::Square(side), radius)
+                .fade_in(!cx.reduce_motion())
                 .elevation(elevation)
                 .into_any_element();
         }
         let block = placeholder(side, side, cx).rounded(px(radius));
         if self.covers_pending.contains(asin) {
             pulse(block, cx)
+        } else if self.cover_urls.contains_key(asin) {
+            let shell = cx.weak_entity();
+            let asin = asin.clone();
+            block
+                .child(
+                    gpui_kit::canvas(
+                        move |bounds, window, cx| {
+                            if bounds.intersects(&window.content_mask().bounds) {
+                                let _ =
+                                    shell.update(cx, |shell, cx| shell.request_cover(&asin, cx));
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
         } else {
             block.into_any_element()
         }

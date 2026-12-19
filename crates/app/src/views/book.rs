@@ -17,7 +17,6 @@ impl Shell {
         let title = product.title.clone().unwrap_or_else(|| "Untitled".into());
         let credits =
             super::credits(product, ui::text::CALLOUT, muted, theme.colors.ink).mt(px(10.));
-        let cover = self.covers.get(&product.asin).cloned();
         let blurb = product
             .merchandising_summary
             .as_deref()
@@ -61,16 +60,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(36.))
-                    .child(
-                        Cover::new(
-                            cover
-                                .map(gpui_kit::ImageSource::from)
-                                .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                            CoverSize::Square(220.),
-                            ui::metrics::radius::COVER_LARGE,
-                        )
-                        .elevation(Elevation::CoverHero),
-                    )
+                    .child(self.listing_cover(
+                        &product.asin,
+                        220.,
+                        ui::metrics::radius::COVER_LARGE,
+                        Elevation::CoverHero,
+                        cx,
+                    ))
                     .child(
                         div()
                             .flex_1()

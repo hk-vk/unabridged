@@ -484,6 +484,7 @@ pub fn cached() -> Option<Library> {
         return None;
     }
     apply_local_positions(&mut library);
+    apply_pending_finished(&mut library);
     Some(library)
 }
 

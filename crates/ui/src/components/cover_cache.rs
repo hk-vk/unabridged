@@ -23,6 +23,7 @@ type Loaded = Result<Arc<RenderImage>, ImageCacheError>;
 struct Entry {
     image: Option<Loaded>,
     used: Instant,
+    decoded: Option<Instant>,
 }
 
 struct WindowCovers {
@@ -39,6 +40,23 @@ struct CoverCache {
 }
 
 impl Global for CoverCache {}
+
+/// Start the fade when pixels are available. Reusing a warm entry never
+/// restarts its animation.
+pub(super) fn opacity(path: &Path, pixels: u32, window: &Window, cx: &App) -> f32 {
+    let decoded = cx
+        .try_global::<CoverCache>()
+        .and_then(|cache| cache.windows.get(&window.window_handle().window_id()))
+        .and_then(|covers| covers.entries.get(&(path.to_path_buf(), pixels)))
+        .and_then(|entry| entry.decoded);
+    let Some(start) = decoded else { return 1. };
+    let t = start.elapsed().as_secs_f32() / 0.18;
+    if t >= 1. {
+        return 1.;
+    }
+    window.request_animation_frame();
+    1. - (1. - t).powi(3)
+}
 
 /// The cover at `path`, decoded to fit `pixels` square (0 keeps its own size).
 /// `None` while it is still loading; the window redraws once it is ready.
@@ -63,6 +81,7 @@ pub(crate) fn load(path: &Path, pixels: u32, window: &mut Window, cx: &mut App) 
         Entry {
             image: None,
             used: now,
+            decoded: None,
         },
     );
     let start_sweep = !std::mem::replace(&mut cache.sweeping, true);
@@ -82,6 +101,7 @@ pub(crate) fn load(path: &Path, pixels: u32, window: &mut Window, cx: &mut App) 
                 .get_mut(&id)
                 .and_then(|covers| covers.entries.get_mut(&(path, pixels)))
             {
+                entry.decoded = image.is_ok().then(Instant::now);
                 entry.image = Some(image);
             }
             let _ = handle.update(cx, |_, window, _| window.refresh());

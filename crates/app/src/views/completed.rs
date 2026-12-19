@@ -250,18 +250,13 @@ impl Shell {
                         this.completed = None;
                         this.start_player(key.clone(), asin.clone(), play_title.clone(), cx);
                     }))
-                    .child(
-                        Cover::new(
-                            self.covers
-                                .get(&book.asin)
-                                .cloned()
-                                .map(gpui_kit::ImageSource::from)
-                                .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                            CoverSize::Square(60.),
-                            ui::metrics::radius::COVER,
-                        )
-                        .elevation(Elevation::CoverThumb),
-                    )
+                    .child(self.listing_cover(
+                        &book.asin,
+                        60.,
+                        ui::metrics::radius::COVER,
+                        Elevation::CoverThumb,
+                        cx,
+                    ))
                     .child(
                         div()
                             .min_w_0()

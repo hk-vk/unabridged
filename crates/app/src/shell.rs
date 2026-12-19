@@ -170,6 +170,7 @@ impl Shell {
             chapter_picker_scroll: Default::default(),
             chapters_toggled: Default::default(),
             covers: Default::default(),
+            cover_urls: Default::default(),
             covers_pending: Default::default(),
             palettes: Default::default(),
             media: Default::default(),

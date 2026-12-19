@@ -4,17 +4,18 @@ use crate::*;
 
 impl Shell {
     pub(crate) fn restore(&mut self, cx: &mut Context<Self>) {
-        // The library saved last time shows at once; Audible's copy replaces
-        // it when it arrives.
-        self.account = match backend::cached() {
-            Some(library) => Account::Ready(library),
-            None => Account::Loading,
-        };
-        // The fetch below is under way: a refresh now would repeat it.
+        self.account = Account::Loading;
         self.library_fetched = Some(std::time::Instant::now());
-        self.load_covers(cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
+            // Reading positions for a large library can involve hundreds of files.
+            if let Some(library) = cx.background_spawn(async { backend::cached() }).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.account = Account::Ready(library);
+                    this.index_covers();
+                    cx.notify();
+                });
+            }
             let result = cx.background_spawn(async { backend::restore() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.library_fetched = Some(std::time::Instant::now());
@@ -23,7 +24,7 @@ impl Shell {
                     Ok(None) => Account::SignedOut,
                     Err(error) => Account::Error(error.to_string()),
                 };
-                this.load_covers(cx);
+                this.index_covers();
                 if this.page == Page::Explore {
                     this.load_explore(cx);
                 }
@@ -145,7 +146,7 @@ impl Shell {
                         .clone()
                         .filter(|asin| library.items.iter().any(|item| &item.asin == asin));
                     this.account = Account::Ready(library);
-                    this.load_covers(cx);
+                    this.index_covers();
                     if let Some(asin) = bought {
                         this.pending_purchase = None;
                         let showing = this.page == Page::CatalogBook
@@ -378,7 +379,7 @@ impl Shell {
                     Ok(library) => Account::Ready(library),
                     Err(error) => Account::Error(error.to_string()),
                 };
-                this.load_covers(cx);
+                this.index_covers();
                 if this.page == Page::Explore {
                     this.load_explore(cx);
                 }
@@ -413,7 +414,7 @@ impl Shell {
                             format!("{} results for “{display_query}”", products.len())
                         });
                         this.search_results = products;
-                        this.load_covers(cx);
+                        this.index_covers();
                     }
                     Err(error) => this.search_message = Some(format!("Search failed: {error}")),
                 }
@@ -438,7 +439,7 @@ impl Shell {
                 match result {
                     Ok(feed) => {
                         this.explore_feed = Some(feed);
-                        this.load_covers(cx);
+                        this.index_covers();
                     }
                     Err(error) => {
                         this.search_message = Some(format!("Could not load Explore: {error}"))
@@ -478,7 +479,7 @@ impl Shell {
                             format!("{name} · {} books", products.len())
                         });
                         this.search_results = products;
-                        this.load_covers(cx);
+                        this.index_covers();
                     }
                     Err(error) => {
                         this.search_message = Some(format!("Could not load {name}: {error}"))
@@ -490,90 +491,76 @@ impl Shell {
         .detach();
     }
 
-    pub(crate) fn load_covers(&mut self, cx: &mut Context<Self>) {
+    // A failed request stays out of the index until the next data refresh.
+    fn index_covers(&mut self) {
+        self.cover_urls.clear();
         let Account::Ready(library) = &self.account else {
             return;
         };
-        let mut covers: Vec<_> = library
+        let releases = self.explore_feed.iter().flat_map(|feed| &feed.new_releases);
+        let products = library
             .items
             .iter()
-            .filter_map(|item| {
-                item.cover_url(500)
-                    .map(|url| (item.asin.clone(), url.to_string()))
-            })
-            .collect();
-        if let Some(feed) = &self.explore_feed {
-            covers.extend(feed.new_releases.iter().filter_map(|item| {
-                item.cover_url(500)
-                    .map(|url| (item.asin.clone(), url.to_string()))
-            }));
+            .map(|item| &item.product)
+            .chain(releases)
+            .chain(&self.search_results);
+        for item in products {
+            if !self.covers.contains_key(&item.asin)
+                && !self.covers_pending.contains(&item.asin)
+                && let Some(url) = item.cover_url(500)
+            {
+                self.cover_urls.insert(item.asin.clone(), url.to_owned());
+            }
         }
-        covers.extend(self.search_results.iter().filter_map(|item| {
-            item.cover_url(500)
-                .map(|url| (item.asin.clone(), url.to_string()))
-        }));
-        covers.retain(|(asin, _)| {
-            !self.covers.contains_key(asin) && self.covers_pending.insert(asin.clone())
-        });
-        let workers = covers.len().min(4);
-        let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
-            covers,
-        )));
-        for _ in 0..workers {
-            let queue = queue.clone();
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let next = queue.lock().ok().and_then(|mut queue| queue.pop_front());
-                    let Some((asin, url)) = next else { break };
-                    let key = asin.clone();
-                    let result = cx
-                        .background_spawn(async move { backend::cover(&asin, &url) })
-                        .await;
-                    let published = this.update(cx, |this, cx| {
-                        cx.notify();
-                        let Ok(path) = result else {
-                            this.covers_pending.remove(&key);
-                            return None;
-                        };
-                        this.covers.insert(key.clone(), path.clone());
-                        Some(path)
-                    });
-                    let path = match published {
-                        Ok(Some(path)) => path,
-                        Ok(None) => continue,
-                        Err(_) => break,
-                    };
-                    // Let the visible image decode while we sample the player palette.
-                    let color = cx.background_spawn(async move { cover_color(&path) }).await;
+    }
+
+    pub(crate) fn request_cover(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
+        // Each completion redraws the viewport. Only books still visible
+        // compete for the free slot, even after a long scroll.
+        if self.covers_pending.len() >= 4 {
+            return;
+        }
+        let Some(url) = self.cover_urls.remove(asin) else {
+            return;
+        };
+        let key = asin.clone();
+        self.covers_pending.insert(key.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let asin = key.clone();
+            let result = cx
+                .background_spawn(async move { backend::cover(&asin, &url) })
+                .await;
+            let published = this.update(cx, |this, cx| {
+                this.covers_pending.remove(&key);
+                cx.notify();
+                let path = result.ok()?;
+                this.covers.insert(key.clone(), path.clone());
+                Some(path)
+            });
+            let Ok(Some(path)) = published else { return };
+            let color = cx.background_spawn(async move { cover_color(&path) }).await;
+            if let Some(color) = color {
+                let _ = this.update(cx, |this, cx| {
+                    this.palettes
+                        .insert(key.clone(), ui::theme::BookPalette::from_cover_color(color));
+                    let featured = this
+                        .explore_feed
+                        .as_ref()
+                        .and_then(|feed| feed.new_releases.first());
                     if this
-                        .update(cx, |this, cx| {
-                            this.covers_pending.remove(&key);
-                            if let Some(color) = color {
-                                let featured = this
-                                    .explore_feed
-                                    .as_ref()
-                                    .and_then(|feed| feed.new_releases.first());
-                                if this
-                                    .player
-                                    .as_ref()
-                                    .is_some_and(|player| player.asin == key)
-                                    || this.completed.as_ref().is_some_and(|done| done.asin == key)
-                                    || featured.is_some_and(|item| item.asin == key)
-                                {
-                                    cx.notify();
-                                }
-                                this.palettes
-                                    .insert(key, ui::theme::BookPalette::from_cover_color(color));
-                            }
-                        })
-                        .is_err()
+                        .player
+                        .as_ref()
+                        .is_some_and(|player| player.asin == key)
+                        || this.completed.as_ref().is_some_and(|done| done.asin == key)
+                        || featured.is_some_and(|item| item.asin == key)
                     {
-                        break;
+                        cx.notify();
                     }
-                }
-            })
-            .detach();
-        }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Chooses the quality for downloads from now on.

@@ -438,6 +438,9 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(active) = &self.player {
+            self.request_cover(&active.asin.clone(), cx);
+        }
         let content = self.render_frame(window, cx);
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {

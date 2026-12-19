@@ -404,6 +404,7 @@ struct Shell {
     /// playing is open unless it is in here.
     chapters_toggled: std::collections::HashSet<usize>,
     covers: std::collections::HashMap<audible::Asin, std::path::PathBuf>,
+    cover_urls: std::collections::HashMap<audible::Asin, String>,
     covers_pending: std::collections::HashSet<audible::Asin>,
     palettes: std::collections::HashMap<audible::Asin, ui::theme::BookPalette>,
     /// What the system was last told is playing.
