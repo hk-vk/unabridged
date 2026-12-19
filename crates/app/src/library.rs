@@ -515,10 +515,11 @@ impl Shell {
         covers.retain(|(asin, _)| {
             !self.covers.contains_key(asin) && self.covers_pending.insert(asin.clone())
         });
+        let workers = covers.len().min(4);
         let queue = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from(
             covers,
         )));
-        for _ in 0..4 {
+        for _ in 0..workers {
             let queue = queue.clone();
             cx.spawn(async move |this, cx| {
                 loop {
@@ -526,22 +527,43 @@ impl Shell {
                     let Some((asin, url)) = next else { break };
                     let key = asin.clone();
                     let result = cx
-                        .background_spawn(async move {
-                            let path = backend::cover(&asin, &url)?;
-                            let palette =
-                                cover_color(&path).map(ui::theme::BookPalette::from_cover_color);
-                            Ok::<_, anyhow::Error>((path, palette))
-                        })
+                        .background_spawn(async move { backend::cover(&asin, &url) })
                         .await;
+                    let published = this.update(cx, |this, cx| {
+                        cx.notify();
+                        let Ok(path) = result else {
+                            this.covers_pending.remove(&key);
+                            return None;
+                        };
+                        this.covers.insert(key.clone(), path.clone());
+                        Some(path)
+                    });
+                    let path = match published {
+                        Ok(Some(path)) => path,
+                        Ok(None) => continue,
+                        Err(_) => break,
+                    };
+                    // Let the visible image decode while we sample the player palette.
+                    let color = cx.background_spawn(async move { cover_color(&path) }).await;
                     if this
                         .update(cx, |this, cx| {
                             this.covers_pending.remove(&key);
-                            if let Ok((path, palette)) = result {
-                                if let Some(palette) = palette {
-                                    this.palettes.insert(key.clone(), palette);
+                            if let Some(color) = color {
+                                let featured = this
+                                    .explore_feed
+                                    .as_ref()
+                                    .and_then(|feed| feed.new_releases.first());
+                                if this
+                                    .player
+                                    .as_ref()
+                                    .is_some_and(|player| player.asin == key)
+                                    || this.completed.as_ref().is_some_and(|done| done.asin == key)
+                                    || featured.is_some_and(|item| item.asin == key)
+                                {
+                                    cx.notify();
                                 }
-                                this.covers.insert(key, path);
-                                cx.notify();
+                                this.palettes
+                                    .insert(key, ui::theme::BookPalette::from_cover_color(color));
                             }
                         })
                         .is_err()

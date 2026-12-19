@@ -43,7 +43,13 @@ impl Shell {
                         let open_asin = asin.clone();
                         let name = item.title.clone().unwrap_or_else(|| "Untitled".into());
                         let author = item.author_names();
-                        let cover = self.covers.get(&asin).cloned();
+                        let cover = self.listing_cover(
+                            &asin,
+                            cover_side,
+                            ui::metrics::radius::COVER,
+                            Elevation::CoverShelf,
+                            cx,
+                        );
                         let percent = book_progress(item).unwrap_or(0.);
                         let in_progress = percent > 0. && !book_finished(item);
                         let remaining = item
@@ -122,16 +128,7 @@ impl Shell {
                             .child(
                                 div()
                                     .relative()
-                                    .child(
-                                        Cover::new(
-                                            cover
-                                                .map(gpui_kit::ImageSource::from)
-                                                .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                            CoverSize::Square(cover_side),
-                                            ui::metrics::radius::COVER,
-                                        )
-                                        .elevation(Elevation::CoverShelf),
-                                    )
+                                    .child(cover)
                                     // Progress on the cover itself: a white bar on
                                     // a dark strip reads on any cover colour.
                                     .when(in_progress, |el| {
@@ -346,7 +343,8 @@ impl Shell {
             .as_ref()
             .and_then(|status| status.time_remaining_seconds)
             .map(|seconds| model::format::time_left(self.listening_left(seconds)));
-        let cover = self.covers.get(&asin).cloned();
+        let cover =
+            self.listing_cover(&asin, 88., ui::metrics::radius::COVER, Elevation::Cover, cx);
         div()
             .flex()
             .items_center()
@@ -368,16 +366,7 @@ impl Shell {
                 .cursor_pointer()
                 .active(|style| style.opacity(0.8))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
-                .child(
-                    Cover::new(
-                        cover
-                            .map(gpui_kit::ImageSource::from)
-                            .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                        CoverSize::Square(88.),
-                        ui::metrics::radius::COVER,
-                    )
-                    .elevation(Elevation::Cover),
-                )
+                .child(cover)
                 .child(
                     div()
                         .flex_1()
@@ -452,7 +441,13 @@ impl Shell {
             let details_asin = item.asin.clone();
             let chapters_asin = item.asin.clone();
             let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
-            let cover = self.covers.get(&item.asin).cloned();
+            let cover = self.listing_cover(
+                &item.asin,
+                220.,
+                ui::metrics::radius::COVER_LARGE,
+                Elevation::CoverHero,
+                cx,
+            );
             let active = self
                 .player
                 .as_ref()
@@ -509,16 +504,7 @@ impl Shell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_book(details_asin.clone(), cx)
                             }))
-                            .child(
-                                Cover::new(
-                                    cover
-                                        .map(gpui_kit::ImageSource::from)
-                                        .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                    CoverSize::Square(220.),
-                                    ui::metrics::radius::COVER_LARGE,
-                                )
-                                .elevation(Elevation::CoverHero),
-                            ),
+                            .child(cover),
                     )
                     .child(
                         div()

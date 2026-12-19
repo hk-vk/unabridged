@@ -27,7 +27,11 @@ impl Shell {
                         ),
                 )
                 .child(if self.searching {
-                    loading_placeholders(self.search_message.clone().unwrap_or_default(), cx)
+                    loading_placeholders(
+                        self.search_message.clone().unwrap_or_default(),
+                        super::LoadingLayout::Search,
+                        cx,
+                    )
                 } else {
                     div()
                         .type_style(ui::text::BODY)
@@ -37,7 +41,13 @@ impl Shell {
                 })
                 .children(self.search_results.iter().map(|item| {
                     let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                    let image = self.covers.get(&item.asin).cloned();
+                    let image = self.listing_cover(
+                        &item.asin,
+                        72.,
+                        ui::metrics::radius::COVER,
+                        Elevation::CoverThumb,
+                        cx,
+                    );
                     let product = item.clone();
                     div()
                         .id(format!("catalog-{}", item.asin))
@@ -54,16 +64,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_catalog_book(product.clone(), cx)
                         }))
-                        .child(
-                            Cover::new(
-                                image
-                                    .map(gpui_kit::ImageSource::from)
-                                    .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                CoverSize::Square(72.),
-                                ui::metrics::radius::COVER,
-                            )
-                            .elevation(Elevation::CoverThumb),
-                        )
+                        .child(image)
                         .child(
                             div()
                                 .flex()
@@ -90,7 +91,13 @@ impl Shell {
             if let Some(item) = feed.new_releases.first() {
                 let product = item.clone();
                 let palette = self.palettes.get(&item.asin).copied().unwrap_or_default();
-                let image = self.covers.get(&item.asin).cloned();
+                let image = self.listing_cover(
+                    &item.asin,
+                    168.,
+                    ui::metrics::radius::COVER_LARGE,
+                    Elevation::CoverOnField,
+                    cx,
+                );
                 view = view.child(
                     div()
                         .rounded(px(ui::metrics::radius::FLOATING))
@@ -99,16 +106,7 @@ impl Shell {
                         .items_center()
                         .gap(px(28.))
                         .elevation(Elevation::Banner(palette), cx.theme(), window)
-                        .child(
-                            Cover::new(
-                                image
-                                    .map(gpui_kit::ImageSource::from)
-                                    .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                CoverSize::Square(168.),
-                                ui::metrics::radius::COVER_LARGE,
-                            )
-                            .elevation(Elevation::CoverOnField),
-                        )
+                        .child(image)
                         .child(
                             div()
                                 .flex_1()
@@ -211,7 +209,13 @@ impl Shell {
                         .child(div().flex().flex_wrap().gap(px(20.)).children(
                             feed.new_releases.iter().take(6).map(|item| {
                                 let product = item.clone();
-                                let image = self.covers.get(&item.asin).cloned();
+                                let image = self.listing_cover(
+                                    &item.asin,
+                                    160.,
+                                    ui::metrics::radius::COVER,
+                                    Elevation::CoverShelf,
+                                    cx,
+                                );
                                 div()
                                     .id(format!("release-{}", item.asin))
                                     .w(px(160.))
@@ -224,16 +228,7 @@ impl Shell {
                                     }))
                                     .flex()
                                     .flex_col()
-                                    .child(
-                                        Cover::new(
-                                            image
-                                                .map(gpui_kit::ImageSource::from)
-                                                .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                            CoverSize::Square(160.),
-                                            ui::metrics::radius::COVER,
-                                        )
-                                        .elevation(Elevation::CoverShelf),
-                                    )
+                                    .child(image)
                                     .child(
                                         div()
                                             .mt(px(10.))
@@ -268,7 +263,11 @@ impl Shell {
             }
         } else {
             if self.explore_loading {
-                view = view.child(loading_placeholders("Loading Explore…", cx));
+                view = view.child(loading_placeholders(
+                    "Loading Explore…",
+                    super::LoadingLayout::Shelves,
+                    cx,
+                ));
             } else {
                 view = view
                     .child(

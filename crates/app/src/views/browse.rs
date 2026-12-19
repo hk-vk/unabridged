@@ -15,7 +15,7 @@ impl Shell {
         let copy = |text: String| copy(text, color);
         let base = page_base;
         if self.bookmarks_loading {
-            return loading_placeholders("Loading bookmarks…", cx);
+            return loading_placeholders("Loading bookmarks…", super::LoadingLayout::Bookmarks, cx);
         }
         if self.bookmarks.is_empty() {
             return base().child(heading("No bookmarks yet")).child(copy(device_copy("Save a moment from the player and find it here. Bookmarks are stored on this Mac."))).into_any_element();
@@ -301,7 +301,13 @@ impl Shell {
             .children(items.into_iter().map(|item| {
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
                 let author = item.author_names();
-                let image = self.covers.get(&item.asin).cloned();
+                let image = self.listing_cover(
+                    &item.asin,
+                    76.,
+                    ui::metrics::radius::COVER,
+                    Elevation::CoverThumb,
+                    cx,
+                );
                 let asin = item.asin.clone();
                 let key = library.account_key.clone();
                 let button_id = format!("download-{}", asin);
@@ -346,16 +352,7 @@ impl Shell {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_book(open_asin.clone(), cx)
                             }))
-                            .child(
-                                Cover::new(
-                                    image
-                                        .map(gpui_kit::ImageSource::from)
-                                        .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                                    CoverSize::Square(76.),
-                                    ui::metrics::radius::COVER,
-                                )
-                                .elevation(Elevation::CoverThumb),
-                            )
+                            .child(image)
                             .child(
                                 div()
                                     .flex_1()

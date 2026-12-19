@@ -77,62 +77,155 @@ pub(crate) fn page_base() -> gpui_kit::Div {
     div().flex().flex_col().gap(px(18.)).max_w(px(620.))
 }
 
+pub(crate) enum LoadingLayout {
+    Shelves,
+    Search,
+    Bookmarks,
+}
+
+fn placeholder(width: f32, height: f32, cx: &Context<Shell>) -> gpui_kit::Div {
+    let colors = &cx.theme().colors;
+    div()
+        .flex_none()
+        .w(px(width))
+        .h(px(height))
+        .rounded(px(if width == height {
+            ui::metrics::radius::COVER
+        } else {
+            5.
+        }))
+        .bg(linear_gradient(
+            115.,
+            linear_color_stop(colors.fill, 0.),
+            linear_color_stop(colors.ink.opacity(0.13), 1.),
+        ))
+}
+
+fn pulse(content: gpui_kit::Div, cx: &Context<Shell>) -> gpui_kit::AnyElement {
+    use gpui_kit::{Animation, AnimationExt, bounce, ease_in_out};
+    if cx.reduce_motion() {
+        return content.into_any_element();
+    }
+    content
+        .with_animation(
+            "loading-pulse",
+            Animation::new(std::time::Duration::from_millis(1800))
+                .repeat()
+                .with_easing(bounce(ease_in_out)),
+            |view, phase| view.opacity(0.65 + phase * 0.35),
+        )
+        .into_any_element()
+}
+
 pub(crate) fn loading_placeholders(
     label: impl Into<gpui_kit::SharedString>,
+    layout: LoadingLayout,
     cx: &Context<Shell>,
 ) -> gpui_kit::AnyElement {
-    let reduced_motion = cx.reduce_motion();
-    let fill = cx.theme().colors.fill;
-    let label_color = cx.theme().colors.ink_secondary;
-    let mut rows = div()
+    let label: gpui_kit::SharedString = label.into();
+    let mut content = div().flex().flex_col().gap(px(12.)).w_full();
+    if matches!(layout, LoadingLayout::Shelves) {
+        content = content
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(24.))
+                    .child(placeholder(168., 168., cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(placeholder(224., 20., cx))
+                            .child(placeholder(144., 12., cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(24.))
+                    .flex()
+                    .gap(px(20.))
+                    .overflow_hidden()
+                    .children((0..8).map(|i| {
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(placeholder(160., 160., cx))
+                            .child(placeholder([132., 104., 148.][i % 3], 13., cx))
+                            .child(placeholder(82., 10., cx))
+                    })),
+            );
+    } else {
+        let search = matches!(layout, LoadingLayout::Search);
+        for width in [192., 148., 218., 172., 206.] {
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(18.))
+                    .when(search, |row| row.child(placeholder(72., 72., cx)))
+                    .when(!search, |row| row.pt(px(14.)))
+                    .pb(px(16.))
+                    .border_b_1()
+                    .border_color(cx.theme().colors.hairline)
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(placeholder(width, 14., cx))
+                            .child(placeholder(
+                                if search { width * 0.68 } else { 54. },
+                                10.,
+                                cx,
+                            )),
+                    )
+                    .when(!search, |row| row.child(placeholder(76., 28., cx))),
+            );
+        }
+    }
+    div()
         .flex()
         .flex_col()
-        .gap(px(14.))
         .w_full()
-        .max_w(px(620.))
+        .overflow_hidden()
+        .gap(px(18.))
         .child(
             div()
-                .type_style(ui::text::CALLOUT)
-                .text_color(label_color)
-                .child(ShimmerText::new(label)),
-        );
-    for index in 0_usize..3 {
-        let block = |name: &'static str, width: f32, height: f32| -> gpui_kit::AnyElement {
-            if reduced_motion {
-                div()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(7.))
-                    .bg(fill)
-                    .into_any_element()
-            } else {
-                div()
-                    .id(name)
-                    .child(Skeleton::new().w(px(width)).h(px(height)).rounded(px(7.)))
-                    .into_any_element()
-            }
-        };
-        rows = rows.child(
-            div()
-                .id(("loading-row", index))
-                .flex()
-                .items_center()
-                .gap(px(16.))
-                .child(block("cover", 60., 60.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.))
-                        .child(block("title", 180., 14.))
-                        .child(block("subtitle", 120., 11.)),
-                ),
-        );
-    }
-    rows.into_any_element()
+                .type_style(ui::text::BODY)
+                .text_color(cx.theme().colors.ink_secondary)
+                .child(label),
+        )
+        .child(pulse(content, cx))
+        .into_any_element()
 }
 
 impl Shell {
+    fn listing_cover(
+        &self,
+        asin: &audible::Asin,
+        side: f32,
+        radius: f32,
+        elevation: Elevation,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        if let Some(path) = self.covers.get(asin) {
+            return Cover::new(path.clone(), CoverSize::Square(side), radius)
+                .elevation(elevation)
+                .into_any_element();
+        }
+        let block = placeholder(side, side, cx).rounded(px(radius));
+        if self.covers_pending.contains(asin) {
+            pulse(block, cx)
+        } else {
+            block.into_any_element()
+        }
+    }
+
     /// The scrolling content for the current page and account state.
     pub(crate) fn content_view(
         &self,
@@ -187,7 +280,7 @@ impl Shell {
                 .child(status("Loading your library…"))
                 .into_any_element(),
             Account::Loading => base().child(heading("Connecting to Audible"))
-                .child(loading_placeholders("Loading your library…", cx)).into_any_element(),
+                .child(loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx)).into_any_element(),
             Account::SignedOut => base()
                 .child(sign_in_steps(0, cx))
                 .child(intro("Your Audible library, here", if cfg!(target_os = "macos") { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your Mac’s Keychain." } else { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your private application data folder." }))
