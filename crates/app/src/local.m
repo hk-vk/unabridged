@@ -21,6 +21,22 @@ static NSString *first_string(NSArray<AVMetadataItem *> *items, NSArray<NSString
     return nil;
 }
 
+// ID3 uses "3/12". MP4 trkn and disk atoms store the number big-endian.
+static NSInteger tag_number(NSArray<AVMetadataItem *> *items, NSString *id3, NSString *mp4) {
+    for (AVMetadataItem *item in items) {
+        if ([item.identifier isEqual:id3]) return item.stringValue.integerValue;
+        if ([item.identifier isEqual:mp4]) {
+            NSData *data = item.dataValue;
+            if (data.length >= 4) {
+                const unsigned char *bytes = data.bytes;
+                return bytes[2] * 256 + bytes[3];
+            }
+            return item.numberValue.integerValue;
+        }
+    }
+    return 0;
+}
+
 // JSON: {"title","author","narrator","album","duration","chapters":[{"title","start","duration"}],"cover":bool}.
 // Writes the embedded cover image to cover_path when there is one. Caller frees.
 char *ba_local_metadata(const char *path, const char *cover_path) {
@@ -28,9 +44,10 @@ char *ba_local_metadata(const char *path, const char *cover_path) {
         NSString *file = [NSString stringWithUTF8String:path];
         if (!file) return NULL;
         NSURL *url = [NSURL fileURLWithPath:file];
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @NO}];
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        if (![asset tracksWithMediaType:AVMediaTypeAudio].count) return NULL;
         CMTime time = asset.duration;
         double duration = CMTIME_IS_NUMERIC(time) ? CMTimeGetSeconds(time) : 0;
         NSMutableArray<AVMetadataItem *> *items = [NSMutableArray arrayWithArray:asset.commonMetadata];
@@ -67,6 +84,8 @@ char *ba_local_metadata(const char *path, const char *cover_path) {
         }
         NSDictionary *result = @{
             @"title": title ?: [NSNull null],
+            @"track": @(tag_number(items, AVMetadataIdentifierID3MetadataTrackNumber, AVMetadataIdentifieriTunesMetadataTrackNumber)),
+            @"disc": @(tag_number(items, AVMetadataIdentifierID3MetadataPartOfASet, AVMetadataIdentifieriTunesMetadataDiscNumber)),
             @"album": album ?: [NSNull null],
             @"author": author ?: [NSNull null],
             @"narrator": narrator ?: [NSNull null],

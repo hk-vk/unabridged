@@ -54,6 +54,9 @@ mod platform {
     type ReleaseFn = extern "C" fn(*const c_void);
 
     unsafe extern "C" {
+        fn ba_prepare_parts(json: *const c_char) -> *mut c_void;
+        fn ba_release_parts(handle: *mut c_void);
+        fn ba_player_open_parts(handle: *mut c_void) -> *mut c_void;
         fn ba_player_open(path: *const c_char) -> *mut c_void;
         fn ba_player_open_stream(
             ctx: *const c_void,
@@ -123,6 +126,39 @@ mod platform {
     extern "C" fn release_stream(ctx: *const c_void) {
         // SAFETY: balances the `Arc::into_raw` in `open_stream`.
         drop(unsafe { Arc::from_raw(ctx.cast::<StreamContext>()) });
+    }
+
+    pub struct Composition(NonNull<c_void>);
+
+    // SAFETY: preparation returns an immutable AVComposition with one retained
+    // reference. Only its owner can hand it off to the player.
+    unsafe impl Send for Composition {}
+
+    impl Composition {
+        pub fn prepare(parts: &[crate::local::AudioPart]) -> anyhow::Result<Self> {
+            let json = CString::new(serde_json::to_vec(parts)?)?;
+            // SAFETY: the JSON string lives through this synchronous call.
+            NonNull::new(unsafe { ba_prepare_parts(json.as_ptr()) })
+                .map(Self)
+                .ok_or_else(|| anyhow::anyhow!("Couldn’t open all the audiobook chapters"))
+        }
+
+        pub fn open(&self) -> anyhow::Result<Player> {
+            // SAFETY: self owns the composition and BAPlayer retains it.
+            let handle = NonNull::new(unsafe { ba_player_open_parts(self.0.as_ptr()) })
+                .ok_or_else(|| anyhow::anyhow!("Couldn’t open this audiobook"))?;
+            Ok(Player {
+                handle,
+                stream: None,
+            })
+        }
+    }
+
+    impl Drop for Composition {
+        fn drop(&mut self) {
+            // SAFETY: release the single reference returned by ba_prepare_parts.
+            unsafe { ba_release_parts(self.0.as_ptr()) };
+        }
     }
 
     pub struct Player {
@@ -261,6 +297,8 @@ mod platform {
         }
     }
 }
+#[cfg(target_os = "macos")]
+pub use platform::Composition;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use platform::Player;
 

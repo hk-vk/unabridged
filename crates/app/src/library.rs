@@ -798,17 +798,17 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
 /// Books imported from files on this Mac.
 impl Shell {
     /// Asks for audiobook files or folders and adds them to the library.
-    pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn add_local_books(&mut self, one_book: bool, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some("Add".into()),
+            prompt: Some(if one_book { "Add as one book" } else { "Add" }.into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => this.import_local_books(paths, cx),
+                Ok(Ok(Some(paths))) => this.import_local_books(paths, one_book, cx),
                 Ok(Err(error)) => {
                     this.download_notice = Some(format!("Couldn’t choose files: {error}"));
                     cx.notify();
@@ -822,6 +822,7 @@ impl Shell {
     pub(crate) fn import_local_books(
         &mut self,
         paths: Vec<std::path::PathBuf>,
+        one_book: bool,
         cx: &mut Context<Self>,
     ) {
         if self.importing {
@@ -832,7 +833,7 @@ impl Shell {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { crate::local::import(paths) })
+                .background_spawn(async move { crate::local::import(paths, one_book) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.importing = false;

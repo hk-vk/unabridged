@@ -26,7 +26,16 @@ pub struct LocalChapter {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AudioPart {
+    pub path: PathBuf,
+    pub start_ms: u64,
+    pub length_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalBook {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<AudioPart>,
     pub asin: String,
     pub path: PathBuf,
     pub title: String,
@@ -130,9 +139,15 @@ fn book(asin: &audible::Asin) -> Option<LocalBook> {
 
 /// The book's file, if it is still there.
 pub fn file(asin: &audible::Asin) -> Option<PathBuf> {
-    book(asin)
-        .map(|book| book.path)
-        .filter(|path| path.is_file())
+    let book = book(asin)?;
+    (book.path.is_file() && book.parts.iter().all(|part| part.path.is_file())).then_some(book.path)
+}
+
+pub fn parts(asin: &audible::Asin) -> Vec<AudioPart> {
+    if !is_local(asin) {
+        return Vec::new();
+    }
+    book(asin).map(|book| book.parts).unwrap_or_default()
 }
 
 pub fn cover(asin: &audible::Asin) -> Option<PathBuf> {
@@ -256,11 +271,13 @@ fn identify(path: &Path) -> anyhow::Result<String> {
 }
 
 /// Adds every audio file in `paths` (folders are searched). Blocking.
-pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
+pub fn import(paths: Vec<PathBuf>, one_book: bool) -> anyhow::Result<Imported> {
     let mut files = Vec::new();
     for path in &paths {
         collect(path, &mut files, 0);
     }
+    files.sort();
+    files.dedup();
     let mut result = Imported::default();
     let mut found = Vec::new();
     for path in files {
@@ -273,11 +290,16 @@ pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
             Err(error) => result.failed.push(format!("{name}: {error}")),
         }
     }
+    if one_book && !result.failed.is_empty() {
+        anyhow::bail!("Couldn’t assemble the book. {}", result.failed[0]);
+    }
+    let books = group_tracks(found, one_book)?;
     update(|list| {
-        for book in found {
+        for book in books {
             if let Some(existing) = list.iter_mut().find(|b| b.asin == book.asin) {
                 // Same audio, maybe moved: follow it.
                 existing.path = book.path;
+                existing.parts = book.parts;
                 result.already += 1;
             } else {
                 result.added.push(book.title.clone());
@@ -290,6 +312,8 @@ pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
 
 #[derive(Deserialize)]
 struct Metadata {
+    track: u32,
+    disc: u32,
     title: Option<String>,
     album: Option<String>,
     author: Option<String>,
@@ -345,7 +369,16 @@ fn split_names(text: Option<String>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn read_book(path: &Path) -> anyhow::Result<LocalBook> {
+struct Track {
+    book: LocalBook,
+    album: String,
+    disc: u32,
+    number: u32,
+    chapter: String,
+    embedded: bool,
+}
+
+fn read_book(path: &Path) -> anyhow::Result<Track> {
     let asin = identify(path)?;
     let covers = directory()?.join("Covers");
     std::fs::create_dir_all(&covers)?;
@@ -357,12 +390,19 @@ fn read_book(path: &Path) -> anyhow::Result<LocalBook> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Untitled".into());
-    let title = meta
+    let album = meta.album.unwrap_or_default().trim().to_owned();
+    let tagged = meta
         .title
-        .or(meta.album)
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or(stem);
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let title = tagged.clone().unwrap_or_else(|| {
+        if album.is_empty() {
+            stem.clone()
+        } else {
+            album.clone()
+        }
+    });
+    let chapter = tagged.filter(|s| s != &album).unwrap_or(stem);
     let mut chapters: Vec<LocalChapter> = meta
         .chapters
         .iter()
@@ -382,20 +422,209 @@ fn read_book(path: &Path) -> anyhow::Result<LocalBook> {
             })
             .collect();
     }
-    Ok(LocalBook {
-        asin,
-        path: path.to_path_buf(),
-        title,
-        authors: split_names(meta.author),
-        narrators: split_names(meta.narrator),
-        duration_ms,
-        chapters,
-        cover: meta.cover.then_some(cover),
-        cover_generated: false,
-        cover_checked: 0,
-        added: chrono::Utc::now().timestamp(),
-        finished: false,
+    Ok(Track {
+        album,
+        chapter,
+        disc: meta.disc,
+        number: meta.track,
+        embedded: meta.chapters.len() > 1,
+        book: LocalBook {
+            parts: Vec::new(),
+            asin,
+            path: path.to_path_buf(),
+            title,
+            authors: split_names(meta.author),
+            narrators: split_names(meta.narrator),
+            duration_ms,
+            chapters,
+            cover: meta.cover.then_some(cover),
+            cover_generated: false,
+            cover_checked: 0,
+            added: chrono::Utc::now().timestamp(),
+            finished: false,
+        },
     })
+}
+
+// Compare complete digit runs, so "Chapter 10" follows "Chapter 2".
+#[derive(Ord, PartialOrd, Eq, PartialEq)]
+enum NamePart {
+    Number(u64),
+    Text(String),
+}
+
+fn natural_key(name: &str) -> Vec<NamePart> {
+    let mut key = Vec::new();
+    let mut rest = name;
+    while let Some(first) = rest.chars().next() {
+        let digits = first.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != digits)
+            .unwrap_or(rest.len());
+        let chunk = &rest[..end];
+        key.push(match chunk.parse() {
+            Ok(n) => NamePart::Number(n),
+            Err(_) => NamePart::Text(chunk.to_lowercase()),
+        });
+        rest = &rest[end..];
+    }
+    key
+}
+
+fn folder(track: &Track) -> &Path {
+    let parent = track.book.path.parent().unwrap_or(Path::new(""));
+    let name = parent
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if ["cd", "disc", "disk"].iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|number| number.trim().parse::<u32>().is_ok())
+    }) {
+        return parent.parent().unwrap_or(parent);
+    }
+    parent
+}
+
+// Keep "Dune - Chapter 1" separate from "Emma - Chapter 1" even
+// when both are dropped from the same folder without album tags.
+fn chapter_series(name: &str) -> Option<String> {
+    let lower = name.to_lowercase();
+    for label in ["chapter", "track", "part", "ch"] {
+        if let Some((prefix, suffix)) = lower.rsplit_once(label)
+            && !prefix.ends_with(char::is_alphanumeric)
+            && suffix
+                .trim_start_matches([' ', '-', '_', '.'])
+                .starts_with(|c: char| c.is_ascii_digit())
+        {
+            return Some(prefix.trim_end_matches([' ', '-', '_', '.']).to_owned());
+        }
+    }
+    let digits = lower.bytes().take_while(u8::is_ascii_digit).count();
+    (1..=3).contains(&digits).then(String::new)
+}
+
+fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Vec<LocalBook>> {
+    let mut groups = std::collections::BTreeMap::new();
+    let mut books = Vec::new();
+    for track in tracks {
+        let key = if one_book {
+            (PathBuf::new(), String::new())
+        } else {
+            let name = track
+                .book
+                .path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            let series = chapter_series(&name);
+            if track.embedded || (track.album.is_empty() && track.number == 0 && series.is_none()) {
+                books.push(track.book);
+                continue;
+            }
+            let group = if track.album.is_empty() {
+                format!("series:{}", series.unwrap_or_default())
+            } else {
+                format!("album:{}", track.album.to_lowercase())
+            };
+            (folder(&track).to_owned(), group)
+        };
+        groups.entry(key).or_insert_with(Vec::new).push(track);
+    }
+    for group in groups.into_values() {
+        let standalone = !one_book
+            && group.iter().all(|track| {
+                track.number == 1
+                    && track.disc <= 1
+                    && track.album.is_empty()
+                    && chapter_series(
+                        &track
+                            .book
+                            .path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy(),
+                    )
+                    .is_none()
+            });
+        if group.len() == 1 || standalone {
+            books.extend(group.into_iter().map(|track| track.book));
+        } else {
+            books.push(assemble(group)?);
+        }
+    }
+    Ok(books)
+}
+
+fn assemble(mut tracks: Vec<Track>) -> anyhow::Result<LocalBook> {
+    use sha2::{Digest, Sha256};
+    // Incomplete numbering is less reliable than the filenames.
+    let numbered = tracks.iter().all(|t| t.number > 0)
+        && tracks
+            .iter()
+            .map(|t| (t.disc, t.number))
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            == tracks.len();
+    tracks.sort_by_cached_key(|t| {
+        (
+            t.disc,
+            if numbered { t.number } else { 0 },
+            natural_key(&t.book.path.to_string_lossy()),
+        )
+    });
+    let first = &tracks[0];
+    let mut book = first.book.clone();
+    book.title = if !first.album.is_empty()
+        && tracks
+            .iter()
+            .all(|t| t.album.eq_ignore_ascii_case(&first.album))
+    {
+        first.album.clone()
+    } else {
+        folder(first)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| first.chapter.clone())
+    };
+    book.chapters.clear();
+    book.duration_ms = 0;
+    let mut hash = Sha256::new();
+    for track in &tracks {
+        hash.update(track.book.asin.as_bytes());
+        let start_ms = book.duration_ms;
+        let length_ms = track.book.duration_ms;
+        book.parts.push(AudioPart {
+            path: track.book.path.clone(),
+            start_ms,
+            length_ms,
+        });
+        if track.embedded {
+            for mut chapter in track.book.chapters.clone() {
+                chapter.start_ms += start_ms;
+                book.chapters.push(chapter);
+            }
+        } else {
+            book.chapters.push(LocalChapter {
+                title: track.chapter.clone(),
+                start_ms,
+                length_ms,
+            });
+        }
+        book.duration_ms += length_ms;
+    }
+    book.asin = format!("{PREFIX}{}", &hex::encode(hash.finalize())[..15]).to_uppercase();
+    // Own the artwork independently of any previously imported single track.
+    if let Some(source) = tracks.iter().find_map(|t| t.book.cover.as_ref()) {
+        let target = directory()?
+            .join("Covers")
+            .join(format!("{}.image", book.asin));
+        std::fs::copy(source, &target)?;
+        book.cover = Some(target);
+    }
+    Ok(book)
 }
 
 // ---- Covers for books that came without one -------------------------------
@@ -713,6 +942,44 @@ mod tests {
         assert!(same_title(&ours, "High Output Management: A Guide"));
         assert!(!same_title(&ours, "High Output"));
         assert!(!same_title(&ours, "Management"));
+    }
+
+    #[test]
+    fn chapter_series_distinguishes_unrelated_titles() {
+        assert_eq!(chapter_series("Dune - Chapter 02"), Some("dune".into()));
+        assert_eq!(chapter_series("Emma_ch.10"), Some("emma".into()));
+        assert_eq!(chapter_series("1984"), None);
+        assert_eq!(chapter_series("March 2025"), None);
+        assert!(natural_key("Chapter 2") < natural_key("Chapter 10"));
+    }
+
+    #[test]
+    fn ordered_tracks_share_one_timeline() {
+        let track = |disc, number, name: &str| Track {
+            book: serde_json::from_value(serde_json::json!({
+                "asin": format!("LOCAL{disc}{number}"),
+                "path": format!("Shelf/{name}.mp3"),
+                "title": name, "added": 0, "duration_ms": 1500
+            }))
+            .unwrap(),
+            album: "One book".into(),
+            chapter: name.into(),
+            disc,
+            number,
+            embedded: false,
+        };
+        let books = group_tracks(
+            vec![track(2, 1, "A"), track(1, 2, "B"), track(1, 1, "C")],
+            false,
+        )
+        .unwrap();
+        assert_eq!(books.len(), 1);
+        let book = &books[0];
+        assert_eq!(book.title, "One book");
+        assert_eq!(book.duration_ms, 4500);
+        assert_eq!(book.chapters[0].title, "C");
+        assert_eq!(book.chapters[2].title, "A");
+        assert_eq!(book.parts[2].start_ms, 3000);
     }
 
     #[test]

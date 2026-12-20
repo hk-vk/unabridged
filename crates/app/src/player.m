@@ -140,7 +140,7 @@ static NSError *BAStreamError(NSInteger code, NSString *message) {
 @interface BAPlayer : NSObject
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) AVPlayerItem *item;
-@property (nonatomic, strong) AVURLAsset *asset;
+@property (nonatomic, strong) AVAsset *asset;
 @property (nonatomic, strong) BAStreamLoader *loader;
 @property (nonatomic) double knownDuration;
 @property (nonatomic) float chosenRate;
@@ -154,7 +154,7 @@ static NSError *BAStreamError(NSInteger code, NSString *message) {
     _Atomic double _seekTarget;
 }
 
-- (instancetype)initWithAsset:(AVURLAsset *)asset loader:(BAStreamLoader *)loader {
+- (instancetype)initWithAsset:(AVAsset *)asset loader:(BAStreamLoader *)loader {
     if ((self = [super init])) {
         _asset = asset;
         _loader = loader;
@@ -259,6 +259,49 @@ static NSError *BAStreamError(NSInteger code, NSString *message) {
 @end
 
 static BAPlayer *BA(void *handle) { return (__bridge BAPlayer *)handle; }
+
+// Build the timeline off the UI thread. The composition references the
+// original files, and AVPlayer handles seeking across the segment boundaries.
+void *ba_prepare_parts(const char *json) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        NSArray *parts = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        AVMutableComposition *composition = [AVMutableComposition composition];
+        AVMutableCompositionTrack *track = [composition addMutableTrackWithMediaType:AVMediaTypeAudio
+            preferredTrackID:kCMPersistentTrackID_Invalid];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        for (NSDictionary *part in parts) {
+            NSURL *url = [NSURL fileURLWithPath:part[@"path"]];
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+            AVAssetTrack *audio = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+            if (!audio) return NULL;
+            CMTime start = CMTimeMake([part[@"start_ms"] longLongValue], 1000);
+            CMTime length = CMTimeMake([part[@"length_ms"] longLongValue], 1000);
+            CMTimeRange range = audio.timeRange;
+            if (![track insertTimeRange:range ofTrack:audio atTime:start error:nil]) return NULL;
+            [track scaleTimeRange:CMTimeRangeMake(start, range.duration) toDuration:length];
+        }
+#pragma clang diagnostic pop
+        return parts.count ? (__bridge_retained void *)[composition copy] : NULL;
+    }
+}
+
+void ba_release_parts(void *handle) {
+    CFRelease(handle);
+}
+
+void *ba_player_open_parts(void *handle) {
+    @autoreleasepool {
+        AVComposition *asset = (__bridge AVComposition *)handle;
+        BAPlayer *player = [[BAPlayer alloc] initWithAsset:asset loader:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        player.knownDuration = CMTimeGetSeconds(asset.duration);
+#pragma clang diagnostic pop
+        return (__bridge_retained void *)player;
+    }
+}
 
 void *ba_player_open(const char *path) {
     @autoreleasepool {

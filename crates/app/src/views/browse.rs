@@ -262,7 +262,7 @@ impl Shell {
                     })
                     .on_drop(cx.listener(
                         |this, files: &gpui_kit::ExternalPaths, _, cx| {
-                            this.import_local_books(files.paths().to_vec(), cx);
+                            this.import_local_books(files.paths().to_vec(), false, cx);
                         },
                     ))
                 })
@@ -285,15 +285,22 @@ impl Shell {
                             div()
                                 .type_style(ui::text::CAPTION)
                                 .text_color(color)
-                                .child("Files stay in their original location."),
+                                .child("Tracks are grouped by album or chapter number."),
                         ),
                 )
                 .when(!self.importing, |area| {
                     area.child(
+                        Button::new("group-local-books")
+                            .label("Add as one book…")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_local_books(true, cx))),
+                    )
+                    .child(
                         Button::new("add-local-books")
                             .label("Choose files…")
                             .icon(Icon::Plus)
-                            .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.add_local_books(false, cx)),
+                            ),
                     )
                 })
         });
@@ -460,9 +467,9 @@ impl Shell {
                                 Some(
                                     Button::new(button_id)
                                         .label("Locate file…")
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.add_local_books(cx)),
-                                        )
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.add_local_books(false, cx)
+                                        }))
                                         .into_any_element(),
                                 )
                             } else {

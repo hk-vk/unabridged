@@ -567,6 +567,50 @@ fn transcribe(
     background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
+    if let Ok(asin) = audible::Asin::new(span.asin.clone()) {
+        let parts = crate::local::parts(&asin);
+        if !parts.is_empty() {
+            let mut lines = Vec::new();
+            for part in parts {
+                let offset = part.start_ms as f64 / 1000.;
+                let end = offset + part.length_ms as f64 / 1000.;
+                if from >= end || to <= offset {
+                    continue;
+                }
+                let mut segment = span.clone();
+                segment.audio = part.path;
+                transcribe_file(
+                    &segment,
+                    (from - offset).max(0.),
+                    to.min(end) - offset,
+                    stop,
+                    background,
+                    |mut line| {
+                        line.start += offset;
+                        line.end += offset;
+                        for (start, end) in &mut line.words {
+                            *start += offset;
+                            *end += offset;
+                        }
+                        lines.push(line.clone());
+                        on_line(line);
+                    },
+                )?;
+            }
+            return Ok(lines);
+        }
+    }
+    transcribe_file(span, from, to, stop, background, on_line)
+}
+
+fn transcribe_file(
+    span: &Span,
+    from: f64,
+    to: f64,
+    stop: Stop,
+    background: bool,
+    mut on_line: impl FnMut(Line),
+) -> Result<Vec<Line>, String> {
     if engine(span.locale) == Engine::Whisper {
         let (audio, locale) = (&span.audio, span.locale);
         return if background {

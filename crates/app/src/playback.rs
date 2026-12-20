@@ -271,7 +271,13 @@ impl Shell {
                             Some(position) => Some(position),
                             None => backend::position(&key, &asin)?,
                         };
+                        #[cfg(target_os = "macos")]
+                        let parts = crate::local::parts(&asin);
                         let stream = match local {
+                            #[cfg(target_os = "macos")]
+                            Some(_) if !parts.is_empty() => {
+                                Source::Parts(player::Composition::prepare(&parts)?)
+                            }
                             Some(path) => Source::File(path),
                             None => Source::Stream(streaming::Stream::open(&key, &asin, quality)?),
                         };
@@ -290,6 +296,8 @@ impl Shell {
                 };
                 let result = prepared.and_then(|(position, source)| {
                     let player = match &source {
+                        #[cfg(target_os = "macos")]
+                        Source::Parts(composition) => composition.open()?,
                         Source::File(path) => player::Player::open(path)?,
                         Source::Stream(source) => player::Player::open_stream(
                             source.clone(),
@@ -787,6 +795,8 @@ impl PlayerSlot {
 
 /// Where a book's audio comes from.
 enum Source {
+    #[cfg(target_os = "macos")]
+    Parts(player::Composition),
     File(std::path::PathBuf),
     Stream(std::sync::Arc<streaming::Stream>),
 }
