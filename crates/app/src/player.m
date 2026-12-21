@@ -262,6 +262,8 @@ static BAPlayer *BA(void *handle) { return (__bridge BAPlayer *)handle; }
 
 // Build the timeline off the UI thread. The composition references the
 // original files, and AVPlayer handles seeking across the segment boundaries.
+// Each part's length was measured at import, so the files open without
+// precise timing, which for MP3 means reading every file end to end.
 void *ba_prepare_parts(const char *json) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
@@ -273,14 +275,20 @@ void *ba_prepare_parts(const char *json) {
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         for (NSDictionary *part in parts) {
             NSURL *url = [NSURL fileURLWithPath:part[@"path"]];
-            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
-            AVAssetTrack *audio = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
-            if (!audio) return NULL;
             CMTime start = CMTimeMake([part[@"start_ms"] longLongValue], 1000);
             CMTime length = CMTimeMake([part[@"length_ms"] longLongValue], 1000);
-            CMTimeRange range = audio.timeRange;
-            if (![track insertTimeRange:range ofTrack:audio atTime:start error:nil]) return NULL;
-            [track scaleTimeRange:CMTimeRangeMake(start, range.duration) toDuration:length];
+            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+            AVAssetTrack *audio = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+            if (!audio) return NULL;
+            if (![track insertTimeRange:CMTimeRangeMake(kCMTimeZero, length) ofTrack:audio atTime:start error:nil]) {
+                // The estimate fell short of the measured length: measure again.
+                asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+                audio = [asset tracksWithMediaType:AVMediaTypeAudio].firstObject;
+                if (!audio) return NULL;
+                CMTimeRange range = audio.timeRange;
+                if (![track insertTimeRange:range ofTrack:audio atTime:start error:nil]) return NULL;
+                [track scaleTimeRange:CMTimeRangeMake(start, range.duration) toDuration:length];
+            }
         }
 #pragma clang diagnostic pop
         return parts.count ? (__bridge_retained void *)[composition copy] : NULL;

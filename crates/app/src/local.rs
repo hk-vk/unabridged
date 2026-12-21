@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+mod chapters;
+
 const PREFIX: &str = "LOCAL";
 const AUDIO: [&str; 5] = ["m4b", "m4a", "mp3", "aac", "mp4"];
 /// Books without chapters are split into parts this long, so chapter skips,
@@ -280,12 +282,34 @@ pub fn import(paths: Vec<PathBuf>, one_book: bool) -> anyhow::Result<Imported> {
     files.dedup();
     let mut result = Imported::default();
     let mut found = Vec::new();
-    for path in files {
+    // Reading a file is mostly waiting on the disk, so read several at once.
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    let chunk = files.len().div_ceil(workers).max(1);
+    let read: Vec<(PathBuf, anyhow::Result<Track>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = files
+            .chunks(chunk)
+            .map(|paths| {
+                scope.spawn(move || {
+                    paths
+                        .iter()
+                        .map(|p| (p.clone(), read_book(p)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for (path, outcome) in read {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match read_book(&path) {
+        match outcome {
             Ok(book) => found.push(book),
             Err(error) => result.failed.push(format!("{name}: {error}")),
         }
@@ -293,13 +317,20 @@ pub fn import(paths: Vec<PathBuf>, one_book: bool) -> anyhow::Result<Imported> {
     if one_book && !result.failed.is_empty() {
         anyhow::bail!("Couldn’t assemble the book. {}", result.failed[0]);
     }
-    let books = group_tracks(found, one_book)?;
+    let mut books = group_tracks(found, one_book)?;
+    for book in &mut books {
+        if let Some(listed) = chapters::beside(book) {
+            book.chapters = listed;
+        }
+    }
     update(|list| {
         for book in books {
             if let Some(existing) = list.iter_mut().find(|b| b.asin == book.asin) {
                 // Same audio, maybe moved: follow it.
                 existing.path = book.path;
                 existing.parts = book.parts;
+                existing.chapters = book.chapters;
+                existing.duration_ms = book.duration_ms;
                 result.already += 1;
             } else {
                 result.added.push(book.title.clone());
@@ -321,6 +352,9 @@ struct Metadata {
     duration: f64,
     #[serde(default)]
     chapters: Vec<MetadataChapter>,
+    /// OverDrive's MediaMarkers XML, when the file has it.
+    #[serde(default)]
+    markers: Option<String>,
     #[serde(default)]
     cover: bool,
 }
@@ -375,7 +409,8 @@ struct Track {
     disc: u32,
     number: u32,
     chapter: String,
-    embedded: bool,
+    /// The chapters the file itself names (tags, CHAP frames, markers).
+    own: Vec<LocalChapter>,
 }
 
 fn read_book(path: &Path) -> anyhow::Result<Track> {
@@ -403,7 +438,7 @@ fn read_book(path: &Path) -> anyhow::Result<Track> {
         }
     });
     let chapter = tagged.filter(|s| s != &album).unwrap_or(stem);
-    let mut chapters: Vec<LocalChapter> = meta
+    let mut own: Vec<LocalChapter> = meta
         .chapters
         .iter()
         .map(|c| LocalChapter {
@@ -413,6 +448,13 @@ fn read_book(path: &Path) -> anyhow::Result<Track> {
         })
         .filter(|c| c.length_ms > 0)
         .collect();
+    if own.iter().all(|c| c.title.is_empty()) {
+        let tagged = chapters::in_file(path, meta.markers.as_deref());
+        if own.is_empty() || tagged.iter().any(|(title, _)| !title.is_empty()) {
+            own = chapters::place(tagged, duration_ms);
+        }
+    }
+    let mut chapters = own.clone();
     if chapters.len() <= 1 {
         chapters = (0..duration_ms.div_ceil(PART_MS))
             .map(|n| LocalChapter {
@@ -427,7 +469,7 @@ fn read_book(path: &Path) -> anyhow::Result<Track> {
         chapter,
         disc: meta.disc,
         number: meta.track,
-        embedded: meta.chapters.len() > 1,
+        own,
         book: LocalBook {
             parts: Vec::new(),
             asin,
@@ -520,7 +562,11 @@ fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Vec<LocalB
                 .to_string_lossy()
                 .to_lowercase();
             let series = chapter_series(&name);
-            if track.embedded || (track.album.is_empty() && track.number == 0 && series.is_none()) {
+            // A file with chapters of its own is a whole book unless its
+            // album tag ties it to others, like an m4b split in two.
+            if track.album.is_empty()
+                && (track.own.len() > 1 || (track.number == 0 && series.is_none()))
+            {
                 books.push(track.book);
                 continue;
             }
@@ -601,20 +647,34 @@ fn assemble(mut tracks: Vec<Track>) -> anyhow::Result<LocalBook> {
             start_ms,
             length_ms,
         });
-        if track.embedded {
-            for mut chapter in track.book.chapters.clone() {
+        if track.own.len() > 1 {
+            for mut chapter in track.own.clone() {
                 chapter.start_ms += start_ms;
                 book.chapters.push(chapter);
             }
         } else {
+            let named = track
+                .own
+                .first()
+                .map(|c| c.title.trim())
+                .filter(|t| !t.is_empty());
+            let title = named.map_or_else(
+                || chapters::tidy(&track.chapter, &track.album, &track.book.authors),
+                str::to_owned,
+            );
             book.chapters.push(LocalChapter {
-                title: track.chapter.clone(),
+                title: if title.is_empty() {
+                    format!("Part {}", book.chapters.len() + 1)
+                } else {
+                    title
+                },
                 start_ms,
                 length_ms,
             });
         }
         book.duration_ms += length_ms;
     }
+    book.chapters = chapters::merge(std::mem::take(&mut book.chapters));
     book.asin = format!("{PREFIX}{}", &hex::encode(hash.finalize())[..15]).to_uppercase();
     // Own the artwork independently of any previously imported single track.
     if let Some(source) = tracks.iter().find_map(|t| t.book.cover.as_ref()) {
@@ -966,7 +1026,7 @@ mod tests {
             chapter: name.into(),
             disc,
             number,
-            embedded: false,
+            own: Vec::new(),
         };
         let books = group_tracks(
             vec![track(2, 1, "A"), track(1, 2, "B"), track(1, 1, "C")],

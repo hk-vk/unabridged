@@ -37,28 +37,49 @@ static NSInteger tag_number(NSArray<AVMetadataItem *> *items, NSString *id3, NSS
     return 0;
 }
 
-// JSON: {"title","author","narrator","album","duration","chapters":[{"title","start","duration"}],"cover":bool}.
+// JSON: {"title","author","narrator","album","duration","chapters":[{"title","start","duration"}],"markers","cover":bool}.
 // Writes the embedded cover image to cover_path when there is one. Caller frees.
 char *ba_local_metadata(const char *path, const char *cover_path) {
     @autoreleasepool {
         NSString *file = [NSString stringWithUTF8String:path];
         if (!file) return NULL;
         NSURL *url = [NSURL fileURLWithPath:file];
-        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+        // Tags and chapters need no precise timing. The length comes from
+        // AVAudioFile, which is exact and a few times faster than a precise
+        // asset, which reads a whole MP3 to time it.
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         if (![asset tracksWithMediaType:AVMediaTypeAudio].count) return NULL;
-        CMTime time = asset.duration;
-        double duration = CMTIME_IS_NUMERIC(time) ? CMTimeGetSeconds(time) : 0;
+        double duration = 0;
+        AVAudioFile *audio = [[AVAudioFile alloc] initForReading:url error:nil];
+        if (audio && audio.processingFormat.sampleRate > 0) duration = (double)audio.length / audio.processingFormat.sampleRate;
+        if (!(duration > 0) || !isfinite(duration)) {
+            AVURLAsset *precise = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+            CMTime time = precise.duration;
+            duration = CMTIME_IS_NUMERIC(time) ? CMTimeGetSeconds(time) : 0;
+        }
         NSMutableArray<AVMetadataItem *> *items = [NSMutableArray arrayWithArray:asset.commonMetadata];
         for (NSString *format in asset.availableMetadataFormats) {
             [items addObjectsFromArray:[asset metadataForFormat:format]];
         }
         NSMutableArray *chapters = [NSMutableArray array];
         NSArray<AVTimedMetadataGroup *> *groups = [asset chapterMetadataGroupsBestMatchingPreferredLanguages:[NSLocale preferredLanguages]];
+        // Chapter tracks tagged "und" or another language match no preferred
+        // language, so take the first locale that has any.
+        for (NSLocale *locale in asset.availableChapterLocales) {
+            if (groups.count) break;
+            groups = [asset chapterMetadataGroupsWithTitleLocale:locale containingItemsWithCommonKeys:nil];
+        }
 #pragma clang diagnostic pop
         for (AVTimedMetadataGroup *group in groups) {
-            NSString *title = first_string(group.items, @[AVMetadataCommonKeyTitle], @[]) ?: @"";
+            NSString *title = first_string(group.items, @[AVMetadataCommonKeyTitle], @[]);
+            // Some chapter tracks store the name under a plain "title" key.
+            for (AVMetadataItem *item in group.items) {
+                if (title.length) break;
+                title = item.stringValue;
+            }
+            if (!title) title = @"";
             double start = CMTimeGetSeconds(group.timeRange.start);
             double length = CMTimeGetSeconds(group.timeRange.duration);
             if (!isfinite(start) || !isfinite(length)) continue;
@@ -70,6 +91,11 @@ char *ba_local_metadata(const char *path, const char *cover_path) {
             @[AVMetadataIdentifierID3MetadataLeadPerformer, AVMetadataIdentifierID3MetadataBand, AVMetadataIdentifieriTunesMetadataArtist, AVMetadataIdentifieriTunesMetadataAlbumArtist]);
         NSString *narrator = first_string(items, @[],
             @[AVMetadataIdentifierID3MetadataComposer, AVMetadataIdentifieriTunesMetadataComposer]);
+        NSString *markers = nil;
+        for (AVMetadataItem *item in items) {
+            NSString *value = item.stringValue;
+            if ([value containsString:@"<Markers>"]) { markers = value; break; }
+        }
         BOOL cover = NO;
         if (cover_path) {
             NSArray<AVMetadataItem *> *art = [AVMetadataItem metadataItemsFromArray:items withKey:AVMetadataCommonKeyArtwork keySpace:nil];
@@ -91,6 +117,7 @@ char *ba_local_metadata(const char *path, const char *cover_path) {
             @"narrator": narrator ?: [NSNull null],
             @"duration": @(isfinite(duration) ? duration : 0),
             @"chapters": chapters,
+            @"markers": markers ?: [NSNull null],
             @"cover": @(cover),
         };
         NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
