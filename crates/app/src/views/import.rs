@@ -100,6 +100,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .p(px(10.))
+                .child(notice_drags_after_typing())
                 .child(
                     div()
                         .size_full()
@@ -458,9 +459,75 @@ fn caption(book: &Found, split: Option<bool>) -> String {
     parts.join(", ")
 }
 
+/// Lets files be dropped right after a key press. GPUI treats nothing as under
+/// the pointer from a key press until the pointer moves, and files dragged in
+/// from another app don't count as it moving, on any platform.
+fn notice_drags_after_typing() -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            window.on_mouse_event(|event: &gpui_kit::MouseMoveEvent, phase, window, cx| {
+                if phase.capture() && window.last_input_was_keyboard() && cx.has_active_drag() {
+                    let moved = gpui_kit::PlatformInput::MouseMove(event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct DropTarget {
+        dropped: Vec<std::path::PathBuf>,
+    }
+
+    impl Render for DropTarget {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("target")
+                .size_full()
+                .child(notice_drags_after_typing())
+                .on_drop(cx.listener(|this, files: &gpui_kit::ExternalPaths, _, _| {
+                    this.dropped.extend(files.paths().iter().cloned());
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn files_can_be_dropped_right_after_typing(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{FileDropEvent, PlatformInput};
+        let (target, cx) = cx.add_window_view(|_, _| DropTarget {
+            dropped: Vec::new(),
+        });
+        let book = std::path::PathBuf::from("Dune.m4b");
+        let position = gpui_kit::point(px(50.), px(50.));
+        let paths = || gpui_kit::ExternalPaths([book.clone()].into_iter().collect());
+        for _ in 0..2 {
+            cx.simulate_keystrokes("a");
+            for event in [
+                FileDropEvent::Entered {
+                    position,
+                    paths: paths(),
+                },
+                FileDropEvent::Submit { position },
+                FileDropEvent::Ended,
+            ] {
+                cx.update(|window, cx| {
+                    window.dispatch_event(PlatformInput::FileDrop(event), cx);
+                });
+                cx.run_until_parked();
+            }
+        }
+        target.read_with(cx, |target, _| {
+            assert_eq!(target.dropped, [book.clone(), book.clone()]);
+        });
+    }
 
     #[test]
     fn captions_say_where_chapters_came_from() {

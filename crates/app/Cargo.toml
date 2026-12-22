@@ -62,6 +62,11 @@ windows-core = "0.61"
 windows-future = "0.2"
 windows = { version = "0.61.3", features = ["Media", "Media_Playback", "Media_Core", "Storage", "Storage_Streams", "Foundation", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Registry", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Data_Pdf"] }
 
+[dev-dependencies]
+# The version gpui-kit uses, with its test windows. gpui-kit's own test-support
+# feature can't be resolved.
+gpui = { package = "gpui-pre", version = "0.3.12", features = ["test-support"] }
+
 [features]
 # Lets self_update read a test feed and key from the environment, to rehearse
 # an update locally. Never enabled for releases.

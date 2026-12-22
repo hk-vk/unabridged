@@ -83,6 +83,15 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                 .collect();
             if !paths.is_empty() {
                 if hover.is_some() {
+                    // Right after typing, which GPUI's own drops ignore.
+                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                        let key = gpui_kit::KeyDownEvent {
+                            keystroke: gpui_kit::Keystroke::parse("down").unwrap_or_default(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        };
+                        window.dispatch_event(gpui_kit::PlatformInput::KeyDown(key), cx);
+                    });
                     let paths = gpui_kit::ExternalPaths(paths.into_iter().collect());
                     drag(gpui_kit::FileDropEvent::Entered { position, paths }, cx);
                 } else {
