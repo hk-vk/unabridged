@@ -1,5 +1,13 @@
 use std::path::PathBuf;
 
+/// The folder all of the app's data lives in. `tools/install-preview.sh`
+/// builds a second copy of the app under another name, so the two never
+/// share a sign-in or a library.
+const FOLDER: &str = match option_env!("UNABRIDGED_DATA_FOLDER") {
+    Some(name) => name,
+    None => "Better Audible",
+};
+
 fn environment(name: &str) -> anyhow::Result<PathBuf> {
     // The XDG spec ignores relative values; an empty one is relative too.
     std::env::var_os(name)
@@ -16,17 +24,17 @@ pub fn support() -> anyhow::Result<PathBuf> {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let root = environment("XDG_DATA_HOME")
         .or_else(|_| environment("HOME").map(|p| p.join(".local/share")))?;
-    Ok(root.join("Better Audible"))
+    Ok(root.join(FOLDER))
 }
 
 pub fn cache() -> anyhow::Result<PathBuf> {
     #[cfg(target_os = "macos")]
-    let root = environment("HOME")?.join("Library/Caches/Better Audible");
+    let root = environment("HOME")?.join("Library/Caches").join(FOLDER);
     #[cfg(target_os = "windows")]
-    let root = environment("LOCALAPPDATA")?.join("Better Audible/Caches");
+    let root = environment("LOCALAPPDATA")?.join(FOLDER).join("Caches");
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let root = environment("XDG_CACHE_HOME")
         .or_else(|_| environment("HOME").map(|p| p.join(".cache")))?
-        .join("Better Audible");
+        .join(FOLDER);
     Ok(root)
 }
