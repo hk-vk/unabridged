@@ -103,25 +103,39 @@ impl Shell {
                     cx,
                 )
             });
-            let ask = (book.source == ChapterSource::Missing && answer.is_none()).then(|| {
-                let (split, whole) = (book.asin.clone(), book.asin.clone());
-                question("Split it into parts so you can skip around?".into())
-                    .child(
-                        Button::new(format!("split-{}", book.asin))
-                            .label("Every 20 minutes")
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.answer_split(split.clone(), true, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("whole-{}", book.asin))
-                            .label("Keep as one")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.answer_split(whole.clone(), false, cx)
-                            })),
-                    )
-            });
+            // Other questions about this book come first, and a book shorter
+            // than a part has nothing to split.
+            let waiting = found
+                .maybe_one
+                .iter()
+                .any(|group| group.asins.contains(&book.asin))
+                || found
+                    .part_of
+                    .as_ref()
+                    .is_some_and(|part| part.asin == book.asin);
+            let ask = (book.source == ChapterSource::Missing
+                && answer.is_none()
+                && !waiting
+                && book.duration_ms > crate::local::PART_MS)
+                .then(|| {
+                    let (split, whole) = (book.asin.clone(), book.asin.clone());
+                    question("Split it into parts so you can skip around?".into())
+                        .child(
+                            Button::new(format!("split-{}", book.asin))
+                                .label("Every 20 minutes")
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_split(split.clone(), true, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("whole-{}", book.asin))
+                                .label("Keep as one")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_split(whole.clone(), false, cx)
+                                })),
+                        )
+                });
             row().children(cover).child(
                 div()
                     .flex_1()
@@ -165,12 +179,22 @@ impl Shell {
                     .flex_col()
                     .child(div().type_style(ui::text::BODY_MEDIUM).child(what))
                     .child(
-                        question("Add the whole folder as one book?".into()).child(
-                            Button::new("add-part-folder")
-                                .label("Add folder")
-                                .variant(ButtonVariant::Primary)
-                                .on_click(cx.listener(|this, _, _, cx| this.add_part_folder(cx))),
-                        ),
+                        question("Add the whole folder as one book?".into())
+                            .child(
+                                Button::new("add-part-folder")
+                                    .label("Add folder")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.add_part_folder(cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("keep-part")
+                                    .label("Keep this file alone")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.keep_part_alone(cx)),
+                                    ),
+                            ),
                     ),
             )
         });

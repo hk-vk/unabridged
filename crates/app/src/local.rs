@@ -20,7 +20,7 @@ const AUDIO: [&str; 9] = [
 /// Books without chapters are split into parts this long, so chapter skips,
 /// the chapter sleep timer and read along (which works a chapter at a time)
 /// still have something to hold on to.
-const PART_MS: u64 = 20 * 60 * 1000;
+pub(crate) const PART_MS: u64 = 20 * 60 * 1000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LocalChapter {
@@ -528,7 +528,9 @@ fn part_of(book: &LocalBook, source: ChapterSource, imported: &[PathBuf]) -> Opt
     let folder = disc_folder(files[0]);
     let mut set = Vec::new();
     collect(folder, &mut set, &mut Vec::new(), 1);
-    set.retain(|path| series(path).as_ref() == Some(&key));
+    // Only this folder and its disc folders, the way an import groups
+    // them, so other folders' numbered files don't count.
+    set.retain(|path| disc_folder(path) == folder && series(path).as_ref() == Some(&key));
     set.sort_by_cached_key(|path| natural_key(&path.to_string_lossy()));
     if set.len() <= files.len() || set.iter().all(|path| imported.contains(path)) {
         return None;
@@ -1404,6 +1406,51 @@ mod tests {
             groups[0].asins,
             ["/Dune/Disc 1/a.mp3", "/Dune/Disc 2/b.mp3"]
         );
+    }
+
+    #[test]
+    fn a_part_counts_only_its_own_folder() {
+        let dir = std::env::temp_dir().join(format!("local-part-{}", std::process::id()));
+        let files = [
+            "Book/Part01.mp3",
+            "Book/Part02.mp3",
+            "Book/Part03.mp3",
+            "Book/notes.txt",
+            "Book/Extras/Part09.mp3",
+            "Dune/Disc 1/Track 01.mp3",
+            "Dune/Disc 2/Track 01.mp3",
+            "Downloads/01 Intro.mp3",
+            "Downloads/Album/02 Song.mp3",
+            "Downloads/Album/03 Song.mp3",
+        ];
+        for name in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"").unwrap();
+        }
+        let part = |name: &str, imported: &[&str]| {
+            let path = dir.join(name);
+            let book: LocalBook = serde_json::from_value(serde_json::json!({
+                "asin": "LOCAL", "path": path, "title": name, "added": 0, "duration_ms": 1000
+            }))
+            .unwrap();
+            let imported: Vec<PathBuf> = imported.iter().map(|name| dir.join(name)).collect();
+            part_of(&book, ChapterSource::Missing, &imported).map(|part| (part.part, part.of))
+        };
+        assert_eq!(
+            part("Book/Part03.mp3", &["Book/Part03.mp3"]),
+            Some((Some(3), 3))
+        );
+        assert_eq!(
+            part("Dune/Disc 2/Track 01.mp3", &["Dune/Disc 2/Track 01.mp3"]),
+            Some((Some(2), 2))
+        );
+        assert_eq!(
+            part("Downloads/01 Intro.mp3", &["Downloads/01 Intro.mp3"]),
+            None
+        );
+        assert_eq!(part("Book/Part01.mp3", &files[..3]), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

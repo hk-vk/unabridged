@@ -592,7 +592,9 @@ fn open_main_window(cx: &mut gpui_kit::App) {
             smoke_open_mini(_handle, cx);
             #[cfg(debug_assertions)]
             tour::start(_handle, cx);
-            if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none() {
+            if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none()
+                && std::env::var_os("BETTER_AUDIBLE_IMPORT_DEMO").is_none()
+            {
                 cx.activate(true);
             }
         }

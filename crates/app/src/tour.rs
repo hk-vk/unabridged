@@ -8,7 +8,66 @@ use crate::*;
 
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// `BETTER_AUDIBLE_IMPORT_DEMO` runs imports in an invisible window, for
+/// screenshots of the On this Mac page: scenarios are separated by `;`,
+/// the paths of one by `|`, and an empty scenario is the page before any
+/// import. It prints `DEMO <n>` once each has settled. Run it with HOME set
+/// to a scratch folder, so the imports don't touch the real library.
+fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
+    let Ok(scenarios) = std::env::var("BETTER_AUDIBLE_IMPORT_DEMO") else {
+        return;
+    };
+    let shell = handle.update(cx, |root, window, _| {
+        ghost(window);
+        root.view().clone().downcast::<Shell>().ok()
+    });
+    let Ok(Some(shell)) = shell else {
+        eprintln!("DEMO failed: no app view");
+        return;
+    };
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        let wait = |ms: u64| executor.timer(std::time::Duration::from_millis(ms));
+        wait(1500).await;
+        shell.update(cx, |shell, cx| {
+            shell.account = Account::Ready(backend::Library {
+                items: Vec::new(),
+                marketplace: "us".into(),
+                account_key: "0".repeat(64),
+                offline: true,
+                listened: Default::default(),
+            });
+            shell.reload_local_books(cx);
+            shell.page = Page::OnThisMac;
+            cx.notify();
+        });
+        for (n, scenario) in scenarios.split(';').enumerate() {
+            let paths: Vec<std::path::PathBuf> = scenario
+                .split('|')
+                .filter(|path| !path.is_empty())
+                .map(Into::into)
+                .collect();
+            if !paths.is_empty() {
+                shell.update(cx, |shell, cx| shell.import_local_books(paths, cx));
+                while shell.update(cx, |shell, _| {
+                    matches!(shell.import, crate::library::LocalImport::Reading)
+                }) {
+                    wait(200).await;
+                }
+            }
+            // Covers load once drawn.
+            wait(2500).await;
+            println!("DEMO {n}");
+            wait(2500).await;
+        }
+        println!("DEMO done");
+        shell.update(cx, |_, cx| cx.quit());
+    })
+    .detach();
+}
+
 pub(crate) fn start(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
+    import_demo(handle, cx);
     if std::env::var_os("BETTER_AUDIBLE_TOUR").is_none() {
         return;
     }

@@ -974,6 +974,14 @@ impl Shell {
         .detach();
     }
 
+    /// Keeps a part as its own book, without the rest of its folder.
+    pub(crate) fn keep_part_alone(&mut self, cx: &mut Context<Self>) {
+        if let LocalImport::Done(review) = &mut self.import {
+            review.found.part_of = None;
+        }
+        cx.notify();
+    }
+
     /// Adds the whole folder a part came from, in place of the part alone.
     pub(crate) fn add_part_folder(&mut self, cx: &mut Context<Self>) {
         let LocalImport::Done(review) = &self.import else {
