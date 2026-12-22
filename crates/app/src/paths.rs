@@ -8,6 +8,10 @@ const FOLDER: &str = match option_env!("UNABRIDGED_DATA_FOLDER") {
     None => "Better Audible",
 };
 
+/// Whether this is such a second copy.
+#[cfg(target_os = "macos")]
+pub const SECOND_COPY: bool = option_env!("UNABRIDGED_DATA_FOLDER").is_some();
+
 fn environment(name: &str) -> anyhow::Result<PathBuf> {
     // The XDG spec ignores relative values; an empty one is relative too.
     std::env::var_os(name)

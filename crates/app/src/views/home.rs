@@ -546,6 +546,9 @@ impl Shell {
                                     color,
                                     cx.theme().colors.ink,
                                 )
+                                .when(self.says_your_file(&item.asin), |credits| {
+                                    credits.child(div().text_color(color).child(super::YOUR_FILE))
+                                })
                                 .mt(px(8.)),
                             )
                             .child(

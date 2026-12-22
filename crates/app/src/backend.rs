@@ -152,6 +152,10 @@ impl CredentialStore for MovedFromKeychain {
         if let Some(credentials) = self.file.load(profile)? {
             return Ok(Some(credentials));
         }
+        // The Keychain item is the main app's.
+        if crate::paths::SECOND_COPY {
+            return Ok(None);
+        }
         let Some(credentials) = self.keychain.load(profile)? else {
             return Ok(None);
         };
@@ -170,6 +174,9 @@ impl CredentialStore for MovedFromKeychain {
 
     fn delete(&self, profile: &str) -> audible::Result<()> {
         self.file.delete(profile)?;
+        if crate::paths::SECOND_COPY {
+            return Ok(());
+        }
         self.keychain.delete(profile)
     }
 }
@@ -259,30 +266,52 @@ fn record_path(
     folder: &str,
     asin: &audible::Asin,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let in_account = |key: &str| -> anyhow::Result<_> {
-        Ok(account_directory(key)?
-            .join(folder)
-            .join(format!("{asin}.json")))
+    let key = if crate::local::is_local(asin) {
+        OWN_FILES_KEY
+    } else {
+        key
     };
-    let path = in_account(key)?;
-    if !crate::local::is_local(asin) {
-        return Ok(path);
-    }
-    let own = in_account(OWN_FILES_KEY)?;
-    adopt_record(&path, &own);
-    Ok(own)
+    Ok(account_directory(key)?
+        .join(folder)
+        .join(format!("{asin}.json")))
 }
 
-/// Moves a record of an own file, saved while those were kept with the
-/// account, to where they live now.
-fn adopt_record(from: &std::path::Path, to: &std::path::Path) {
-    if from != to
-        && from.is_file()
-        && !to.exists()
-        && let Some(parent) = to.parent()
-        && std::fs::create_dir_all(parent).is_ok()
-    {
-        let _ = std::fs::rename(from, to);
+/// Gathers the places and bookmarks in own files that earlier builds saved
+/// with each account: the newest place, and every bookmark.
+fn adopt_own_records(accounts: &std::path::Path) {
+    let own = accounts.join(OWN_FILES_KEY);
+    let entries =
+        |path: std::path::PathBuf| std::fs::read_dir(path).into_iter().flatten().flatten();
+    let modified = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    for account in entries(accounts.to_owned()).map(|entry| entry.path()) {
+        if account == own {
+            continue;
+        }
+        for folder in ["Positions", "Bookmarks"] {
+            for record in entries(account.join(folder)) {
+                let from = record.path();
+                let is_own = from
+                    .file_stem()
+                    .and_then(|stem| audible::Asin::new(stem.to_str()?).ok())
+                    .is_some_and(|asin| crate::local::is_local(&asin));
+                if !is_own || std::fs::create_dir_all(own.join(folder)).is_err() {
+                    continue;
+                }
+                let to = own.join(folder).join(record.file_name());
+                if folder == "Positions" {
+                    // Renaming keeps the time, which is when it was last played.
+                    if modified(&from) > modified(&to) {
+                        let _ = std::fs::rename(&from, &to);
+                    }
+                } else if let Ok(saved) = read_bookmark_positions(&from)
+                    && saved
+                        .into_iter()
+                        .all(|position| update_bookmark_file(&to, position, true).is_ok())
+                {
+                    let _ = std::fs::remove_file(&from);
+                }
+            }
+        }
     }
 }
 
@@ -494,6 +523,12 @@ fn parse_audible_time(text: &str) -> Option<i64> {
 /// place wins while it is waiting to sync or is further along; a place
 /// further along on Audible (another device) keeps Audible's figure.
 fn apply_local_positions(library: &mut Library) {
+    static ADOPTED: std::sync::Once = std::sync::Once::new();
+    ADOPTED.call_once(|| {
+        if let Ok(support) = crate::paths::support() {
+            adopt_own_records(&support.join("Accounts"));
+        }
+    });
     for item in &mut library.items {
         let Some(saved) = local_position(&library.account_key, &item.asin) else {
             continue;
@@ -600,6 +635,11 @@ pub fn restore() -> anyhow::Result<Option<Library>> {
         return Ok(None);
     };
     fetch_library(&rt, &client).map(Some)
+}
+
+/// Whether a sign-in is saved here, even if its library didn't load.
+pub fn has_sign_in() -> bool {
+    store().is_ok_and(|store| store.load(PROFILE).is_ok_and(|saved| saved.is_some()))
 }
 
 pub fn sign_in(session: LoginSession, redirect: String) -> anyhow::Result<Library> {
@@ -1077,22 +1117,58 @@ mod tests {
     }
 
     #[test]
-    fn records_of_own_files_move_out_of_the_account_once() {
-        let directory =
+    fn own_records_are_gathered_from_every_account() {
+        let accounts =
             std::env::temp_dir().join(format!("better-audible-adopt-test-{}", std::process::id()));
-        let (old, own) = (
-            directory.join("account/a.json"),
-            directory.join("own/a.json"),
+        let path = |key: &str, folder: &str, asin: &str| {
+            accounts.join(key).join(folder).join(format!("{asin}.json"))
+        };
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let (local, bought) = ("LOCAL0000000000", "B000000001");
+        let place = |key: &str, asin: &str, millis: u64, seconds: u64| {
+            let path = path(key, "Positions", asin);
+            let saved = SavedPosition {
+                millis,
+                pending: false,
+            };
+            write_json(&path, &saved).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let saved_place = || {
+            let bytes = std::fs::read(path(OWN_FILES_KEY, "Positions", local)).unwrap();
+            serde_json::from_slice::<SavedPosition>(&bytes)
+                .unwrap()
+                .millis
+        };
+        place(&a, local, 1_000, 100);
+        place(&b, local, 2_000, 200);
+        place(&a, bought, 3_000, 300);
+        for (key, position) in [(&a, 5_000), (&b, 9_000)] {
+            update_bookmark_file(&path(key, "Bookmarks", local), position, true).unwrap();
+        }
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 2_000);
+        let own_bookmarks = path(OWN_FILES_KEY, "Bookmarks", local);
+        assert_eq!(
+            read_bookmark_positions(&own_bookmarks).unwrap(),
+            [5_000, 9_000]
         );
-        update_bookmark_file(&old, 5_000, true).unwrap();
-        adopt_record(&old, &own);
-        assert_eq!(read_bookmark_positions(&own).unwrap(), vec![5_000]);
-        assert!(!old.exists());
-        // A newer record is never replaced.
-        update_bookmark_file(&old, 9_000, true).unwrap();
-        adopt_record(&old, &own);
-        assert_eq!(read_bookmark_positions(&own).unwrap(), vec![5_000]);
-        std::fs::remove_dir_all(directory).unwrap();
+        // Audible books stay with their account.
+        assert!(path(&a, "Positions", bought).exists());
+        // An older place never replaces a newer one; a newer one does.
+        place(&a, local, 4_000, 150);
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 2_000);
+        place(&a, local, 5_000, 400);
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 5_000);
+        // A bookmark removed since stays removed.
+        update_bookmark_file(&own_bookmarks, 5_000, false).unwrap();
+        adopt_own_records(&accounts);
+        assert_eq!(read_bookmark_positions(&own_bookmarks).unwrap(), [9_000]);
+        std::fs::remove_dir_all(accounts).unwrap();
     }
 
     #[test]

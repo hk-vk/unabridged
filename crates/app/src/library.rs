@@ -15,6 +15,9 @@ impl Shell {
             // Reading positions for a large library can involve hundreds of files.
             if let Some(library) = cx.background_spawn(async { backend::cached() }).await {
                 let _ = this.update(cx, |this, cx| {
+                    if this.left_account() {
+                        return;
+                    }
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
                     cx.notify();
@@ -22,6 +25,9 @@ impl Shell {
             }
             let result = cx.background_spawn(async { backend::restore() }).await;
             let _ = this.update(cx, |this, cx| {
+                if this.left_account() {
+                    return;
+                }
                 this.library_fetched = Some(std::time::Instant::now());
                 this.account = match result {
                     Ok(Some(library)) => Account::Ready(library),
@@ -46,6 +52,12 @@ impl Shell {
             Account::Loading => LOCAL_IMPORT && self.prefs.own_files,
             _ => false,
         }
+    }
+
+    /// Whether the listener signed out, or moved on from it, while the
+    /// account was still loading.
+    fn left_account(&self) -> bool {
+        self.own_files_only() || matches!(self.account, Account::SignedOut | Account::SigningIn(_))
     }
 
     fn load_own_files(&mut self, cx: &mut Context<Self>) {
@@ -114,13 +126,17 @@ impl Shell {
         finished: bool,
         cx: &mut Context<Self>,
     ) {
-        let Account::Ready(library) = &mut self.account else {
-            return;
+        let key = match &mut self.account {
+            Account::Ready(library) => {
+                if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+                    crate::books::set_book_finished(item, finished);
+                }
+                library.account_key.clone()
+            }
+            // An own file can play on while an account is being connected.
+            _ if crate::local::is_local(&asin) => String::new(),
+            _ => return,
         };
-        let key = library.account_key.clone();
-        if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
-            crate::books::set_book_finished(item, finished);
-        }
         cx.notify();
         let asin_for_result = asin.clone();
         cx.spawn(async move |this, cx| {
@@ -420,16 +436,24 @@ impl Shell {
         self.connecting_after_sign_in = true;
         // Before the result, so a library that fails to load is retried from
         // Audible.
-        self.prefs.own_files = false;
+        let had_own_files = std::mem::take(&mut self.prefs.own_files);
         self.save_prefs(cx);
         self.account = Account::Loading;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { backend::sign_in(session, address) })
+            let (result, signed_in) = cx
+                .background_spawn(async move {
+                    let result = backend::sign_in(session, address);
+                    let signed_in = result.is_ok() || backend::has_sign_in();
+                    (result, signed_in)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.connecting_after_sign_in = false;
+                if had_own_files && !signed_in {
+                    this.prefs.own_files = true;
+                    this.save_prefs(cx);
+                }
                 this.account = match result {
                     Ok(library) => Account::Ready(library),
                     Err(error) => Account::Error(error.to_string()),
@@ -788,10 +812,11 @@ impl Shell {
         add: bool,
         cx: &mut Context<Self>,
     ) {
-        let Account::Ready(library) = &self.account else {
-            return;
+        let key = match &self.account {
+            Account::Ready(library) => library.account_key.clone(),
+            _ if crate::local::is_local(&asin) => String::new(),
+            _ => return,
         };
-        let key = library.account_key.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(

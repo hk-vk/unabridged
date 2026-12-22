@@ -495,5 +495,8 @@ mod tests {
             skip_line(Skip::Ebook, &["a.epub", "b.pdf", "c.pdf", "d.pdf"], false),
             "a.epub, b.pdf and 2 more files are ebooks, not audio."
         );
+        let audible = |own_files_only| skip_line(Skip::Audible, &["Dune.aax"], own_files_only);
+        assert!(audible(true).ends_with("Connect Audible in Settings to listen to it."));
+        assert!(audible(false).ends_with("Your Audible books are already in Library."));
     }
 }
