@@ -1,4 +1,4 @@
-//! Audiobooks imported from files on this Mac (m4b, m4a, mp3), outside
+//! Audiobooks imported from files on this Mac (m4b, m4a, mp3, wav, flac…), outside
 //! Audible.
 //!
 //! Each imported book gets an id shaped like an ASIN ("LOCAL" and 15 hex
@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 mod chapters;
 
 const PREFIX: &str = "LOCAL";
-const AUDIO: [&str; 5] = ["m4b", "m4a", "mp3", "aac", "mp4"];
+const AUDIO: [&str; 9] = [
+    "m4b", "m4a", "mp3", "aac", "mp4", "wav", "flac", "aif", "aiff",
+];
 /// Books without chapters are split into parts this long, so chapter skips,
 /// the chapter sleep timer and read along (which works a chapter at a time)
 /// still have something to hold on to.
@@ -62,33 +64,48 @@ pub struct LocalBook {
     pub finished: bool,
 }
 
-/// What an import did.
-#[derive(Debug, Default)]
-pub struct Imported {
-    pub added: Vec<String>,
-    pub already: usize,
-    pub failed: Vec<String>,
+/// Where an imported book's chapters came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChapterSource {
+    /// The audio files' own chapter tags.
+    Files,
+    /// The table of contents of a Libby download.
+    Libby,
+    /// A cue sheet.
+    CueSheet,
+    /// One chapter for each audio file.
+    PerFile,
+    /// None: the book is split every 20 minutes until the listener decides.
+    Missing,
 }
 
-impl Imported {
-    pub fn summary(&self) -> String {
-        let mut parts = Vec::new();
-        match self.added.as_slice() {
-            [] => {}
-            [one] => parts.push(format!("Added {one}")),
-            many => parts.push(format!("Added {} books", many.len())),
-        }
-        if self.already > 0 {
-            parts.push(format!("{} already in your library", self.already));
-        }
-        if let Some(first) = self.failed.first() {
-            parts.push(format!("Couldn’t add {} · {first}", self.failed.len()));
-        }
-        if parts.is_empty() {
-            return "No audio found. Choose M4B, M4A, MP3, AAC or MP4 files.".into();
-        }
-        parts.join(" · ")
-    }
+/// A book an import added or refreshed.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub asin: String,
+    pub title: String,
+    pub files: usize,
+    pub duration_ms: u64,
+    pub chapters: usize,
+    pub source: ChapterSource,
+    /// It was already in the library; the import refreshed it.
+    pub known: bool,
+}
+
+/// Books one folder was split into, which may be a single book.
+#[derive(Clone, Debug)]
+pub struct MaybeOne {
+    pub folder: String,
+    pub asins: Vec<String>,
+}
+
+/// What an import found.
+#[derive(Debug, Default)]
+pub struct Imported {
+    pub books: Vec<Found>,
+    /// Audio files that couldn't be read, by name.
+    pub unreadable: Vec<String>,
+    pub maybe_one: Vec<MaybeOne>,
 }
 
 pub fn is_local(asin: &audible::Asin) -> bool {
@@ -122,7 +139,7 @@ fn save(books: &[LocalBook]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn update(change: impl FnOnce(&mut Vec<LocalBook>)) -> anyhow::Result<()> {
+fn update<T>(change: impl FnOnce(&mut Vec<LocalBook>) -> T) -> anyhow::Result<T> {
     let _guard = LOCK
         .lock()
         .map_err(|_| anyhow::anyhow!("Local library lock failed"))?;
@@ -131,8 +148,9 @@ fn update(change: impl FnOnce(&mut Vec<LocalBook>)) -> anyhow::Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.into()),
     };
-    change(&mut list);
-    save(&list)
+    let result = change(&mut list);
+    save(&list)?;
+    Ok(result)
 }
 
 fn book(asin: &audible::Asin) -> Option<LocalBook> {
@@ -272,16 +290,21 @@ fn identify(path: &Path) -> anyhow::Result<String> {
     Ok(format!("{PREFIX}{}", &hex::encode(hash.finalize())[..15]).to_uppercase())
 }
 
-/// Adds every audio file in `paths` (folders are searched). Blocking.
-pub fn import(paths: Vec<PathBuf>, one_book: bool) -> anyhow::Result<Imported> {
+/// Books put together from audio files, each with where its chapters came
+/// from.
+type Grouped = Vec<(LocalBook, ChapterSource)>;
+
+/// Reads every audio file in `paths` (folders are searched) and groups the
+/// tracks into books, without saving anything. With `one_book`, they all
+/// become one book. Also returns the names of the files that couldn't be
+/// read. Blocking.
+fn read(paths: &[PathBuf], one_book: bool) -> anyhow::Result<(Grouped, Vec<String>)> {
     let mut files = Vec::new();
-    for path in &paths {
+    for path in paths {
         collect(path, &mut files, 0);
     }
     files.sort();
     files.dedup();
-    let mut result = Imported::default();
-    let mut found = Vec::new();
     // Reading a file is mostly waiting on the disk, so read several at once.
     let workers = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -291,54 +314,182 @@ pub fn import(paths: Vec<PathBuf>, one_book: bool) -> anyhow::Result<Imported> {
         let handles: Vec<_> = files
             .chunks(chunk)
             .map(|paths| {
-                scope.spawn(move || {
+                let handle = scope.spawn(move || {
                     paths
                         .iter()
-                        .map(|p| (p.clone(), read_book(p)))
+                        .map(|p| (p.clone(), read_track(p)))
                         .collect::<Vec<_>>()
-                })
+                });
+                (paths, handle)
             })
             .collect();
         handles
             .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
+            .flat_map(|(paths, handle)| {
+                // A file that crashed the reader is listed as unreadable,
+                // with the others it was read alongside, not dropped.
+                handle.join().unwrap_or_else(|_| {
+                    paths
+                        .iter()
+                        .map(|p| (p.clone(), Err(anyhow::anyhow!("The reader stopped"))))
+                        .collect()
+                })
+            })
             .collect()
     });
+    let mut tracks = Vec::new();
+    let mut unreadable = Vec::new();
     for (path, outcome) in read {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
         match outcome {
-            Ok(book) => found.push(book),
-            Err(error) => result.failed.push(format!("{name}: {error}")),
+            Ok(track) => tracks.push(track),
+            Err(_) => unreadable.push(
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            ),
         }
     }
-    if one_book && !result.failed.is_empty() {
-        anyhow::bail!("Couldn’t assemble the book. {}", result.failed[0]);
-    }
-    let mut books = group_tracks(found, one_book)?;
-    for book in &mut books {
-        if let Some(listed) = chapters::beside(book) {
+    let mut books = group_tracks(tracks, one_book)?;
+    for (book, source) in &mut books {
+        if let Some((listed, kind)) = chapters::beside(book) {
             book.chapters = listed;
+            *source = kind;
         }
     }
-    update(|list| {
-        for book in books {
-            if let Some(existing) = list.iter_mut().find(|b| b.asin == book.asin) {
-                // Same audio, maybe moved: follow it.
-                existing.path = book.path;
-                existing.parts = book.parts;
-                existing.chapters = book.chapters;
-                existing.duration_ms = book.duration_ms;
-                result.already += 1;
-            } else {
-                result.added.push(book.title.clone());
-                list.push(book);
-            }
-        }
+    Ok((books, unreadable))
+}
+
+/// Adds every audio file in `paths` (folders are searched) to the library.
+/// Blocking.
+pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
+    let (books, unreadable) = read(&paths, false)?;
+    let maybe_one = maybe_one(&books);
+    let books = update(|list| {
+        books
+            .into_iter()
+            .map(|(book, source)| store(list, book, source))
+            .collect()
     })?;
-    Ok(result)
+    Ok(Imported {
+        books,
+        unreadable,
+        maybe_one,
+    })
+}
+
+/// Adds a book to the saved list, or refreshes the copy already there.
+fn store(list: &mut Vec<LocalBook>, book: LocalBook, source: ChapterSource) -> Found {
+    let mut found = Found {
+        asin: book.asin.clone(),
+        title: book.title.clone(),
+        files: book.parts.len().max(1),
+        duration_ms: book.duration_ms,
+        chapters: book.chapters.len(),
+        source,
+        known: false,
+    };
+    if let Some(existing) = list.iter_mut().find(|b| b.asin == book.asin) {
+        // Same audio, maybe moved: follow it.
+        existing.path = book.path;
+        existing.parts = book.parts;
+        existing.chapters = book.chapters;
+        existing.duration_ms = book.duration_ms;
+        found.known = true;
+    } else {
+        list.push(book);
+    }
+    found
+}
+
+/// Books from one folder that may be one book cut up: none has chapters of
+/// its own, which separate books usually do.
+fn maybe_one(books: &[(LocalBook, ChapterSource)]) -> Vec<MaybeOne> {
+    let mut folders: std::collections::BTreeMap<&Path, Vec<String>> = Default::default();
+    for (book, source) in books {
+        if !matches!(source, ChapterSource::PerFile | ChapterSource::Missing) {
+            continue;
+        }
+        // A book's path is its first file's.
+        folders
+            .entry(disc_folder(&book.path))
+            .or_default()
+            .push(book.asin.clone());
+    }
+    folders
+        .into_iter()
+        .filter(|(_, asins)| asins.len() > 1)
+        .map(|(folder, asins)| MaybeOne {
+            folder: folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            asins,
+        })
+        .collect()
+}
+
+/// Splits a book without chapters every 20 minutes, or makes it one
+/// chapter.
+pub fn set_split(asin: &str, split: bool) -> anyhow::Result<()> {
+    let found = update(|list| {
+        let Some(book) = list.iter_mut().find(|book| book.asin == asin) else {
+            return false;
+        };
+        book.chapters = if split {
+            even_parts(book.duration_ms)
+        } else {
+            vec![LocalChapter {
+                title: book.title.clone(),
+                start_ms: 0,
+                length_ms: book.duration_ms,
+            }]
+        };
+        true
+    })?;
+    anyhow::ensure!(found, "The book is no longer in your library");
+    Ok(())
+}
+
+/// Joins books into one, in file order, and forgets the separate books.
+/// Their files stay where they are.
+pub fn combine(asins: &[String]) -> anyhow::Result<Found> {
+    let paths: Vec<PathBuf> = books()
+        .into_iter()
+        .filter(|book| asins.contains(&book.asin))
+        .flat_map(|book| {
+            if book.parts.is_empty() {
+                vec![book.path]
+            } else {
+                book.parts.into_iter().map(|part| part.path).collect()
+            }
+        })
+        .collect();
+    // Check every file reads before saving, so a failure leaves the
+    // separate books as they were.
+    let (books, unreadable) = read(&paths, true)?;
+    anyhow::ensure!(
+        unreadable.is_empty(),
+        "Couldn’t read {}",
+        unreadable.join(", ")
+    );
+    let [(book, source)]: [_; 1] = books
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("These books have no audio left to combine"))?;
+    let (joined, covers) = update(|list| {
+        let mut covers = Vec::new();
+        list.retain(|old| {
+            let gone = old.asin != book.asin && asins.contains(&old.asin);
+            if gone {
+                covers.extend(old.cover.clone());
+            }
+            !gone
+        });
+        (store(list, book, source), covers)
+    })?;
+    for cover in covers {
+        let _ = std::fs::remove_file(cover);
+    }
+    Ok(joined)
 }
 
 #[derive(Deserialize)]
@@ -413,7 +564,7 @@ struct Track {
     own: Vec<LocalChapter>,
 }
 
-fn read_book(path: &Path) -> anyhow::Result<Track> {
+fn read_track(path: &Path) -> anyhow::Result<Track> {
     let asin = identify(path)?;
     let covers = directory()?.join("Covers");
     std::fs::create_dir_all(&covers)?;
@@ -454,16 +605,11 @@ fn read_book(path: &Path) -> anyhow::Result<Track> {
             own = chapters::place(tagged, duration_ms);
         }
     }
-    let mut chapters = own.clone();
-    if chapters.len() <= 1 {
-        chapters = (0..duration_ms.div_ceil(PART_MS))
-            .map(|n| LocalChapter {
-                title: format!("Part {}", n + 1),
-                start_ms: n * PART_MS,
-                length_ms: PART_MS.min(duration_ms - n * PART_MS),
-            })
-            .collect();
-    }
+    let chapters = if own.len() > 1 {
+        own.clone()
+    } else {
+        even_parts(duration_ms)
+    };
     Ok(Track {
         album,
         chapter,
@@ -486,6 +632,16 @@ fn read_book(path: &Path) -> anyhow::Result<Track> {
             finished: false,
         },
     })
+}
+
+fn even_parts(duration_ms: u64) -> Vec<LocalChapter> {
+    (0..duration_ms.div_ceil(PART_MS))
+        .map(|n| LocalChapter {
+            title: format!("Part {}", n + 1),
+            start_ms: n * PART_MS,
+            length_ms: PART_MS.min(duration_ms - n * PART_MS),
+        })
+        .collect()
 }
 
 // Compare complete digit runs, so "Chapter 10" follows "Chapter 2".
@@ -514,7 +670,12 @@ fn natural_key(name: &str) -> Vec<NamePart> {
 }
 
 fn folder(track: &Track) -> &Path {
-    let parent = track.book.path.parent().unwrap_or(Path::new(""));
+    disc_folder(&track.book.path)
+}
+
+/// The folder a book's file is in, counting "Disc 2" folders as their parent.
+fn disc_folder(path: &Path) -> &Path {
+    let parent = path.parent().unwrap_or(Path::new(""));
     let name = parent
         .file_name()
         .unwrap_or_default()
@@ -547,7 +708,15 @@ fn chapter_series(name: &str) -> Option<String> {
     (1..=3).contains(&digits).then(String::new)
 }
 
-fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Vec<LocalBook>> {
+fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Grouped> {
+    let alone = |track: Track| {
+        let source = if track.own.len() > 1 {
+            ChapterSource::Files
+        } else {
+            ChapterSource::Missing
+        };
+        (track.book, source)
+    };
     let mut groups = std::collections::BTreeMap::new();
     let mut books = Vec::new();
     for track in tracks {
@@ -567,7 +736,7 @@ fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Vec<LocalB
             if track.album.is_empty()
                 && (track.own.len() > 1 || (track.number == 0 && series.is_none()))
             {
-                books.push(track.book);
+                books.push(alone(track));
                 continue;
             }
             let group = if track.album.is_empty() {
@@ -596,9 +765,14 @@ fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Vec<LocalB
                     .is_none()
             });
         if group.len() == 1 || standalone {
-            books.extend(group.into_iter().map(|track| track.book));
+            books.extend(group.into_iter().map(alone));
         } else {
-            books.push(assemble(group)?);
+            let source = if group.iter().any(|track| track.own.len() > 1) {
+                ChapterSource::Files
+            } else {
+                ChapterSource::PerFile
+            };
+            books.push((assemble(group)?, source));
         }
     }
     Ok(books)
@@ -764,8 +938,8 @@ fn fill_covers_inner() -> anyhow::Result<bool> {
         }
         results.push((book.asin, cover, generated));
     }
-    let mut changed = false;
     update(|list| {
+        let mut changed = false;
         for (asin, cover, generated) in results {
             if let Some(book) = list.iter_mut().find(|b| b.asin == asin) {
                 changed |= book.cover != cover;
@@ -774,8 +948,8 @@ fn fill_covers_inner() -> anyhow::Result<bool> {
                 book.cover_checked = now;
             }
         }
-    })?;
-    Ok(changed)
+        changed
+    })
 }
 
 fn seed(title: &str) -> u64 {
@@ -1034,12 +1208,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(books.len(), 1);
-        let book = &books[0];
+        let (book, source) = &books[0];
+        assert_eq!(*source, ChapterSource::PerFile);
         assert_eq!(book.title, "One book");
         assert_eq!(book.duration_ms, 4500);
         assert_eq!(book.chapters[0].title, "C");
         assert_eq!(book.chapters[2].title, "A");
         assert_eq!(book.parts[2].start_ms, 3000);
+    }
+
+    #[test]
+    fn one_folder_split_into_books_may_be_one() {
+        let book = |path: &str| -> LocalBook {
+            serde_json::from_value(serde_json::json!({
+                "asin": path, "path": path, "title": path, "added": 0, "duration_ms": 1000
+            }))
+            .unwrap()
+        };
+        let books = vec![
+            (book("/Dune/Disc 1/a.mp3"), ChapterSource::Missing),
+            (book("/Dune/Disc 2/b.mp3"), ChapterSource::PerFile),
+            (book("/Dune/c.m4b"), ChapterSource::Files),
+            (book("/Other/d.mp3"), ChapterSource::Missing),
+            // Chapters from a list beside the audio count as its own.
+            (book("/Dune/e.mp3"), ChapterSource::Libby),
+            (book("/Dune/f.mp3"), ChapterSource::CueSheet),
+        ];
+        let groups = maybe_one(&books);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].folder, "Dune");
+        assert_eq!(
+            groups[0].asins,
+            ["/Dune/Disc 1/a.mp3", "/Dune/Disc 2/b.mp3"]
+        );
     }
 
     #[test]

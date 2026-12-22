@@ -351,7 +351,7 @@ struct Shell {
     explore_loading: bool,
     searching: bool,
     search_message: Option<String>,
-    importing: bool,
+    import: library::LocalImport,
     download_notice: Option<String>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,

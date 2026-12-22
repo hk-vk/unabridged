@@ -9,6 +9,7 @@ mod explore;
 pub(crate) mod feedback;
 mod frame;
 mod home;
+mod import;
 pub(crate) mod menus;
 pub(crate) mod mini_player;
 pub(crate) mod player;

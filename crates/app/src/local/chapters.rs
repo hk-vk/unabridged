@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{AudioPart, LocalBook, LocalChapter};
+use super::{AudioPart, ChapterSource, LocalBook, LocalChapter};
 
 /// A chapter start: its title and where it begins, in milliseconds.
 pub(super) type Mark = (String, u64);
@@ -175,8 +175,13 @@ fn id3(path: &Path) -> Option<Vec<Mark>> {
     if &header[..3] != b"ID3" || !(3..=4).contains(&version) || header[5] & 0x80 != 0 {
         return None;
     }
-    let mut tag = vec![0; synchsafe(&header[6..10]) as usize];
-    file.read_exact(&mut tag).ok()?;
+    // Read no more than the file holds, whatever size the header claims.
+    let size = synchsafe(&header[6..10]) as usize;
+    let mut tag = Vec::new();
+    file.take(size as u64).read_to_end(&mut tag).ok()?;
+    if tag.len() < size {
+        return None;
+    }
     let start = if header[5] & 0x40 == 0 {
         0
     } else if version == 4 {
@@ -204,7 +209,7 @@ fn id3(path: &Path) -> Option<Vec<Mark>> {
 /// The body range of the first box named `name` between `from` and `to`.
 fn find_box(file: &mut std::fs::File, from: u64, to: u64, name: &[u8; 4]) -> Option<(u64, u64)> {
     let mut at = from;
-    while at + 8 <= to {
+    while at.checked_add(8)? <= to {
         file.seek(SeekFrom::Start(at)).ok()?;
         let mut head = [0; 16];
         file.read_exact(&mut head[..8]).ok()?;
@@ -216,13 +221,14 @@ fn find_box(file: &mut std::fs::File, from: u64, to: u64, name: &[u8; 4]) -> Opt
             }
             size => (size, 8),
         };
-        if size < header {
+        let end = at.checked_add(size)?;
+        if size < header || at + header > to {
             return None;
         }
         if &head[4..8] == name {
-            return Some((at + header, (at + size).min(to)));
+            return Some((at + header, end.min(to)));
         }
-        at += size;
+        at = end;
     }
     None
 }
@@ -289,7 +295,7 @@ fn clock_ms(text: &str) -> Option<u64> {
 
 /// Chapters from a list saved in the book's folder, when one describes
 /// this audio.
-pub(super) fn beside(book: &LocalBook) -> Option<Vec<LocalChapter>> {
+pub(super) fn beside(book: &LocalBook) -> Option<(Vec<LocalChapter>, ChapterSource)> {
     let parts = if book.parts.is_empty() {
         vec![AudioPart {
             path: book.path.clone(),
@@ -325,15 +331,18 @@ pub(super) fn beside(book: &LocalBook) -> Option<Vec<LocalChapter>> {
             let cue = list
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-            let marks = if cue {
-                cue_sheet(&text, &parts)
+            let (marks, source) = if cue {
+                (cue_sheet(&text, &parts), ChapterSource::CueSheet)
             } else {
-                libby(&text, &parts).or_else(|| libby_rip(&text, &parts))
+                (
+                    libby(&text, &parts).or_else(|| libby_rip(&text, &parts)),
+                    ChapterSource::Libby,
+                )
             };
             if let Some(marks) = marks {
                 let chapters = place(marks, book.duration_ms);
                 if chapters.len() >= 2 {
-                    return Some(chapters);
+                    return Some((chapters, source));
                 }
             }
         }
@@ -453,7 +462,7 @@ fn libby(text: &str, parts: &[AudioPart]) -> Option<Vec<Mark>> {
                 Some(starts) => *starts.get(index)?,
                 None => parts.get(index)?.start_ms,
             };
-            Some((title, start + offset_ms))
+            Some((title, start.saturating_add(offset_ms)))
         })
         .collect();
     marks.filter(|marks| marks.len() >= 2)
@@ -491,7 +500,9 @@ fn libby_rip(text: &str, parts: &[AudioPart]) -> Option<Vec<Mark>> {
         .map(|c| {
             Some((
                 c.title,
-                starts.get(c.spine)? + (c.offset.max(0.) * 1000.).round() as u64,
+                starts
+                    .get(c.spine)?
+                    .saturating_add((c.offset.max(0.) * 1000.).round() as u64),
             ))
         })
         .collect()
@@ -540,8 +551,12 @@ fn cue_sheet(text: &str, parts: &[AudioPart]) -> Option<Vec<Mark>> {
                 let [minutes, seconds, frames] = fields[..] else {
                     return None;
                 };
-                let offset = (minutes * 60 + seconds) * 1000 + frames * 1000 / 75;
-                marks.push((title.clone(), part?.start_ms + offset));
+                let offset = minutes
+                    .checked_mul(60)?
+                    .checked_add(seconds)?
+                    .checked_mul(1000)?
+                    .checked_add(frames.checked_mul(1000)? / 75)?;
+                marks.push((title.clone(), part?.start_ms.saturating_add(offset)));
             }
             _ => {}
         }
@@ -667,6 +682,26 @@ mod tests {
         ]);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].length_ms, 15);
+    }
+
+    #[test]
+    fn damaged_lists_are_ignored_without_panicking() {
+        let cue = "FILE \"01 Book.mp3\" MP3\nTRACK 01 AUDIO\nINDEX 01 999999999999999999:00:00\n";
+        assert!(cue_sheet(cue, &parts(&[600_000])).is_none());
+        let page = r#"{"toc":[{"title":"A","path":"Part01.mp3"},{"title":"B","path":"Part02.mp3#1e300"}]}"#;
+        assert_eq!(
+            libby(page, &parts(&[100_000, 100_000])).unwrap()[1].1,
+            u64::MAX
+        );
+        // An MP4 box whose 64-bit size runs past the end of the numbers.
+        let path = std::env::temp_dir().join(format!("chapters-box-{}.m4b", std::process::id()));
+        let mut file = vec![0, 0, 0, 1];
+        file.extend(b"free");
+        file.extend(u64::MAX.to_be_bytes());
+        file.extend([0; 16]);
+        std::fs::write(&path, file).unwrap();
+        assert!(nero(&path).is_none());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -22,22 +22,24 @@ static NSString *first_string(NSArray<AVMetadataItem *> *items, NSArray<NSString
 }
 
 // ID3 uses "3/12". MP4 trkn and disk atoms store the number big-endian.
+// Kept within 0...65535: the Rust side reads it as a u32, and a stray "-1"
+// tag would otherwise make the whole file unreadable.
 static NSInteger tag_number(NSArray<AVMetadataItem *> *items, NSString *id3, NSString *mp4) {
     for (AVMetadataItem *item in items) {
-        if ([item.identifier isEqual:id3]) return item.stringValue.integerValue;
+        if ([item.identifier isEqual:id3]) return MIN(MAX(item.stringValue.integerValue, 0), 65535);
         if ([item.identifier isEqual:mp4]) {
             NSData *data = item.dataValue;
             if (data.length >= 4) {
                 const unsigned char *bytes = data.bytes;
                 return bytes[2] * 256 + bytes[3];
             }
-            return item.numberValue.integerValue;
+            return MIN(MAX(item.numberValue.integerValue, 0), 65535);
         }
     }
     return 0;
 }
 
-// JSON: {"title","author","narrator","album","duration","chapters":[{"title","start","duration"}],"markers","cover":bool}.
+// JSON: {"title","track","disc","author","narrator","album","duration","chapters":[{"title","start","duration"}],"markers","cover":bool}.
 // Writes the embedded cover image to cover_path when there is one. Caller frees.
 char *ba_local_metadata(const char *path, const char *cover_path) {
     @autoreleasepool {

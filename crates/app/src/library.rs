@@ -795,20 +795,48 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
     color
 }
 
+/// The import row at the top of On this Mac.
+pub(crate) enum LocalImport {
+    Idle,
+    Reading,
+    /// What the last import found, with its questions.
+    Done(ImportReview),
+}
+
+pub(crate) struct ImportReview {
+    pub(crate) found: crate::local::Imported,
+    /// Answers to "split it into parts?", by book.
+    pub(crate) split: std::collections::HashMap<String, bool>,
+    /// The books being combined, while they are.
+    pub(crate) combining: Option<Vec<String>>,
+}
+
+impl ImportReview {
+    /// Drops a book the library no longer has, with any question about it.
+    fn forget(&mut self, asin: &str) {
+        self.found.books.retain(|book| book.asin != asin);
+        self.split.remove(asin);
+        for group in &mut self.found.maybe_one {
+            group.asins.retain(|a| a != asin);
+        }
+        self.found.maybe_one.retain(|group| group.asins.len() > 1);
+    }
+}
+
 /// Books imported from files on this Mac.
 impl Shell {
     /// Asks for audiobook files or folders and adds them to the library.
-    pub(crate) fn add_local_books(&mut self, one_book: bool, cx: &mut Context<Self>) {
+    pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: true,
             multiple: true,
-            prompt: Some(if one_book { "Add as one book" } else { "Add" }.into()),
+            prompt: Some("Add".into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picked.await;
             let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => this.import_local_books(paths, one_book, cx),
+                Ok(Ok(Some(paths))) => this.import_local_books(paths, cx),
                 Ok(Err(error)) => {
                     this.download_notice = Some(format!("Couldn’t choose files: {error}"));
                     cx.notify();
@@ -822,32 +850,125 @@ impl Shell {
     pub(crate) fn import_local_books(
         &mut self,
         paths: Vec<std::path::PathBuf>,
-        one_book: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.importing {
+        if matches!(self.import, LocalImport::Reading) {
             return;
         }
-        self.importing = true;
-        self.download_notice = None;
+        self.import = LocalImport::Reading;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { crate::local::import(paths, one_book) })
+                .background_spawn(async move { crate::local::import(paths) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.importing = false;
-                this.download_notice = Some(match result {
-                    Ok(result) => {
+                this.import = match result {
+                    Ok(found) => {
                         this.reload_local_books(cx);
-                        result.summary()
+                        LocalImport::Done(ImportReview {
+                            found,
+                            split: Default::default(),
+                            combining: None,
+                        })
                     }
-                    Err(error) => format!("Couldn’t save your imported books: {error}"),
-                });
+                    Err(error) => {
+                        this.download_notice =
+                            Some(format!("Couldn’t save your imported books: {error}"));
+                        LocalImport::Idle
+                    }
+                };
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Splits a book without chapters every 20 minutes, or keeps it whole.
+    pub(crate) fn answer_split(&mut self, asin: String, split: bool, cx: &mut Context<Self>) {
+        if let Err(error) = crate::local::set_split(&asin, split) {
+            self.download_notice = Some(format!("Couldn’t change the chapters: {error}"));
+            cx.notify();
+            return;
+        }
+        if let LocalImport::Done(review) = &mut self.import {
+            review.split.insert(asin.clone(), split);
+        }
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.asin.as_str() == asin)
+        {
+            self.load_chapters(cx);
+        }
+        cx.notify();
+    }
+
+    /// Keeps the books an import found in one folder apart.
+    pub(crate) fn keep_separate(&mut self, asins: &[String], cx: &mut Context<Self>) {
+        if let LocalImport::Done(review) = &mut self.import {
+            review.found.maybe_one.retain(|group| group.asins != asins);
+        }
+        cx.notify();
+    }
+
+    /// Joins the books an import found in one folder into one book.
+    pub(crate) fn combine_books(&mut self, asins: Vec<String>, cx: &mut Context<Self>) {
+        let LocalImport::Done(review) = &mut self.import else {
+            return;
+        };
+        if review.combining.is_some() || !review.found.maybe_one.iter().any(|g| g.asins == asins) {
+            return;
+        }
+        if let Some(player) = &self.player
+            && asins.iter().any(|asin| asin == player.asin.as_str())
+        {
+            self.download_notice = Some("Stop this book before combining it.".into());
+            cx.notify();
+            return;
+        }
+        review.combining = Some(asins.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn({
+                    let asins = asins.clone();
+                    async move { crate::local::combine(&asins) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // The review may have closed, or given way to another
+                // import, while the books were read.
+                if let LocalImport::Done(review) = &mut this.import
+                    && review.combining.as_ref() == Some(&asins)
+                {
+                    review.combining = None;
+                    if let Ok(joined) = &result {
+                        let at = review
+                            .found
+                            .books
+                            .iter()
+                            .position(|b| asins.contains(&b.asin))
+                            .unwrap_or(review.found.books.len());
+                        for asin in &asins {
+                            review.forget(asin);
+                        }
+                        let at = at.min(review.found.books.len());
+                        review.found.books.insert(at, joined.clone());
+                    }
+                }
+                if let Err(error) = result {
+                    this.download_notice = Some(format!("Couldn’t combine the books: {error}"));
+                }
+                this.reload_local_books(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn close_import_review(&mut self, cx: &mut Context<Self>) {
+        self.import = LocalImport::Idle;
+        cx.notify();
     }
 
     /// Brings the library's imported books in line with the saved list,
@@ -883,7 +1004,12 @@ impl Shell {
             return;
         }
         self.download_notice = Some(match crate::local::remove(&asin) {
-            Ok(()) => "Removed from your library. The file is still on this Mac.".into(),
+            Ok(()) => {
+                if let LocalImport::Done(review) = &mut self.import {
+                    review.forget(asin.as_str());
+                }
+                "Removed from your library. The file is still on this Mac.".into()
+            }
             Err(error) => format!("Could not remove the book: {error}"),
         });
         self.reload_local_books(cx);
