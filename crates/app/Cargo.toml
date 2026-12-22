@@ -71,9 +71,6 @@ gpui = { package = "gpui-pre", version = "0.3.12", features = ["test-support"] }
 # Lets self_update read a test feed and key from the environment, to rehearse
 # an update locally. Never enabled for releases.
 update-test = []
-# Lets people add their own audiobook files. Off until the features planned
-# alongside it are ready; books already added still show on On this Mac.
-local-import = []
 
 [lints]
 workspace = true

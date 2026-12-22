@@ -146,7 +146,9 @@ Unabridged talks to Amazon and Audible for your books. Apart from that it only
 checks GitHub for updates, downloads a speech model from Hugging Face if read
 along uses Whisper, and, when you choose Send Feedback in Settings, sends your
 message to the Unabridged website, which files it in a private GitHub
-repository. There are no analytics. Your sign-in stays on your computer, and
+repository. On a Mac, if an audiobook file you add has no cover, its title and
+author are sent to Open Library and Google Books to find one. There are no
+analytics. Your sign-in stays on your computer, and
 read along transcribes on your computer too.
 
 Downloads are unlocked with your own account's keys so they play offline. Use

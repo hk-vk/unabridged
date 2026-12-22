@@ -86,7 +86,7 @@ const LOCAL_BOOKS_LABEL: &str = if cfg!(target_os = "macos") {
 };
 
 /// Whether people can add their own audiobook files.
-const LOCAL_IMPORT: bool = cfg!(all(target_os = "macos", feature = "local-import"));
+const LOCAL_IMPORT: bool = cfg!(target_os = "macos");
 
 fn device_copy(text: &str) -> String {
     if cfg!(target_os = "macos") {

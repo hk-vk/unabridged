@@ -6,6 +6,9 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Listen to your own audiobook files (Mac).** Drop files or a folder anywhere in the window, or choose File > Add Audiobooks… (⌘O). MP3, M4B, M4A, AAC, WAV, FLAC and AIFF work, and chapters come from the files, a Libby download or a cue sheet. Your files stay where they are and play from there. After adding, the app shows what it found and asks only what it can't tell, such as whether several files are one book.
+- **Use the app without an Audible account (Mac).** Choose Use my own files on the first screen. You can connect Audible later in Settings, and your books, places and bookmarks stay.
+- **On this Mac holds both.** Your files and Downloads are listed there, and your own books carry a small folder on their covers in Library.
 - **No more empty shelf on Home.** With only one book in progress, Home no longer shows a Still listening heading with nothing under it.
 
 ## 0.3.9

@@ -6,8 +6,7 @@
 #
 # usage: tools/install-app.sh [--relaunch]
 #
-# Set FEATURES to build with Cargo features, like FEATURES=local-import to
-# show the row for adding your own audiobook files.
+# Set FEATURES to build with Cargo features.
 #
 # The bundle is signed with the "Better Audible Local Signing" identity when it
 # is in the login keychain. A stable identity keeps the app's code requirement
