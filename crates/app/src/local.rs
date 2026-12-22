@@ -355,7 +355,16 @@ fn identify(path: &Path) -> anyhow::Result<String> {
 
 /// Books put together from audio files, each with where its chapters came
 /// from.
-type Grouped = Vec<(LocalBook, ChapterSource)>;
+/// A book the import put together, before it's saved.
+struct ReadBook {
+    book: LocalBook,
+    source: ChapterSource,
+    /// Its files carry an album tag, so the import already knows which
+    /// book they belong to.
+    tagged: bool,
+}
+
+type Grouped = Vec<ReadBook>;
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -425,7 +434,7 @@ fn read(
         }
     }
     let mut books = group_tracks(tracks, one_book)?;
-    for (book, source) in &mut books {
+    for ReadBook { book, source, .. } in &mut books {
         if let Some((listed, kind)) = chapters::beside(book) {
             book.chapters = listed;
             *source = kind;
@@ -444,11 +453,11 @@ pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
     let maybe_one = maybe_one(&books);
     let part_of = books
         .iter()
-        .find_map(|(book, source)| part_of(book, *source, &files));
+        .find_map(|read| part_of(&read.book, read.source, &files));
     let books = update(|list| {
         books
             .into_iter()
-            .map(|(book, source)| store(list, book, source))
+            .map(|read| store(list, read.book, read.source))
             .collect()
     })?;
     Ok(Imported {
@@ -485,10 +494,16 @@ fn store(list: &mut Vec<LocalBook>, book: LocalBook, source: ChapterSource) -> F
 
 /// Books from one folder that may be one book cut up: none has chapters of
 /// its own, which separate books usually do.
-fn maybe_one(books: &[(LocalBook, ChapterSource)]) -> Vec<MaybeOne> {
+fn maybe_one(books: &[ReadBook]) -> Vec<MaybeOne> {
     let mut folders: std::collections::BTreeMap<&Path, Vec<String>> = Default::default();
-    for (book, source) in books {
-        if !matches!(source, ChapterSource::PerFile | ChapterSource::Missing) {
+    for ReadBook {
+        book,
+        source,
+        tagged,
+    } in books
+    {
+        // Album tags that differ already say these are separate books.
+        if *tagged || !matches!(source, ChapterSource::PerFile | ChapterSource::Missing) {
             continue;
         }
         // A book's path is its first file's.
@@ -617,7 +632,7 @@ pub fn combine(asins: &[String]) -> anyhow::Result<Found> {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let [(book, source)]: [_; 1] = books
+    let [ReadBook { book, source, .. }]: [_; 1] = books
         .try_into()
         .map_err(|_| anyhow::anyhow!("These books have no audio left to combine"))?;
     let (joined, covers) = update(|list| {
@@ -880,7 +895,11 @@ fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Grouped> {
         } else {
             ChapterSource::Missing
         };
-        (track.book, source)
+        ReadBook {
+            tagged: !track.album.is_empty(),
+            book: track.book,
+            source,
+        }
     };
     let mut groups = std::collections::BTreeMap::new();
     let mut books = Vec::new();
@@ -937,7 +956,12 @@ fn group_tracks(tracks: Vec<Track>, one_book: bool) -> anyhow::Result<Grouped> {
             } else {
                 ChapterSource::PerFile
             };
-            books.push((assemble(group)?, source));
+            let tagged = !group[0].album.is_empty();
+            books.push(ReadBook {
+                book: assemble(group)?,
+                source,
+                tagged,
+            });
         }
     }
     Ok(books)
@@ -1373,7 +1397,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(books.len(), 1);
-        let (book, source) = &books[0];
+        let ReadBook { book, source, .. } = &books[0];
         assert_eq!(*source, ChapterSource::PerFile);
         assert_eq!(book.title, "One book");
         assert_eq!(book.duration_ms, 4500);
@@ -1391,14 +1415,25 @@ mod tests {
             .unwrap()
         };
         let books = vec![
-            (book("/Dune/Disc 1/a.mp3"), ChapterSource::Missing),
-            (book("/Dune/Disc 2/b.mp3"), ChapterSource::PerFile),
-            (book("/Dune/c.m4b"), ChapterSource::Files),
-            (book("/Other/d.mp3"), ChapterSource::Missing),
+            (book("/Dune/Disc 1/a.mp3"), ChapterSource::Missing, false),
+            (book("/Dune/Disc 2/b.mp3"), ChapterSource::PerFile, false),
+            (book("/Dune/c.m4b"), ChapterSource::Files, false),
+            (book("/Other/d.mp3"), ChapterSource::Missing, false),
+            // Tagged with their own albums: separate books, never asked.
+            (book("/Pair/dune.mp3"), ChapterSource::Missing, true),
+            (book("/Pair/emma.mp3"), ChapterSource::Missing, true),
             // Chapters from a list beside the audio count as its own.
-            (book("/Dune/e.mp3"), ChapterSource::Libby),
-            (book("/Dune/f.mp3"), ChapterSource::CueSheet),
+            (book("/Dune/e.mp3"), ChapterSource::Libby, false),
+            (book("/Dune/f.mp3"), ChapterSource::CueSheet, false),
         ];
+        let books: Vec<ReadBook> = books
+            .into_iter()
+            .map(|(book, source, tagged)| ReadBook {
+                book,
+                source,
+                tagged,
+            })
+            .collect();
         let groups = maybe_one(&books);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].folder, "Dune");
