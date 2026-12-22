@@ -420,6 +420,9 @@ impl Shell {
             .child(SidebarHeader::new("Your library"))
             .child(self.nav("Library", Icon::Library, Page::Library, cx))
             .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
+            .children(
+                LOCAL_IMPORT.then(|| self.nav("Your files", Icon::Folder, Page::YourFiles, cx)),
+            )
             .child(self.nav(LOCAL_BOOKS_LABEL, Icon::Download, Page::OnThisMac, cx))
             .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
             .child(div().h(px(20.)))
@@ -442,6 +445,15 @@ impl Render for Shell {
             self.request_cover(&active.asin.clone(), cx);
         }
         let content = self.render_frame(window, cx);
+        let content = match self.file_drop_area(cx) {
+            Some(area) => div()
+                .size_full()
+                .relative()
+                .child(content)
+                .child(area)
+                .into_any_element(),
+            None => content,
+        };
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             let ink = if self.page == Page::NowPlaying {
@@ -478,6 +490,7 @@ impl Shell {
             Page::Progress => "In progress",
             Page::Explore => "Explore",
             Page::OnThisMac => LOCAL_BOOKS_LABEL,
+            Page::YourFiles => "Your files",
             Page::Bookmarks => "Bookmarks",
             Page::Search => "Search",
             Page::Finished => "Finished",

@@ -662,8 +662,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if crate::local::is_local(&asin) {
-            self.download_notice =
-                Some("File missing. Choose its new location in On this Mac.".into());
+            self.download_notice = Some(format!(
+                "File missing. Choose its new location in {}.",
+                page_name(OWN_FILES_PAGE)
+            ));
             cx.notify();
             return;
         }
@@ -795,7 +797,14 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
     color
 }
 
-/// The import row at the top of On this Mac.
+/// Where the listener's own files are listed.
+const OWN_FILES_PAGE: Page = if LOCAL_IMPORT {
+    Page::YourFiles
+} else {
+    Page::OnThisMac
+};
+
+/// Where adding the listener's own files stands.
 pub(crate) enum LocalImport {
     Idle,
     Reading,
@@ -863,6 +872,8 @@ impl Shell {
         if matches!(self.import, LocalImport::Reading) {
             return;
         }
+        // The review shows there.
+        self.page = OWN_FILES_PAGE;
         self.import = LocalImport::Reading;
         cx.notify();
         cx.spawn(async move |this, cx| {

@@ -9,9 +9,11 @@ use crate::*;
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// `BETTER_AUDIBLE_IMPORT_DEMO` runs imports in an invisible window, for
-/// screenshots of the On this Mac page: scenarios are separated by `;`,
-/// the paths of one by `|`, and an empty scenario is the page before any
-/// import. It prints `DEMO <n>` once each has settled. Run it with HOME set
+/// screenshots of Your files: scenarios are separated by `;`, the paths of
+/// one by `|`, and an empty scenario is the page before any import.
+/// `hover:<path>` drags a file over the window without dropping it (a drop
+/// would bring the app to the front), and `page:<name>` shows another page.
+/// It prints `DEMO <n>` once each has settled. Run it with HOME set
 /// to a scratch folder, so the imports don't touch the real library.
 fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
     let Ok(scenarios) = std::env::var("BETTER_AUDIBLE_IMPORT_DEMO") else {
@@ -38,17 +40,44 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                 listened: Default::default(),
             });
             shell.reload_local_books(cx);
-            shell.page = Page::OnThisMac;
+            shell.page = Page::YourFiles;
             cx.notify();
         });
+        let drag = |event: gpui_kit::FileDropEvent, cx: &mut gpui_kit::AsyncApp| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.dispatch_event(gpui_kit::PlatformInput::FileDrop(event), cx);
+            });
+        };
+        let position = point(px(500.), px(300.));
         for (n, scenario) in scenarios.split(';').enumerate() {
-            let paths: Vec<std::path::PathBuf> = scenario
+            if let Some(name) = scenario.strip_prefix("page:") {
+                shell.update(cx, |shell, cx| {
+                    shell.page = match name {
+                        "library" => Page::Library,
+                        "all" => Page::AllBooks,
+                        "mac" => Page::OnThisMac,
+                        "progress" => Page::Progress,
+                        "settings" => Page::Settings,
+                        _ => Page::YourFiles,
+                    };
+                    cx.notify();
+                });
+            }
+            let hover = scenario.strip_prefix("hover:");
+            let paths: Vec<std::path::PathBuf> = hover
+                .unwrap_or(scenario)
                 .split('|')
+                .filter(|path| !path.starts_with("page:"))
                 .filter(|path| !path.is_empty())
                 .map(Into::into)
                 .collect();
             if !paths.is_empty() {
-                shell.update(cx, |shell, cx| shell.import_local_books(paths, cx));
+                if hover.is_some() {
+                    let paths = gpui_kit::ExternalPaths(paths.into_iter().collect());
+                    drag(gpui_kit::FileDropEvent::Entered { position, paths }, cx);
+                } else {
+                    shell.update(cx, |shell, cx| shell.import_local_books(paths, cx));
+                }
                 while shell.update(cx, |shell, _| {
                     matches!(shell.import, crate::library::LocalImport::Reading)
                 }) {
@@ -59,6 +88,9 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
             wait(2500).await;
             println!("DEMO {n}");
             wait(2500).await;
+            if hover.is_some() {
+                drag(gpui_kit::FileDropEvent::Exited, cx);
+            }
         }
         println!("DEMO done");
         shell.update(cx, |_, cx| cx.quit());

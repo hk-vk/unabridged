@@ -59,6 +59,9 @@ pub(crate) fn credits(
         })
 }
 
+/// Marks the listener's own files in lists that also hold Audible books.
+pub(crate) const YOUR_FILE: &str = "Your file";
+
 /// A page heading for empty and status states.
 pub(crate) fn heading(title: &'static str) -> gpui_kit::Div {
     div().type_style(ui::text::BOOK_TITLE).child(title)
@@ -206,6 +209,23 @@ pub(crate) fn loading_placeholders(
 }
 
 impl Shell {
+    /// Whether a list should say this book is the listener's own file.
+    pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
+        LOCAL_IMPORT && self.page != Page::YourFiles && crate::local::is_local(asin)
+    }
+
+    /// The line under a title in lists: its authors, and whose file it is.
+    pub(crate) fn list_credit(&self, item: &audible::models::LibraryItem) -> String {
+        let authors = item.author_names();
+        if !self.says_your_file(&item.asin) {
+            authors
+        } else if authors.is_empty() {
+            YOUR_FILE.into()
+        } else {
+            format!("{authors} · {YOUR_FILE}")
+        }
+    }
+
     fn listing_cover(
         &self,
         asin: &audible::Asin,

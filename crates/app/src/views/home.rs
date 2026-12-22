@@ -42,7 +42,7 @@ impl Shell {
                         let asin = item.asin.clone();
                         let open_asin = asin.clone();
                         let name = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                        let author = item.author_names();
+                        let author = self.list_credit(item);
                         let cover = self.listing_cover(
                             &asin,
                             cover_side,
@@ -382,6 +382,13 @@ impl Shell {
                                 theme.colors.ink_secondary,
                                 theme.colors.ink,
                             )
+                            .when(self.says_your_file(&item.asin), |credits| {
+                                credits.child(
+                                    div()
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child(super::YOUR_FILE),
+                                )
+                            })
                             .mt(px(3.)),
                         )
                         .child(div().mt(px(14.)).child(SegmentedProgress::new(

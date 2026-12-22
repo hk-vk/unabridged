@@ -63,6 +63,8 @@ enum Page {
     Progress,
     Explore,
     OnThisMac,
+    /// Books added from files on this Mac, and the row that adds more.
+    YourFiles,
     Bookmarks,
     Search,
     Finished,
@@ -84,6 +86,9 @@ const LOCAL_BOOKS_LABEL: &str = if cfg!(target_os = "macos") {
     "On this PC"
 };
 
+/// Whether people can add their own audiobook files.
+const LOCAL_IMPORT: bool = cfg!(all(target_os = "macos", feature = "local-import"));
+
 fn device_copy(text: &str) -> String {
     if cfg!(target_os = "macos") {
         text.to_owned()
@@ -98,6 +103,7 @@ fn page_name(page: Page) -> &'static str {
         Page::Progress => "In progress",
         Page::Explore | Page::Search => "Explore",
         Page::OnThisMac => LOCAL_BOOKS_LABEL,
+        Page::YourFiles => "Your files",
         Page::Bookmarks => "Bookmarks",
         Page::Finished => "Finished",
         Page::Authors | Page::AuthorBooks => "Authors",

@@ -1,5 +1,5 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
-//! (On this Mac, Finished, search results, an author or series).
+//! (On this Mac, Your files, Finished, search results, an author or series).
 use crate::*;
 
 impl Shell {
@@ -212,9 +212,11 @@ impl Shell {
             .iter()
             .filter(|item| match self.page {
                 Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
+                Page::YourFiles => crate::local::is_local(&item.asin),
+                // Without Your files, this is where imported books show.
+                Page::OnThisMac if crate::local::is_local(&item.asin) => !LOCAL_IMPORT,
                 Page::OnThisMac => {
-                    crate::local::is_local(&item.asin)
-                        || backend::downloaded_path(&library.account_key, &item.asin).is_some()
+                    backend::downloaded_path(&library.account_key, &item.asin).is_some()
                         || self
                             .download
                             .as_ref()
@@ -245,10 +247,8 @@ impl Shell {
         if self.page == Page::Progress {
             library.sort_by_listened(&mut items);
         }
-        let add_local = (cfg!(target_os = "macos")
-            && cfg!(feature = "local-import")
-            && self.page == Page::OnThisMac)
-            .then(|| self.local_import_view(cx));
+        let add_local =
+            (LOCAL_IMPORT && self.page == Page::YourFiles).then(|| self.local_import_view(cx));
         if items.is_empty() {
             if let Some(area) = add_local {
                 return area.into_any_element();
@@ -313,7 +313,7 @@ impl Shell {
             )
             .children(items.into_iter().map(|item| {
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                let author = item.author_names();
+                let author = self.list_credit(item);
                 let image = self.listing_cover(
                     &item.asin,
                     76.,

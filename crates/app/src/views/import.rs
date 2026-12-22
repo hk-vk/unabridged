@@ -1,6 +1,6 @@
-//! The import row at the top of On this Mac: drop or choose audiobook
-//! files, then see what was found and answer the questions an import
-//! couldn't settle on its own.
+//! Adding your own audiobooks: drop files anywhere in the window or choose
+//! them on Your files, then see what was found and answer the questions an
+//! import couldn't settle on its own.
 use crate::library::{ImportReview, LocalImport};
 use crate::local::{ChapterSource, Found, Skip};
 use crate::*;
@@ -9,13 +9,11 @@ const FORMATS: &str = "MP3, M4B, M4A, AAC, WAV, FLAC or AIFF";
 
 impl Shell {
     pub(crate) fn local_import_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let accent = cx.theme().accent.text;
-        let hover_fill = cx.theme().colors.fill;
-        let content = match &self.import {
+        match &self.import {
             LocalImport::Idle => import_row(
                 "Add your own audiobooks",
                 format!(
-                    "Drop files or folders here: {FORMATS}. Chapters come from the files, a Libby download or a cue sheet."
+                    "Drop files or folders anywhere in this window: {FORMATS}. Chapters come from the files, a Libby download or a cue sheet."
                 ),
                 Some(
                     Button::new("add-local-books")
@@ -32,26 +30,47 @@ impl Shell {
                 cx,
             ),
             LocalImport::Done(review) => self.import_review(review, cx),
-        };
-        div()
-            .id("import-audio")
-            .w_full()
-            .p(px(12.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(gpui_kit::transparent_black())
-            .when(!matches!(self.import, LocalImport::Reading), |area| {
-                area.drag_over::<gpui_kit::ExternalPaths>(move |style, _, _, _| {
-                    style.bg(hover_fill).border_color(accent)
-                })
-                .on_drop(cx.listener(
-                    |this, files: &gpui_kit::ExternalPaths, _, cx| {
-                        this.import_local_books(files.paths().to_vec(), cx);
-                    },
-                ))
-            })
-            .child(content)
-            .into_any_element()
+        }
+    }
+
+    /// Covers the window, unseen until files are dragged over it. Dropping
+    /// them adds them from any page.
+    pub(crate) fn file_drop_area(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if !LOCAL_IMPORT
+            || !matches!(self.account, Account::Ready(_))
+            || matches!(self.import, LocalImport::Reading)
+        {
+            return None;
+        }
+        let theme = cx.theme();
+        let accent = theme.accent.text;
+        Some(
+            div()
+                .id("drop-audiobooks")
+                .absolute()
+                .inset_0()
+                .p(px(10.))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(ui::metrics::radius::WINDOW))
+                        .border_2()
+                        .border_color(accent)
+                        .bg(theme.colors.window.opacity(0.9))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .type_style(ui::text::BOOK_TITLE)
+                        .text_color(accent)
+                        .child("Drop to add to your library"),
+                )
+                .opacity(0.)
+                .drag_over::<gpui_kit::ExternalPaths>(|style, _, _, _| style.opacity(1.))
+                .on_drop(cx.listener(|this, files: &gpui_kit::ExternalPaths, _, cx| {
+                    this.import_local_books(files.paths().to_vec(), cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     fn import_review(&self, review: &ImportReview, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -306,6 +325,7 @@ fn import_row(
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
