@@ -12,10 +12,10 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 name="Unabridged Preview"
 app="$HOME/Applications/$name.app"
 identity="Better Audible Local Signing"
-# Its own target folder, so its build is never installed as the main app.
-target="$root/target/preview"
 
-UNABRIDGED_DATA_FOLDER="$name" CARGO_TARGET_DIR="$target" cargo build \
+# Shares the main build folder: a second one took 3 GB. Cargo rebuilds the app
+# when the data folder changes, and install-app.sh always builds first.
+UNABRIDGED_DATA_FOLDER="$name" cargo build \
     --manifest-path "$root/Cargo.toml" -p better-audible \
     --features "${FEATURES:-local-import}"
 
@@ -28,7 +28,7 @@ cp "$root/assets/macos/Info.plist" "$plist"
     -c "Set :CFBundleIdentifier engineering.better-audible.local-files" "$plist"
 cp "$root/assets/macos/AppIcon.icns" "$root/assets/macos/AppIcon-light.icns" \
     "$app/Contents/Resources/"
-cp "$target/debug/better-audible" "$app/Contents/MacOS/better-audible.new"
+cp "$root/target/debug/better-audible" "$app/Contents/MacOS/better-audible.new"
 mv -f "$app/Contents/MacOS/better-audible.new" "$app/Contents/MacOS/better-audible"
 if [ -f "$root/target/debug/ba-transcribe" ]; then
     cp "$root/target/debug/ba-transcribe" "$app/Contents/MacOS/ba-transcribe"
