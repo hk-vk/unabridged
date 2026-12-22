@@ -586,7 +586,7 @@ impl Shell {
                     ),
             );
             let others = &listening[1..];
-            let summary = (!others.is_empty()).then(|| {
+            if !others.is_empty() {
                 let seconds: u64 = others
                     .iter()
                     .filter_map(|item| {
@@ -595,23 +595,23 @@ impl Shell {
                             .and_then(|status| status.time_remaining_seconds)
                     })
                     .sum();
-                format!(
+                let summary = format!(
                     "{} {} · {}",
                     others.len(),
                     if others.len() == 1 { "book" } else { "books" },
                     model::format::time_left(self.listening_left(seconds))
-                )
-            });
-            view = view.child(self.shelf(
-                "Still listening",
-                "listening",
-                &others.iter().take(6).copied().collect::<Vec<_>>(),
-                160.,
-                Page::Progress,
-                summary,
-                Some(&library.account_key),
-                cx,
-            ));
+                );
+                view = view.child(self.shelf(
+                    "Still listening",
+                    "listening",
+                    &others.iter().take(6).copied().collect::<Vec<_>>(),
+                    160.,
+                    Page::Progress,
+                    Some(summary),
+                    Some(&library.account_key),
+                    cx,
+                ));
+            }
         }
         view = view.child(self.shelf(
             "Added recently",

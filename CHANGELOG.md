@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **No more empty shelf on Home.** With only one book in progress, Home no longer shows a Still listening heading with nothing under it.
+
 ## 0.3.9
 
 - **Send feedback from Settings.** About has Send Feedback…, which opens a short form: your message, an email if you'd like a reply, and the app details (version, system and speed, shown before you send). It goes privately to the developer. You don't need a GitHub account, and nothing you send is made public.
