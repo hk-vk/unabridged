@@ -6,6 +6,9 @@
 #
 # usage: tools/install-app.sh [--relaunch]
 #
+# Set FEATURES to build with Cargo features, like FEATURES=local-import to
+# show the row for adding your own audiobook files.
+#
 # The bundle is signed with the "Better Audible Local Signing" identity when it
 # is in the login keychain. A stable identity keeps the app's code requirement
 # the same across rebuilds, so macOS remembers "Always Allow" for its Keychain
@@ -30,7 +33,7 @@ old_app="$HOME/Applications/Better Audible.app"
 binary="$app/Contents/MacOS/better-audible"
 identity="Better Audible Local Signing"
 
-cargo build --manifest-path "$root/Cargo.toml" -p better-audible
+cargo build --manifest-path "$root/Cargo.toml" -p better-audible --features "${FEATURES:-}"
 
 pid=$(pgrep -f "^($binary|$old_app/Contents/MacOS/better-audible)\$" | head -1 || true)
 if [ -n "$pid" ] && lsof -p "$pid" 2>/dev/null |

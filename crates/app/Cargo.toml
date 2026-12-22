@@ -66,6 +66,9 @@ windows = { version = "0.61.3", features = ["Media", "Media_Playback", "Media_Co
 # Lets self_update read a test feed and key from the environment, to rehearse
 # an update locally. Never enabled for releases.
 update-test = []
+# Shows the row for adding your own audiobook files on On this Mac. Off until
+# the features planned alongside it are ready; books already added still show.
+local-import = []
 
 [lints]
 workspace = true

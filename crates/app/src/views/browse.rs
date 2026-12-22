@@ -245,7 +245,9 @@ impl Shell {
         if self.page == Page::Progress {
             library.sort_by_listened(&mut items);
         }
-        let add_local = (cfg!(target_os = "macos") && self.page == Page::OnThisMac)
+        let add_local = (cfg!(target_os = "macos")
+            && cfg!(feature = "local-import")
+            && self.page == Page::OnThisMac)
             .then(|| self.local_import_view(cx));
         if items.is_empty() {
             if let Some(area) = add_local {
