@@ -62,9 +62,8 @@ enum Page {
     AllBooks,
     Progress,
     Explore,
+    /// Downloads, books added from files, and the row that adds more.
     OnThisMac,
-    /// Books added from files on this Mac, and the row that adds more.
-    YourFiles,
     Bookmarks,
     Search,
     Finished,
@@ -103,7 +102,6 @@ fn page_name(page: Page) -> &'static str {
         Page::Progress => "In progress",
         Page::Explore | Page::Search => "Explore",
         Page::OnThisMac => LOCAL_BOOKS_LABEL,
-        Page::YourFiles => "Your files",
         Page::Bookmarks => "Bookmarks",
         Page::Finished => "Finished",
         Page::Authors | Page::AuthorBooks => "Authors",

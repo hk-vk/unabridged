@@ -388,7 +388,7 @@ impl Shell {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        // Explore, downloads and a separate Your files need Audible.
+        // Explore and downloads need Audible, and Library already lists the files.
         let own_files = self.own_files_only();
         div()
             .w(px(220.))
@@ -426,12 +426,13 @@ impl Shell {
             .child(self.nav("Library", Icon::Library, Page::Library, cx))
             .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
             .when(!own_files, |sidebar| {
-                sidebar
-                    .children(
-                        LOCAL_IMPORT
-                            .then(|| self.nav("Your files", Icon::Folder, Page::YourFiles, cx)),
-                    )
-                    .child(self.nav(LOCAL_BOOKS_LABEL, Icon::Download, Page::OnThisMac, cx))
+                // It holds more than downloads once people can add their own files.
+                let icon = if LOCAL_IMPORT {
+                    Icon::HardDrive
+                } else {
+                    Icon::Download
+                };
+                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, icon, Page::OnThisMac, cx))
             })
             .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
             .child(div().h(px(20.)))
@@ -499,7 +500,6 @@ impl Shell {
             Page::Progress => "In progress",
             Page::Explore => "Explore",
             Page::OnThisMac => LOCAL_BOOKS_LABEL,
-            Page::YourFiles => "Your files",
             Page::Bookmarks => "Bookmarks",
             Page::Search => "Search",
             Page::Finished => "Finished",

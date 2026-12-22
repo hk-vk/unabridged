@@ -9,7 +9,7 @@ use crate::*;
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// `BETTER_AUDIBLE_IMPORT_DEMO` runs imports in an invisible window, for
-/// screenshots of Your files: scenarios are separated by `;`, the paths of
+/// screenshots of On this Mac: scenarios are separated by `;`, the paths of
 /// one by `|`, and an empty scenario is the page before any import.
 /// `hover:<path>` drags a file over the window without dropping it (a drop
 /// would bring the app to the front), `page:<name>` shows another page, and
@@ -45,7 +45,7 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                 listened: Default::default(),
             });
             shell.reload_local_books(cx);
-            shell.page = Page::YourFiles;
+            shell.page = Page::OnThisMac;
             cx.notify();
         });
         let drag = |event: gpui_kit::FileDropEvent, cx: &mut gpui_kit::AsyncApp| {
@@ -65,10 +65,9 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                     shell.page = match name {
                         "library" => Page::Library,
                         "all" => Page::AllBooks,
-                        "mac" => Page::OnThisMac,
                         "progress" => Page::Progress,
                         "settings" => Page::Settings,
-                        _ => Page::YourFiles,
+                        _ => Page::OnThisMac,
                     };
                     cx.notify();
                 });

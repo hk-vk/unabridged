@@ -1,5 +1,5 @@
 //! Adding your own audiobooks: drop files anywhere in the window or choose
-//! them on Your files, then see what was found and answer the questions an
+//! them from On this Mac, then see what was found and answer the questions an
 //! import couldn't settle on its own.
 use crate::library::{ImportReview, LocalImport};
 use crate::local::{ChapterSource, Found, Skip};

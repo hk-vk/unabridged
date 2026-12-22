@@ -212,7 +212,7 @@ impl Shell {
     /// Whether a list should say this book is the listener's own file.
     pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
         LOCAL_IMPORT
-            && self.page != Page::YourFiles
+            && self.page != Page::OnThisMac
             && !self.own_files_only()
             && crate::local::is_local(asin)
     }

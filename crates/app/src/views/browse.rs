@@ -1,5 +1,5 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
-//! (On this Mac, Your files, Finished, search results, an author or series).
+//! (On this Mac, Finished, search results, an author or series).
 use crate::*;
 
 impl Shell {
@@ -212,11 +212,9 @@ impl Shell {
             .iter()
             .filter(|item| match self.page {
                 Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
-                Page::YourFiles => crate::local::is_local(&item.asin),
-                // Without Your files, this is where imported books show.
-                Page::OnThisMac if crate::local::is_local(&item.asin) => !LOCAL_IMPORT,
                 Page::OnThisMac => {
-                    backend::downloaded_path(&library.account_key, &item.asin).is_some()
+                    crate::local::is_local(&item.asin)
+                        || backend::downloaded_path(&library.account_key, &item.asin).is_some()
                         || self
                             .download
                             .as_ref()
@@ -247,11 +245,26 @@ impl Shell {
         if self.page == Page::Progress {
             library.sort_by_listened(&mut items);
         }
-        let add_local =
-            (LOCAL_IMPORT && self.page == Page::YourFiles).then(|| self.local_import_view(cx));
+        // On this Mac lists the listener's own files, then downloads.
+        let sections = LOCAL_IMPORT && self.page == Page::OnThisMac;
+        let mut own_files = 0;
+        if sections {
+            items.sort_by_key(|item| !crate::local::is_local(&item.asin));
+            own_files = items.partition_point(|item| crate::local::is_local(&item.asin));
+        }
+        let count = items.len();
+        let add_local = sections.then(|| self.local_import_view(cx));
         if items.is_empty() {
             if let Some(area) = add_local {
-                return area.into_any_element();
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(24.))
+                    .child(area)
+                    .child(copy(
+                        "Books you download from your Audible library show here too.".into(),
+                    ))
+                    .into_any_element();
             }
             return base()
                 .child(heading(match self.page {
@@ -308,17 +321,28 @@ impl Shell {
                 }),
             )
             .children(add_local)
-            .child(
+            .children((!sections).then(|| {
                 div()
                     .type_style(ui::text::BODY)
                     .text_color(color)
-                    .child(if items.len() == 1 {
-                        "1 title".to_owned()
-                    } else {
-                        format!("{} titles", items.len())
-                    }),
-            )
-            .children(items.into_iter().map(|item| {
+                    .child(titles(count))
+            }))
+            .children(items.into_iter().enumerate().flat_map(|(index, item)| {
+                let section = |id: &'static str, title: &'static str, count| {
+                    div()
+                        .mt(px(16.))
+                        .child(SectionHeader::new(id, title).detail(titles(count)))
+                        .into_any_element()
+                };
+                let header = if !sections {
+                    None
+                } else if index == own_files {
+                    Some(section("downloads", "Downloads", count - own_files))
+                } else if index == 0 {
+                    Some(section("your-files", "Your files", own_files))
+                } else {
+                    None
+                };
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
                 let author = self.list_credit(item);
                 let image = self.listing_cover(
@@ -351,7 +375,7 @@ impl Shell {
                             .unwrap_or_else(|| "Not started".into()),
                     )
                 };
-                div()
+                let row = div()
                     .flex()
                     .items_center()
                     .gap(px(20.))
@@ -463,7 +487,13 @@ impl Shell {
                                     })),
                             ),
                     )
+                    .into_any_element();
+                header.into_iter().chain([row])
             }))
             .into_any_element()
     }
+}
+
+fn titles(count: usize) -> String {
+    model::format::plural(count as u64, "title")
 }

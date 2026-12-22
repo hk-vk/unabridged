@@ -919,8 +919,6 @@ impl Shell {
     fn own_files_page(&self) -> Page {
         if self.own_files_only() {
             Page::Library
-        } else if LOCAL_IMPORT {
-            Page::YourFiles
         } else {
             Page::OnThisMac
         }
