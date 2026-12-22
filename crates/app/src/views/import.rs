@@ -33,6 +33,56 @@ impl Shell {
         }
     }
 
+    /// Library for someone using only their own files: their books, with the
+    /// way to add more below them. An import and its review come first.
+    pub(crate) fn own_library_view(
+        &self,
+        library: &backend::Library,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let idle = matches!(self.import, LocalImport::Idle);
+        if library.items.is_empty() && idle {
+            let color = cx.theme().colors.ink_secondary;
+            return super::page_base()
+                .items_start()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(super::heading("Add your own audiobooks"))
+                        .child(super::copy(
+                            format!("Drop files or folders anywhere in this window, or choose them. {FORMATS}. Chapters come from the files, a Libby download or a cue sheet."),
+                            color,
+                        )),
+                )
+                .child(
+                    Button::new("add-local-books")
+                        .label("Choose…")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx))),
+                )
+                .into_any_element();
+        }
+        let import = self.local_import_view(cx);
+        if library.items.is_empty() {
+            return import;
+        }
+        let books = self.home_view(library, cx);
+        let (first, second) = if idle {
+            (books, import)
+        } else {
+            (import, books)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(40.))
+            .child(first)
+            .child(second)
+            .into_any_element()
+    }
+
     /// Covers the window, unseen until files are dragged over it. Dropping
     /// them adds them from any page.
     pub(crate) fn file_drop_area(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
@@ -265,7 +315,7 @@ impl Shell {
             div()
                 .type_style(ui::text::CAPTION)
                 .text_color(color)
-                .child(skip_line(why, &names))
+                .child(skip_line(why, &names, self.own_files_only()))
         });
         div()
             .flex()
@@ -343,7 +393,7 @@ fn import_row(
 
 /// One line for the files skipped for one reason: what they are and what
 /// to do instead.
-fn skip_line(why: Skip, names: &[&str]) -> String {
+fn skip_line(why: Skip, names: &[&str], own_files_only: bool) -> String {
     let many = names.len() > 1;
     let files = match names {
         [one] => (*one).to_owned(),
@@ -368,6 +418,10 @@ fn skip_line(why: Skip, names: &[&str]) -> String {
         Skip::Archive => (
             "{} is compressed. Open it in Finder first, then add the folder it makes.",
             "{} are compressed. Open them in Finder first, then add the folders they make.",
+        ),
+        Skip::Audible if own_files_only => (
+            "{} is a copy-protected Audible file. Connect Audible in Settings to listen to it.",
+            "{} are copy-protected Audible files. Connect Audible in Settings to listen to them.",
         ),
         Skip::Audible => (
             "{} is a copy-protected Audible file. Your Audible books are already in Library.",
@@ -434,11 +488,11 @@ mod tests {
     #[test]
     fn skipped_files_say_what_to_do() {
         assert_eq!(
-            skip_line(Skip::Archive, &["Dune.zip"]),
+            skip_line(Skip::Archive, &["Dune.zip"], false),
             "Dune.zip is compressed. Open it in Finder first, then add the folder it makes."
         );
         assert_eq!(
-            skip_line(Skip::Ebook, &["a.epub", "b.pdf", "c.pdf", "d.pdf"]),
+            skip_line(Skip::Ebook, &["a.epub", "b.pdf", "c.pdf", "d.pdf"], false),
             "a.epub, b.pdf and 2 more files are ebooks, not audio."
         );
     }

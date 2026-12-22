@@ -12,7 +12,9 @@ const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// screenshots of Your files: scenarios are separated by `;`, the paths of
 /// one by `|`, and an empty scenario is the page before any import.
 /// `hover:<path>` drags a file over the window without dropping it (a drop
-/// would bring the app to the front), and `page:<name>` shows another page.
+/// would bring the app to the front), `page:<name>` shows another page, and
+/// `signed-out` and `own-files` leave the stand-in Audible account. A home
+/// folder that chose own files before starts there.
 /// It prints `DEMO <n>` once each has settled. Run it with HOME set
 /// to a scratch folder, so the imports don't touch the real library.
 fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
@@ -32,10 +34,13 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
         let wait = |ms: u64| executor.timer(std::time::Duration::from_millis(ms));
         wait(1500).await;
         shell.update(cx, |shell, cx| {
+            if shell.prefs.own_files {
+                return;
+            }
             shell.account = Account::Ready(backend::Library {
                 items: Vec::new(),
                 marketplace: "us".into(),
-                account_key: "0".repeat(64),
+                account_key: "d".repeat(64),
                 offline: true,
                 listened: Default::default(),
             });
@@ -50,6 +55,11 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
         };
         let position = point(px(500.), px(300.));
         for (n, scenario) in scenarios.split(';').enumerate() {
+            match scenario {
+                "signed-out" => shell.update(cx, |shell, cx| shell.connect_audible(cx)),
+                "own-files" => shell.update(cx, |shell, cx| shell.use_own_files(cx)),
+                _ => {}
+            }
             if let Some(name) = scenario.strip_prefix("page:") {
                 shell.update(cx, |shell, cx| {
                     shell.page = match name {
@@ -67,8 +77,8 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
             let paths: Vec<std::path::PathBuf> = hover
                 .unwrap_or(scenario)
                 .split('|')
-                .filter(|path| !path.starts_with("page:"))
-                .filter(|path| !path.is_empty())
+                // Commands aren't paths.
+                .filter(|path| path.starts_with('/'))
                 .map(Into::into)
                 .collect();
             if !paths.is_empty() {

@@ -191,7 +191,30 @@ pub struct Library {
     pub listened: std::collections::HashMap<String, i64>,
 }
 
+/// Stands in for an account where there is none: the library of someone
+/// using only their own files, and everyone's places and bookmarks in their
+/// own files, which stay when an Audible account is connected or signed out.
+const OWN_FILES_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The library without an Audible account: the listener's own files.
+pub fn own_files() -> Library {
+    let mut library = Library {
+        items: crate::local::library_items(),
+        marketplace: String::new(),
+        account_key: OWN_FILES_KEY.into(),
+        offline: false,
+        listened: Default::default(),
+    };
+    apply_local_positions(&mut library);
+    library
+}
+
 impl Library {
+    /// Whether this is [`own_files`], with no Audible account behind it.
+    pub fn is_own_files(&self) -> bool {
+        self.account_key == OWN_FILES_KEY
+    }
+
     /// Books in progress, most recently listened to first; books with no
     /// known time keep the library's order after them.
     pub fn in_progress(&self) -> Vec<&LibraryItem> {
@@ -227,6 +250,40 @@ fn account_directory(key: &str) -> anyhow::Result<std::path::PathBuf> {
         "Invalid account identifier"
     );
     Ok(crate::paths::support()?.join("Accounts").join(key))
+}
+
+/// Where a book's place or bookmarks are kept: with the account, or for the
+/// listener's own files, apart from any account.
+fn record_path(
+    key: &str,
+    folder: &str,
+    asin: &audible::Asin,
+) -> anyhow::Result<std::path::PathBuf> {
+    let in_account = |key: &str| -> anyhow::Result<_> {
+        Ok(account_directory(key)?
+            .join(folder)
+            .join(format!("{asin}.json")))
+    };
+    let path = in_account(key)?;
+    if !crate::local::is_local(asin) {
+        return Ok(path);
+    }
+    let own = in_account(OWN_FILES_KEY)?;
+    adopt_record(&path, &own);
+    Ok(own)
+}
+
+/// Moves a record of an own file, saved while those were kept with the
+/// account, to where they live now.
+fn adopt_record(from: &std::path::Path, to: &std::path::Path) {
+    if from != to
+        && from.is_file()
+        && !to.exists()
+        && let Some(parent) = to.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::rename(from, to);
+    }
 }
 
 fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
@@ -679,9 +736,7 @@ struct SavedPosition {
     pending: bool,
 }
 fn position_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
-    Ok(account_directory(key)?
-        .join("Positions")
-        .join(format!("{asin}.json")))
+    record_path(key, "Positions", asin)
 }
 fn local_position(key: &str, asin: &audible::Asin) -> Option<SavedPosition> {
     serde_json::from_slice(&std::fs::read(position_path(key, asin).ok()?).ok()?).ok()
@@ -1022,6 +1077,40 @@ mod tests {
     }
 
     #[test]
+    fn records_of_own_files_move_out_of_the_account_once() {
+        let directory =
+            std::env::temp_dir().join(format!("better-audible-adopt-test-{}", std::process::id()));
+        let (old, own) = (
+            directory.join("account/a.json"),
+            directory.join("own/a.json"),
+        );
+        update_bookmark_file(&old, 5_000, true).unwrap();
+        adopt_record(&old, &own);
+        assert_eq!(read_bookmark_positions(&own).unwrap(), vec![5_000]);
+        assert!(!old.exists());
+        // A newer record is never replaced.
+        update_bookmark_file(&old, 9_000, true).unwrap();
+        adopt_record(&old, &own);
+        assert_eq!(read_bookmark_positions(&own).unwrap(), vec![5_000]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn own_files_share_records_across_accounts() {
+        let own = audible::Asin::new("LOCAL0000000000").unwrap();
+        let bought = audible::Asin::new("B000000001").unwrap();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(
+            position_path(&a, &own).unwrap(),
+            position_path(&b, &own).unwrap()
+        );
+        assert_ne!(
+            position_path(&a, &bought).unwrap(),
+            position_path(&b, &bought).unwrap()
+        );
+    }
+
+    #[test]
     fn bookmark_file_adds_deduplicates_and_removes_positions() {
         let directory = std::env::temp_dir().join(format!(
             "better-audible-bookmarks-test-{}",
@@ -1250,9 +1339,7 @@ pub fn book_pdf_pages(
 static BOOKMARK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn bookmark_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
-    Ok(account_directory(key)?
-        .join("Bookmarks")
-        .join(format!("{asin}.json")))
+    record_path(key, "Bookmarks", asin)
 }
 
 fn read_bookmark_positions(path: &std::path::Path) -> anyhow::Result<Vec<u64>> {
@@ -1409,6 +1496,9 @@ pub struct PlaybackPrefs {
     /// The version whose What's new was last offered.
     #[serde(default)]
     pub whats_new_seen: Option<String>,
+    /// Chose to use only their own files, without an Audible account.
+    #[serde(default)]
+    pub own_files: bool,
 }
 
 /// How good, and how big, new downloads are.

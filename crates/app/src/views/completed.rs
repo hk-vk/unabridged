@@ -70,6 +70,7 @@ impl Shell {
         let image = self.covers.get(&done.asin).cloned();
         let cover_side = if compact { 160. } else { 200. };
         let note = match done.synced {
+            _ if crate::local::is_local(&done.asin) => "Marked as finished",
             None => "Marking it finished on Audible…",
             Some(true) => "Marked as finished on Audible",
             Some(false) => "It will be marked finished on Audible when you're back online",

@@ -538,6 +538,17 @@ impl Shell {
             return None;
         };
         let theme = cx.theme().clone();
+        if library.is_own_files() {
+            let row = setting_row(
+                "Audible".into(),
+                "Not connected. Connect to add your Audible library; your own books stay.".into(),
+                Button::new("settings-connect-audible")
+                    .label("Connect Audible…")
+                    .on_click(cx.listener(|this, _, _, cx| this.connect_audible(cx))),
+                &theme,
+            );
+            return Some(settings_section(Icon::UserCircle, "Account", row, cx));
+        }
         let status = if library.offline {
             &device_copy("Offline. Showing the library saved on this Mac.")
         } else {
@@ -769,6 +780,10 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
+        // Everything here is about Audible downloads.
+        if library.is_own_files() {
+            return None;
+        }
         let theme = cx.theme().clone();
         let directory = backend::books_directory(&library.account_key)?;
 

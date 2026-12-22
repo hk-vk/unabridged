@@ -7,6 +7,10 @@ impl Shell {
         self.account = Account::Loading;
         self.library_fetched = Some(std::time::Instant::now());
         cx.notify();
+        if self.own_files_only() {
+            self.load_own_files(cx);
+            return;
+        }
         cx.spawn(async move |this, cx| {
             // Reading positions for a large library can involve hundreds of files.
             if let Some(library) = cx.background_spawn(async { backend::cached() }).await {
@@ -32,6 +36,49 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Whether the app is showing only the listener's own files, with no
+    /// Audible account.
+    pub(crate) fn own_files_only(&self) -> bool {
+        match &self.account {
+            Account::Ready(library) => library.is_own_files(),
+            Account::Loading => LOCAL_IMPORT && self.prefs.own_files,
+            _ => false,
+        }
+    }
+
+    fn load_own_files(&mut self, cx: &mut Context<Self>) {
+        self.account = Account::Loading;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let library = cx.background_spawn(async { backend::own_files() }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.account = Account::Ready(library);
+                this.index_covers(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Skips Audible: the library is the listener's own files, now and on
+    /// later launches.
+    pub(crate) fn use_own_files(&mut self, cx: &mut Context<Self>) {
+        self.prefs.own_files = true;
+        self.save_prefs(cx);
+        self.download_notice = None;
+        self.page = Page::Library;
+        self.load_own_files(cx);
+    }
+
+    /// Shows the sign-in screen to someone using only their own files. Until
+    /// they sign in, a relaunch returns to those.
+    pub(crate) fn connect_audible(&mut self, cx: &mut Context<Self>) {
+        self.account = Account::SignedOut;
+        self.download_notice = None;
+        self.page = Page::Library;
+        cx.notify();
     }
 
     /// Playback reached the end of the book: mark it finished and show the
@@ -86,9 +133,11 @@ impl Shell {
                 {
                     done.synced = Some(result.is_ok());
                 } else if let Err(error) = &result {
-                    this.download_notice = Some(format!(
-                        "Could not update Audible yet, will try again: {error}"
-                    ));
+                    this.download_notice = Some(if crate::local::is_local(&asin_for_result) {
+                        format!("Could not save that: {error}")
+                    } else {
+                        format!("Could not update Audible yet, will try again: {error}")
+                    });
                 }
                 cx.notify();
             });
@@ -107,6 +156,7 @@ impl Shell {
             60
         });
         if self.refreshing
+            || self.own_files_only()
             || !matches!(self.account, Account::Ready(_))
             || self
                 .library_fetched
@@ -139,6 +189,7 @@ impl Shell {
                 this.refreshing = false;
                 if let Ok(Some(library)) = library
                     && !library.offline
+                    && !this.own_files_only()
                     && matches!(this.account, Account::Ready(_))
                 {
                     let bought = this
@@ -367,6 +418,10 @@ impl Shell {
         self.sign_in_watch += 1;
         self.sign_in_note = None;
         self.connecting_after_sign_in = true;
+        // Before the result, so a library that fails to load is retried from
+        // Audible.
+        self.prefs.own_files = false;
+        self.save_prefs(cx);
         self.account = Account::Loading;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -664,7 +719,7 @@ impl Shell {
         if crate::local::is_local(&asin) {
             self.download_notice = Some(format!(
                 "File missing. Choose its new location in {}.",
-                page_name(OWN_FILES_PAGE)
+                page_name(self.own_files_page())
             ));
             cx.notify();
             return;
@@ -797,13 +852,6 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
     color
 }
 
-/// Where the listener's own files are listed.
-const OWN_FILES_PAGE: Page = if LOCAL_IMPORT {
-    Page::YourFiles
-} else {
-    Page::OnThisMac
-};
-
 /// Where adding the listener's own files stands.
 pub(crate) enum LocalImport {
     Idle,
@@ -842,6 +890,17 @@ impl ImportReview {
 
 /// Books imported from files on this Mac.
 impl Shell {
+    /// Where the listener's own files are listed, and imports reviewed.
+    fn own_files_page(&self) -> Page {
+        if self.own_files_only() {
+            Page::Library
+        } else if LOCAL_IMPORT {
+            Page::YourFiles
+        } else {
+            Page::OnThisMac
+        }
+    }
+
     /// Asks for audiobook files or folders and adds them to the library.
     pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
@@ -873,7 +932,7 @@ impl Shell {
             return;
         }
         // The review shows there.
-        self.page = OWN_FILES_PAGE;
+        self.page = self.own_files_page();
         self.import = LocalImport::Reading;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1053,13 +1112,21 @@ impl Shell {
         library.items.retain(|item| {
             !crate::local::is_local(&item.asin) || fresh.iter().any(|f| f.asin == item.asin)
         });
+        let mut added = Vec::new();
         for item in fresh {
             if let Some(existing) = library.items.iter_mut().find(|i| i.asin == item.asin) {
                 existing.product.product_images = item.product.product_images;
             } else {
-                library.items.push(item);
+                added.push(item);
             }
         }
+        // As a fresh load orders them.
+        let at = if library.is_own_files() {
+            0
+        } else {
+            library.items.len()
+        };
+        library.items.splice(at..at, added);
         // A cover found or drawn since: drop the old one so it loads again.
         self.covers.retain(|asin, path| {
             !crate::local::is_local(asin) || crate::local::cover(asin).as_ref() == Some(path)

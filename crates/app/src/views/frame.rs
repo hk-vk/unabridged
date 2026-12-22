@@ -388,6 +388,8 @@ impl Shell {
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
+        // Explore, downloads and a separate Your files need Audible.
+        let own_files = self.own_files_only();
         div()
             .w(px(220.))
             .h_full()
@@ -415,15 +417,22 @@ impl Shell {
             .border_r_1()
             .border_color(theme.colors.hairline)
             .bg(theme.colors.sidebar)
-            .child(self.nav("Explore", Icon::Compass, Page::Explore, cx))
-            .child(div().h(px(24.)))
+            .when(!own_files, |sidebar| {
+                sidebar
+                    .child(self.nav("Explore", Icon::Compass, Page::Explore, cx))
+                    .child(div().h(px(24.)))
+            })
             .child(SidebarHeader::new("Your library"))
             .child(self.nav("Library", Icon::Library, Page::Library, cx))
             .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
-            .children(
-                LOCAL_IMPORT.then(|| self.nav("Your files", Icon::Folder, Page::YourFiles, cx)),
-            )
-            .child(self.nav(LOCAL_BOOKS_LABEL, Icon::Download, Page::OnThisMac, cx))
+            .when(!own_files, |sidebar| {
+                sidebar
+                    .children(
+                        LOCAL_IMPORT
+                            .then(|| self.nav("Your files", Icon::Folder, Page::YourFiles, cx)),
+                    )
+                    .child(self.nav(LOCAL_BOOKS_LABEL, Icon::Download, Page::OnThisMac, cx))
+            })
             .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
             .child(div().h(px(20.)))
             .child(SidebarHeader::new("Browse"))

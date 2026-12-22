@@ -265,6 +265,13 @@ impl Shell {
                     device_copy("Download a title from your library to listen on this Mac.")
                 } else if self.page == Page::Search {
                     "Try a different title, author or narrator.".into()
+                } else if library.is_own_files() {
+                    match self.page {
+                        Page::Progress => "Books you start listening to show here.",
+                        Page::Finished => "Books you finish show here.",
+                        _ => "Add your own audiobooks in Library.",
+                    }
+                    .into()
                 } else if library.offline {
                     device_copy("Showing the library saved on this Mac.")
                 } else {

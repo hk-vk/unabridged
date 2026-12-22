@@ -264,9 +264,11 @@ pub fn chapter_info(asin: &audible::Asin) -> Option<audible::models::ChapterInfo
     .ok()
 }
 
-/// The imported books as library items.
+/// The imported books as library items, newest first like Audible's.
 pub fn library_items() -> Vec<audible::models::LibraryItem> {
-    books()
+    let mut books = books();
+    books.sort_by_key(|book| std::cmp::Reverse(book.added));
+    books
         .iter()
         .filter_map(|book| {
             let added = chrono::DateTime::from_timestamp(book.added, 0)
