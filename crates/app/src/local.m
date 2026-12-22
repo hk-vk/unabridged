@@ -39,6 +39,19 @@ static NSInteger tag_number(NSArray<AVMetadataItem *> *items, NSString *id3, NSS
     return 0;
 }
 
+// 1 when the file holds copy-protected audio (FairPlay), which can't be read.
+int ba_local_protected(const char *path) {
+    @autoreleasepool {
+        NSString *file = [NSString stringWithUTF8String:path];
+        if (!file) return 0;
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:file] options:nil];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        return asset.hasProtectedContent ? 1 : 0;
+#pragma clang diagnostic pop
+    }
+}
+
 // JSON: {"title","track","disc","author","narrator","album","duration","chapters":[{"title","start","duration"}],"markers","cover":bool}.
 // Writes the embedded cover image to cover_path when there is one. Caller frees.
 char *ba_local_metadata(const char *path, const char *cover_path) {

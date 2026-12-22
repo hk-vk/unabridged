@@ -800,7 +800,7 @@ pub(crate) enum LocalImport {
     Idle,
     Reading,
     /// What the last import found, with its questions.
-    Done(ImportReview),
+    Done(Box<ImportReview>),
 }
 
 pub(crate) struct ImportReview {
@@ -820,6 +820,14 @@ impl ImportReview {
             group.asins.retain(|a| a != asin);
         }
         self.found.maybe_one.retain(|group| group.asins.len() > 1);
+        if self
+            .found
+            .part_of
+            .as_ref()
+            .is_some_and(|part| part.asin == asin)
+        {
+            self.found.part_of = None;
+        }
     }
 }
 
@@ -865,11 +873,11 @@ impl Shell {
                 this.import = match result {
                     Ok(found) => {
                         this.reload_local_books(cx);
-                        LocalImport::Done(ImportReview {
+                        LocalImport::Done(Box::new(ImportReview {
                             found,
                             split: Default::default(),
                             combining: None,
-                        })
+                        }))
                     }
                     Err(error) => {
                         this.download_notice =
@@ -959,6 +967,51 @@ impl Shell {
                 if let Err(error) = result {
                     this.download_notice = Some(format!("Couldn’t combine the books: {error}"));
                 }
+                this.reload_local_books(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Adds the whole folder a part came from, in place of the part alone.
+    pub(crate) fn add_part_folder(&mut self, cx: &mut Context<Self>) {
+        let LocalImport::Done(review) = &self.import else {
+            return;
+        };
+        if review.combining.is_some() {
+            return;
+        }
+        let Some(part) = review.found.part_of.clone() else {
+            return;
+        };
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|player| player.asin.as_str() == part.asin)
+        {
+            self.download_notice = Some("Stop this book before adding its folder.".into());
+            cx.notify();
+            return;
+        }
+        self.import = LocalImport::Reading;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::local::add_folder(&part) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.import = match result {
+                    Ok(found) => LocalImport::Done(Box::new(ImportReview {
+                        found,
+                        split: Default::default(),
+                        combining: None,
+                    })),
+                    Err(error) => {
+                        this.download_notice = Some(format!("Couldn’t add the folder: {error}"));
+                        LocalImport::Idle
+                    }
+                };
                 this.reload_local_books(cx);
                 cx.notify();
             });

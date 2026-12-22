@@ -99,13 +99,71 @@ pub struct MaybeOne {
     pub asins: Vec<String>,
 }
 
+/// Why a file wasn't added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Skip {
+    /// An audiobook file that failed to read.
+    Damaged,
+    /// Audio that can only play in the app it was bought from.
+    Protected,
+    /// Audio in a format AVFoundation can't play, like Ogg.
+    Unsupported,
+    /// A zip or other archive, maybe holding the book.
+    Archive,
+    /// An Audible download (.aax), already in the Audible library.
+    Audible,
+    /// An OverDrive .odm, which only names files to download.
+    OverDrive,
+    Ebook,
+}
+
+impl Skip {
+    fn of(path: &Path) -> Option<Skip> {
+        let extension = path.extension()?.to_string_lossy().to_lowercase();
+        Some(match extension.as_str() {
+            "zip" | "rar" | "7z" | "tar" | "gz" => Skip::Archive,
+            "aax" | "aaxc" | "aa" => Skip::Audible,
+            "odm" => Skip::OverDrive,
+            "epub" | "pdf" | "mobi" | "azw" | "azw3" => Skip::Ebook,
+            "ogg" | "oga" | "opus" | "wma" | "ape" => Skip::Unsupported,
+            "m4p" => Skip::Protected,
+            _ => return None,
+        })
+    }
+
+    /// Worth saying even when other files in the drop were added: these
+    /// may be the rest of the book. A stray ebook beside the audio isn't.
+    fn always_said(self) -> bool {
+        !matches!(self, Skip::Audible | Skip::OverDrive | Skip::Ebook)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Skipped {
+    pub name: String,
+    pub why: Skip,
+}
+
+/// Part of a book, added without the rest of its folder.
+#[derive(Clone, Debug)]
+pub struct PartOf {
+    pub asin: String,
+    /// Which file of the folder's set it is, from 1, when it's one file.
+    pub part: Option<usize>,
+    /// How many files the folder's set has.
+    pub of: usize,
+    pub folder: PathBuf,
+}
+
 /// What an import found.
 #[derive(Debug, Default)]
 pub struct Imported {
     pub books: Vec<Found>,
-    /// Audio files that couldn't be read, by name.
-    pub unreadable: Vec<String>,
+    /// Files that weren't added, and why.
+    pub skipped: Vec<Skipped>,
     pub maybe_one: Vec<MaybeOne>,
+    /// The import took part of a book whose other files sit beside it.
+    pub part_of: Option<PartOf>,
 }
 
 pub fn is_local(asin: &audible::Asin) -> bool {
@@ -251,7 +309,7 @@ fn is_audio(path: &Path) -> bool {
         .is_some_and(|e| AUDIO.contains(&e.to_ascii_lowercase().as_str()))
 }
 
-fn collect(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+fn collect(path: &Path, out: &mut Vec<PathBuf>, skipped: &mut Vec<Skipped>, depth: usize) {
     if path.is_dir() {
         if depth > 4 {
             return;
@@ -262,10 +320,15 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>, depth: usize) {
         let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
         for entry in entries {
-            collect(&entry, out, depth + 1);
+            collect(&entry, out, skipped, depth + 1);
         }
     } else if is_audio(path) {
         out.push(path.to_path_buf());
+    } else if let Some(why) = Skip::of(path) {
+        skipped.push(Skipped {
+            name: file_name(path),
+            why,
+        });
     }
 }
 
@@ -294,14 +357,24 @@ fn identify(path: &Path) -> anyhow::Result<String> {
 /// from.
 type Grouped = Vec<(LocalBook, ChapterSource)>;
 
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Reads every audio file in `paths` (folders are searched) and groups the
 /// tracks into books, without saving anything. With `one_book`, they all
-/// become one book. Also returns the names of the files that couldn't be
-/// read. Blocking.
-fn read(paths: &[PathBuf], one_book: bool) -> anyhow::Result<(Grouped, Vec<String>)> {
+/// become one book. Also returns the files it couldn't use, the audio files
+/// it read. Blocking.
+fn read(
+    paths: &[PathBuf],
+    one_book: bool,
+) -> anyhow::Result<(Grouped, Vec<Skipped>, Vec<PathBuf>)> {
     let mut files = Vec::new();
+    let mut skipped = Vec::new();
     for path in paths {
-        collect(path, &mut files, 0);
+        collect(path, &mut files, &mut skipped, 0);
     }
     files.sort();
     files.dedup();
@@ -338,15 +411,17 @@ fn read(paths: &[PathBuf], one_book: bool) -> anyhow::Result<(Grouped, Vec<Strin
             .collect()
     });
     let mut tracks = Vec::new();
-    let mut unreadable = Vec::new();
     for (path, outcome) in read {
         match outcome {
             Ok(track) => tracks.push(track),
-            Err(_) => unreadable.push(
-                path.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            ),
+            Err(_) => skipped.push(Skipped {
+                name: file_name(&path),
+                why: if protected(&path) {
+                    Skip::Protected
+                } else {
+                    Skip::Damaged
+                },
+            }),
         }
     }
     let mut books = group_tracks(tracks, one_book)?;
@@ -356,14 +431,20 @@ fn read(paths: &[PathBuf], one_book: bool) -> anyhow::Result<(Grouped, Vec<Strin
             *source = kind;
         }
     }
-    Ok((books, unreadable))
+    Ok((books, skipped, files))
 }
 
 /// Adds every audio file in `paths` (folders are searched) to the library.
 /// Blocking.
 pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
-    let (books, unreadable) = read(&paths, false)?;
+    let (books, mut skipped, files) = read(&paths, false)?;
+    if !books.is_empty() {
+        skipped.retain(|file| file.why.always_said());
+    }
     let maybe_one = maybe_one(&books);
+    let part_of = books
+        .iter()
+        .find_map(|(book, source)| part_of(book, *source, &files));
     let books = update(|list| {
         books
             .into_iter()
@@ -372,8 +453,9 @@ pub fn import(paths: Vec<PathBuf>) -> anyhow::Result<Imported> {
     })?;
     Ok(Imported {
         books,
-        unreadable,
+        skipped,
         maybe_one,
+        part_of,
     })
 }
 
@@ -428,6 +510,63 @@ fn maybe_one(books: &[(LocalBook, ChapterSource)]) -> Vec<MaybeOne> {
         .collect()
 }
 
+/// A book without chapters of its own made from some of a numbered set of
+/// files, like Part03.mp3 of Part01 to Part29, when the import didn't take
+/// the rest.
+fn part_of(book: &LocalBook, source: ChapterSource, imported: &[PathBuf]) -> Option<PartOf> {
+    if !matches!(source, ChapterSource::Missing | ChapterSource::PerFile) {
+        return None;
+    }
+    let files: Vec<&Path> = if book.parts.is_empty() {
+        vec![book.path.as_path()]
+    } else {
+        book.parts.iter().map(|part| part.path.as_path()).collect()
+    };
+    let series =
+        |path: &Path| chapter_series(&path.file_stem().unwrap_or_default().to_string_lossy());
+    let key = series(files[0])?;
+    let folder = disc_folder(files[0]);
+    let mut set = Vec::new();
+    collect(folder, &mut set, &mut Vec::new(), 1);
+    set.retain(|path| series(path).as_ref() == Some(&key));
+    set.sort_by_cached_key(|path| natural_key(&path.to_string_lossy()));
+    if set.len() <= files.len() || set.iter().all(|path| imported.contains(path)) {
+        return None;
+    }
+    Some(PartOf {
+        asin: book.asin.clone(),
+        part: (files.len() == 1)
+            .then(|| set.iter().position(|path| path == files[0]).map(|i| i + 1))
+            .flatten(),
+        of: set.len(),
+        folder: folder.to_path_buf(),
+    })
+}
+
+/// Adds the folder a part came from, and forgets the books made from some
+/// of its files before.
+pub fn add_folder(part: &PartOf) -> anyhow::Result<Imported> {
+    let found = import(vec![part.folder.clone()])?;
+    let files = |book: &LocalBook| -> Vec<PathBuf> {
+        if book.parts.is_empty() {
+            vec![book.path.clone()]
+        } else {
+            book.parts.iter().map(|part| part.path.clone()).collect()
+        }
+    };
+    let library = books();
+    let (added, older): (Vec<_>, Vec<_>) = library
+        .iter()
+        .partition(|book| found.books.iter().any(|f| f.asin == book.asin));
+    let covered: std::collections::HashSet<PathBuf> = added.iter().flat_map(|b| files(b)).collect();
+    for book in older {
+        if files(book).iter().all(|path| covered.contains(path)) {
+            remove(&audible::Asin::new(book.asin.clone())?)?;
+        }
+    }
+    Ok(found)
+}
+
 /// Splits a book without chapters every 20 minutes, or makes it one
 /// chapter.
 pub fn set_split(asin: &str, split: bool) -> anyhow::Result<()> {
@@ -466,11 +605,15 @@ pub fn combine(asins: &[String]) -> anyhow::Result<Found> {
         .collect();
     // Check every file reads before saving, so a failure leaves the
     // separate books as they were.
-    let (books, unreadable) = read(&paths, true)?;
+    let (books, skipped, _) = read(&paths, true)?;
     anyhow::ensure!(
-        unreadable.is_empty(),
+        skipped.is_empty(),
         "Couldn’t read {}",
-        unreadable.join(", ")
+        skipped
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     let [(book, source)]: [_; 1] = books
         .try_into()
@@ -540,6 +683,26 @@ fn metadata(path: &Path, cover: &Path) -> anyhow::Result<Metadata> {
 #[cfg(not(target_os = "macos"))]
 fn metadata(_: &Path, _: &Path) -> anyhow::Result<Metadata> {
     anyhow::bail!("Importing files works on macOS only")
+}
+
+/// Whether a file that failed to read is copy-protected rather than damaged.
+#[cfg(target_os = "macos")]
+fn protected(path: &Path) -> bool {
+    use std::ffi::{CString, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn ba_local_protected(path: *const c_char) -> i32;
+    }
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path is a valid C string for the call's duration.
+    unsafe { ba_local_protected(path.as_ptr()) == 1 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn protected(_: &Path) -> bool {
+    false
 }
 
 fn split_names(text: Option<String>) -> Vec<String> {

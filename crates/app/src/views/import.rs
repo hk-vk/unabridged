@@ -2,7 +2,7 @@
 //! files, then see what was found and answer the questions an import
 //! couldn't settle on its own.
 use crate::library::{ImportReview, LocalImport};
-use crate::local::{ChapterSource, Found};
+use crate::local::{ChapterSource, Found, Skip};
 use crate::*;
 
 const FORMATS: &str = "MP3, M4B, M4A, AAC, WAV, FLAC or AIFF";
@@ -67,7 +67,7 @@ impl Shell {
         if known > 0 {
             summary.push(format!("{known} already in your library"));
         }
-        let (headline, hint) = match (summary.is_empty(), found.unreadable.is_empty()) {
+        let (headline, hint) = match (summary.is_empty(), found.skipped.is_empty()) {
             (false, _) => (summary.join(", "), None),
             (true, true) => (
                 "No audiobooks found".to_owned(),
@@ -143,6 +143,37 @@ impl Shell {
                     .children(ask),
             )
         });
+        let part_of = found.part_of.as_ref().map(|part| {
+            let title = found
+                .books
+                .iter()
+                .find(|book| book.asin == part.asin)
+                .map_or("This book", |book| book.title.as_str());
+            let folder = part
+                .folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let what = match part.part {
+                Some(n) => format!("“{title}” looks like part {n} of {} in “{folder}”", part.of),
+                None => format!("“{title}” has some of the {} files in “{folder}”", part.of),
+            };
+            row().child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().type_style(ui::text::BODY_MEDIUM).child(what))
+                    .child(
+                        question("Add the whole folder as one book?".into()).child(
+                            Button::new("add-part-folder")
+                                .label("Add folder")
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| this.add_part_folder(cx))),
+                        ),
+                    ),
+            )
+        });
         let groups = found.maybe_one.iter().map(|group| {
             let count = group.asins.len() as u64;
             // A group is named by its books, which stay put when another
@@ -183,13 +214,16 @@ impl Shell {
                     .child(choice),
             )
         });
-        let unreadable = found.unreadable.iter().take(3).map(|name| {
+        let mut skipped: std::collections::BTreeMap<Skip, Vec<&str>> = Default::default();
+        for file in &found.skipped {
+            skipped.entry(file.why).or_default().push(&file.name);
+        }
+        let skipped = skipped.into_iter().map(|(why, names)| {
             div()
                 .type_style(ui::text::CAPTION)
                 .text_color(color)
-                .child(format!("Couldn’t read {name}. The file may be damaged."))
+                .child(skip_line(why, &names))
         });
-        let more = found.unreadable.len().saturating_sub(3);
         div()
             .flex()
             .flex_col()
@@ -219,6 +253,7 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| this.close_import_review(cx))),
                     ),
             )
+            .children(part_of)
             .children(groups)
             .children(books)
             .child(
@@ -226,16 +261,8 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .when(!found.unreadable.is_empty(), |list| list.pt(px(10.)))
-                    .children(unreadable)
-                    .when(more > 0, |list| {
-                        list.child(div().type_style(ui::text::CAPTION).text_color(color).child(
-                            format!(
-                                "{} more couldn’t be read.",
-                                model::format::plural(more as u64, "file")
-                            ),
-                        ))
-                    }),
+                    .when(!found.skipped.is_empty(), |list| list.pt(px(10.)))
+                    .children(skipped),
             )
             .into_any_element()
     }
@@ -268,6 +295,47 @@ fn import_row(
         )
         .children(action)
         .into_any_element()
+}
+
+/// One line for the files skipped for one reason: what they are and what
+/// to do instead.
+fn skip_line(why: Skip, names: &[&str]) -> String {
+    let many = names.len() > 1;
+    let files = match names {
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more files", rest.len()),
+        [] => String::new(),
+    };
+    let (one, several) = match why {
+        Skip::Damaged => (
+            "Couldn’t read {}. The file may be damaged.",
+            "Couldn’t read {}. The files may be damaged.",
+        ),
+        Skip::Protected => (
+            "{} is copy-protected and only plays in the app it came from.",
+            "{} are copy-protected and only play in the app they came from.",
+        ),
+        Skip::Unsupported => (
+            "Unabridged can’t play {} yet. Convert it to MP3 or M4B, then add it.",
+            "Unabridged can’t play {} yet. Convert them to MP3 or M4B, then add them.",
+        ),
+        Skip::Archive => (
+            "{} is compressed. Open it in Finder first, then add the folder it makes.",
+            "{} are compressed. Open them in Finder first, then add the folders they make.",
+        ),
+        Skip::Audible => (
+            "{} is a copy-protected Audible file. Your Audible books are already in Library.",
+            "{} are copy-protected Audible files. Your Audible books are already in Library.",
+        ),
+        Skip::OverDrive => (
+            "{} only tells OverDrive what to download. Download the book in Libby, then add its folder.",
+            "{} only tell OverDrive what to download. Download the books in Libby, then add their folders.",
+        ),
+        Skip::Ebook => ("{} is an ebook, not audio.", "{} are ebooks, not audio."),
+    };
+    if many { several } else { one }.replacen("{}", &files, 1)
 }
 
 /// "29 files, 31 hr 16 min, 87 chapters from the Libby download".
@@ -317,5 +385,17 @@ mod tests {
             "31 hr 16 min, no chapters in the file"
         );
         assert_eq!(caption(&missing, Some(false)), "31 hr 16 min, one chapter");
+    }
+
+    #[test]
+    fn skipped_files_say_what_to_do() {
+        assert_eq!(
+            skip_line(Skip::Archive, &["Dune.zip"]),
+            "Dune.zip is compressed. Open it in Finder first, then add the folder it makes."
+        );
+        assert_eq!(
+            skip_line(Skip::Ebook, &["a.epub", "b.pdf", "c.pdf", "d.pdf"]),
+            "a.epub, b.pdf and 2 more files are ebooks, not audio."
+        );
     }
 }
