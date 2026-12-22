@@ -116,6 +116,7 @@ impl Shell {
             book_pdf: None,
             seek_generation: 0,
             navigation_generation: 0,
+            imports_started: 0,
             bookmarks: Vec::new(),
             bookmarks_loading: false,
             sleep: SleepTimer::Off,

@@ -299,10 +299,20 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
 }
 
 /// Adds the imported books to an Audible library, replacing any copies a
-/// saved library already holds.
+/// saved library already holds. Audible sends its books newest first; these go in by when they were added.
 pub fn merge(items: &mut Vec<audible::models::LibraryItem>) {
+    merge_newest_first(items, library_items());
+}
+
+fn merge_newest_first(
+    items: &mut Vec<audible::models::LibraryItem>,
+    own: Vec<audible::models::LibraryItem>,
+) {
     items.retain(|item| !is_local(&item.asin));
-    items.extend(library_items());
+    if !own.is_empty() {
+        items.extend(own);
+        items.sort_by(|a, b| b.purchase_date.cmp(&a.purchase_date));
+    }
 }
 
 fn is_audio(path: &Path) -> bool {
@@ -1357,6 +1367,34 @@ mod tests {
         assert!(audible::Asin::new(id.clone()).is_ok());
         assert!(is_local(&audible::Asin::new(id).unwrap()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn own_books_sit_among_audible_ones_by_date() {
+        let book = |asin: &str, date: &str| -> audible::models::LibraryItem {
+            serde_json::from_value(serde_json::json!({"asin": asin, "purchase_date": date}))
+                .unwrap()
+        };
+        let mut items = vec![
+            book("B000000002", "2026-12-01T10:00:00.000Z"),
+            book("LOCAL0000000000", "2020-01-01T00:00:00+00:00"),
+            book("B000000001", "2024-05-01T10:00:00.000Z"),
+        ];
+        let own = vec![
+            book("LOCAL0000000002", "2026-12-22T10:00:00+00:00"),
+            book("LOCAL0000000001", "2025-01-01T10:00:00+00:00"),
+        ];
+        merge_newest_first(&mut items, own);
+        let order: Vec<_> = items.iter().map(|item| item.asin.as_str()).collect();
+        assert_eq!(
+            order,
+            [
+                "LOCAL0000000002",
+                "B000000002",
+                "LOCAL0000000001",
+                "B000000001"
+            ]
+        );
     }
 
     #[test]

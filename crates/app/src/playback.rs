@@ -204,13 +204,20 @@ impl Shell {
             cx.notify();
             return;
         }
+        let local = backend::downloaded_path(&key, &asin);
+        if local.is_none() && crate::local::is_local(&asin) {
+            self.download_notice = Some(format!(
+                "The file for {title} is missing. Choose Locate file… to find it."
+            ));
+            cx.notify();
+            return;
+        }
         if let Some(active) = &self.player {
             active.player.pause();
             self.sync_position(cx);
         }
         // Go to Now Playing straight away; the audio connects there. A
         // downloaded book plays from this Mac, any other streams from Audible.
-        let local = backend::downloaded_path(&key, &asin);
         let streaming = local.is_none();
         let item = match &self.account {
             Account::Ready(library) => library.items.iter().find(|item| item.asin == asin),

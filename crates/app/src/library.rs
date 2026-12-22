@@ -240,10 +240,8 @@ impl Shell {
         .detach();
     }
 
-    /// Signs out so another Audible store can be chosen. Saves the playing
-    /// position first; downloads stay on this Mac.
-    pub(crate) fn change_store(&mut self, cx: &mut Context<Self>) {
-        self.confirm_sign_out = false;
+    /// Stops the book in the player and closes it, saving its place.
+    fn close_player(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = &mut self.player {
             active.player.pause();
             active.was_playing = false;
@@ -254,6 +252,13 @@ impl Shell {
         self.read_along = None;
         self.read_along_open = false;
         self.sleep = SleepTimer::Off;
+    }
+
+    /// Signs out so another Audible store can be chosen. Saves the playing
+    /// position first; downloads stay on this Mac.
+    pub(crate) fn change_store(&mut self, cx: &mut Context<Self>) {
+        self.confirm_sign_out = false;
+        self.close_player(cx);
         self.pending_purchase = None;
         self.explore_feed = None;
         self.search_results.clear();
@@ -741,11 +746,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if crate::local::is_local(&asin) {
-            self.download_notice = Some(format!(
-                "File missing. Choose its new location in {}.",
-                page_name(self.own_files_page())
-            ));
-            cx.notify();
+            self.add_local_books(cx);
             return;
         }
         if self.download.is_some() {
@@ -926,6 +927,9 @@ impl Shell {
 
     /// Asks for audiobook files or folders and adds them to the library.
     pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.account, Account::Ready(_)) {
+            return;
+        }
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: true,
@@ -956,6 +960,7 @@ impl Shell {
         }
         // The review shows there.
         self.page = self.own_files_page();
+        self.imports_started += 1;
         self.import = LocalImport::Reading;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1020,14 +1025,12 @@ impl Shell {
         if review.combining.is_some() || !review.found.maybe_one.iter().any(|g| g.asins == asins) {
             return;
         }
+        review.combining = Some(asins.clone());
         if let Some(player) = &self.player
             && asins.iter().any(|asin| asin == player.asin.as_str())
         {
-            self.download_notice = Some("Stop this book before combining it.".into());
-            cx.notify();
-            return;
+            self.close_player(cx);
         }
-        review.combining = Some(asins.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1091,9 +1094,7 @@ impl Shell {
             .as_ref()
             .is_some_and(|player| player.asin.as_str() == part.asin)
         {
-            self.download_notice = Some("Stop this book before adding its folder.".into());
-            cx.notify();
-            return;
+            self.close_player(cx);
         }
         self.import = LocalImport::Reading;
         cx.notify();
@@ -1161,9 +1162,10 @@ impl Shell {
     /// Forgets an imported book. The file stays where it is.
     pub(crate) fn remove_local_book(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
         if self.player.as_ref().is_some_and(|p| p.asin == asin) {
-            self.download_notice = Some("Stop this book before removing it.".into());
-            cx.notify();
-            return;
+            self.close_player(cx);
+        }
+        if self.completed.as_ref().is_some_and(|c| c.asin == asin) {
+            self.completed = None;
         }
         self.download_notice = Some(match crate::local::remove(&asin) {
             Ok(()) => {

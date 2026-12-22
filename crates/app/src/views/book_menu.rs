@@ -101,6 +101,11 @@ impl Shell {
                     }),
                 ));
             }
+            None if crate::local::is_local(&asin) => rows.push((
+                "Locate file…",
+                Icon::Folder,
+                Box::new(|this, cx| this.add_local_books(cx)),
+            )),
             None => {}
         }
         if crate::local::is_local(&asin) {

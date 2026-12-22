@@ -495,20 +495,10 @@ impl Shell {
         }
         let theme = cx.theme().clone();
         let title = match self.page {
-            Page::Library => "Library",
-            Page::AllBooks => "All books",
-            Page::Progress => "In progress",
-            Page::Explore => "Explore",
-            Page::OnThisMac => LOCAL_BOOKS_LABEL,
-            Page::Bookmarks => "Bookmarks",
             Page::Search => "Search",
-            Page::Finished => "Finished",
-            Page::Authors | Page::AuthorBooks => "Authors",
-            Page::Series | Page::SeriesBooks => "Series",
-            Page::Book | Page::CatalogBook => "Book",
             Page::BookPdf => "Companion PDF",
             Page::NowPlaying => "Now playing",
-            Page::Settings => "Settings",
+            page => page_name(page),
         };
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
@@ -619,7 +609,7 @@ impl Shell {
                         div().id("content").flex_1().min_h_0().child(content)
                     } else {
                         div()
-                            .id("content")
+                            .id(("content", self.imports_started))
                             .flex_1()
                             .overflow_y_scroll()
                             .px(px(36.))

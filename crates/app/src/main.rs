@@ -324,6 +324,8 @@ struct Shell {
     book_pdf: Option<BookPdf>,
     seek_generation: u64,
     navigation_generation: u64,
+    /// Counts imports, so each one shows its page from the top.
+    imports_started: usize,
     bookmarks: Vec<(audible::Asin, u64)>,
     bookmarks_loading: bool,
     sleep: SleepTimer,
@@ -483,6 +485,10 @@ gpui_kit::actions!(
         CopyPdfText,
         /// Selects all of the PDF's text (⌘A).
         SelectAllPdf,
+        /// Chooses audiobook files to add (⌘O).
+        AddAudiobooks,
+        /// Quits, from the app menu (⌘Q).
+        Quit,
         /// Play or pause, from the Dock menu.
         DockTogglePlayback,
         /// Back 30 seconds, from the Dock menu.
@@ -535,6 +541,28 @@ fn pdf_scroll_key(
     }
     let key = event.keystroke.key.clone();
     shell.update(cx, |shell, cx| shell.scroll_pdf(&key, cx))
+}
+
+/// The menu bar, for adding audiobooks from any page.
+fn set_menus(cx: &mut gpui_kit::App) {
+    use gpui_kit::{KeyBinding, Menu, MenuItem};
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", AddAudiobooks, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &AddAudiobooks, cx| {
+        if let Some(shell) = cx
+            .try_global::<MainShell>()
+            .and_then(|main| main.0.upgrade())
+        {
+            shell.update(cx, |shell, cx| shell.add_local_books(cx));
+        }
+    });
+    cx.set_menus([
+        Menu::new("Unabridged").items([MenuItem::action("Quit Unabridged", Quit)]),
+        Menu::new("File").items([MenuItem::action("Add Audiobooks…", AddAudiobooks)]),
+    ]);
 }
 
 /// Runs `action` when the main window shows the companion PDF; otherwise
@@ -755,6 +783,9 @@ fn main() {
             self_update::install_on_quit();
         })
         .detach();
+        if LOCAL_IMPORT {
+            set_menus(cx);
+        }
         let prefs = backend::load_playback();
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);

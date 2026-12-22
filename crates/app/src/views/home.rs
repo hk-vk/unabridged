@@ -276,6 +276,14 @@ impl Shell {
         if backend::downloaded_path(key, asin).is_some() {
             return None;
         }
+        if crate::local::is_local(asin) {
+            return Some(
+                Button::new(format!("{id}-locate"))
+                    .label("Locate file…")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx)))
+                    .into_any_element(),
+            );
+        }
         let button = IconButton::new(format!("{id}-download"), Icon::Download, 16.)
             .hit_area(30.)
             .hover_fill(fill);
@@ -624,9 +632,8 @@ impl Shell {
                     })
                     .sum();
                 let summary = format!(
-                    "{} {} · {}",
-                    others.len(),
-                    if others.len() == 1 { "book" } else { "books" },
+                    "{} · {}",
+                    model::format::plural(others.len() as u64, "book"),
                     model::format::time_left(self.listening_left(seconds))
                 );
                 view = view.child(self.shelf(

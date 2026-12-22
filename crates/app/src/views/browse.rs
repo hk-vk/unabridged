@@ -180,9 +180,12 @@ impl Shell {
                                 cx.notify();
                             }))
                             .child(div().flex_1().type_style(ui::text::BOOK_ROW).child(name))
-                            .child(div().type_style(ui::text::CAPTION).text_color(color).child(
-                                format!("{count} {}", if count == 1 { "book" } else { "books" }),
-                            ))
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(color)
+                                    .child(model::format::plural(count as u64, "book")),
+                            )
                     }),
             )
             .into_any_element()
@@ -437,15 +440,6 @@ impl Shell {
                                                 cx.notify();
                                             }
                                         }))
-                                        .into_any_element(),
-                                )
-                            } else if crate::local::is_local(&asin) {
-                                Some(
-                                    Button::new(button_id)
-                                        .label("Locate file…")
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.add_local_books(cx)),
-                                        )
                                         .into_any_element(),
                                 )
                             } else {
