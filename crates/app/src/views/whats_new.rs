@@ -195,10 +195,24 @@ impl Shell {
                             .on_click(|_, _, cx| cx.open_url(CHANGELOG_URL)),
                     )
                     .child(
-                        Button::new("whats-new-done")
-                            .label("Done")
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener(close_sheet)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                Button::new("whats-new-feedback")
+                                    .label("Send Feedback…")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.whats_new_open = false;
+                                        this.open_feedback(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("whats-new-done")
+                                    .label("Done")
+                                    .variant(ButtonVariant::Primary)
+                                    .on_click(cx.listener(close_sheet)),
+                            ),
                     ),
             );
         Some(

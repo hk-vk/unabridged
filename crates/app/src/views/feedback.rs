@@ -1,4 +1,4 @@
-//! The feedback sheet, opened from Settings: a message, an optional email
+//! The feedback sheet, opened from Settings or What's new: a message, an optional email
 //! for a reply, and the app details, sent privately (see `crate::feedback`).
 use crate::*;
 use gpui_kit::component::input::{Textarea, TextareaState};
