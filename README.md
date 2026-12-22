@@ -64,6 +64,10 @@ what's left and where you last listened.
 **Stream or download.** Play any book straight away, or download it to listen
 offline. Either way, pick up where you left off on your phone.
 
+**Your own audiobook files, on a Mac.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
+AIFF files, or a whole folder, and listen to them beside your Audible books.
+You don't need an Audible account to use them.
+
 <table>
   <tr>
     <td width="33%"><img src="docs/media/read-along.jpg" alt="Read along: the line being narrated is bright, the lines around it dimmed"></td>
