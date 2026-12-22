@@ -42,7 +42,7 @@ impl Shell {
                         let asin = item.asin.clone();
                         let open_asin = asin.clone();
                         let name = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                        let author = self.list_credit(item);
+                        let author = item.author_names();
                         let cover = self.listing_cover(
                             &asin,
                             cover_side,
@@ -112,6 +112,30 @@ impl Shell {
                                     this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
                                 }))
                         });
+                        // Your own file, marked where a line of text would be cut
+                        // off. A dark disc reads on any cover colour.
+                        let your_file = self.says_your_file(&asin).then(|| {
+                            div()
+                                .id(format!("{id}-your-file-{asin}"))
+                                .absolute()
+                                .left(px(8.))
+                                .bottom(px(if in_progress { 20. } else { 8. }))
+                                .size(px(24.))
+                                .rounded_full()
+                                .bg(gpui_kit::black().opacity(0.55))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    ui::icon(Icon::Folder)
+                                        .size(px(13.))
+                                        .text_color(gpui_kit::white()),
+                                )
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(super::YOUR_FILE)
+                                        .build(window, cx)
+                                })
+                        });
                         let card = div().id(format!("{id}-{asin}"));
                         views::book_menu::on_right_click(card, asin.clone(), cx)
                             .group(group.clone())
@@ -152,6 +176,7 @@ impl Shell {
                                                 ),
                                         )
                                     })
+                                    .children(your_file)
                                     .children(resume),
                             )
                             .child(
