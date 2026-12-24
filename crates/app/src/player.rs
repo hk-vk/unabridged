@@ -321,7 +321,7 @@ impl Composition {
 mod platform {
     use std::{path::Path, sync::mpsc, time::Duration};
     use windows::{
-        Foundation::{TimeSpan, TypedEventHandler},
+        Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler},
         Media::{
             Core::{
                 AudioStreamDescriptor, MediaSource, MediaStreamSample, MediaStreamSource,
@@ -527,6 +527,10 @@ mod platform {
             source.SetCanSeek(true)?;
             // Windows holds back three seconds of sound by default.
             source.SetBufferTime(span(0.5))?;
+            // It plays at normal speed whatever the player asks for otherwise.
+            source.SetMaxSupportedPlaybackRate(
+                &PropertyValue::CreateDouble(2.)?.cast::<IReference<f64>>()?,
+            )?;
             let pcm = std::sync::Arc::new(std::sync::Mutex::new(pcm));
             source.Starting(&TypedEventHandler::<
                 MediaStreamSource,
