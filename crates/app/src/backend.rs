@@ -951,10 +951,11 @@ fn is_after(audible: Option<&audible::models::LastPositionHeard>, saved_at: i64)
         .is_some_and(|updated| updated > saved_at)
 }
 
-/// Places are saved one at a time. The listener's own files have their own
-/// lock, so saving one never waits for the network.
+/// Places are sent to Audible one at a time.
 static SAVE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static OWN_SAVE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held only while a place's file changes, so keeping a place never waits
+/// for the network. Taken after [SAVE_SERIAL] when both are needed.
+static PLACE_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SAVE_VERSIONS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, u64>>,
 > = std::sync::OnceLock::new();
@@ -983,36 +984,39 @@ pub enum PlaceSync {
     Elsewhere(u64),
 }
 
-/// Keeps a place in `path` and then has `send` give it to Audible. An error
-/// means the place is in neither. `agreed` is the last place the two shared.
+/// Keeps a place in `path` at once, and then has `send` give it to Audible
+/// when earlier places are done. An error means the place is in neither.
+/// `agreed` is the last place the two shared.
 fn keep_and_send(
     path: &std::path::Path,
     millis: u64,
-    agreed: Option<u64>,
+    agreed: impl FnOnce() -> Option<u64>,
     send: impl FnOnce() -> anyhow::Result<PlaceSync>,
-    is_latest: impl FnOnce() -> bool,
+    is_latest: impl Fn() -> bool,
 ) -> anyhow::Result<PlaceSync> {
-    let kept = write_json(
-        path,
-        &SavedPosition {
-            millis,
-            pending: true,
-            sent: agreed,
-        },
-    );
+    let locked = |_| anyhow::anyhow!("Position sync lock failed");
+    let kept = {
+        let _files = PLACE_FILES.lock().map_err(locked)?;
+        if !is_latest() {
+            return Ok(PlaceSync::Waiting);
+        }
+        write_json(
+            path,
+            &SavedPosition {
+                millis,
+                pending: true,
+                sent: agreed(),
+            },
+        )
+    };
+    let _serial = SAVE_SERIAL.lock().map_err(locked)?;
+    if !is_latest() {
+        return Ok(PlaceSync::Waiting);
+    }
     match send() {
         Ok(PlaceSync::Synced) => {
-            if is_latest() {
-                // Left as pending, it's only sent once more.
-                let _ = write_json(
-                    path,
-                    &SavedPosition {
-                        millis,
-                        pending: false,
-                        sent: None,
-                    },
-                );
-            }
+            // If this fails, the place is only sent once more.
+            let _ = note_sent(path, millis, is_latest);
             Ok(PlaceSync::Synced)
         }
         Ok(waiting) => {
@@ -1031,6 +1035,31 @@ fn keep_and_send(
             })
         }
     }
+}
+
+/// Notes in `path` that Audible took `millis`, which a newer place may have
+/// replaced there meanwhile.
+fn note_sent(
+    path: &std::path::Path,
+    millis: u64,
+    is_latest: impl FnOnce() -> bool,
+) -> anyhow::Result<()> {
+    let _files = PLACE_FILES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
+    let place = if is_latest() {
+        SavedPosition {
+            millis,
+            pending: false,
+            sent: None,
+        }
+    } else {
+        SavedPosition {
+            sent: Some(millis),
+            ..serde_json::from_slice(&std::fs::read(path)?)?
+        }
+    };
+    write_json(path, &place)
 }
 
 /// Sends the places Audible couldn't take when they were saved (offline,
@@ -1084,6 +1113,14 @@ fn send_pending_positions(
                 Err(_) => continue,
             }
         }
+        let Ok(_files) = PLACE_FILES.lock() else {
+            return;
+        };
+        // Playing the book may have kept a newer place by now. Its own save
+        // is waiting to send it.
+        if local_position(key, asin).is_none_or(|now| now.millis != saved.millis) {
+            continue;
+        }
         let settled = SavedPosition {
             pending: false,
             sent: None,
@@ -1106,25 +1143,20 @@ pub fn save_position(
     millis: u64,
     version: u64,
 ) -> anyhow::Result<PlaceSync> {
-    let serial = if crate::local::is_local(asin) {
-        &OWN_SAVE_SERIAL
-    } else {
-        &SAVE_SERIAL
-    };
-    let _serial = serial
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
     let is_latest = || {
         SAVE_VERSIONS
             .get_or_init(Default::default)
             .lock()
             .is_ok_and(|versions| versions.get(asin.as_str()) == Some(&version))
     };
-    if !is_latest() {
-        return Ok(PlaceSync::Waiting);
-    }
     let path = position_path(key, asin)?;
     if crate::local::is_local(asin) {
+        let _files = PLACE_FILES
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
+        if !is_latest() {
+            return Ok(PlaceSync::Waiting);
+        }
         write_json(
             &path,
             &SavedPosition {
@@ -1135,9 +1167,9 @@ pub fn save_position(
         )?;
         return Ok(PlaceSync::Synced);
     }
-    let saved = local_position(key, asin);
-    let agreed = last_seen(key, asin).or_else(|| saved.as_ref()?.agreed());
+    let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
     let send = || {
+        let saved = local_position(key, asin);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -1487,7 +1519,7 @@ mod tests {
     fn a_place_audible_cannot_take_now_is_kept_and_waits() {
         let path = scratch_place("waits");
         let save = |millis, result: anyhow::Result<PlaceSync>| {
-            keep_and_send(&path, millis, Some(1_000), || result, || true).unwrap()
+            keep_and_send(&path, millis, || Some(1_000), || result, || true).unwrap()
         };
         let busy = || audible::Error::Api {
             status: 503,
@@ -1513,14 +1545,56 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_kept_while_an_earlier_one_is_still_being_sent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc::channel;
+        let path = &scratch_place("stuck");
+        let latest = &AtomicU64::new(1);
+        let is_latest = |version| move || latest.load(Ordering::SeqCst) == version;
+        let (sending, stuck) = channel();
+        let (answer, answered) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let send = move || {
+                    sending.send(()).unwrap();
+                    Ok(answered.recv().unwrap())
+                };
+                keep_and_send(path, 1_000, || None, send, is_latest(1)).unwrap()
+            });
+            stuck.recv().unwrap();
+            latest.store(2, Ordering::SeqCst);
+            let newer = scope.spawn(move || {
+                let send = || {
+                    // Audible took the first meanwhile, which the file says.
+                    assert_eq!(read_place(path).sent, Some(1_000));
+                    Ok(PlaceSync::Synced)
+                };
+                keep_and_send(path, 2_000, || None, send, is_latest(2)).unwrap()
+            });
+            // Answered in the end whatever happens, so a failure can't hang.
+            let start = std::time::Instant::now();
+            while read_place(path).millis != 2_000 && start.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let kept = read_place(path);
+            answer.send(PlaceSync::Synced).unwrap();
+            assert_eq!((kept.millis, kept.pending), (2_000, true));
+            assert_eq!(newer.join().unwrap(), PlaceSync::Synced);
+        });
+        let place = read_place(path);
+        assert_eq!((place.millis, place.pending), (2_000, false));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_place_that_cannot_be_kept_here_still_reaches_audible() {
         // A file where the folder should be, so nothing can be written.
         let blocked = scratch_place("blocked");
         std::fs::write(blocked.parent().unwrap(), "").unwrap();
-        let sent = keep_and_send(&blocked, 1_000, None, || Ok(PlaceSync::Synced), || true);
+        let sent = keep_and_send(&blocked, 1_000, || None, || Ok(PlaceSync::Synced), || true);
         assert_eq!(sent.unwrap(), PlaceSync::Synced);
         let offline = || Err(audible::Error::RateLimited { retry_after: None }.into());
-        assert!(keep_and_send(&blocked, 1_000, None, offline, || true).is_err());
+        assert!(keep_and_send(&blocked, 1_000, || None, offline, || true).is_err());
         std::fs::remove_file(blocked.parent().unwrap()).unwrap();
     }
 
