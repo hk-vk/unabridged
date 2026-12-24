@@ -774,10 +774,18 @@ fn main() {
         cx.on_action(|_: &DockSkipForward, cx| {
             run_main_playback_command(media::Command::Skip(30.), cx)
         });
-        cx.on_app_quit(|_| async {
-            whisper::shutdown();
-            #[cfg(not(target_os = "macos"))]
-            self_update::install_on_quit();
+        cx.on_app_quit(|cx| {
+            if let Some(shell) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+            {
+                shell.read(cx).keep_own_place();
+            }
+            async {
+                whisper::shutdown();
+                #[cfg(not(target_os = "macos"))]
+                self_update::install_on_quit();
+            }
         })
         .detach();
         set_menus(cx);

@@ -182,6 +182,8 @@ impl Shell {
         };
         shell.restore(cx);
         shell.offer_whats_new(cx);
+        // Closing the last window lets go of this view before the app quits.
+        cx.on_release(|shell, _| shell.keep_own_place()).detach();
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             let mut shown_second = None;

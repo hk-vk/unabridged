@@ -160,6 +160,23 @@ impl Shell {
         .detach();
     }
 
+    /// Saves the exact place in the listener's own file before quitting,
+    /// which the regular save can be 30 seconds behind. An Audible book's
+    /// place needs the network, and one kept only here could later win over
+    /// newer listening on a phone.
+    pub(crate) fn keep_own_place(&self) {
+        if let Some(active) = &self.player
+            && crate::local::is_local(&active.asin)
+            && active.player.is_ready()
+            && !active.player.failed()
+        {
+            let millis = (active.player.position().max(0.) * 1000.) as u64;
+            let version = backend::register_save(&active.asin);
+            // Nothing is left on screen to say it failed.
+            let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
+        }
+    }
+
     pub(crate) fn start_player(
         &mut self,
         key: String,
