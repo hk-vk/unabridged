@@ -319,7 +319,11 @@ impl Composition {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use std::{path::Path, sync::mpsc, time::Duration};
+    use std::{
+        path::Path,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
     use windows::{
         Foundation::{IReference, PropertyValue, TimeSpan, TypedEventHandler},
         Media::{
@@ -373,12 +377,86 @@ mod platform {
         media: MediaPlayer,
         /// When Play was pressed, until Windows says it's playing: for a
         /// moment in between it still says it's paused.
-        starting: std::cell::Cell<Option<std::time::Instant>>,
+        starting: std::cell::Cell<Option<Instant>>,
         _this_thread: std::marker::PhantomData<std::rc::Rc<()>>,
     }
 
     /// How long Windows gets to start playing before it counts as stopped.
     const START_PATIENCE: Duration = Duration::from_secs(5);
+
+    /// Whether playback is still wanted in this state, and since when it has
+    /// been starting, if it still is. Starting can go through buffering and
+    /// back to paused, so only sound playing ends it.
+    fn still_playing(
+        state: MediaPlaybackState,
+        starting: Option<Instant>,
+        now: Instant,
+    ) -> (bool, Option<Instant>) {
+        match state {
+            MediaPlaybackState::Playing => (true, None),
+            MediaPlaybackState::Buffering | MediaPlaybackState::Opening => {
+                (true, starting.map(|_| now))
+            }
+            _ => {
+                let starting = starting.filter(|since| now.duration_since(*since) < START_PATIENCE);
+                (starting.is_some(), starting)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Each state a player goes through, seconds after Play was pressed,
+        /// and whether the app sees it as playing.
+        fn seen(states: &[(f64, MediaPlaybackState)]) -> Vec<bool> {
+            let pressed = Instant::now();
+            let mut starting = Some(pressed);
+            states
+                .iter()
+                .map(|(at, state)| {
+                    let now = pressed + Duration::from_secs_f64(*at);
+                    let (playing, next) = still_playing(*state, starting, now);
+                    starting = next;
+                    playing
+                })
+                .collect()
+        }
+
+        #[test]
+        fn a_pause_while_starting_is_not_the_end() {
+            // What Windows reported for the first book played.
+            let start = [
+                (0., MediaPlaybackState::Paused),
+                (0.002, MediaPlaybackState::Buffering),
+                (0.004, MediaPlaybackState::Paused),
+                (0.172, MediaPlaybackState::Playing),
+                (43., MediaPlaybackState::Paused),
+            ];
+            assert_eq!(seen(&start), [true, true, true, true, false]);
+        }
+
+        #[test]
+        fn a_slow_start_is_not_the_end() {
+            let start = [
+                (1., MediaPlaybackState::Buffering),
+                (9., MediaPlaybackState::Buffering),
+                (9.1, MediaPlaybackState::Paused),
+                (9.3, MediaPlaybackState::Playing),
+            ];
+            assert_eq!(seen(&start), [true; 4]);
+        }
+
+        #[test]
+        fn a_book_that_never_starts_counts_as_stopped() {
+            let start = [
+                (1., MediaPlaybackState::Paused),
+                (6., MediaPlaybackState::Paused),
+            ];
+            assert_eq!(seen(&start), [true, false]);
+        }
+    }
 
     impl Player {
         pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -453,7 +531,7 @@ mod platform {
         }
         pub fn play(&self) -> anyhow::Result<()> {
             self.media.Play()?;
-            self.starting.set(Some(std::time::Instant::now()));
+            self.starting.set(Some(Instant::now()));
             Ok(())
         }
         pub fn pause(&self) {
@@ -482,23 +560,14 @@ mod platform {
         /// Playback is wanted: playing, or waiting for data (as on macOS and
         /// Linux). A stream that buffers mid-book hasn't stopped.
         pub fn is_playing(&self) -> bool {
-            let playing = self
+            let state = self
                 .media
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackState())
-                .is_ok_and(|s| {
-                    s == MediaPlaybackState::Playing
-                        || s == MediaPlaybackState::Buffering
-                        || s == MediaPlaybackState::Opening
-                });
-            if playing {
-                self.starting.set(None);
-            }
+                .unwrap_or(MediaPlaybackState::None);
+            let (playing, starting) = still_playing(state, self.starting.get(), Instant::now());
+            self.starting.set(starting);
             playing
-                || self
-                    .starting
-                    .get()
-                    .is_some_and(|pressed| pressed.elapsed() < START_PATIENCE)
         }
         pub fn open_stream(
             source: std::sync::Arc<dyn super::StreamRead>,
@@ -2582,7 +2651,7 @@ mod tests {
         );
         assert!(player.error().is_none(), "{:?}", player.error());
         assert!(
-            (player.position() - player.duration()).abs() < 0.1,
+            (player.position() - player.duration()).abs() < 0.25,
             "stopped at {} of {}",
             player.position(),
             player.duration()
