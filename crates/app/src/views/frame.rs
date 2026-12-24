@@ -426,13 +426,7 @@ impl Shell {
             .child(self.nav("Library", Icon::Library, Page::Library, cx))
             .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
             .when(!own_files, |sidebar| {
-                // It holds more than downloads once people can add their own files.
-                let icon = if LOCAL_IMPORT {
-                    Icon::HardDrive
-                } else {
-                    Icon::Download
-                };
-                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, icon, Page::OnThisMac, cx))
+                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, Icon::HardDrive, Page::OnThisMac, cx))
             })
             .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
             .child(div().h(px(20.)))

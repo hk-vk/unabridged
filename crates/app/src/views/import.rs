@@ -1,5 +1,5 @@
 //! Adding your own audiobooks: drop files anywhere in the window or choose
-//! them from On this Mac, then see what was found and answer the questions an
+//! them from On this Mac (or PC), then see what was found and answer the questions an
 //! import couldn't settle on its own.
 use crate::library::{ImportReview, LocalImport};
 use crate::local::{ChapterSource, Found, Skip};
@@ -15,12 +15,7 @@ impl Shell {
                 format!(
                     "Drop files or folders anywhere in this window: {FORMATS}. Chapters come from the files, a Libby download or a cue sheet."
                 ),
-                Some(
-                    Button::new("add-local-books")
-                        .label("Choose…")
-                        .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx)))
-                        .into_any_element(),
-                ),
+                Some(choose_buttons(ButtonVariant::Secondary, cx)),
                 cx,
             ),
             LocalImport::Reading => import_row(
@@ -56,12 +51,7 @@ impl Shell {
                             color,
                         )),
                 )
-                .child(
-                    Button::new("add-local-books")
-                        .label("Choose…")
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx))),
-                )
+                .child(choose_buttons(ButtonVariant::Primary, cx))
                 .into_any_element();
         }
         let import = self.local_import_view(cx);
@@ -86,9 +76,7 @@ impl Shell {
     /// Covers the window, unseen until files are dragged over it. Dropping
     /// them adds them from any page.
     pub(crate) fn file_drop_area(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        if !LOCAL_IMPORT
-            || !matches!(self.account, Account::Ready(_))
-            || matches!(self.import, LocalImport::Reading)
+        if !matches!(self.account, Account::Ready(_)) || matches!(self.import, LocalImport::Reading)
         {
             return None;
         }
@@ -362,6 +350,34 @@ impl Shell {
     }
 }
 
+/// Opens the file picker. One picker offers files and folders on macOS;
+/// Windows and Linux need one for each.
+fn choose_buttons(variant: ButtonVariant, cx: &mut Context<Shell>) -> gpui_kit::AnyElement {
+    let one_picker = cfg!(target_os = "macos");
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(8.))
+        .child(
+            Button::new("add-local-books")
+                .label(if one_picker {
+                    "Choose…"
+                } else {
+                    "Choose files…"
+                })
+                .variant(variant)
+                .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx))),
+        )
+        .when(!one_picker, |row| {
+            row.child(
+                Button::new("add-local-folder")
+                    .label("Choose folder…")
+                    .on_click(cx.listener(|this, _, _, cx| this.add_local_folder(cx))),
+            )
+        })
+        .into_any_element()
+}
+
 fn import_row(
     title: &str,
     detail: String,
@@ -417,8 +433,8 @@ fn skip_line(why: Skip, names: &[&str], own_files_only: bool) -> String {
             "Unabridged can’t play {} yet. Convert them to MP3 or M4B, then add them.",
         ),
         Skip::Archive => (
-            "{} is compressed. Open it in Finder first, then add the folder it makes.",
-            "{} are compressed. Open them in Finder first, then add the folders they make.",
+            "{} is compressed. Extract it first, then add the folder it makes.",
+            "{} are compressed. Extract them first, then add the folders they make.",
         ),
         Skip::Audible if own_files_only => (
             "{} is a copy-protected Audible file. Connect Audible in Settings to listen to it.",
@@ -556,7 +572,7 @@ mod tests {
     fn skipped_files_say_what_to_do() {
         assert_eq!(
             skip_line(Skip::Archive, &["Dune.zip"], false),
-            "Dune.zip is compressed. Open it in Finder first, then add the folder it makes."
+            "Dune.zip is compressed. Extract it first, then add the folder it makes."
         );
         assert_eq!(
             skip_line(Skip::Ebook, &["a.epub", "b.pdf", "c.pdf", "d.pdf"], false),

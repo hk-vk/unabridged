@@ -43,7 +43,8 @@ impl Stream {
     ) -> anyhow::Result<Arc<Self>> {
         anyhow::ensure!(
             !crate::local::is_local(asin),
-            "The file for this book was moved or deleted. Add it again from On this Mac."
+            "The file for this book was moved or deleted. Add it again from {}.",
+            crate::LOCAL_BOOKS_LABEL
         );
         let directory = cache_directory(key)?;
         let cache = directory.join(cache_name(asin, quality));

@@ -211,10 +211,7 @@ pub(crate) fn loading_placeholders(
 impl Shell {
     /// Whether a list should say this book is the listener's own file.
     pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
-        LOCAL_IMPORT
-            && self.page != Page::OnThisMac
-            && !self.own_files_only()
-            && crate::local::is_local(asin)
+        self.page != Page::OnThisMac && !self.own_files_only() && crate::local::is_local(asin)
     }
 
     /// The line under a title in lists: its authors, and whose file it is.
@@ -342,14 +339,14 @@ impl Shell {
                         .child(Button::new("sign-in").label("Sign in with Amazon").variant(ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.begin_sign_in(cx)))))
                     .children(self.suggested_marketplace.map(|market| div().type_style(ui::text::CAPTION).text_color(color).child(format!("Suggested from your {} region: {}. Choose the store where you bought your books.", if cfg!(target_os = "macos") { "Mac’s" } else { "system’s" }, market.display_name()))))
                     .children(self.download_notice.iter().map(|message| div().type_style(ui::text::CAPTION).text_color(color).child(message.clone()))))
-                .children(LOCAL_IMPORT.then(|| {
+                .child(
                     div().mt(px(10.)).pt(px(18.)).border_t_1().border_color(cx.theme().colors.hairline)
                         .flex().flex_col().items_start().gap(px(12.))
                         .child(div().flex().flex_col().gap(px(4.))
                             .child(div().type_style(ui::text::BODY_MEDIUM).child("No Audible account?"))
                             .child(copy("Listen to audiobooks you already have: MP3, M4B, Libby downloads and more.".into())))
                         .child(Button::new("use-own-files").label("Use my own files").on_click(cx.listener(|this, _, _, cx| this.use_own_files(cx))))
-                }))
+                )
                 .into_any_element(),
             Account::SigningIn(_) => {
                 let note = self.sign_in_note.clone().map(|(text, is_error)| {

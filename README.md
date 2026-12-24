@@ -64,7 +64,7 @@ what's left and where you last listened.
 **Stream or download.** Play any book straight away, or download it to listen
 offline. Either way, pick up where you left off on your phone.
 
-**Your own audiobook files, on a Mac.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
+**Your own audiobook files.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
 AIFF files, or a whole folder, and listen to them beside your Audible books.
 You don't need an Audible account to use them.
 
@@ -150,10 +150,9 @@ Unabridged talks to Amazon and Audible for your books. Apart from that it only
 checks GitHub for updates, downloads a speech model from Hugging Face if read
 along uses Whisper, and, when you choose Send Feedback in Settings, sends your
 message to the Unabridged website, which files it in a private GitHub
-repository. On a Mac, if an audiobook file you add has no cover, its title and
-author are sent to Open Library and Google Books to find one. There are no
-analytics. Your sign-in stays on your computer, and
-read along transcribes on your computer too.
+repository. If an audiobook file you add has no cover, its title and author are
+sent to Open Library and Google Books to find one. There are no analytics. Your
+sign-in stays on your computer, and read along transcribes on your computer too.
 
 Downloads are unlocked with your own account's keys so they play offline. Use
 it only for books you've bought.

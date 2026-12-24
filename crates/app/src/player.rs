@@ -143,7 +143,7 @@ mod platform {
                 .ok_or_else(|| anyhow::anyhow!("Couldn’t open all the audiobook chapters"))
         }
 
-        pub fn open(&self) -> anyhow::Result<Player> {
+        pub fn open(self) -> anyhow::Result<Player> {
             // SAFETY: self owns the composition and BAPlayer retains it.
             let handle = NonNull::new(unsafe { ba_player_open_parts(self.0.as_ptr()) })
                 .ok_or_else(|| anyhow::anyhow!("Couldn’t open this audiobook"))?;
@@ -302,20 +302,41 @@ pub use platform::Composition;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use platform::Player;
 
+/// A book split into several files, ready to play as one.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub struct Composition(Box<crate::local::pcm::Pcm>);
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+impl Composition {
+    pub fn prepare(parts: &[crate::local::AudioPart]) -> anyhow::Result<Self> {
+        Ok(Self(Box::new(crate::local::pcm::Pcm::open(parts)?)))
+    }
+
+    pub fn open(self) -> anyhow::Result<Player> {
+        Player::open_pcm(*self.0)
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
     use std::{path::Path, sync::mpsc, time::Duration};
     use windows::{
         Foundation::{TimeSpan, TypedEventHandler},
         Media::{
-            Core::MediaSource,
+            Core::{
+                AudioStreamDescriptor, MediaSource, MediaStreamSample, MediaStreamSource,
+                MediaStreamSourceErrorStatus, MediaStreamSourceSampleRequestedEventArgs,
+                MediaStreamSourceStartingEventArgs,
+            },
+            MediaProperties::AudioEncodingProperties,
             Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs},
         },
         Storage::{
             StorageFile,
             Streams::{
-                IBuffer, IInputStream, IInputStream_Impl, IOutputStream, IOutputStream_Impl,
-                IRandomAccessStream, IRandomAccessStream_Impl, InputStreamOptions,
+                Buffer, IBuffer, IInputStream, IInputStream_Impl, IOutputStream,
+                IOutputStream_Impl, IRandomAccessStream, IRandomAccessStream_Impl,
+                InputStreamOptions,
             },
         },
         Win32::{
@@ -485,6 +506,69 @@ mod platform {
             let source = MediaSource::CreateFromStream(&stream, &HSTRING::from(mime))?;
             Self::finish_opening(&source, "Could not open this audio stream")
         }
+
+        /// Plays samples the app decodes itself: a book split into several
+        /// files, or one in a format Windows can't play.
+        pub fn open_pcm(pcm: crate::local::pcm::Pcm) -> anyhow::Result<Self> {
+            APARTMENT.with(|apartment| apartment.as_ref().map(|_| ()).map_err(Clone::clone))?;
+            let player = std::thread::spawn(move || Self::open_media_pcm(pcm))
+                .join()
+                .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
+            Ok(Self(player, std::marker::PhantomData))
+        }
+
+        fn open_media_pcm(pcm: crate::local::pcm::Pcm) -> anyhow::Result<MediaPlayer> {
+            let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
+            let format =
+                AudioEncodingProperties::CreatePcm(pcm.rate(), u32::from(pcm.channels()), 16)?;
+            let source =
+                MediaStreamSource::CreateFromDescriptor(&AudioStreamDescriptor::Create(&format)?)?;
+            source.SetDuration(span(pcm.duration()))?;
+            source.SetCanSeek(true)?;
+            // Windows holds back three seconds of sound by default.
+            source.SetBufferTime(span(0.5))?;
+            let pcm = std::sync::Arc::new(std::sync::Mutex::new(pcm));
+            source.Starting(&TypedEventHandler::<
+                MediaStreamSource,
+                MediaStreamSourceStartingEventArgs,
+            >::new({
+                let pcm = pcm.clone();
+                move |_, args| {
+                    let request = args.ok()?.Request()?;
+                    let mut pcm = pcm.lock().unwrap_or_else(|e| e.into_inner());
+                    // No start position means carry on from here.
+                    if let Ok(position) = request.StartPosition() {
+                        pcm.seek(position.Value()?.Duration as f64 / 10_000_000.);
+                    }
+                    request.SetActualStartPosition(span(pcm.position()))
+                }
+            }))?;
+            source.SampleRequested(&TypedEventHandler::<
+                MediaStreamSource,
+                MediaStreamSourceSampleRequestedEventArgs,
+            >::new(move |source, args| {
+                let request = args.ok()?.Request()?;
+                let mut pcm = pcm.lock().unwrap_or_else(|e| e.into_inner());
+                let start = pcm.position();
+                let frames = pcm.rate() as usize / 10;
+                match pcm.read(frames) {
+                    Ok(samples) if samples.is_empty() => {
+                        request.SetSample(None::<&MediaStreamSample>)
+                    }
+                    Ok(samples) => {
+                        let sample =
+                            MediaStreamSample::CreateFromBuffer(&bytes(&samples)?, span(start))?;
+                        sample.SetDuration(span(pcm.position() - start))?;
+                        request.SetSample(&sample)
+                    }
+                    Err(_) => source
+                        .ok()?
+                        .NotifyError(MediaStreamSourceErrorStatus::DecodeError),
+                }
+            }))?;
+            let source = MediaSource::CreateFromMediaStreamSource(&source)?;
+            Self::finish_opening(&source, "Could not open this audiobook")
+        }
         pub fn is_buffering(&self) -> bool {
             self.0
                 .PlaybackSession()
@@ -515,6 +599,26 @@ mod platform {
         pub fn system_controls(&self) -> Option<::windows::Media::SystemMediaTransportControls> {
             self.0.SystemMediaTransportControls().ok()
         }
+    }
+
+    fn span(seconds: f64) -> TimeSpan {
+        TimeSpan {
+            Duration: (seconds * 10_000_000.).round() as i64,
+        }
+    }
+
+    /// 16-bit samples as a WinRT buffer.
+    fn bytes(samples: &[i16]) -> windows::core::Result<Buffer> {
+        let length = std::mem::size_of_val(samples);
+        let buffer = Buffer::Create(length as u32)?;
+        let access: IBufferByteAccess = buffer.cast()?;
+        // SAFETY: the buffer was just made with room for `length` bytes, and
+        // nothing else has it yet. Windows is little-endian, as PCM is.
+        unsafe {
+            std::ptr::copy_nonoverlapping(samples.as_ptr().cast::<u8>(), access.Buffer()?, length);
+        }
+        buffer.SetLength(length as u32)?;
+        Ok(buffer)
     }
 
     /// Audible's byte stream as a WinRT random access stream. Media Foundation
@@ -1029,6 +1133,191 @@ mod platform {
         fn assert_stream_read(_: &dyn StreamRead) {}
     }
 
+    /// Decoded books handed to the ownbook scheme, by the id in the uri,
+    /// until the element takes them.
+    static BOOKS: std::sync::LazyLock<
+        Mutex<std::collections::HashMap<u64, crate::local::pcm::Pcm>>,
+    > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+    mod pcm_src {
+        use super::{BOOKS, Mutex, clocktime, seconds};
+        use crate::local::pcm::Pcm;
+        use gst::subclass::prelude::*;
+        use gst_base::subclass::base_src::CreateSuccess;
+        use gst_base::subclass::prelude::*;
+        use gstreamer as gst;
+        use gstreamer::glib;
+        use gstreamer_base as gst_base;
+        use gstreamer_base::prelude::BaseSrcExt;
+
+        /// Plays samples the app decodes itself, timed in seconds rather
+        /// than bytes, so a book split into files is one seekable source.
+        #[derive(Default)]
+        pub struct PcmSrc {
+            state: Mutex<Option<(String, Pcm)>>,
+        }
+
+        #[glib::object_subclass]
+        impl ObjectSubclass for PcmSrc {
+            const NAME: &'static str = "UnabridgedPcmSrc";
+            type Type = PcmSrcObject;
+            type ParentType = gst_base::BaseSrc;
+            type Interfaces = (gst::URIHandler,);
+        }
+
+        impl ObjectImpl for PcmSrc {
+            fn constructed(&self) {
+                self.parent_constructed();
+                self.obj().set_format(gst::Format::Time);
+            }
+        }
+
+        impl GstObjectImpl for PcmSrc {}
+
+        impl ElementImpl for PcmSrc {
+            fn metadata() -> Option<&'static gst::subclass::ElementMetadata> {
+                static METADATA: std::sync::LazyLock<gst::subclass::ElementMetadata> =
+                    std::sync::LazyLock::new(|| {
+                        gst::subclass::ElementMetadata::new(
+                            "Audiobook file source",
+                            "Source/Audio",
+                            "Decodes an audiobook split into files",
+                            "Unabridged",
+                        )
+                    });
+                Some(&METADATA)
+            }
+
+            fn pad_templates() -> &'static [gst::PadTemplate] {
+                static TEMPLATES: std::sync::LazyLock<Vec<gst::PadTemplate>> =
+                    std::sync::LazyLock::new(|| {
+                        vec![
+                            gst::PadTemplate::new(
+                                "src",
+                                gst::PadDirection::Src,
+                                gst::PadPresence::Always,
+                                &gst::Caps::builder("audio/x-raw")
+                                    .field("format", "S16LE")
+                                    .field("layout", "interleaved")
+                                    .build(),
+                            )
+                            .unwrap(),
+                        ]
+                    });
+                TEMPLATES.as_ref()
+            }
+        }
+
+        impl BaseSrcImpl for PcmSrc {
+            fn caps(&self, filter: Option<&gst::Caps>) -> Option<gst::Caps> {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some((_, pcm)) = state.as_ref() else {
+                    return self.parent_caps(filter);
+                };
+                let caps = gst::Caps::builder("audio/x-raw")
+                    .field("format", "S16LE")
+                    .field("layout", "interleaved")
+                    .field("rate", pcm.rate() as i32)
+                    .field("channels", i32::from(pcm.channels()))
+                    .build();
+                Some(match filter {
+                    Some(filter) => {
+                        filter.intersect_with_mode(&caps, gst::CapsIntersectMode::First)
+                    }
+                    None => caps,
+                })
+            }
+
+            fn is_seekable(&self) -> bool {
+                true
+            }
+
+            fn do_seek(&self, segment: &mut gst::Segment) -> bool {
+                let Some(segment) = segment.downcast_mut::<gst::ClockTime>() else {
+                    return false;
+                };
+                let start = segment.start().unwrap_or(gst::ClockTime::ZERO);
+                segment.set_time(start);
+                if let Some((_, pcm)) = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_mut()
+                {
+                    pcm.seek(seconds(start));
+                }
+                true
+            }
+
+            fn create(
+                &self,
+                _offset: u64,
+                _buffer: Option<&mut gst::BufferRef>,
+                _length: u32,
+            ) -> Result<CreateSuccess, gst::FlowError> {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some((_, pcm)) = state.as_mut() else {
+                    return Err(gst::FlowError::Error);
+                };
+                let start = pcm.position();
+                let frames = pcm.rate() as usize / 10;
+                let samples = pcm.read(frames).map_err(|error| {
+                    gst::element_imp_error!(self, gst::ResourceError::Read, ["{error:#}"]);
+                    gst::FlowError::Error
+                })?;
+                if samples.is_empty() {
+                    return Err(gst::FlowError::Eos);
+                }
+                let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let mut buffer = gst::Buffer::from_slice(bytes);
+                {
+                    let buffer = buffer.get_mut().unwrap();
+                    buffer.set_pts(clocktime(start));
+                    buffer.set_duration(clocktime(pcm.position() - start));
+                }
+                Ok(CreateSuccess::NewBuffer(buffer))
+            }
+        }
+
+        impl URIHandlerImpl for PcmSrc {
+            const URI_TYPE: gst::URIType = gst::URIType::Src;
+
+            fn protocols() -> &'static [&'static str] {
+                &["ownbook"]
+            }
+
+            fn uri(&self) -> Option<String> {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|(uri, _)| uri.clone())
+            }
+
+            fn set_uri(&self, uri: &str) -> Result<(), glib::Error> {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.as_ref().is_some_and(|(own, _)| own == uri) {
+                    return Ok(());
+                }
+                let pcm = uri
+                    .strip_prefix("ownbook://")
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .and_then(|id| BOOKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id))
+                    .ok_or_else(|| {
+                        glib::Error::new(gst::URIError::BadUri, "Unknown audiobook uri")
+                    })?;
+                *state = Some((uri.to_owned(), pcm));
+                Ok(())
+            }
+        }
+
+        glib::wrapper! {
+            pub struct PcmSrcObject(ObjectSubclass<PcmSrc>)
+                @extends gst_base::BaseSrc, gst::Element, gst::Object,
+                @implements gst::URIHandler;
+        }
+    }
+
     pub struct Player {
         pipeline: gst::Pipeline,
         shared: Arc<Shared>,
@@ -1253,12 +1542,43 @@ mod platform {
             );
             let uri = gst::glib::filename_to_uri(path, None)
                 .map_err(|error| anyhow::anyhow!("Could not open this audio file: {error}"))?;
+            Self::open_local(uri.as_str(), None)
+        }
+
+        /// Plays samples the app decodes itself: a book split into several
+        /// files, or one in a format this system has no plugin for.
+        pub fn open_pcm(pcm: crate::local::pcm::Pcm) -> anyhow::Result<Self> {
+            init()?;
+            static REGISTER: std::sync::Once = std::sync::Once::new();
+            REGISTER.call_once(|| {
+                gst::Element::register(
+                    None,
+                    "unabridgedpcmsrc",
+                    gst::Rank::PRIMARY,
+                    pcm_src::PcmSrcObject::static_type(),
+                )
+                .expect("the audiobook file source registers");
+            });
+            let duration = pcm.duration();
+            let id = STREAM_IDS.fetch_add(1, Ordering::Relaxed);
+            BOOKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id, pcm);
+            let opened = Self::open_local(&format!("ownbook://{id}"), Some(duration));
+            // Left behind only if the pipeline failed before taking it.
+            BOOKS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            opened
+        }
+
+        fn open_local(uri: &str, duration: Option<f64>) -> anyhow::Result<Self> {
             let pipeline = playbin()?;
-            pipeline.set_property("uri", uri.as_str());
-            // A file is local, so open waits for the preroll: junk input
+            pipeline.set_property("uri", uri);
+            // The audio is local, so open waits for the preroll: junk input
             // fails here instead of after the caller has moved on, and the
             // duration is known as soon as the player returns.
             let shared = shared();
+            *shared.duration.lock().unwrap_or_else(|e| e.into_inner()) = duration;
             let closed = Arc::new(AtomicBool::new(false));
             pipeline
                 .set_state(gst::State::Paused)
@@ -1534,7 +1854,7 @@ mod windows_tests {
     use std::time::{Duration, Instant};
 
     /// One player at a time: the runner has a single virtual sound card.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    pub(super) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     /// `seconds` of a quiet 440 Hz tone, 16 kHz mono 16-bit.
     fn wav(seconds: u32) -> Vec<u8> {
@@ -1701,6 +2021,91 @@ mod windows_tests {
             player.position() >= player.duration() - 0.25,
             "stopped early: {trace:#?}"
         );
+    }
+}
+
+/// Books split into files, which Windows and Linux decode and join themselves.
+#[cfg(all(test, any(target_os = "windows", target_os = "linux")))]
+mod split_tests {
+    use super::{Composition, Player};
+    use crate::local::AudioPart;
+    use std::time::{Duration, Instant};
+
+    /// The two MP3 fixtures, 2 and 3 seconds, as one book.
+    fn open() -> Player {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/local/fixtures");
+        let part = |name: &str, start_ms, length_ms| AudioPart {
+            path: folder.join(name),
+            start_ms,
+            length_ms,
+        };
+        let player = Composition::prepare(&[part("one.mp3", 0, 2000), part("two.mp3", 2000, 3000)])
+            .unwrap()
+            .open()
+            .unwrap();
+        player.set_volume(0.);
+        player
+    }
+
+    fn wait_until(player: &Player, seconds: f64, done: impl Fn(&Player) -> bool) {
+        let start = Instant::now();
+        while !done(player) {
+            assert!(
+                start.elapsed().as_secs_f64() < seconds,
+                "gave up at {:.3}/{:.3}, playing={} buffering={} error={:?}",
+                player.position(),
+                player.duration(),
+                player.is_playing(),
+                player.is_buffering(),
+                player.error()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_split_book_plays_across_its_files_to_the_end() {
+        #[cfg(target_os = "windows")]
+        let _one = super::windows_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let player = open();
+        wait_until(&player, 10., |p| (p.duration() - 5.).abs() < 0.01);
+        player.seek(1.5);
+        player.play().unwrap();
+        wait_until(&player, 10., |p| p.position() > 1.6);
+        let start = Instant::now();
+        // The second file follows without a pause.
+        wait_until(&player, 10., |p| p.position() > 2.6);
+        assert!(start.elapsed().as_secs_f64() < 2., "stalled between files");
+        wait_until(&player, 15., |p| !p.is_playing());
+        assert!(player.error().is_none());
+        assert!(
+            (player.position() - 5.).abs() < 0.25,
+            "stopped at {}",
+            player.position()
+        );
+    }
+
+    #[test]
+    fn a_split_book_seeks_and_keeps_its_speed_across_files() {
+        #[cfg(target_os = "windows")]
+        let _one = super::windows_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let player = open();
+        player.play().unwrap();
+        player.set_rate(2.);
+        player.seek(4.);
+        wait_until(&player, 10., |p| (4. ..5.1).contains(&p.position()));
+        // Back into the first file, then on into the second at double speed.
+        player.seek(0.5);
+        wait_until(&player, 10., |p| (0.5..2.).contains(&p.position()));
+        let (start, from) = (Instant::now(), player.position());
+        wait_until(&player, 10., |p| p.position() > 4.);
+        let speed = (player.position() - from) / start.elapsed().as_secs_f64();
+        assert!((1.5..2.8).contains(&speed), "played at {speed}x");
+        assert!((player.rate() - 2.).abs() < 0.01);
     }
 }
 

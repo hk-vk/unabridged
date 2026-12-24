@@ -85,9 +85,6 @@ const LOCAL_BOOKS_LABEL: &str = if cfg!(target_os = "macos") {
     "On this PC"
 };
 
-/// Whether people can add their own audiobook files.
-const LOCAL_IMPORT: bool = cfg!(target_os = "macos");
-
 fn device_copy(text: &str) -> String {
     if cfg!(target_os = "macos") {
         text.to_owned()
@@ -543,12 +540,22 @@ fn pdf_scroll_key(
     shell.update(cx, |shell, cx| shell.scroll_pdf(&key, cx))
 }
 
+macro_rules! shortcut {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 /// The menu bar, for adding audiobooks from any page.
 fn set_menus(cx: &mut gpui_kit::App) {
     use gpui_kit::{KeyBinding, Menu, MenuItem};
     cx.bind_keys([
-        KeyBinding::new("cmd-o", AddAudiobooks, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(shortcut!("o"), AddAudiobooks, None),
+        KeyBinding::new(shortcut!("q"), Quit, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &AddAudiobooks, cx| {
@@ -711,16 +718,6 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
     let _ = light;
 }
 
-macro_rules! shortcut {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
-
 fn main() {
     whisper::prepare_environment();
     let app = gpui_kit::application().with_assets(ui::Assets);
@@ -783,9 +780,7 @@ fn main() {
             self_update::install_on_quit();
         })
         .detach();
-        if LOCAL_IMPORT {
-            set_menus(cx);
-        }
+        set_menus(cx);
         let prefs = backend::load_playback();
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);

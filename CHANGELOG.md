@@ -6,6 +6,10 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Listen to your own audiobook files on Windows and Linux.** Drop files or a folder anywhere in the window, or choose them in On this PC (Ctrl+O). MP3, M4B, M4A, AAC, WAV, FLAC and AIFF work, chapters come from the files, a Libby download or a cue sheet, and a book split into many files plays as one without gaps. Your files stay where they are.
+- **Use the app without an Audible account on Windows and Linux.** Choose Use my own files on the first screen. You can connect Audible later in Settings, and your books, places and bookmarks stay.
+- **Portrait covers fit.** Your own books with a tall cover in the file no longer spill out of their square.
+
 ## 0.4.0
 
 - **Listen to your own audiobook files (Mac).** Drop files or a folder anywhere in the window, or choose File > Add Audiobooks… (⌘O). MP3, M4B, M4A, AAC, WAV, FLAC and AIFF work, and chapters come from the files, a Libby download or a cue sheet. Your files stay where they are and play from there. After adding, the app shows what it found and asks only what it can't tell, such as whether several files are one book.

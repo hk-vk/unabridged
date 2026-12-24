@@ -1,4 +1,4 @@
-//! Audiobooks imported from files on this Mac (m4b, m4a, mp3, wav, flac…), outside
+//! Audiobooks imported from files on this computer (m4b, m4a, mp3, wav, flac…), outside
 //! Audible.
 //!
 //! Each imported book gets an id shaped like an ASIN ("LOCAL" and 15 hex
@@ -11,7 +11,15 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(not(target_os = "macos"), test))]
+mod art;
 mod chapters;
+// Built for tests on macOS too, which play and read the same files.
+#[cfg(any(not(target_os = "macos"), test))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) mod pcm;
+#[cfg(any(not(target_os = "macos"), test))]
+mod reader;
 
 const PREFIX: &str = "LOCAL";
 const AUDIO: [&str; 9] = [
@@ -106,7 +114,7 @@ pub enum Skip {
     Damaged,
     /// Audio that can only play in the app it was bought from.
     Protected,
-    /// Audio in a format AVFoundation can't play, like Ogg.
+    /// Audio in a format the app can't play, like Ogg.
     Unsupported,
     /// A zip or other archive, maybe holding the book.
     Archive,
@@ -226,6 +234,34 @@ pub fn parts(asin: &audible::Asin) -> Vec<AudioPart> {
         return Vec::new();
     }
     book(asin).map(|book| book.parts).unwrap_or_default()
+}
+
+/// The files to join and play as one, or none when the system's player can
+/// open the book's one file itself.
+pub fn joined(asin: &audible::Asin) -> Vec<AudioPart> {
+    if !is_local(asin) {
+        return Vec::new();
+    }
+    let Some(book) = book(asin) else {
+        return Vec::new();
+    };
+    // Windows and many Linux systems can't play AIFF, or keep time in a raw
+    // AAC file. macOS plays both.
+    let decoded_here = cfg!(not(target_os = "macos"))
+        && book.path.extension().is_some_and(|extension| {
+            ["aif", "aiff", "aac"]
+                .iter()
+                .any(|kind| extension.eq_ignore_ascii_case(kind))
+        });
+    if book.parts.is_empty() && decoded_here {
+        vec![AudioPart {
+            path: book.path,
+            start_ms: 0,
+            length_ms: book.duration_ms,
+        }]
+    } else {
+        book.parts
+    }
 }
 
 pub fn cover(asin: &audible::Asin) -> Option<PathBuf> {
@@ -710,9 +746,7 @@ fn metadata(path: &Path, cover: &Path) -> anyhow::Result<Metadata> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn metadata(_: &Path, _: &Path) -> anyhow::Result<Metadata> {
-    anyhow::bail!("Importing files works on macOS only")
-}
+use reader::metadata;
 
 /// Whether a file that failed to read is copy-protected rather than damaged.
 #[cfg(target_os = "macos")]
@@ -730,9 +764,7 @@ fn protected(path: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn protected(_: &Path) -> bool {
-    false
-}
+use chapters::protected;
 
 fn split_names(text: Option<String>) -> Vec<String> {
     text.map(|text| {
@@ -762,6 +794,10 @@ fn read_track(path: &Path) -> anyhow::Result<Track> {
     std::fs::create_dir_all(&covers)?;
     let cover = covers.join(format!("{asin}.image"));
     let meta = metadata(path, &cover)?;
+    if meta.cover && !is_square(&cover) {
+        // Left as it was if it can't be redrawn.
+        square_cover(&cover, &cover);
+    }
     let duration_ms = (meta.duration.max(0.) * 1000.) as u64;
     anyhow::ensure!(duration_ms > 0, "No audio found");
     let stem = path
@@ -1087,14 +1123,53 @@ pub fn fill_covers() -> bool {
     changed
 }
 
+/// Whether a cover fills a square frame, or isn't an image to measure.
+fn is_square(cover: &Path) -> bool {
+    image::ImageReader::open(cover)
+        .and_then(|reader| reader.with_guessed_format())
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_none_or(|(width, height)| width.abs_diff(height) <= width.max(height) / 100)
+}
+
+/// Squares the covers of books added before imports did. Returns whether
+/// there were any.
+fn square_old_covers(now: i64) -> anyhow::Result<bool> {
+    let covers = directory()?.join("Covers");
+    let mut squared = Vec::new();
+    for book in books() {
+        let Some(old) = book.cover.filter(|path| path.is_file() && !is_square(path)) else {
+            continue;
+        };
+        // A new file name, so a cover already on screen reloads.
+        let new = covers.join(format!("{}-square-{now}.image", book.asin));
+        if square_cover(&old, &new) {
+            squared.push((book.asin, old, new));
+        }
+    }
+    if squared.is_empty() {
+        return Ok(false);
+    }
+    update(|list| {
+        for (asin, old, new) in &squared {
+            if let Some(book) = list.iter_mut().find(|book| book.asin == *asin) {
+                book.cover = Some(new.clone());
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    })?;
+    Ok(true)
+}
+
 fn fill_covers_inner() -> anyhow::Result<bool> {
     let now = chrono::Utc::now().timestamp();
+    let squared = square_old_covers(now)?;
     let wanted: Vec<LocalBook> = books()
         .into_iter()
         .filter(|b| wants_cover(b, now))
         .collect();
     if wanted.is_empty() {
-        return Ok(false);
+        return Ok(squared);
     }
     let covers = directory()?.join("Covers");
     std::fs::create_dir_all(&covers)?;
@@ -1140,7 +1215,7 @@ fn fill_covers_inner() -> anyhow::Result<bool> {
         results.push((book.asin, cover, generated));
     }
     update(|list| {
-        let mut changed = false;
+        let mut changed = squared;
         for (asin, cover, generated) in results {
             if let Some(book) = list.iter_mut().find(|b| b.asin == asin) {
                 changed |= book.cover != cover;
@@ -1323,9 +1398,7 @@ fn square_cover(from: &Path, to: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn square_cover(from: &Path, to: &Path) -> bool {
-    std::fs::copy(from, to).is_ok()
-}
+use art::square as square_cover;
 
 #[cfg(target_os = "macos")]
 fn generate_cover(title: &str, author: &str, seed: u64, to: &Path) -> bool {
@@ -1349,13 +1422,215 @@ fn generate_cover(title: &str, author: &str, seed: u64, to: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn generate_cover(_: &str, _: &str, _: u64, _: &Path) -> bool {
-    false
-}
+use art::draw as generate_cover;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/local/fixtures")
+            .join(name)
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("local-{}-{name}", std::process::id()))
+    }
+
+    /// The reader Windows and Linux use, on files with everything in them.
+    #[test]
+    fn tags_chapters_and_covers_are_read_without_apple() {
+        for name in ["chapters.m4b", "chapters.mp3"] {
+            let cover = scratch(name);
+            let meta = reader::metadata(&fixture(name), &cover).unwrap();
+            assert_eq!(meta.title.as_deref(), Some("The Small Book"), "{name}");
+            assert_eq!(meta.album.as_deref(), Some("The Small Book"), "{name}");
+            assert_eq!(meta.author.as_deref(), Some("Ada Writer"), "{name}");
+            assert_eq!(meta.narrator.as_deref(), Some("Nora Reader"), "{name}");
+            assert_eq!((meta.track, meta.disc), (2, 1), "{name}");
+            assert!(
+                (meta.duration - 6.).abs() < 0.1,
+                "{name}: {}",
+                meta.duration
+            );
+            assert!(meta.cover, "{name}");
+            let art = image::load_from_memory(&std::fs::read(&cover).unwrap()).unwrap();
+            assert_eq!((art.width(), art.height()), (200, 300), "{name}");
+            std::fs::remove_file(cover).unwrap();
+            let marks = chapters::in_file(&fixture(name), None);
+            let expected = [("Opening", 0), ("Café, Part Two", 2000), ("The End", 4500)];
+            assert_eq!(
+                marks,
+                expected.map(|(title, start)| (title.to_owned(), start)),
+                "{name}"
+            );
+        }
+        // Raw AAC has no length anywhere, so its audio is counted.
+        let raw = reader::metadata(&fixture("raw.aac"), &scratch("none")).unwrap();
+        assert!((raw.duration - 3.).abs() < 0.1, "{}", raw.duration);
+        assert!(!raw.cover);
+        assert!(reader::metadata(&fixture("mod.rs"), &scratch("none")).is_err());
+    }
+
+    /// An MP3 made by joining others keeps the first one's header, which
+    /// gives only that one's length.
+    #[test]
+    fn a_joined_mp3_is_as_long_as_its_audio() {
+        let path = scratch("joined.mp3");
+        let mut bytes = std::fs::read(fixture("one.mp3")).unwrap();
+        bytes.extend(std::fs::read(fixture("two.mp3")).unwrap());
+        std::fs::write(&path, bytes).unwrap();
+        let meta = reader::metadata(&path, &scratch("none")).unwrap();
+        assert!((meta.duration - 5.).abs() < 0.2, "{}", meta.duration);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn copy_protected_audio_is_told_from_damaged() {
+        assert!(!chapters::protected(&fixture("chapters.m4b")));
+        assert!(!chapters::protected(&fixture("one.mp3")));
+        let mut bytes = std::fs::read(fixture("chapters.m4b")).unwrap();
+        let entry = bytes.windows(4).position(|w| w == b"mp4a").unwrap();
+        bytes[entry..entry + 4].copy_from_slice(b"drms");
+        let path = scratch("protected.m4b");
+        std::fs::write(&path, bytes).unwrap();
+        assert!(chapters::protected(&path));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// A 440 Hz file and an 880 Hz one play as one book: the pitch changes
+    /// exactly where the second starts, with no quiet between.
+    #[test]
+    fn split_files_decode_as_one_book_without_a_gap() {
+        let part = |name: &str, start_ms, length_ms| AudioPart {
+            path: fixture(name),
+            start_ms,
+            length_ms,
+        };
+        let parts = [part("one.mp3", 0, 2000), part("two.mp3", 2000, 3000)];
+        let mut book = pcm::Pcm::open(&parts).unwrap();
+        assert_eq!((book.rate(), book.channels()), (22_050, 1));
+        assert_eq!(book.duration(), 5.);
+        let mut all = Vec::new();
+        loop {
+            let samples = book.read(1000).unwrap();
+            if samples.is_empty() {
+                break;
+            }
+            all.extend(samples);
+        }
+        assert_eq!(all.len(), 5 * 22_050);
+        let rises =
+            |samples: &[i16]| samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count() as i32;
+        let tenth = |from: f64| &all[(from * 22_050.) as usize..][..2205];
+        assert!((rises(tenth(1.85)) - 44).abs() <= 1);
+        assert!((rises(tenth(2.05)) - 88).abs() <= 1);
+        // Never quiet for longer than a few milliseconds around the join.
+        let join = &all[(1.95 * 22_050.) as usize..(2.05 * 22_050.) as usize];
+        let loud = join.chunks(110).filter(|c| c.iter().any(|s| s.abs() > 500));
+        assert!(loud.count() >= join.chunks(110).count() - 2);
+
+        // A seek lands on the same sound as playing through to it.
+        for at in [0.1, 0.7, 1.99, 2.1, 4.9] {
+            book.seek(at);
+            let frame = (at * 22_050.).round() as usize;
+            let found = book.read(1000).unwrap();
+            let off = found.iter().zip(&all[frame..]).map(|(a, b)| (a - b).abs());
+            assert!(off.max().unwrap() < 10, "{at}");
+        }
+        book.seek(99.);
+        assert!(book.read(1000).unwrap().is_empty());
+    }
+
+    /// Files recorded differently still play at the right pitch and length.
+    #[test]
+    fn a_split_book_can_mix_recordings() {
+        // A second of 440 Hz, 44.1 kHz stereo, as AIFF.
+        let samples = (0..44_100).flat_map(|i| {
+            let sample = (f64::from(i) * 440. * std::f64::consts::TAU / 44_100.).sin() * 4000.;
+            [sample as i16; 2]
+        });
+        let sound: Vec<u8> = samples.flat_map(i16::to_be_bytes).collect();
+        let mut form = b"AIFFCOMM".to_vec();
+        form.extend(18u32.to_be_bytes());
+        form.extend([0, 2, 0, 0, 0xac, 0x44, 0, 16]);
+        // 44,100 as an 80-bit float.
+        form.extend([0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]);
+        form.extend(b"SSND");
+        form.extend((sound.len() as u32 + 8).to_be_bytes());
+        form.extend([0; 8]);
+        form.extend(sound);
+        let path = scratch("tone.aiff");
+        let length = (form.len() as u32).to_be_bytes();
+        std::fs::write(&path, [&b"FORM"[..], &length, &form].concat()).unwrap();
+        let meta = reader::metadata(&path, &scratch("none")).unwrap();
+        assert!((meta.duration - 1.).abs() < 0.001, "{}", meta.duration);
+
+        let part = |path: PathBuf, start_ms, length_ms| AudioPart {
+            path,
+            start_ms,
+            length_ms,
+        };
+        let parts = [
+            part(fixture("one.mp3"), 0, 2000),
+            part(path.clone(), 2000, 1000),
+        ];
+        let mut book = pcm::Pcm::open(&parts).unwrap();
+        book.seek(2.);
+        let mut samples = Vec::new();
+        while samples.len() < 22_050 {
+            samples.extend(book.read(4000).unwrap());
+        }
+        assert_eq!(samples.len(), 22_050);
+        assert!(book.read(1).unwrap().is_empty());
+        let rises = samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0);
+        assert!((439..=440).contains(&rises.count()));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    /// Set COVERS to a folder to look at what they draw.
+    #[test]
+    fn covers_are_made_square_without_apple() {
+        let folder = std::env::var_os("COVERS").map(PathBuf::from);
+        let place = |name: &str| match &folder {
+            Some(folder) => folder.join(name),
+            None => scratch(name),
+        };
+        let check = |path: PathBuf| {
+            let image = image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!((image.width(), image.height()), (1200, 1200));
+            if folder.is_none() {
+                std::fs::remove_file(path).unwrap();
+            }
+        };
+        let art = scratch("art");
+        reader::metadata(&fixture("chapters.m4b"), &art).unwrap();
+        let squared = place("squared.png");
+        assert!(!is_square(&art));
+        assert!(art::square(&art, &squared));
+        std::fs::remove_file(art).unwrap();
+        assert!(is_square(&squared));
+        check(squared);
+        for (i, (title, author)) in [
+            ("Dune", "Frank Herbert"),
+            ("The Strange Case of Dr Jekyll & Mr Hyde", "Robert Louis Stevenson"),
+            (
+                "A Very Long Title That Goes On and On, With a Subtitle: Being the Complete and Unabridged History of Everything That Ever Happened to Anyone, Anywhere, Volume Two of Nine",
+                "An Author Whose Name Is Also Much Too Long for One Line of the Cover",
+            ),
+            ("吾輩は猫である", "夏目 漱石"),
+            ("Untitled", ""),
+            ("Pneumonoultramicroscopicsilicovolcanoconiosis", "<A> & \"B\""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let drawn = place(&format!("drawn-{i}.png"));
+            assert!(art::draw(title, author, seed(title), &drawn));
+            check(drawn);
+        }
+    }
 
     #[test]
     fn ids_look_like_asins() {

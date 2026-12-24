@@ -280,7 +280,10 @@ impl Shell {
             return Some(
                 Button::new(format!("{id}-locate"))
                     .label("Locate file…")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx)))
+                    .on_click({
+                        let asin = asin.clone();
+                        cx.listener(move |this, _, _, cx| this.locate_local_book(&asin, cx))
+                    })
                     .into_any_element(),
             );
         }

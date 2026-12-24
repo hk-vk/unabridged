@@ -278,10 +278,8 @@ impl Shell {
                             Some(position) => Some(position),
                             None => backend::position(&key, &asin)?,
                         };
-                        #[cfg(target_os = "macos")]
-                        let parts = crate::local::parts(&asin);
+                        let parts = crate::local::joined(&asin);
                         let stream = match local {
-                            #[cfg(target_os = "macos")]
                             Some(_) if !parts.is_empty() => {
                                 Source::Parts(player::Composition::prepare(&parts)?)
                             }
@@ -302,22 +300,24 @@ impl Shell {
                     return;
                 };
                 let result = prepared.and_then(|(position, source)| {
-                    let player = match &source {
-                        #[cfg(target_os = "macos")]
-                        Source::Parts(composition) => composition.open()?,
-                        Source::File(path) => player::Player::open(path)?,
-                        Source::Stream(source) => player::Player::open_stream(
-                            source.clone(),
-                            source.len(),
-                            source.content_type(),
-                            source.duration(),
-                        )?,
+                    let (player, stream) = match source {
+                        Source::Parts(composition) => (composition.open()?, None),
+                        Source::File(path) => (player::Player::open(&path)?, None),
+                        Source::Stream(source) => {
+                            let player = player::Player::open_stream(
+                                source.clone(),
+                                source.len(),
+                                source.content_type(),
+                                source.duration(),
+                            )?;
+                            (player, Some(source))
+                        }
                     };
                     active
                         .player
                         .fill(player, position.map(|millis| millis as f64 / 1000.))?;
-                    if let Source::Stream(source) = source {
-                        active.stream = Some(source);
+                    if stream.is_some() {
+                        active.stream = stream;
                     }
                     Ok(())
                 });
@@ -802,7 +802,7 @@ impl PlayerSlot {
 
 /// Where a book's audio comes from.
 enum Source {
-    #[cfg(target_os = "macos")]
+    /// The listener's own files, joined.
     Parts(player::Composition),
     File(std::path::PathBuf),
     Stream(std::sync::Arc<streaming::Stream>),
