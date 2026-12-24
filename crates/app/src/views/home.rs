@@ -299,7 +299,7 @@ impl Shell {
             let (key, asin, title) = (key.to_string(), asin.clone(), title.to_string());
             button
                 .color(ink)
-                .tooltip("Download to this Mac")
+                .tooltip(crate::device_copy("Download to this Mac"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.download(key.clone(), asin.clone(), title.clone(), cx)
                 }))

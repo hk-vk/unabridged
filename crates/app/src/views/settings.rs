@@ -378,10 +378,10 @@ impl Shell {
                     .children(self.confirm_speech_model.map(|model| {
                         setting_row(
                             format!("Download Whisper {}?", model.label()),
-                            format!(
+                            device_copy(&format!(
                                 "{} MB, once. Read along then uses it for every book, and it stays on this Mac until you remove it.",
                                 model.megabytes()
-                            ),
+                            )),
                             div()
                                 .flex()
                                 .items_center()

@@ -166,7 +166,7 @@ impl Shell {
                                     .size(px(15.))
                                     .text_color(colors.ink_secondary),
                             )
-                            .child(label)
+                            .child(crate::device_copy(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.book_menu = None;
                                 action(this, cx);
