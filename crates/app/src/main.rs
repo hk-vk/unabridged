@@ -906,6 +906,8 @@ mod download_tests {
             Some("Chapter 1")
         );
         // Without chapters the span is the whole book.
+        assert_eq!(timeline.place(), "in Two at 1:15");
+        assert_eq!(Timeline::chapter(&[], 100., 400.).place(), "at 1:40");
         let book = Timeline::chapter(&[], 100., 400.);
         assert!(book.chapter.is_none());
         assert!((book.fraction() - 0.25).abs() < 1e-6);

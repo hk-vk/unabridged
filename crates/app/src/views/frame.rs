@@ -68,11 +68,11 @@ impl Shell {
         let (asin, millis) = self.place_elsewhere.as_ref()?;
         let active = self.player.as_ref().filter(|p| p.asin == *asin)?;
         let there = *millis as f64 / 1000.;
-        let time = model::format::clock(std::time::Duration::from_millis(*millis));
+        let place = Timeline::chapter(&active.chapters, there, active.player.duration()).place();
         let message = if there > active.player.position() {
-            format!("You’re further along on another device, at {time}.")
+            format!("You’re further along on another device, {place}.")
         } else {
-            format!("You were at {time} on another device.")
+            format!("On another device, you were {place}.")
         };
         let colors = &cx.theme().colors;
         let (fill, ink) = palette.map_or((colors.fill, colors.ink), |palette| {

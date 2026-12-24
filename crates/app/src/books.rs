@@ -418,6 +418,16 @@ impl Timeline {
         }
     }
 
+    /// The position in words, as the player shows it: "in Chapter 2 at
+    /// 15:12", or "at 45:25" without chapters.
+    pub(crate) fn place(&self) -> String {
+        let time = model::format::clock(self.elapsed());
+        match self.chapter_name() {
+            Some(name) => format!("in {name} at {time}"),
+            None => format!("at {time}"),
+        }
+    }
+
     /// The chapter's name, if the span is a chapter.
     pub(crate) fn chapter_name(&self) -> Option<&str> {
         self.chapter.as_ref().map(|(_, name)| name.as_str())
