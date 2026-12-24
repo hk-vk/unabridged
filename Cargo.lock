@@ -625,7 +625,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "better-audible"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "audible",
@@ -649,6 +649,7 @@ dependencies = [
  "objc2-pdf-kit",
  "raw-window-handle",
  "reqwest",
+ "resvg 0.46.0",
  "ring",
  "semver",
  "serde",
@@ -4273,7 +4274,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
 ]
@@ -7006,6 +7007,7 @@ dependencies = [
  "symphonia-bundle-mp3",
  "symphonia-codec-aac",
  "symphonia-codec-adpcm",
+ "symphonia-codec-alac",
  "symphonia-codec-pcm",
  "symphonia-codec-vorbis",
  "symphonia-core",
@@ -7056,6 +7058,16 @@ name = "symphonia-codec-adpcm"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2dddc50e2bbea4cfe027441eece77c46b9f319748605ab8f3443350129ddd07f"
+dependencies = [
+ "log",
+ "symphonia-core",
+]
+
+[[package]]
+name = "symphonia-codec-alac"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8413fa754942ac16a73634c9dfd1500ed5c61430956b33728567f667fdd393ab"
 dependencies = [
  "log",
  "symphonia-core",
@@ -7762,7 +7774,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "gpui-kit",

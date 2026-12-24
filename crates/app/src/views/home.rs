@@ -280,7 +280,10 @@ impl Shell {
             return Some(
                 Button::new(format!("{id}-locate"))
                     .label("Locate file…")
-                    .on_click(cx.listener(|this, _, _, cx| this.add_local_books(cx)))
+                    .on_click({
+                        let asin = asin.clone();
+                        cx.listener(move |this, _, _, cx| this.locate_local_book(&asin, cx))
+                    })
                     .into_any_element(),
             );
         }
@@ -296,7 +299,7 @@ impl Shell {
             let (key, asin, title) = (key.to_string(), asin.clone(), title.to_string());
             button
                 .color(ink)
-                .tooltip("Download to this Mac")
+                .tooltip(crate::device_copy("Download to this Mac"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.download(key.clone(), asin.clone(), title.clone(), cx)
                 }))

@@ -1,5 +1,6 @@
-//! Chapter lists AVFoundation doesn't read: ID3 CHAP frames, OverDrive
-//! MediaMarkers, Nero chapters in MP4 files, and lists saved beside the
+//! Chapter lists AVFoundation doesn't read (ID3 CHAP frames, OverDrive
+//! MediaMarkers, Nero chapters in MP4 files), the chapter tracks it does,
+//! for Windows and Linux, and lists saved beside the
 //! audio (Libby's table of contents, LibbyRip's metadata.json, cue sheets).
 
 use std::io::{Read, Seek, SeekFrom};
@@ -98,6 +99,7 @@ pub(super) fn tidy(raw: &str, album: &str, authors: &[String]) -> String {
 pub(super) fn in_file(path: &Path, overdrive: Option<&str>) -> Vec<Mark> {
     let marks = id3(path)
         .filter(|marks| !marks.is_empty())
+        .or_else(|| quicktime(path).filter(|marks| !marks.is_empty()))
         .or_else(|| nero(path))
         .unwrap_or_default();
     if marks.is_empty() {
@@ -231,6 +233,164 @@ fn find_box(file: &mut std::fs::File, from: u64, to: u64, name: &[u8; 4]) -> Opt
         at = end;
     }
     None
+}
+
+/// The boxes inside `data`: each one's name and body.
+fn boxes(mut data: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let mut found = Vec::new();
+    while data.len() >= 8 {
+        let (size, header) = match be32(data) {
+            0 => (data.len(), 8),
+            1 => match data.get(8..16).and_then(|size| size.try_into().ok()) {
+                Some(size) => (u64::from_be_bytes(size) as usize, 16),
+                None => break,
+            },
+            size => (size as usize, 8),
+        };
+        let Some(body) = data.get(header..size) else {
+            break;
+        };
+        found.push((&data[4..8], body));
+        data = &data[size..];
+    }
+    found
+}
+
+/// The body of the box at `path`, such as [b"mdia", b"mdhd"].
+fn at<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> Option<&'a [u8]> {
+    path.iter().try_fold(data, |data, name| {
+        boxes(data)
+            .into_iter()
+            .find(|(kind, _)| kind == name)
+            .map(|(_, body)| body)
+    })
+}
+
+/// The file's moov box, which describes its tracks.
+fn moov(file: &mut std::fs::File) -> Option<Vec<u8>> {
+    let length = file.metadata().ok()?.len();
+    let (from, to) = find_box(file, 0, length, b"moov")?;
+    if to - from > 256 << 20 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut moov = vec![0; (to - from) as usize];
+    file.read_exact(&mut moov).ok()?;
+    Some(moov)
+}
+
+/// Whether an MP4 file's audio is locked to the app it was bought from
+/// (FairPlay's "drms" audio).
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) fn protected(path: &Path) -> bool {
+    let Some(moov) = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut file| moov(&mut file))
+    else {
+        return false;
+    };
+    boxes(&moov)
+        .into_iter()
+        .filter(|(kind, _)| kind == b"trak")
+        .filter_map(|(_, track)| at(track, &[b"mdia", b"minf", b"stbl", b"stsd"]))
+        // A version and a count come before the first description.
+        .any(|stsd| stsd.get(12..16) == Some(b"drms"))
+}
+
+/// A chapter track: text samples in a track the audio's track points to,
+/// one for each chapter, holding its title.
+fn quicktime(path: &Path) -> Option<Vec<Mark>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let moov = moov(&mut file)?;
+    let tracks: Vec<&[u8]> = boxes(&moov)
+        .into_iter()
+        .filter(|(kind, _)| kind == b"trak")
+        .map(|(_, body)| body)
+        .collect();
+    let chapters = tracks
+        .iter()
+        .find_map(|track| at(track, &[b"tref", b"chap"]))?;
+    // Some files point to a picture track as well, so take the text one.
+    let track = chapters.chunks_exact(4).map(be32).find_map(|id| {
+        tracks.iter().find(|track| {
+            let header = at(track, &[b"tkhd"]);
+            let own = header.and_then(|h| h.get(if h[0] == 1 { 20..24 } else { 12..16 }));
+            let kind = at(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12));
+            own.map(be32) == Some(id) && matches!(kind, Some(b"text" | b"sbtl"))
+        })
+    })?;
+    let header = at(track, &[b"mdia", b"mdhd"])?;
+    let scale = u64::from(be32(header.get(if header[0] == 1 {
+        20..24
+    } else {
+        12..16
+    })?));
+    if scale == 0 {
+        return None;
+    }
+    let table = at(track, &[b"mdia", b"minf", b"stbl"])?;
+    // Each table is a version, a count, then its rows of 32-bit numbers.
+    let rows = |name: &[u8; 4], from: usize| -> Option<Vec<u32>> {
+        Some(
+            at(table, &[name])?
+                .get(from..)?
+                .chunks_exact(4)
+                .map(be32)
+                .collect(),
+        )
+    };
+    let sizes = at(table, &[b"stsz"])?;
+    let count = be32(sizes.get(8..12)?) as usize;
+    let sizes = match be32(sizes.get(4..8)?) {
+        0 => rows(b"stsz", 12)?,
+        same => vec![same; count.min(10_000)],
+    };
+    let chunks: Vec<u64> = match at(table, &[b"co64"]) {
+        Some(wide) => wide
+            .get(8..)?
+            .chunks_exact(8)
+            .map(|b| u64::from(be32(b)) << 32 | u64::from(be32(&b[4..])))
+            .collect(),
+        None => rows(b"stco", 8)?.into_iter().map(u64::from).collect(),
+    };
+    let runs = rows(b"stsc", 8)?;
+    let mut places = Vec::new();
+    let mut sizes = sizes.into_iter();
+    for (i, chunk) in chunks.iter().enumerate() {
+        // The last run that starts at or before this chunk, counted from 1.
+        let held = runs
+            .chunks_exact(3)
+            .take_while(|run| run[0] as usize <= i + 1)
+            .last()?[1];
+        let mut place = *chunk;
+        for size in sizes.by_ref().take(held as usize) {
+            places.push((place, size));
+            place += u64::from(size);
+        }
+    }
+    let lengths = rows(b"stts", 8)?;
+    let mut lengths = lengths
+        .chunks_exact(2)
+        .flat_map(|run| std::iter::repeat_n(u64::from(run[1]), run[0] as usize));
+    let mut time = 0;
+    let mut marks = Vec::new();
+    for (place, size) in places.into_iter().take(10_000) {
+        let start = time * 1000 / scale;
+        time += lengths.next()?;
+        let mut sample = vec![0; size.min(4096) as usize];
+        file.seek(SeekFrom::Start(place)).ok()?;
+        file.read_exact(&mut sample).ok()?;
+        // Its length, the title, then sometimes boxes about its encoding.
+        let length = usize::from(u16::from_be_bytes([*sample.first()?, *sample.get(1)?]));
+        let title = sample.get(2..2 + length).unwrap_or_default();
+        let encoding = match title {
+            [0xff, 0xfe, ..] | [0xfe, 0xff, ..] => 1,
+            _ => 3,
+        };
+        let title = id3_text(&[&[encoding], title].concat()).unwrap_or_default();
+        marks.push((title, start));
+    }
+    Some(marks)
 }
 
 /// Nero chapters (moov/udta/chpl), which some MP4 audiobooks carry instead

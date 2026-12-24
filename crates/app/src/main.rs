@@ -85,9 +85,6 @@ const LOCAL_BOOKS_LABEL: &str = if cfg!(target_os = "macos") {
     "On this PC"
 };
 
-/// Whether people can add their own audiobook files.
-const LOCAL_IMPORT: bool = cfg!(target_os = "macos");
-
 fn device_copy(text: &str) -> String {
     if cfg!(target_os = "macos") {
         text.to_owned()
@@ -359,6 +356,11 @@ struct Shell {
     search_message: Option<String>,
     import: library::LocalImport,
     download_notice: Option<String>,
+    /// The last problem saving a place, so it's only said once.
+    place_problem: Option<String>,
+    /// Where another device has the open book, while the listener is asked
+    /// which place to keep.
+    place_elsewhere: Option<(audible::Asin, u64)>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// A book playback just finished: Now Playing shows the book-complete
@@ -543,12 +545,22 @@ fn pdf_scroll_key(
     shell.update(cx, |shell, cx| shell.scroll_pdf(&key, cx))
 }
 
+macro_rules! shortcut {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 /// The menu bar, for adding audiobooks from any page.
 fn set_menus(cx: &mut gpui_kit::App) {
     use gpui_kit::{KeyBinding, Menu, MenuItem};
     cx.bind_keys([
-        KeyBinding::new("cmd-o", AddAudiobooks, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(shortcut!("o"), AddAudiobooks, None),
+        KeyBinding::new(shortcut!("q"), Quit, None),
     ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &AddAudiobooks, cx| {
@@ -711,16 +723,6 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
     let _ = light;
 }
 
-macro_rules! shortcut {
-    ($key:literal) => {
-        if cfg!(target_os = "macos") {
-            concat!("cmd-", $key)
-        } else {
-            concat!("ctrl-", $key)
-        }
-    };
-}
-
 fn main() {
     whisper::prepare_environment();
     let app = gpui_kit::application().with_assets(ui::Assets);
@@ -777,15 +779,21 @@ fn main() {
         cx.on_action(|_: &DockSkipForward, cx| {
             run_main_playback_command(media::Command::Skip(30.), cx)
         });
-        cx.on_app_quit(|_| async {
-            whisper::shutdown();
-            #[cfg(not(target_os = "macos"))]
-            self_update::install_on_quit();
+        cx.on_app_quit(|cx| {
+            if let Some(shell) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+            {
+                shell.read(cx).keep_own_place();
+            }
+            async {
+                whisper::shutdown();
+                #[cfg(not(target_os = "macos"))]
+                self_update::install_on_quit();
+            }
         })
         .detach();
-        if LOCAL_IMPORT {
-            set_menus(cx);
-        }
+        set_menus(cx);
         let prefs = backend::load_playback();
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);
@@ -898,6 +906,8 @@ mod download_tests {
             Some("Chapter 1")
         );
         // Without chapters the span is the whole book.
+        assert_eq!(timeline.place(), "in Two at 1:15");
+        assert_eq!(Timeline::chapter(&[], 100., 400.).place(), "at 1:40");
         let book = Timeline::chapter(&[], 100., 400.);
         assert!(book.chapter.is_none());
         assert!((book.fraction() - 0.25).abs() < 1e-6);

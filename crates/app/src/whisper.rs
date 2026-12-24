@@ -806,7 +806,7 @@ fn absolute_line(offset: f64, start: i64, end: i64, limit: f64, text: String) ->
     }
 }
 
-fn audio_track(tracks: &[Track]) -> Result<&Track> {
+pub(crate) fn audio_track(tracks: &[Track]) -> Result<&Track> {
     tracks
         .iter()
         .find(|track| {
@@ -1134,7 +1134,7 @@ fn transcribe_with_request(
 /// AudioSpecificConfig without the delay that should follow. Apple's decoder
 /// ignores it; Symphonia stops with "unexpected end of bitstream". The flag
 /// means nothing for AAC-LC, so it's cleared.
-fn decoder_params(
+pub(crate) fn decoder_params(
     params: &symphonia::core::codecs::CodecParameters,
 ) -> symphonia::core::codecs::CodecParameters {
     let mut params = params.clone();

@@ -249,7 +249,7 @@ impl Shell {
             library.sort_by_listened(&mut items);
         }
         // On this Mac lists the listener's own files, then downloads.
-        let sections = LOCAL_IMPORT && self.page == Page::OnThisMac;
+        let sections = self.page == Page::OnThisMac;
         let mut own_files = 0;
         if sections {
             items.sort_by_key(|item| !crate::local::is_local(&item.asin));

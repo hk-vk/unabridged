@@ -49,7 +49,7 @@ impl Shell {
     pub(crate) fn own_files_only(&self) -> bool {
         match &self.account {
             Account::Ready(library) => library.is_own_files(),
-            Account::Loading => LOCAL_IMPORT && self.prefs.own_files,
+            Account::Loading => self.prefs.own_files,
             _ => false,
         }
     }
@@ -182,25 +182,15 @@ impl Shell {
         }
         self.refreshing = true;
         self.library_fetched = Some(std::time::Instant::now());
-        let paused = self
+        if self
             .player
             .as_ref()
-            .filter(|active| !active.player.is_playing() && active.player.is_ready())
-            .map(|active| (active.account_key.clone(), active.asin.clone()));
+            .is_some_and(|active| !active.player.is_playing())
+        {
+            self.catch_up(cx);
+        }
         cx.spawn(async move |this, cx| {
             let library = cx.background_spawn(async { backend::refresh() }).await;
-            let position = match paused {
-                Some((key, asin)) => {
-                    let found = cx
-                        .background_spawn({
-                            let asin = asin.clone();
-                            async move { backend::position(&key, &asin) }
-                        })
-                        .await;
-                    found.ok().flatten().map(|millis| (asin, millis))
-                }
-                None => None,
-            };
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
                 if let Ok(Some(library)) = library
@@ -226,13 +216,6 @@ impl Shell {
                         }
                         this.download_notice = Some("Added to your library.".into());
                     }
-                }
-                if let Some((asin, millis)) = position
-                    && let Some(active) = &mut this.player
-                    && active.asin == asin
-                    && !active.player.is_playing()
-                {
-                    active.player.seek(millis as f64 / 1000.);
                 }
                 cx.notify();
             });
@@ -746,7 +729,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if crate::local::is_local(&asin) {
-            self.add_local_books(cx);
+            self.locate_local_book(&asin, cx);
             return;
         }
         if self.download.is_some() {
@@ -914,7 +897,7 @@ impl ImportReview {
     }
 }
 
-/// Books imported from files on this Mac.
+/// Books imported from files on this computer.
 impl Shell {
     /// Where the listener's own files are listed, and imports reviewed.
     fn own_files_page(&self) -> Page {
@@ -926,13 +909,34 @@ impl Shell {
     }
 
     /// Asks for audiobook files or folders and adds them to the library.
+    /// Windows and Linux can only ask for files here; see
+    /// [Self::add_local_folder].
     pub(crate) fn add_local_books(&mut self, cx: &mut Context<Self>) {
+        self.choose_local_books(true, cfg!(target_os = "macos"), cx);
+    }
+
+    /// Asks for folders of audiobooks, where one picker can't offer both.
+    pub(crate) fn add_local_folder(&mut self, cx: &mut Context<Self>) {
+        self.choose_local_books(false, true, cx);
+    }
+
+    /// Asks where a missing book went: its file, or its folder when it's
+    /// split into several.
+    pub(crate) fn locate_local_book(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
+        if crate::local::parts(asin).is_empty() {
+            self.add_local_books(cx);
+        } else {
+            self.add_local_folder(cx);
+        }
+    }
+
+    fn choose_local_books(&mut self, files: bool, directories: bool, cx: &mut Context<Self>) {
         if !matches!(self.account, Account::Ready(_)) {
             return;
         }
         let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
-            files: true,
-            directories: true,
+            files,
+            directories,
             multiple: true,
             prompt: Some("Add".into()),
         });
@@ -1172,7 +1176,7 @@ impl Shell {
                 if let LocalImport::Done(review) = &mut self.import {
                     review.forget(asin.as_str());
                 }
-                "Removed from your library. The file is still on this Mac.".into()
+                device_copy("Removed from your library. The file is still on this Mac.")
             }
             Err(error) => format!("Could not remove the book: {error}"),
         });

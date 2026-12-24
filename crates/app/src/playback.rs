@@ -132,6 +132,7 @@ impl Shell {
         };
         let asin = active.asin.clone();
         let key = active.account_key.clone();
+        let title = active.title.clone();
         let millis = (active.player.position().max(0.) * 1000.) as u64;
         let length =
             (active.player.duration() > 0.).then(|| (active.player.duration() * 1000.) as u64);
@@ -145,19 +146,73 @@ impl Shell {
         }
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(
-                    async move { backend::save_position(&key, &asin, millis, version) },
-                )
+                .background_spawn({
+                    let asin = asin.clone();
+                    async move { backend::save_position(&key, &asin, millis, version) }
+                })
                 .await;
-            if let Err(error) = result {
-                let _ = this.update(cx, |this, cx| {
-                    this.download_notice =
-                        Some(format!("Could not sync listening position: {error}"));
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| this.report_place(&asin, &title, result, cx));
         })
         .detach();
+    }
+
+    /// Says when a place can't be saved, once rather than on every save, and
+    /// takes the message back when saving works again. Being offline isn't
+    /// worth a message: the place is kept here and sent later.
+    fn report_place(
+        &mut self,
+        asin: &audible::Asin,
+        title: &str,
+        result: anyhow::Result<backend::PlaceSync>,
+        cx: &mut Context<Self>,
+    ) {
+        let problem = match result {
+            Ok(backend::PlaceSync::Waiting) => return,
+            Ok(backend::PlaceSync::Elsewhere(millis)) => {
+                self.ask_which_place(asin, millis, cx);
+                return;
+            }
+            Ok(backend::PlaceSync::Synced) => {
+                if self
+                    .place_elsewhere
+                    .take_if(|(book, _)| book == asin)
+                    .is_some()
+                {
+                    cx.notify();
+                }
+                None
+            }
+            Ok(backend::PlaceSync::Refused(reason)) => Some(format!(
+                "Your place in {title} is {}: {reason}",
+                device_copy("saved on this Mac, but Audible didn’t accept it")
+            )),
+            Err(error) => Some(format!("Could not save your place in {title}: {error}")),
+        };
+        if problem == self.place_problem {
+            return;
+        }
+        if problem.is_some() || self.download_notice == self.place_problem {
+            self.download_notice = problem.clone();
+        }
+        self.place_problem = problem;
+        cx.notify();
+    }
+
+    /// Saves the exact place in the listener's own file before quitting,
+    /// which the regular save can be 30 seconds behind. An Audible book's
+    /// place needs the network, and one kept only here could later win over
+    /// newer listening on a phone.
+    pub(crate) fn keep_own_place(&self) {
+        if let Some(active) = &self.player
+            && crate::local::is_local(&active.asin)
+            && active.player.is_ready()
+            && !active.player.failed()
+        {
+            let millis = (active.player.position().max(0.) * 1000.) as u64;
+            let version = backend::register_save(&active.asin);
+            // Nothing is left on screen to say it failed.
+            let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
+        }
     }
 
     pub(crate) fn start_player(
@@ -194,16 +249,21 @@ impl Shell {
                 if let Some(position) = start_at {
                     active.player.seek(position as f64 / 1000.);
                 }
+                let resumed = !active.player.is_playing();
                 if let Err(error) = active.player.play() {
                     self.download_notice = Some(format!("Could not resume playback: {error}"));
                 } else {
                     active.was_playing = true;
+                    if resumed && start_at.is_none() {
+                        self.catch_up(cx);
+                    }
                 }
             }
             self.open_player(cx);
             cx.notify();
             return;
         }
+        self.place_elsewhere = None;
         let local = backend::downloaded_path(&key, &asin);
         if local.is_none() && crate::local::is_local(&asin) {
             self.download_notice = Some(format!(
@@ -276,12 +336,15 @@ impl Shell {
                     async move {
                         let position = match start_at {
                             Some(position) => Some(position),
-                            None => backend::position(&key, &asin)?,
+                            None => match backend::position(&key, &asin) {
+                                // A downloaded book plays without Audible,
+                                // from the library's idea of the place.
+                                Err(_) if local.is_some() => None,
+                                position => position?,
+                            },
                         };
-                        #[cfg(target_os = "macos")]
-                        let parts = crate::local::parts(&asin);
+                        let parts = crate::local::joined(&asin);
                         let stream = match local {
-                            #[cfg(target_os = "macos")]
                             Some(_) if !parts.is_empty() => {
                                 Source::Parts(player::Composition::prepare(&parts)?)
                             }
@@ -302,22 +365,24 @@ impl Shell {
                     return;
                 };
                 let result = prepared.and_then(|(position, source)| {
-                    let player = match &source {
-                        #[cfg(target_os = "macos")]
-                        Source::Parts(composition) => composition.open()?,
-                        Source::File(path) => player::Player::open(path)?,
-                        Source::Stream(source) => player::Player::open_stream(
-                            source.clone(),
-                            source.len(),
-                            source.content_type(),
-                            source.duration(),
-                        )?,
+                    let (player, stream) = match source {
+                        Source::Parts(composition) => (composition.open()?, None),
+                        Source::File(path) => (player::Player::open(&path)?, None),
+                        Source::Stream(source) => {
+                            let player = player::Player::open_stream(
+                                source.clone(),
+                                source.len(),
+                                source.content_type(),
+                                source.duration(),
+                            )?;
+                            (player, Some(source))
+                        }
                     };
                     active
                         .player
                         .fill(player, position.map(|millis| millis as f64 / 1000.))?;
-                    if let Source::Stream(source) = source {
-                        active.stream = Some(source);
+                    if stream.is_some() {
+                        active.stream = stream;
                     }
                     Ok(())
                 });
@@ -396,8 +461,82 @@ impl Shell {
                 self.download_notice = Some(format!("Could not resume playback: {error}"));
             } else {
                 active.was_playing = true;
+                self.catch_up(cx);
             }
             cx.notify();
+        }
+    }
+
+    /// Moves the open book on to where another device has got to since it was
+    /// last heard here. Asks instead if the book has moved here too: before
+    /// this, or by the time the answer comes.
+    pub(crate) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.player.as_ref().filter(|p| p.player.is_ready()) else {
+            return;
+        };
+        let (key, asin) = (active.account_key.clone(), active.asin.clone());
+        let generation = self.seek_generation;
+        let asked = std::time::Instant::now();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn({
+                    let asin = asin.clone();
+                    async move { backend::position_elsewhere(&key, &asin) }
+                })
+                .await;
+            let Some(found) = found else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(active) = this
+                    .player
+                    .as_ref()
+                    .filter(|active| active.asin == asin && active.player.is_ready())
+                else {
+                    return;
+                };
+                let untouched = !found.both_moved
+                    && this.seek_generation == generation
+                    && (!active.player.is_playing()
+                        || asked.elapsed() < std::time::Duration::from_secs(10));
+                if untouched {
+                    backend::place_seen(&active.account_key, &asin, found.millis);
+                    active.player.seek(found.millis as f64 / 1000.);
+                    cx.notify();
+                } else {
+                    this.ask_which_place(&asin, found.millis, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks which place to keep when the open book has moved both here and on
+    /// another device. Until there's an answer, Audible keeps the other one.
+    fn ask_which_place(&mut self, asin: &audible::Asin, millis: u64, cx: &mut Context<Self>) {
+        if let Some(active) = &self.player
+            && active.asin == *asin
+            && !backend::place_is_seen(&active.account_key, asin, millis)
+        {
+            self.place_elsewhere = Some((asin.clone(), millis));
+            cx.notify();
+        }
+    }
+
+    /// The listener's answer: go on from the other device's place, or stay
+    /// here and have Audible take this one.
+    pub(crate) fn choose_place(&mut self, go_there: bool, cx: &mut Context<Self>) {
+        let Some((asin, millis)) = self.place_elsewhere.take() else {
+            return;
+        };
+        cx.notify();
+        let Some(active) = self.player.as_ref().filter(|p| p.asin == asin) else {
+            return;
+        };
+        backend::place_seen(&active.account_key, &asin, millis);
+        let duration = active.player.duration();
+        if !go_there {
+            self.sync_position(cx);
+        } else if duration > 0. {
+            self.seek_fraction((millis as f64 / 1000. / duration) as f32, cx);
         }
     }
 
@@ -802,7 +941,7 @@ impl PlayerSlot {
 
 /// Where a book's audio comes from.
 enum Source {
-    #[cfg(target_os = "macos")]
+    /// The listener's own files, joined.
     Parts(player::Composition),
     File(std::path::PathBuf),
     Stream(std::sync::Arc<streaming::Stream>),

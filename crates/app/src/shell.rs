@@ -144,6 +144,8 @@ impl Shell {
             search_message: None,
             import: library::LocalImport::Idle,
             download_notice: None,
+            place_problem: None,
+            place_elsewhere: None,
             book_menu: None,
             completed: None,
             download: None,
@@ -182,6 +184,8 @@ impl Shell {
         };
         shell.restore(cx);
         shell.offer_whats_new(cx);
+        // Closing the last window lets go of this view before the app quits.
+        cx.on_release(|shell, _| shell.keep_own_place()).detach();
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             let mut shown_second = None;
@@ -290,6 +294,9 @@ impl Shell {
                             }
                         } else {
                             shown_second = None;
+                            // A resumed book waits a full turn to be saved, so
+                            // catching up with other devices comes first.
+                            ticks = 0;
                         }
                         this.sync_media(cx);
                     })

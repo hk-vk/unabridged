@@ -112,6 +112,43 @@ async fn retries_503_then_succeeds() {
     requests.iter().for_each(verify_signature);
 }
 
+/// The connection closing before the reply arrives, as a router or a waking
+/// PC does to one, is worth another try when repeating is harmless.
+#[tokio::test]
+async fn retries_a_dropped_connection_but_not_for_post() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let _ = socket.read(&mut request).await;
+            // Every other call is dropped without an answer.
+            if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 2 == 1 {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        }
+    });
+    let calls = || calls.load(std::sync::atomic::Ordering::SeqCst);
+    let c = support::client_at(&address);
+    c.put_json("/1.0/lastpositions/B0TEST", &serde_json::json!({}))
+        .await
+        .unwrap();
+    assert_eq!(calls(), 2);
+    let posted = c
+        .post_json::<_, serde_json::Value>("/1.0/x", &serde_json::json!({}), &[])
+        .await;
+    assert!(matches!(posted, Err(Error::Network(_))), "{posted:?}");
+    assert_eq!(calls(), 3);
+}
+
 #[tokio::test]
 async fn rate_limit_exhausts_into_typed_error() {
     let server = MockServer::start().await;

@@ -101,11 +101,14 @@ impl Shell {
                     }),
                 ));
             }
-            None if crate::local::is_local(&asin) => rows.push((
-                "Locate file…",
-                Icon::Folder,
-                Box::new(|this, cx| this.add_local_books(cx)),
-            )),
+            None if crate::local::is_local(&asin) => {
+                let asin = asin.clone();
+                rows.push((
+                    "Locate file…",
+                    Icon::Folder,
+                    Box::new(move |this, cx| this.locate_local_book(&asin, cx)),
+                ));
+            }
             None => {}
         }
         if crate::local::is_local(&asin) {
@@ -163,7 +166,7 @@ impl Shell {
                                     .size(px(15.))
                                     .text_color(colors.ink_secondary),
                             )
-                            .child(label)
+                            .child(crate::device_copy(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.book_menu = None;
                                 action(this, cx);

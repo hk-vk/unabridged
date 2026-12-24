@@ -58,6 +58,62 @@ impl Shell {
         None
     }
 
+    /// Asks which place to keep when a book has moved on two devices. On the
+    /// player's field with its `palette`, or on the window without one.
+    pub(crate) fn place_question(
+        &self,
+        palette: Option<ui::theme::BookPalette>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::Div> {
+        let (asin, millis) = self.place_elsewhere.as_ref()?;
+        let active = self.player.as_ref().filter(|p| p.asin == *asin)?;
+        let there = *millis as f64 / 1000.;
+        let place = Timeline::chapter(&active.chapters, there, active.player.duration()).place();
+        let message = if there > active.player.position() {
+            format!("You’re further along on another device, {place}.")
+        } else {
+            format!("On another device, you were {place}.")
+        };
+        let colors = &cx.theme().colors;
+        let (fill, ink) = palette.map_or((colors.fill, colors.ink), |palette| {
+            (palette.on_field_track, palette.on_field)
+        });
+        let (go, stay) = palette.map_or((ButtonVariant::Primary, ButtonVariant::Secondary), |p| {
+            (ButtonVariant::Light(p), ButtonVariant::Glass(p))
+        });
+        Some(
+            div()
+                .px(px(16.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(fill)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .type_style(ui::text::BODY)
+                        .text_color(ink)
+                        .child(message),
+                )
+                .child(
+                    Button::new("place-stay")
+                        .label("Stay here")
+                        .variant(stay)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_place(false, cx))),
+                )
+                .child(
+                    Button::new("place-go")
+                        .label("Go there")
+                        .variant(go)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_place(true, cx))),
+                ),
+        )
+    }
+
     fn notice_view(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         if matches!(self.account, Account::Ready(_)) {
@@ -426,13 +482,7 @@ impl Shell {
             .child(self.nav("Library", Icon::Library, Page::Library, cx))
             .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
             .when(!own_files, |sidebar| {
-                // It holds more than downloads once people can add their own files.
-                let icon = if LOCAL_IMPORT {
-                    Icon::HardDrive
-                } else {
-                    Icon::Download
-                };
-                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, icon, Page::OnThisMac, cx))
+                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, Icon::HardDrive, Page::OnThisMac, cx))
             })
             .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
             .child(div().h(px(20.)))
@@ -500,6 +550,9 @@ impl Shell {
             Page::NowPlaying => "Now playing",
             page => page_name(page),
         };
+        let place_question = self
+            .place_question(None, cx)
+            .map(|question| question.mx(px(36.)).mt(px(12.)));
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
@@ -603,6 +656,7 @@ impl Shell {
                         header
                     })
                     .children(download_panel)
+                    .children(place_question)
                     .children(notice)
                     .child(if pdf {
                         // The PDF scrolls its own pages, edge to edge.

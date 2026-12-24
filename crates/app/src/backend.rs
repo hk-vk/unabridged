@@ -346,6 +346,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             let _ = write_json(&cache, &library);
             remember_account(&library.account_key);
             send_pending_finished(rt, client, &library.account_key);
+            send_pending_positions(rt, client, &library.account_key, &library.items);
             crate::local::merge(&mut library.items);
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
@@ -742,7 +743,17 @@ pub fn remove_download(key: &str, asin: &audible::Asin) -> anyhow::Result<u64> {
 
 /// The signed-in client, for work that needs its own runtime (streaming).
 pub(crate) fn client() -> anyhow::Result<Audible> {
-    Audible::from_store(store()?, PROFILE)?.ok_or_else(|| anyhow::anyhow!("Sign in to play books"))
+    signed_in("Sign in to play books")
+}
+
+/// A client that shares the content references saving a place needs, which
+/// opening a book has already fetched. `otherwise` is the error when nobody
+/// is signed in.
+fn signed_in(otherwise: &'static str) -> anyhow::Result<Audible> {
+    static ACRS: std::sync::OnceLock<audible::client::AcrCache> = std::sync::OnceLock::new();
+    Ok(Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!(otherwise))?
+        .with_acr_cache(ACRS.get_or_init(Default::default).clone()))
 }
 
 pub fn download(
@@ -773,7 +784,21 @@ pub fn download(
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedPosition {
     millis: u64,
+    /// Audible hasn't taken this place yet.
     pending: bool,
+    /// The last place Audible took from here, while a newer one is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<u64>,
+}
+impl SavedPosition {
+    /// The place Audible and this computer last agreed on.
+    fn agreed(&self) -> Option<u64> {
+        if self.pending {
+            self.sent
+        } else {
+            Some(self.millis)
+        }
+    }
 }
 fn position_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
     record_path(key, "Positions", asin)
@@ -782,31 +807,155 @@ fn local_position(key: &str, asin: &audible::Asin) -> Option<SavedPosition> {
     serde_json::from_slice(&std::fs::read(position_path(key, asin).ok()?).ok()?).ok()
 }
 
-pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
-    let local = local_position(key, asin);
-    if crate::local::is_local(asin) {
-        return Ok(local.map(|p| p.millis));
-    }
-    if let Some(position) = &local
-        && position.pending
-    {
-        return Ok(Some(position.millis));
-    }
+/// The place kept here and when it was saved (Unix seconds), which is when
+/// the book was last listened to on this Mac.
+fn kept_position(key: &str, asin: &audible::Asin) -> Option<(SavedPosition, i64)> {
+    let saved = local_position(key, asin)?;
+    let modified = std::fs::metadata(position_path(key, asin).ok()?)
+        .and_then(|file| file.modified())
+        .ok()?;
+    let at = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((saved, at.as_secs() as i64))
+}
+
+/// Audible's place for a book, giving up after `patience`.
+fn audible_position(
+    asin: &audible::Asin,
+    patience: std::time::Duration,
+) -> anyhow::Result<Option<audible::models::LastPositionHeard>> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to sync listening progress"))?;
-    match rt.block_on(client.last_positions(std::slice::from_ref(asin))) {
-        Ok(positions) => Ok(positions
-            .first()
-            .and_then(|p| p.last_position_heard.position())),
-        Err(error) => local.map(|p| Some(p.millis)).ok_or_else(|| error.into()),
+    let place = {
+        let _guard = rt.enter();
+        signed_in("Sign in to sync listening progress").and_then(|client| {
+            Ok(rt.block_on(async {
+                tokio::time::timeout(patience, place_of(&client, asin)).await
+            })??)
+        })
+    };
+    // Dropping the runtime would wait for a name lookup that's still stuck.
+    rt.shutdown_background();
+    place
+}
+
+async fn place_of(
+    client: &Audible,
+    asin: &audible::Asin,
+) -> audible::Result<Option<audible::models::LastPositionHeard>> {
+    let titles = client.last_positions(std::slice::from_ref(asin)).await?;
+    Ok(titles
+        .into_iter()
+        .next()
+        .map(|title| title.last_position_heard))
+}
+
+/// Where to start a book: the latest place, from here or another device.
+pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
+    if crate::local::is_local(asin) {
+        return Ok(local_position(key, asin).map(|place| place.millis));
+    }
+    let kept = kept_position(key, asin);
+    // With a place to fall back on, a slow connection isn't worth waiting for.
+    let patience = std::time::Duration::from_secs(if kept.is_some() { 8 } else { 120 });
+    let audible = match audible_position(asin, patience) {
+        Err(error) if kept.is_none() => return Err(error),
+        audible => audible.ok().flatten(),
+    };
+    let Some(there) = audible.as_ref().and_then(|place| place.position()) else {
+        return Ok(kept.map(|(saved, _)| saved.millis));
+    };
+    let start = match &kept {
+        Some((saved, _)) if !moved_elsewhere(key, asin, Some(saved), there) => saved.millis,
+        // Both moved, and this one later: saving it asks which to keep.
+        Some((saved, saved_at)) if saved.pending && !is_after(audible.as_ref(), *saved_at) => {
+            saved.millis
+        }
+        _ => {
+            place_seen(key, asin, there);
+            there
+        }
+    };
+    Ok(Some(start))
+}
+
+/// Where another device has got to since a book was last heard here.
+#[derive(Debug, PartialEq)]
+pub struct Elsewhere {
+    pub millis: u64,
+    /// The book has moved here too since the two last agreed.
+    pub both_moved: bool,
+}
+
+pub fn position_elsewhere(key: &str, asin: &audible::Asin) -> Option<Elsewhere> {
+    if crate::local::is_local(asin) {
+        return None;
+    }
+    let saved = local_position(key, asin)?;
+    let place = audible_position(asin, std::time::Duration::from_secs(8)).ok()??;
+    let millis = place.position()?;
+    if saved.pending {
+        unseen_place(key, asin, Some(&saved), saved.millis, Some(millis))?;
+    }
+    moved_elsewhere(key, asin, Some(&saved), millis).then_some(Elsewhere {
+        millis,
+        both_moved: saved.pending,
+    })
+}
+
+/// The places in Audible that came from here, or that the listener has been
+/// shown, since the app opened. The last is the one both sides agreed on.
+static SEEN: std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u64>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Notes that Audible's place is known here, so a save may replace it.
+pub fn place_seen(key: &str, asin: &audible::Asin, millis: u64) {
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.entry((key.to_owned(), asin.to_string()))
+            .or_default()
+            .push(millis);
     }
 }
 
+pub fn place_is_seen(key: &str, asin: &audible::Asin, millis: u64) -> bool {
+    SEEN.lock().is_ok_and(|seen| {
+        seen.get(&(key.to_owned(), asin.to_string()))
+            .is_some_and(|places| places.contains(&millis))
+    })
+}
+
+fn last_seen(key: &str, asin: &audible::Asin) -> Option<u64> {
+    let seen = SEEN.lock().ok()?;
+    seen.get(&(key.to_owned(), asin.to_string()))?
+        .last()
+        .copied()
+}
+
+/// Whether Audible's place, `there`, was set by another device since the two
+/// last agreed. No clocks: they differ between devices. Every place seen
+/// counts, as Audible may still answer with the one before the last.
+fn moved_elsewhere(
+    key: &str,
+    asin: &audible::Asin,
+    saved: Option<&SavedPosition>,
+    there: u64,
+) -> bool {
+    !place_is_seen(key, asin, there) && saved.and_then(SavedPosition::agreed) != Some(there)
+}
+
+/// Whether Audible got its place after `saved_at` (Unix seconds here).
+fn is_after(audible: Option<&audible::models::LastPositionHeard>, saved_at: i64) -> bool {
+    audible
+        .and_then(|place| place.last_updated.as_deref())
+        .and_then(parse_audible_time)
+        .is_some_and(|updated| updated > saved_at)
+}
+
+/// Places are sent to Audible one at a time.
 static SAVE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held only while a place's file changes, so keeping a place never waits
+/// for the network. Taken after [SAVE_SERIAL] when both are needed.
+static PLACE_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SAVE_VERSIONS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, u64>>,
 > = std::sync::OnceLock::new();
@@ -820,60 +969,239 @@ pub fn register_save(asin: &audible::Asin) -> u64 {
     version
 }
 
+/// What became of a place once it was saved.
+#[derive(Debug, PartialEq)]
+pub enum PlaceSync {
+    /// Audible has it (or, for the listener's own file, it's saved here).
+    Synced,
+    /// Kept here and sent later: Audible can't be reached or is busy, or a
+    /// newer place is already on its way.
+    Waiting,
+    /// Kept here, but Audible turned it down, and why.
+    Refused(String),
+    /// Kept here but not sent: another device has moved the book to this
+    /// place, and the listener hasn't said which to keep.
+    Elsewhere(u64),
+}
+
+/// Keeps a place in `path` at once, and then has `send` give it to Audible
+/// when earlier places are done. An error means the place is in neither.
+/// `agreed` is the last place the two shared.
+fn keep_and_send(
+    path: &std::path::Path,
+    millis: u64,
+    agreed: impl FnOnce() -> Option<u64>,
+    send: impl FnOnce() -> anyhow::Result<PlaceSync>,
+    is_latest: impl Fn() -> bool,
+) -> anyhow::Result<PlaceSync> {
+    let locked = |_| anyhow::anyhow!("Position sync lock failed");
+    let kept = {
+        let _files = PLACE_FILES.lock().map_err(locked)?;
+        if !is_latest() {
+            return Ok(PlaceSync::Waiting);
+        }
+        write_json(
+            path,
+            &SavedPosition {
+                millis,
+                pending: true,
+                sent: agreed(),
+            },
+        )
+    };
+    let _serial = SAVE_SERIAL.lock().map_err(locked)?;
+    if !is_latest() {
+        return Ok(PlaceSync::Waiting);
+    }
+    match send() {
+        Ok(PlaceSync::Synced) => {
+            // If this fails, the place is only sent once more.
+            let _ = note_sent(path, millis, is_latest);
+            Ok(PlaceSync::Synced)
+        }
+        Ok(waiting) => {
+            kept?;
+            Ok(waiting)
+        }
+        Err(error) => {
+            kept?;
+            let later = error
+                .downcast_ref::<audible::Error>()
+                .is_some_and(audible::Error::is_transient);
+            Ok(if later {
+                PlaceSync::Waiting
+            } else {
+                PlaceSync::Refused(error.to_string())
+            })
+        }
+    }
+}
+
+/// Notes in `path` that Audible took `millis`, which a newer place may have
+/// replaced there meanwhile.
+fn note_sent(
+    path: &std::path::Path,
+    millis: u64,
+    is_latest: impl FnOnce() -> bool,
+) -> anyhow::Result<()> {
+    let _files = PLACE_FILES
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
+    let place = if is_latest() {
+        SavedPosition {
+            millis,
+            pending: false,
+            sent: None,
+        }
+    } else {
+        SavedPosition {
+            sent: Some(millis),
+            ..serde_json::from_slice(&std::fs::read(path)?)?
+        }
+    };
+    write_json(path, &place)
+}
+
+/// Sends the places Audible couldn't take when they were saved (offline,
+/// say), unless the book was listened to on another device since.
+fn send_pending_positions(
+    rt: &tokio::runtime::Runtime,
+    client: &Audible,
+    key: &str,
+    items: &[LibraryItem],
+) {
+    let asins: Vec<_> = items
+        .iter()
+        .map(|item| item.asin.clone())
+        .filter(|asin| local_position(key, asin).is_some_and(|place| place.pending))
+        .collect();
+    if asins.is_empty() {
+        return;
+    }
+    let Ok(titles) = rt.block_on(client.last_positions(&asins)) else {
+        return;
+    };
+    for asin in &asins {
+        let Ok(_serial) = SAVE_SERIAL.lock() else {
+            return;
+        };
+        // Playing the book may have sent it by now.
+        let Some((saved, saved_at)) = kept_position(key, asin).filter(|(place, _)| place.pending)
+        else {
+            continue;
+        };
+        let Ok(path) = position_path(key, asin) else {
+            continue;
+        };
+        let audible = titles
+            .iter()
+            .find(|title| title.asin == *asin)
+            .map(|title| &title.last_position_heard);
+        if audible
+            .and_then(|place| place.position())
+            .is_some_and(|there| moved_elsewhere(key, asin, Some(&saved), there))
+        {
+            // Both moved. A later place here waits until the book is opened,
+            // when the listener can say which to keep.
+            if !is_after(audible, saved_at) {
+                continue;
+            }
+        } else {
+            match rt.block_on(client.set_last_position(asin, saved.millis)) {
+                Ok(()) => place_seen(key, asin, saved.millis),
+                Err(error) if error.is_transient() => return,
+                Err(_) => continue,
+            }
+        }
+        let Ok(_files) = PLACE_FILES.lock() else {
+            return;
+        };
+        // Playing the book may have kept a newer place by now. Its own save
+        // is waiting to send it.
+        if local_position(key, asin).is_none_or(|now| now.millis != saved.millis) {
+            continue;
+        }
+        let settled = SavedPosition {
+            pending: false,
+            sent: None,
+            ..saved
+        };
+        if write_json(&path, &settled).is_ok() {
+            // The file's time is when the book was last listened to here.
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(saved_at as u64);
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(at));
+        }
+    }
+}
+
 pub fn save_position(
     key: &str,
     asin: &audible::Asin,
     millis: u64,
     version: u64,
-) -> anyhow::Result<()> {
-    let _serial = SAVE_SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
-    let is_latest = SAVE_VERSIONS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?
-        .get(&asin.to_string())
-        .copied()
-        == Some(version);
-    if !is_latest {
-        return Ok(());
-    }
+) -> anyhow::Result<PlaceSync> {
+    let is_latest = || {
+        SAVE_VERSIONS
+            .get_or_init(Default::default)
+            .lock()
+            .is_ok_and(|versions| versions.get(asin.as_str()) == Some(&version))
+    };
     let path = position_path(key, asin)?;
-    write_json(
-        &path,
-        &SavedPosition {
-            millis,
-            pending: !crate::local::is_local(asin),
-        },
-    )?;
     if crate::local::is_local(asin) {
-        return Ok(());
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to sync listening progress"))?;
-    rt.block_on(client.set_last_position(asin, millis))?;
-    let latest = SAVE_VERSIONS
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?
-        .get(&asin.to_string())
-        .copied()
-        == Some(version);
-    if latest {
+        let _files = PLACE_FILES
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Position sync lock failed"))?;
+        if !is_latest() {
+            return Ok(PlaceSync::Waiting);
+        }
         write_json(
             &path,
             &SavedPosition {
                 millis,
                 pending: false,
+                sent: None,
             },
         )?;
+        return Ok(PlaceSync::Synced);
     }
-    Ok(())
+    let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
+    let send = || {
+        let saved = local_position(key, asin);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let _guard = rt.enter();
+        let client = signed_in("Sign in to sync listening progress")?;
+        rt.block_on(async {
+            let there = place_of(&client, asin).await?.and_then(|p| p.position());
+            if let Some(there) = unseen_place(key, asin, saved.as_ref(), millis, there) {
+                return Ok(PlaceSync::Elsewhere(there));
+            }
+            client.set_last_position(asin, millis).await?;
+            place_seen(key, asin, millis);
+            Ok(PlaceSync::Synced)
+        })
+    };
+    keep_and_send(&path, millis, agreed, send, is_latest)
+}
+
+/// Audible's place, `there`, if saving `millis` over it would lose listening
+/// on another device that the listener hasn't been shown.
+fn unseen_place(
+    key: &str,
+    asin: &audible::Asin,
+    saved: Option<&SavedPosition>,
+    millis: u64,
+    there: Option<u64>,
+) -> Option<u64> {
+    /// Two places this close (milliseconds) aren't worth asking about.
+    const SAME_PLACE: u64 = 30_000;
+    there.filter(|there| {
+        there.abs_diff(millis) > SAME_PLACE && moved_elsewhere(key, asin, saved, *there)
+    })
 }
 
 /// Fetch a cover to the disposable caches directory. Covers are public images;
@@ -1096,6 +1424,7 @@ mod tests {
             &SavedPosition {
                 millis: 1234,
                 pending: true,
+                sent: None,
             },
         )
         .unwrap();
@@ -1107,6 +1436,7 @@ mod tests {
             &SavedPosition {
                 millis: 4567,
                 pending: false,
+                sent: None,
             },
         )
         .unwrap();
@@ -1130,6 +1460,7 @@ mod tests {
             let saved = SavedPosition {
                 millis,
                 pending: false,
+                sent: None,
             };
             write_json(&path, &saved).unwrap();
             let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
@@ -1169,6 +1500,144 @@ mod tests {
         adopt_own_records(&accounts);
         assert_eq!(read_bookmark_positions(&own_bookmarks).unwrap(), [9_000]);
         std::fs::remove_dir_all(accounts).unwrap();
+    }
+
+    fn scratch_place(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "better-audible-place-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        directory.join("book.json")
+    }
+
+    fn read_place(path: &std::path::Path) -> SavedPosition {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_place_audible_cannot_take_now_is_kept_and_waits() {
+        let path = scratch_place("waits");
+        let save = |millis, result: anyhow::Result<PlaceSync>| {
+            keep_and_send(&path, millis, || Some(1_000), || result, || true).unwrap()
+        };
+        let busy = || audible::Error::Api {
+            status: 503,
+            message: "busy".into(),
+        };
+        assert_eq!(save(1_000, Ok(PlaceSync::Synced)), PlaceSync::Synced);
+        assert!(!read_place(&path).pending);
+        for millis in [2_000, 3_000] {
+            assert_eq!(save(millis, Err(busy().into())), PlaceSync::Waiting);
+            let place = read_place(&path);
+            assert!(place.pending);
+            assert_eq!((place.millis, place.sent), (millis, Some(1_000)));
+        }
+        let gone = audible::Error::NotFound {
+            message: "gone".into(),
+        };
+        assert_eq!(
+            save(4_000, Err(gone.into())),
+            PlaceSync::Refused("not found: gone".into())
+        );
+        assert_eq!(read_place(&path).millis, 4_000);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_place_is_kept_while_an_earlier_one_is_still_being_sent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc::channel;
+        let path = &scratch_place("stuck");
+        let latest = &AtomicU64::new(1);
+        let is_latest = |version| move || latest.load(Ordering::SeqCst) == version;
+        let (sending, stuck) = channel();
+        let (answer, answered) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let send = move || {
+                    sending.send(()).unwrap();
+                    Ok(answered.recv().unwrap())
+                };
+                keep_and_send(path, 1_000, || None, send, is_latest(1)).unwrap()
+            });
+            stuck.recv().unwrap();
+            latest.store(2, Ordering::SeqCst);
+            let newer = scope.spawn(move || {
+                let send = || {
+                    // Audible took the first meanwhile, which the file says.
+                    assert_eq!(read_place(path).sent, Some(1_000));
+                    Ok(PlaceSync::Synced)
+                };
+                keep_and_send(path, 2_000, || None, send, is_latest(2)).unwrap()
+            });
+            // Answered in the end whatever happens, so a failure can't hang.
+            let start = std::time::Instant::now();
+            while read_place(path).millis != 2_000 && start.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let kept = read_place(path);
+            answer.send(PlaceSync::Synced).unwrap();
+            assert_eq!((kept.millis, kept.pending), (2_000, true));
+            assert_eq!(newer.join().unwrap(), PlaceSync::Synced);
+        });
+        let place = read_place(path);
+        assert_eq!((place.millis, place.pending), (2_000, false));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_kept_here_still_reaches_audible() {
+        // A file where the folder should be, so nothing can be written.
+        let blocked = scratch_place("blocked");
+        std::fs::write(blocked.parent().unwrap(), "").unwrap();
+        let sent = keep_and_send(&blocked, 1_000, || None, || Ok(PlaceSync::Synced), || true);
+        assert_eq!(sent.unwrap(), PlaceSync::Synced);
+        let offline = || Err(audible::Error::RateLimited { retry_after: None }.into());
+        assert!(keep_and_send(&blocked, 1_000, || None, offline, || true).is_err());
+        std::fs::remove_file(blocked.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_save_never_replaces_a_place_set_on_another_device_unseen() {
+        let key = "a".repeat(64);
+        let saved = |millis, sent: Option<u64>| SavedPosition {
+            millis,
+            pending: sent.is_some(),
+            sent,
+        };
+        let asin = audible::Asin::new("TESTELSEWHERE").unwrap();
+        let unseen = |saved: Option<&SavedPosition>, millis, there| {
+            unseen_place(&key, &asin, saved, millis, there)
+        };
+        // Audible still has what this computer gave it, before or after a
+        // stretch offline.
+        assert_eq!(
+            unseen(Some(&saved(100_000, None)), 200_000, Some(100_000)),
+            None
+        );
+        let offline = saved(300_000, Some(100_000));
+        assert_eq!(unseen(Some(&offline), 400_000, Some(100_000)), None);
+        // The phone moved it, ahead or back, whatever the clocks say.
+        for there in [900_000, 10_000] {
+            assert_eq!(unseen(Some(&offline), 400_000, Some(there)), Some(there));
+        }
+        // Never opened here before, so nothing says the place is known.
+        assert_eq!(unseen(None, 400_000, Some(900_000)), Some(900_000));
+        assert_eq!(unseen(None, 400_000, None), None);
+        // As good as the same place.
+        assert_eq!(unseen(Some(&offline), 895_000, Some(900_000)), None);
+
+        // Once the listener has seen it, their choice is saved.
+        place_seen(&key, &asin, 900_000);
+        assert_eq!(unseen(Some(&offline), 400_000, Some(900_000)), None);
+        assert_eq!(last_seen(&key, &asin), Some(900_000));
+        // Audible answering with the place before the last isn't a phone.
+        place_seen(&key, &asin, 930_000);
+        assert_eq!(
+            unseen(Some(&saved(930_000, None)), 990_000, Some(900_000)),
+            None
+        );
     }
 
     #[test]
@@ -1315,8 +1784,7 @@ pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::mode
         .enable_all()
         .build()?;
     let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to load chapters"))?;
+    let client = signed_in("Sign in to load chapters")?;
     match rt.block_on(client.chapters(asin)) {
         Ok(chapters) => {
             let _ = write_json(&path, &chapters);

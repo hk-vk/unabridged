@@ -141,6 +141,11 @@ pub trait AudibleClient: Send + Sync {
     async fn download_book(&self, request: DownloadRequest) -> Result<DownloadedBook>;
 }
 
+/// Content references (acr) already looked up, by title.
+/// [`Audible::with_acr_cache`] shares them between clients, so an app that
+/// makes a client per task asks for each title's only once.
+pub type AcrCache = Arc<Mutex<HashMap<(Marketplace, Asin), String>>>;
+
 /// Where and under which profile credentials are persisted.
 #[derive(Clone)]
 struct Persistence {
@@ -215,7 +220,7 @@ impl AudibleBuilder {
             decrypter: self.decrypter,
             credentials: Arc::new(tokio::sync::Mutex::new(self.credentials)),
             persistence: self.persistence,
-            acr_cache: Arc::new(Mutex::new(HashMap::new())),
+            acr_cache: AcrCache::default(),
         })
     }
 }
@@ -239,7 +244,7 @@ pub struct Audible {
     decrypter: Arc<dyn Decrypter>,
     credentials: Arc<tokio::sync::Mutex<Credentials>>,
     persistence: Option<Persistence>,
-    acr_cache: Arc<Mutex<HashMap<Asin, String>>>,
+    acr_cache: AcrCache,
 }
 
 impl std::fmt::Debug for Audible {
@@ -288,6 +293,12 @@ impl Audible {
             .http_client(http)
             .store(store, profile)
             .build()
+    }
+
+    /// Keep content references in `cache`, which other clients can share.
+    pub fn with_acr_cache(mut self, cache: AcrCache) -> Self {
+        self.acr_cache = cache;
+        self
     }
 
     /// A snapshot of the current credentials.
@@ -475,12 +486,13 @@ impl Audible {
 
     fn remember_acr(&self, asin: &Asin, acr: Option<&str>) {
         if let (Some(acr), Ok(mut cache)) = (acr, self.acr_cache.lock()) {
-            cache.insert(asin.clone(), acr.to_owned());
+            cache.insert((self.marketplace, asin.clone()), acr.to_owned());
         }
     }
 
     fn cached_acr(&self, asin: &Asin) -> Option<String> {
-        self.acr_cache.lock().ok()?.get(asin).cloned()
+        let key = (self.marketplace, asin.clone());
+        self.acr_cache.lock().ok()?.get(&key).cloned()
     }
 }
 
@@ -525,17 +537,21 @@ impl AudibleClient for Audible {
     }
 
     async fn set_last_position(&self, asin: &Asin, position_ms: u64) -> Result<()> {
-        let acr = match self.cached_acr(asin) {
-            Some(acr) => acr,
-            None => self
-                .content_metadata(asin)
-                .await?
-                .content_reference
-                .map(|c| c.acr)
-                .ok_or(Error::MissingCredential(
-                    "content reference (acr) for position sync",
-                ))?,
-        };
+        if let Some(acr) = self.cached_acr(asin) {
+            match position::set(&self.http, asin, &acr, position_ms).await {
+                // The title may have a new file since: look it up again.
+                Err(Error::NotFound { .. } | Error::Api { status: 400, .. }) => {}
+                result => return result,
+            }
+        }
+        let acr = self
+            .content_metadata(asin)
+            .await?
+            .content_reference
+            .map(|c| c.acr)
+            .ok_or_else(|| Error::NotFound {
+                message: format!("no content reference for {asin}"),
+            })?;
         position::set(&self.http, asin, &acr, position_ms).await
     }
 
@@ -553,9 +569,9 @@ impl AudibleClient for Audible {
 
     async fn license(&self, asin: &Asin, quality: Quality) -> Result<License> {
         let creds = self.credentials.lock().await.clone();
-        let lic = content::license(&self.http, &creds, asin, quality).await?;
-        self.remember_acr(asin, lic.acr());
-        Ok(lic)
+        // Its acr isn't kept: it depends on the quality, and places are saved
+        // with the one from the metadata.
+        content::license(&self.http, &creds, asin, quality).await
     }
 
     async fn download_book(&self, request: DownloadRequest) -> Result<DownloadedBook> {
@@ -593,7 +609,7 @@ mod tests {
     use crate::auth::{CodeVerifier, DeviceSerial};
     use crate::credentials::MemoryStore;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const SERIAL: &str = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f";
@@ -802,6 +818,77 @@ mod tests {
         let asin = Asin::new("B002V5D7RU").unwrap();
         client.set_last_position(&asin, 1000).await.unwrap();
         client.set_last_position(&asin, 2000).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn clients_share_an_acr_and_replace_an_outdated_one() {
+        let server = MockServer::start().await;
+        let cache = AcrCache::default();
+        let asin = Asin::new("B002V5D7RU").unwrap();
+        cache.lock().unwrap().insert(
+            (Marketplace::UnitedStates, asin.clone()),
+            "CR!OLD".to_owned(),
+        );
+        Mock::given(path("/1.0/content/B002V5D7RU/metadata"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(fixture("content_metadata.json")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(body_partial_json(serde_json::json!({"acr": "CR!OLD"})))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(body_partial_json(
+                serde_json::json!({"acr": "CR!7XQ4B3JH9V0KQ8WZ0Y0RNX6MCB1E"}),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(2)
+            .mount(&server)
+            .await;
+        for position in [1000, 2000] {
+            let client = signed_in(&server, Arc::new(MemoryStore::new()))
+                .await
+                .with_acr_cache(cache.clone());
+            client.set_last_position(&asin, position).await.unwrap();
+        }
+    }
+
+    /// Audible answers the metadata lookup for a podcast episode with 404
+    /// when asked for the `Adrm` file, which podcasts don't have.
+    #[tokio::test]
+    async fn a_podcast_episodes_place_is_saved() {
+        let server = MockServer::start().await;
+        let client = signed_in(&server, Arc::new(MemoryStore::new())).await;
+        Mock::given(path("/1.0/content/B0PODCAST1/metadata"))
+            .and(query_param("drm_type", "Mpeg"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(
+                    r#"{"content_metadata":{"content_reference":{"acr":"CR!POD"}}}"#,
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/1.0/content/B0PODCAST1/metadata"))
+            .and(query_param("drm_type", "Adrm"))
+            .respond_with(ResponseTemplate::new(404).set_body_string(
+                r#"{"message":"Unable to retrieve asset details for asin:B0PODCAST1"}"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/1.0/lastpositions/B0PODCAST1"))
+            .and(body_partial_json(serde_json::json!({"acr": "CR!POD"})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let asin = Asin::new("B0PODCAST1").unwrap();
+        client.set_last_position(&asin, 1000).await.unwrap();
     }
 
     #[tokio::test]

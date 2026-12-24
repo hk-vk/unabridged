@@ -92,7 +92,7 @@ The main source is mkb79's Python `audible` 0.13.1 (`auth.py`, `login.py`, `regi
 | Item | `GET /1.0/library/{asin}` and `GET /1.0/catalog/products/{asin}` |
 | Search and browse | `GET /1.0/catalog/products?keywords|category_id&num_results≤50&page&products_sort_by` |
 | Genres | `GET /1.0/catalog/categories?root=Genres&categories_num_levels=2` |
-| Chapters | `GET /1.0/content/{asin}/metadata?response_groups=chapter_info,content_reference,last_position_heard&chapter_titles_type=Tree` |
+| Chapters | `GET /1.0/content/{asin}/metadata?response_groups=chapter_info,content_reference,last_position_heard&chapter_titles_type=Tree&drm_type=Adrm`, then `drm_type=Mpeg` on a 404: podcast episodes only have that file |
 | Positions | `GET /1.0/annotations/lastpositions?asins=a,b` (the library sends 25 ASINs per request) and `PUT /1.0/lastpositions/{asin}` with body `{acr, asin, position_ms}` |
 | License | `POST /1.0/content/{asin}/licenserequest` (details below) |
 | Activation bytes | Signed `GET https://www.audible.com/license/token?player_manuf=Audible,iPhone&action=register&player_model=iPhone`. The library takes the last 0x238 bytes of the response (8 lines of 70 bytes plus `\n`). The first 4 bytes, read little-endian, are the activation bytes. |
@@ -138,7 +138,7 @@ All tests run offline. They use wiremock and temp dirs, and none of them touch t
 
 **Behaviour tested against mocks:**
 * Pagination, including a retry in the middle of paging.
-* Retries on 429/503, with no retry of POST on 500, and the status-to-error mapping.
+* Retries on 429/503 and dropped connections, with no retry of POST on 500 or a dropped connection, and the status-to-error mapping.
 * Resuming, restarting, 416 handling and truncated transfers in the downloader.
 * License results: throttled, Widevine, denied and Mpeg.
 * Position sync with acr lookup and caching.
