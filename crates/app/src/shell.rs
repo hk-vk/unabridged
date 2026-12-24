@@ -145,6 +145,7 @@ impl Shell {
             import: library::LocalImport::Idle,
             download_notice: None,
             place_problem: None,
+            place_elsewhere: None,
             book_menu: None,
             completed: None,
             download: None,

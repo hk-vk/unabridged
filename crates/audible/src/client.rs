@@ -569,9 +569,9 @@ impl AudibleClient for Audible {
 
     async fn license(&self, asin: &Asin, quality: Quality) -> Result<License> {
         let creds = self.credentials.lock().await.clone();
-        let lic = content::license(&self.http, &creds, asin, quality).await?;
-        self.remember_acr(asin, lic.acr());
-        Ok(lic)
+        // Its acr isn't kept: it depends on the quality, and places are saved
+        // with the one from the metadata.
+        content::license(&self.http, &creds, asin, quality).await
     }
 
     async fn download_book(&self, request: DownloadRequest) -> Result<DownloadedBook> {

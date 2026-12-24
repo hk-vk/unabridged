@@ -273,6 +273,10 @@ impl Shell {
                 let header = chrome::drag_surface(header.pr(px(158.)));
                 header
             })
+            .children(
+                self.place_question(Some(palette), cx)
+                    .map(|question| question.mx(px(if compact { 24. } else { 56. })).mt(px(8.))),
+            )
             .children(self.download_notice.as_ref().map(|message| {
                 div()
                     .mx(px(if compact { 24. } else { 56. }))
