@@ -234,10 +234,14 @@ impl Shell {
                 if let Some(position) = start_at {
                     active.player.seek(position as f64 / 1000.);
                 }
+                let resumed = !active.player.is_playing();
                 if let Err(error) = active.player.play() {
                     self.download_notice = Some(format!("Could not resume playback: {error}"));
                 } else {
                     active.was_playing = true;
+                    if resumed && start_at.is_none() {
+                        self.catch_up(cx);
+                    }
                 }
             }
             self.open_player(cx);
@@ -441,9 +445,44 @@ impl Shell {
                 self.download_notice = Some(format!("Could not resume playback: {error}"));
             } else {
                 active.was_playing = true;
+                self.catch_up(cx);
             }
             cx.notify();
         }
+    }
+
+    /// Moves the open book on to where another device has got to since it was
+    /// last heard here. Left alone if the listener moves it meanwhile, or has
+    /// been listening for a while by the time the answer comes.
+    pub(crate) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.player.as_ref().filter(|p| p.player.is_ready()) else {
+            return;
+        };
+        let (key, asin) = (active.account_key.clone(), active.asin.clone());
+        let generation = self.seek_generation;
+        let asked = std::time::Instant::now();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn({
+                    let asin = asin.clone();
+                    async move { backend::position_elsewhere(&key, &asin) }
+                })
+                .await;
+            let Some(millis) = found else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.seek_generation == generation
+                    && let Some(active) = &this.player
+                    && active.asin == asin
+                    && active.player.is_ready()
+                    && (!active.player.is_playing()
+                        || asked.elapsed() < std::time::Duration::from_secs(10))
+                {
+                    active.player.seek(millis as f64 / 1000.);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Moves to the next chapter (`forward`), or back to the start of this

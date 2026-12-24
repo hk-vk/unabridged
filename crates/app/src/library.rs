@@ -182,25 +182,15 @@ impl Shell {
         }
         self.refreshing = true;
         self.library_fetched = Some(std::time::Instant::now());
-        let paused = self
+        if self
             .player
             .as_ref()
-            .filter(|active| !active.player.is_playing() && active.player.is_ready())
-            .map(|active| (active.account_key.clone(), active.asin.clone()));
+            .is_some_and(|active| !active.player.is_playing())
+        {
+            self.catch_up(cx);
+        }
         cx.spawn(async move |this, cx| {
             let library = cx.background_spawn(async { backend::refresh() }).await;
-            let position = match paused {
-                Some((key, asin)) => {
-                    let found = cx
-                        .background_spawn({
-                            let asin = asin.clone();
-                            async move { backend::position(&key, &asin) }
-                        })
-                        .await;
-                    found.ok().flatten().map(|millis| (asin, millis))
-                }
-                None => None,
-            };
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
                 if let Ok(Some(library)) = library
@@ -226,13 +216,6 @@ impl Shell {
                         }
                         this.download_notice = Some("Added to your library.".into());
                     }
-                }
-                if let Some((asin, millis)) = position
-                    && let Some(active) = &mut this.player
-                    && active.asin == asin
-                    && !active.player.is_playing()
-                {
-                    active.player.seek(millis as f64 / 1000.);
                 }
                 cx.notify();
             });

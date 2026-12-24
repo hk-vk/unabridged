@@ -797,28 +797,78 @@ fn local_position(key: &str, asin: &audible::Asin) -> Option<SavedPosition> {
     serde_json::from_slice(&std::fs::read(position_path(key, asin).ok()?).ok()?).ok()
 }
 
-pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
-    let local = local_position(key, asin);
-    if crate::local::is_local(asin) {
-        return Ok(local.map(|p| p.millis));
-    }
-    if let Some(position) = &local
-        && position.pending
-    {
-        return Ok(Some(position.millis));
-    }
+/// The place kept here and when it was saved (Unix seconds), which is when
+/// the book was last listened to on this Mac.
+fn kept_position(key: &str, asin: &audible::Asin) -> Option<(SavedPosition, i64)> {
+    let saved = local_position(key, asin)?;
+    let modified = std::fs::metadata(position_path(key, asin).ok()?)
+        .and_then(|file| file.modified())
+        .ok()?;
+    let at = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((saved, at.as_secs() as i64))
+}
+
+/// Audible's place for a book, giving up after `patience`.
+fn audible_position(
+    asin: &audible::Asin,
+    patience: std::time::Duration,
+) -> anyhow::Result<Option<audible::models::LastPositionHeard>> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to sync listening progress"))?;
-    match rt.block_on(client.last_positions(std::slice::from_ref(asin))) {
-        Ok(positions) => Ok(positions
-            .first()
-            .and_then(|p| p.last_position_heard.position())),
-        Err(error) => local.map(|p| Some(p.millis)).ok_or_else(|| error.into()),
+    let client = signed_in("Sign in to sync listening progress")?;
+    let titles = rt.block_on(async {
+        tokio::time::timeout(patience, client.last_positions(std::slice::from_ref(asin))).await
+    })??;
+    Ok(titles
+        .into_iter()
+        .next()
+        .map(|title| title.last_position_heard))
+}
+
+/// Where to start a book: the latest place, from here or another device.
+pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
+    if crate::local::is_local(asin) {
+        return Ok(local_position(key, asin).map(|place| place.millis));
     }
+    let kept = kept_position(key, asin);
+    // With a place to fall back on, a slow connection isn't worth waiting for.
+    let patience = std::time::Duration::from_secs(if kept.is_some() { 8 } else { 120 });
+    let audible = audible_position(asin, patience);
+    let Some((saved, saved_at)) = kept else {
+        return Ok(audible?.and_then(|place| place.position()));
+    };
+    Ok(Some(match audible {
+        Ok(Some(place)) => latest_position(&saved, saved_at, &place),
+        _ => saved.millis,
+    }))
+}
+
+/// Audible's place, unless the one kept here is still on its way there and
+/// is the later of the two.
+fn latest_position(
+    saved: &SavedPosition,
+    saved_at: i64,
+    audible: &audible::models::LastPositionHeard,
+) -> u64 {
+    audible
+        .position()
+        .filter(|_| !saved.pending || moved_on_elsewhere(saved, saved_at, audible))
+        .unwrap_or(saved.millis)
+}
+
+/// Where another device has got to since a book was last heard here, if one
+/// has.
+pub fn position_elsewhere(key: &str, asin: &audible::Asin) -> Option<u64> {
+    if crate::local::is_local(asin) {
+        return None;
+    }
+    let (saved, saved_at) = kept_position(key, asin)?;
+    let place = audible_position(asin, std::time::Duration::from_secs(8)).ok()??;
+    place
+        .position()
+        .filter(|_| moved_on_elsewhere(&saved, saved_at, &place))
 }
 
 static SAVE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -903,8 +953,13 @@ fn moved_on_elsewhere(
     saved_at: i64,
     audible: &audible::models::LastPositionHeard,
 ) -> bool {
+    let sent = if saved.pending {
+        saved.sent
+    } else {
+        Some(saved.millis)
+    };
     audible.position().is_some()
-        && audible.position() != saved.sent
+        && audible.position() != sent
         && audible
             .last_updated
             .as_deref()
@@ -920,11 +975,10 @@ fn send_pending_positions(
     key: &str,
     items: &[LibraryItem],
 ) {
-    let waiting = |asin: &audible::Asin| local_position(key, asin).filter(|place| place.pending);
     let asins: Vec<_> = items
         .iter()
         .map(|item| item.asin.clone())
-        .filter(|asin| waiting(asin).is_some())
+        .filter(|asin| local_position(key, asin).is_some_and(|place| place.pending))
         .collect();
     if asins.is_empty() {
         return;
@@ -937,41 +991,35 @@ fn send_pending_positions(
             return;
         };
         // Playing the book may have sent it by now.
-        let Some(saved) = waiting(asin) else { continue };
+        let Some((saved, saved_at)) = kept_position(key, asin).filter(|(place, _)| place.pending)
+        else {
+            continue;
+        };
         let Ok(path) = position_path(key, asin) else {
             continue;
         };
-        let Ok(kept_at) = std::fs::metadata(&path).and_then(|file| file.modified()) else {
+        let elsewhere = titles.iter().any(|title| {
+            title.asin == *asin && moved_on_elsewhere(&saved, saved_at, &title.last_position_heard)
+        });
+        if !elsewhere && let Err(error) = rt.block_on(client.set_last_position(asin, saved.millis))
+        {
+            if error.is_transient() {
+                return;
+            }
             continue;
-        };
-        let saved_at = kept_at
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.as_secs() as i64);
-        let elsewhere = titles
-            .iter()
-            .find(|title| title.asin == *asin)
-            .map(|title| &title.last_position_heard)
-            .filter(|audible| moved_on_elsewhere(&saved, saved_at, audible))
-            .and_then(|audible| audible.position());
-        let millis = match elsewhere {
-            Some(place) => place,
-            None => match rt.block_on(client.set_last_position(asin, saved.millis)) {
-                Ok(()) => saved.millis,
-                Err(error) if error.is_transient() => return,
-                Err(_) => continue,
-            },
-        };
+        }
         let settled = SavedPosition {
-            millis,
             pending: false,
             sent: None,
+            ..saved
         };
         if write_json(&path, &settled).is_ok() {
             // The file's time is when the book was last listened to here.
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(saved_at as u64);
             let _ = std::fs::File::options()
                 .write(true)
                 .open(&path)
-                .and_then(|file| file.set_modified(kept_at));
+                .and_then(|file| file.set_modified(at));
         }
     }
 }
@@ -1388,8 +1436,15 @@ mod tests {
         assert!(!moved(audible(20_000, "2026-12-24 11:00:00.0")));
         // Its own earlier save, seen through a PC clock that runs behind.
         assert!(!moved(audible(5_000, "2026-12-24 13:00:00.0")));
-        let never = serde_json::from_value(serde_json::json!({"status": "DoesNotExist"})).unwrap();
-        assert!(!moved(never));
+        let never =
+            || serde_json::from_value(serde_json::json!({"status": "DoesNotExist"})).unwrap();
+        assert!(!moved(never()));
+
+        // Opening the book follows the same rule.
+        let start = |place| latest_position(&saved, noon, &place);
+        assert_eq!(start(audible(20_000, "2026-12-24 13:00:00.0")), 20_000);
+        assert_eq!(start(audible(20_000, "2026-12-24 11:00:00.0")), 9_000);
+        assert_eq!(start(never()), 9_000);
     }
 
     #[test]

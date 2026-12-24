@@ -369,7 +369,16 @@ mod platform {
     thread_local! {
         static APARTMENT: windows::core::Result<Apartment> = Apartment::new(RO_INIT_SINGLETHREADED);
     }
-    pub struct Player(MediaPlayer, std::marker::PhantomData<std::rc::Rc<()>>);
+    pub struct Player {
+        media: MediaPlayer,
+        /// When Play was pressed, until Windows says it's playing: for a
+        /// moment in between it still says it's paused.
+        starting: std::cell::Cell<Option<std::time::Instant>>,
+        _this_thread: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+
+    /// How long Windows gets to start playing before it counts as stopped.
+    const START_PATIENCE: Duration = Duration::from_secs(5);
 
     impl Player {
         pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -379,7 +388,7 @@ mod platform {
             let player = std::thread::spawn(move || Self::open_media(&path))
                 .join()
                 .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
-            Ok(Self(player, std::marker::PhantomData))
+            Ok(Self::new(player))
         }
 
         fn open_media(path: &Path) -> anyhow::Result<MediaPlayer> {
@@ -435,26 +444,36 @@ mod platform {
             }
             Ok(player)
         }
+        fn new(media: MediaPlayer) -> Self {
+            Self {
+                media,
+                starting: std::cell::Cell::new(None),
+                _this_thread: std::marker::PhantomData,
+            }
+        }
         pub fn play(&self) -> anyhow::Result<()> {
-            Ok(self.0.Play()?)
+            self.media.Play()?;
+            self.starting.set(Some(std::time::Instant::now()));
+            Ok(())
         }
         pub fn pause(&self) {
-            let _ = self.0.Pause();
+            self.starting.set(None);
+            let _ = self.media.Pause();
         }
         pub fn position(&self) -> f64 {
-            self.0
+            self.media
                 .PlaybackSession()
                 .and_then(|s| s.Position())
                 .map_or(0., |t| t.Duration as f64 / 10_000_000.)
         }
         pub fn duration(&self) -> f64 {
-            self.0
+            self.media
                 .PlaybackSession()
                 .and_then(|s| s.NaturalDuration())
                 .map_or(0., |t| t.Duration as f64 / 10_000_000.)
         }
         pub fn seek(&self, seconds: f64) {
-            if let Ok(session) = self.0.PlaybackSession() {
+            if let Ok(session) = self.media.PlaybackSession() {
                 let _ = session.SetPosition(TimeSpan {
                     Duration: (seconds.clamp(0., self.duration()) * 10_000_000.) as i64,
                 });
@@ -463,14 +482,23 @@ mod platform {
         /// Playback is wanted: playing, or waiting for data (as on macOS and
         /// Linux). A stream that buffers mid-book hasn't stopped.
         pub fn is_playing(&self) -> bool {
-            self.0
+            let playing = self
+                .media
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackState())
                 .is_ok_and(|s| {
                     s == MediaPlaybackState::Playing
                         || s == MediaPlaybackState::Buffering
                         || s == MediaPlaybackState::Opening
-                })
+                });
+            if playing {
+                self.starting.set(None);
+            }
+            playing
+                || self
+                    .starting
+                    .get()
+                    .is_some_and(|pressed| pressed.elapsed() < START_PATIENCE)
         }
         pub fn open_stream(
             source: std::sync::Arc<dyn super::StreamRead>,
@@ -487,7 +515,7 @@ mod platform {
                 std::thread::spawn(move || Self::open_media_stream(source, length, &content_type))
                     .join()
                     .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
-            Ok(Self(player, std::marker::PhantomData))
+            Ok(Self::new(player))
         }
 
         fn open_media_stream(
@@ -514,7 +542,7 @@ mod platform {
             let player = std::thread::spawn(move || Self::open_media_pcm(pcm))
                 .join()
                 .map_err(|_| anyhow::anyhow!("Audio opening thread panicked"))??;
-            Ok(Self(player, std::marker::PhantomData))
+            Ok(Self::new(player))
         }
 
         fn open_media_pcm(pcm: crate::local::pcm::Pcm) -> anyhow::Result<MediaPlayer> {
@@ -574,7 +602,7 @@ mod platform {
             Self::finish_opening(&source, "Could not open this audiobook")
         }
         pub fn is_buffering(&self) -> bool {
-            self.0
+            self.media
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackState())
                 .is_ok_and(|s| s == MediaPlaybackState::Buffering)
@@ -583,25 +611,25 @@ mod platform {
             None
         }
         pub fn rate(&self) -> f32 {
-            self.0
+            self.media
                 .PlaybackSession()
                 .and_then(|s| s.PlaybackRate())
                 .unwrap_or(1.) as f32
         }
         pub fn set_rate(&self, rate: f32) {
-            if let Ok(session) = self.0.PlaybackSession() {
+            if let Ok(session) = self.media.PlaybackSession() {
                 let _ = session.SetPlaybackRate(rate.clamp(0.5, 2.0) as f64);
             }
         }
         pub fn volume(&self) -> f32 {
-            self.0.Volume().unwrap_or(0.) as f32
+            self.media.Volume().unwrap_or(0.) as f32
         }
         pub fn set_volume(&self, volume: f32) {
-            let _ = self.0.SetVolume(volume.clamp(0., 1.) as f64);
+            let _ = self.media.SetVolume(volume.clamp(0., 1.) as f64);
         }
         /// This player's entry in the media flyout.
         pub fn system_controls(&self) -> Option<::windows::Media::SystemMediaTransportControls> {
-            self.0.SystemMediaTransportControls().ok()
+            self.media.SystemMediaTransportControls().ok()
         }
     }
 
@@ -761,7 +789,7 @@ mod platform {
 
     impl Drop for Player {
         fn drop(&mut self) {
-            let _ = self.0.Close();
+            let _ = self.media.Close();
         }
     }
 }
@@ -1975,9 +2003,15 @@ mod windows_tests {
         );
         player.seek(player.duration() - 1.);
         player.set_rate(2.);
+        let from = player.position();
         player.play().unwrap();
+        // Windows says "paused" for a moment after Play, which the app would
+        // take for the book ending.
         assert!(
-            wait_until(&player, &mut trace, 10., |p| p.is_playing()),
+            wait_until(&player, &mut trace, 10., |p| {
+                assert!(p.is_playing(), "stopped right after Play");
+                p.position() > from + 0.1
+            }),
             "did not start: {trace:#?}"
         );
         assert!(

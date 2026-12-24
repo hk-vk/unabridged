@@ -293,6 +293,9 @@ impl Shell {
                             }
                         } else {
                             shown_second = None;
+                            // A resumed book waits a full turn to be saved, so
+                            // catching up with other devices comes first.
+                            ticks = 0;
                         }
                         this.sync_media(cx);
                     })
