@@ -356,6 +356,8 @@ struct Shell {
     search_message: Option<String>,
     import: library::LocalImport,
     download_notice: Option<String>,
+    /// The last problem saving a place, so it's only said once.
+    place_problem: Option<String>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// A book playback just finished: Now Playing shows the book-complete

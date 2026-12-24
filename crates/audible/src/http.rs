@@ -212,9 +212,9 @@ impl HttpClient {
                     retry_after,
                     ..
                 }) if should_retry_status(*status, idempotent) => Some(*retry_after),
-                Err(Failure::Transport(e)) if idempotent && (e.is_connect() || e.is_timeout()) => {
-                    Some(None)
-                }
+                // Dropped connections included: Audible may have handled the
+                // request, but repeating it changes nothing.
+                Err(Failure::Transport(e)) if idempotent && !e.is_builder() => Some(None),
                 Err(_) => None,
             };
             match (result, retry_after) {

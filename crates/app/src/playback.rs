@@ -132,6 +132,7 @@ impl Shell {
         };
         let asin = active.asin.clone();
         let key = active.account_key.clone();
+        let title = active.title.clone();
         let millis = (active.player.position().max(0.) * 1000.) as u64;
         let length =
             (active.player.duration() > 0.).then(|| (active.player.duration() * 1000.) as u64);
@@ -149,15 +150,37 @@ impl Shell {
                     async move { backend::save_position(&key, &asin, millis, version) },
                 )
                 .await;
-            if let Err(error) = result {
-                let _ = this.update(cx, |this, cx| {
-                    this.download_notice =
-                        Some(format!("Could not sync listening position: {error}"));
-                    cx.notify();
-                });
-            }
+            let _ = this.update(cx, |this, cx| this.report_place(&title, result, cx));
         })
         .detach();
+    }
+
+    /// Says when a place can't be saved, once rather than on every save, and
+    /// takes the message back when saving works again. Being offline isn't
+    /// worth a message: the place is kept here and sent later.
+    fn report_place(
+        &mut self,
+        title: &str,
+        result: anyhow::Result<backend::PlaceSync>,
+        cx: &mut Context<Self>,
+    ) {
+        let problem = match result {
+            Ok(backend::PlaceSync::Waiting) => return,
+            Ok(backend::PlaceSync::Synced) => None,
+            Ok(backend::PlaceSync::Refused(reason)) => Some(format!(
+                "Your place in {title} is {}: {reason}",
+                device_copy("saved on this Mac, but Audible didn’t accept it")
+            )),
+            Err(error) => Some(format!("Could not save your place in {title}: {error}")),
+        };
+        if problem == self.place_problem {
+            return;
+        }
+        if problem.is_some() || self.download_notice == self.place_problem {
+            self.download_notice = problem.clone();
+        }
+        self.place_problem = problem;
+        cx.notify();
     }
 
     /// Saves the exact place in the listener's own file before quitting,
@@ -293,7 +316,12 @@ impl Shell {
                     async move {
                         let position = match start_at {
                             Some(position) => Some(position),
-                            None => backend::position(&key, &asin)?,
+                            None => match backend::position(&key, &asin) {
+                                // A downloaded book plays without Audible,
+                                // from the library's idea of the place.
+                                Err(_) if local.is_some() => None,
+                                position => position?,
+                            },
                         };
                         let parts = crate::local::joined(&asin);
                         let stream = match local {

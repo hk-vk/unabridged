@@ -23,7 +23,22 @@ use crate::models::{
 };
 
 /// Fetch chapters, content reference and last position for a title.
+///
+/// Podcast episodes only have an unencrypted file, and asking for the `Adrm`
+/// one answers 404.
 pub async fn metadata(http: &HttpClient, asin: &Asin, quality: Quality) -> Result<ContentMetadata> {
+    match metadata_of(http, asin, quality, "Adrm").await {
+        Err(Error::NotFound { .. }) => metadata_of(http, asin, quality, "Mpeg").await,
+        result => result,
+    }
+}
+
+async fn metadata_of(
+    http: &HttpClient,
+    asin: &Asin,
+    quality: Quality,
+    drm_type: &str,
+) -> Result<ContentMetadata> {
     let body: ContentMetadataResponse = http
         .get_json(
             &format!("/1.0/content/{asin}/metadata"),
@@ -33,7 +48,7 @@ pub async fn metadata(http: &HttpClient, asin: &Asin, quality: Quality) -> Resul
                     "chapter_info,content_reference,last_position_heard".to_owned(),
                 ),
                 ("quality", quality.as_str().to_owned()),
-                ("drm_type", "Adrm".to_owned()),
+                ("drm_type", drm_type.to_owned()),
                 ("chapter_titles_type", "Tree".to_owned()),
             ],
         )

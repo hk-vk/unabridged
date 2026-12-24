@@ -28,17 +28,19 @@ pub fn key_pem() -> String {
 
 /// A signed client pointed at the mock server, with fast retries.
 pub fn client(server: &MockServer) -> HttpClient {
+    client_at(&server.uri())
+}
+
+/// The same, pointed at any address.
+pub fn client_at(address: &str) -> HttpClient {
     let signer = AdpSigner::new(&Secret::new(TOKEN), &Secret::new(key_pem())).unwrap();
-    HttpClient::new(
-        reqwest::Client::new(),
-        Endpoints::all(&server.uri()),
-        signer,
+    HttpClient::new(reqwest::Client::new(), Endpoints::all(address), signer).with_retry(
+        RetryPolicy {
+            max_attempts: 3,
+            base_delay: Duration::from_millis(5),
+            max_delay: Duration::from_millis(50),
+        },
     )
-    .with_retry(RetryPolicy {
-        max_attempts: 3,
-        base_delay: Duration::from_millis(5),
-        max_delay: Duration::from_millis(50),
-    })
 }
 
 /// Credentials matching the fixtures (`register_response.json`).
