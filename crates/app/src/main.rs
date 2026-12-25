@@ -839,14 +839,13 @@ fn main() {
             {
                 // From the mini player, the picker would open out of sight.
                 let main = shell.read(cx).main_window;
-                if cx.active_window() != main {
-                    cx.defer(move |cx| {
-                        if let Some(main) = main {
-                            let _ = main.update(cx, |_, window, _| window.activate_window());
-                        }
-                    });
-                }
-                shell.update(cx, |shell, cx| shell.open_font_picker(cx));
+                let elsewhere = cx.active_window() != main;
+                shell.update(cx, |shell, cx| {
+                    if elsewhere {
+                        shell.show_main_window(cx);
+                    }
+                    shell.open_font_picker(cx);
+                });
             }
         });
         // The PDF's shortcuts, wherever focus is; other pages pass them on.

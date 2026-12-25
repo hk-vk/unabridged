@@ -227,14 +227,26 @@ pub(crate) fn parse_font_request(raw: &str) -> anyhow::Result<FontRequest> {
         anyhow::bail!("Enter a Google Font name, Google Fonts link, or .ttf/.otf URL.");
     }
 
-    // Embed code opens with links to the font servers themselves, so the first
-    // link that names a font wins.
+    // Embed code opens with links to the font servers themselves, so links that
+    // name no font only matter if none does.
+    let mut linked: Vec<String> = Vec::new();
     let mut first_error = None;
     for link in find_links(trimmed) {
         match parse_font_link(&link) {
-            Ok(request) => return Ok(request),
+            Ok(FontRequest::GoogleFamilies(families)) => {
+                for family in families {
+                    if !linked.contains(&family) {
+                        linked.push(family);
+                    }
+                }
+            }
+            Ok(file) if linked.is_empty() => return Ok(file),
+            Ok(_) => {}
             Err(error) => first_error = first_error.or(Some(error)),
         }
+    }
+    if !linked.is_empty() {
+        return Ok(FontRequest::GoogleFamilies(linked));
     }
     if let Some(error) = first_error {
         return Err(error);
@@ -1136,6 +1148,13 @@ mod tests {
             FontRequest::DirectUrl(
                 "https://github.com/google/fonts/raw/main/ofl/lora/Lora%5Bwght%5D.ttf".into()
             )
+        );
+        assert_eq!(
+            parse_font_request(
+                "https://fonts.google.com/specimen/Lora https://fonts.google.com/specimen/Cardo"
+            )
+            .unwrap(),
+            FontRequest::GoogleFamilies(vec!["Lora".into(), "Cardo".into()])
         );
         assert!(is_link("fonts.google.com/specimen/Lora"));
         assert!(!is_link("M PLUS 1p"));

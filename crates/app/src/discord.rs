@@ -56,6 +56,8 @@ const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long clearing a published status may take while the app is quitting.
 const QUIT_CLEAR_TIMEOUT: Duration = Duration::from_millis(1200);
 
+const CLEAR_FAILED: &str = "Couldn’t clear your Discord status yet. Trying again soon.";
+
 const UNREACHABLE: &str = "Couldn’t reach Discord. Trying again soon.";
 
 /// Maximum time `shutdown()` waits for the worker thread to clear Discord presence.
@@ -763,7 +765,7 @@ fn build_activity_inner(
 #[derive(Default)]
 pub(crate) struct Published {
     last: Option<SentState>,
-    paused_since: Option<Instant>,
+    paused_since: Option<SystemTime>,
     last_enabled: bool,
     cleared_stale: bool,
 }
@@ -771,7 +773,9 @@ pub(crate) struct Published {
 struct SentState {
     snapshot: Snapshot,
     prefs: Prefs,
-    sent_at: Instant,
+    /// By the clock on the wall, which runs on while the computer sleeps, as
+    /// Discord's progress does.
+    sent_at: SystemTime,
 }
 
 impl Published {
@@ -783,7 +787,8 @@ impl Published {
         self.cleared_stale = false;
     }
 
-    fn decide(&mut self, snapshot: Option<&Snapshot>, prefs: &Prefs, now: Instant) -> Action {
+    fn decide(&mut self, snapshot: Option<&Snapshot>, prefs: &Prefs, now: SystemTime) -> Action {
+        let since = |then: SystemTime| now.duration_since(then).unwrap_or_default();
         if !prefs.enabled {
             self.paused_since = None;
             let was_enabled = std::mem::replace(&mut self.last_enabled, false);
@@ -813,8 +818,8 @@ impl Published {
                     let stale = !std::mem::replace(&mut self.cleared_stale, true);
                     return if stale { Action::Clear } else { Action::Noop };
                 }
-                let since = *self.paused_since.get_or_insert(now);
-                return if now.saturating_duration_since(since) >= PAUSE_GRACE {
+                let paused = *self.paused_since.get_or_insert(now);
+                return if since(paused) >= PAUSE_GRACE {
                     self.last = None;
                     self.cleared_stale = true;
                     Action::Clear
@@ -835,7 +840,7 @@ impl Published {
             if !snapshot.playing {
                 return Action::Noop;
             }
-            let elapsed = now.saturating_duration_since(prev.sent_at).as_secs_f64();
+            let elapsed = since(prev.sent_at).as_secs_f64();
             let prev_pos = prev
                 .snapshot
                 .progress_times(prefs.progress)
@@ -1465,7 +1470,7 @@ impl Shell {
     pub(crate) fn sync_discord(&mut self) {
         let prefs = self.prefs.discord.clone();
         let snapshot = self.discord_snapshot();
-        let now = Instant::now();
+        let now = SystemTime::now();
 
         if prefs.enabled && resolved_app_id().is_none() {
             set_state(ConnectionState::MissingAppId);
@@ -1506,6 +1511,9 @@ struct CloudState {
     http: reqwest::Client,
     tokens: Option<AuthTokens>,
     headless_token: Option<String>,
+    /// Signed out here, but Discord hasn't confirmed it: the login is only kept
+    /// to clear the status and to revoke itself.
+    signing_out: bool,
     last_push: Option<Instant>,
     app_assets: HashMap<String, String>,
     app_assets_loaded: bool,
@@ -1536,6 +1544,7 @@ impl CloudState {
             http,
             tokens,
             headless_token: load_headless_token(),
+            signing_out: false,
             last_push: None,
             app_assets: HashMap::new(),
             app_assets_loaded: false,
@@ -1555,6 +1564,14 @@ impl CloudState {
         if unix_now() + 120 < tokens.expires_at {
             return Ok(tokens.access_token);
         }
+        self.renew_token(app_id)
+    }
+
+    /// Swaps the login for a new one, whatever its expiry says.
+    fn renew_token(&mut self, app_id: &str) -> Result<String, RefreshError> {
+        let Some(tokens) = self.tokens.clone() else {
+            return Err(RefreshError::Rejected("Not signed in".into()));
+        };
         let refreshed = self
             .rt
             .block_on(refresh_oauth_token(&self.http, app_id, &tokens))?;
@@ -1774,16 +1791,10 @@ impl CloudState {
 
         let mut res = self.send_headless_post(&access_token, &payload);
         // On 401, try a single OAuth2 token refresh before asking the user to reconnect.
-        if let Err((401, _)) = &res
-            && let Some(tokens) = self.tokens.clone()
-        {
-            match self
-                .rt
-                .block_on(refresh_oauth_token(&self.http, app_id, &tokens))
-            {
-                Ok(refreshed) => {
-                    access_token = refreshed.access_token.clone();
-                    self.tokens = Some(refreshed);
+        if let Err((401, _)) = &res {
+            match self.renew_token(app_id) {
+                Ok(renewed) => {
+                    access_token = renewed;
                     res = self.send_headless_post(&access_token, &payload);
                 }
                 Err(RefreshError::Unreachable) => res = Err((0, UNREACHABLE.into())),
@@ -1831,39 +1842,63 @@ impl CloudState {
         let Some(token) = self.headless_token.clone() else {
             return true;
         };
-        let access_token = match self.ensure_fresh_token(app_id) {
-            Ok(access_token) => access_token,
-            Err(RefreshError::Unreachable) => return false,
-            // Without a login it can't be removed; Discord drops it within 20 minutes.
-            Err(RefreshError::Rejected(_)) => {
-                self.forget_session();
-                return true;
+        let mut login = self.ensure_fresh_token(app_id);
+        let mut renewed = false;
+        loop {
+            let access_token = match login {
+                Ok(access_token) => access_token,
+                Err(RefreshError::Unreachable) => return false,
+                // Without a login it can't be removed; Discord drops it within 20 minutes.
+                Err(RefreshError::Rejected(_)) => break,
+            };
+            let status = self.rt.block_on(async {
+                self.http
+                    .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
+                    .timeout(timeout)
+                    .bearer_auth(&access_token)
+                    .json(&json!({ "token": token }))
+                    .send()
+                    .await
+                    .map(|response| response.status())
+            });
+            match status {
+                Ok(status) if status.as_u16() == 401 && !renewed => {
+                    renewed = true;
+                    login = self.renew_token(app_id);
+                }
+                Ok(status) if settled(status) => break,
+                _ => return false,
             }
-        };
-        let response = self.rt.block_on(async {
-            self.http
-                .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
-                .timeout(timeout)
-                .bearer_auth(&access_token)
-                .json(&json!({ "token": token }))
-                .send()
-                .await
-        });
-        let done = response.is_ok_and(|response| {
-            response.status().is_success() || matches!(response.status().as_u16(), 401 | 403 | 404)
-        });
-        if done {
-            self.forget_session();
         }
-        done
+        self.forget_session();
+        true
     }
 
-    /// Takes Unabridged off the user's authorised apps when they sign out.
-    fn revoke_login(&mut self, app_id: &str) {
+    /// Clears the status, takes Unabridged off the user's authorised apps and
+    /// drops the login. Returns false if Discord has yet to hear of it.
+    fn sign_out(&mut self, app_id: &str) -> bool {
+        self.signing_out = true;
+        if !self.delete_session(app_id, CLEAR_TIMEOUT) || !self.revoke_login(app_id) {
+            // Clearing may have renewed the login, which saves it.
+            delete_auth();
+            return false;
+        }
+        self.drop_login();
+        true
+    }
+
+    fn drop_login(&mut self) {
+        self.forget_session();
+        self.tokens = None;
+        self.signing_out = false;
+        delete_auth();
+    }
+
+    fn revoke_login(&mut self, app_id: &str) -> bool {
         let Some(tokens) = &self.tokens else {
-            return;
+            return true;
         };
-        let _ = self.rt.block_on(async {
+        let status = self.rt.block_on(async {
             self.http
                 .post("https://discord.com/api/v10/oauth2/token/revoke")
                 .timeout(CLEAR_TIMEOUT)
@@ -1874,8 +1909,17 @@ impl CloudState {
                 ])
                 .send()
                 .await
+                .map(|response| response.status())
         });
+        status.is_ok_and(settled)
     }
+}
+
+/// Whether asking again would change nothing: it worked, or Discord refused it
+/// for good.
+fn settled(status: reqwest::StatusCode) -> bool {
+    status.is_success()
+        || (status.is_client_error() && status != reqwest::StatusCode::TOO_MANY_REQUESTS)
 }
 
 // ---------------------------------------------------------------------------
@@ -1917,6 +1961,13 @@ fn send_json(stream: &mut IpcStream, opcode: u32, value: &Value) -> io::Result<(
     stream.flush()
 }
 
+/// Sharing again after signing out must not go through the old login.
+fn abandon_sign_out(cloud: &mut Option<CloudState>) {
+    if let Some(cloud) = cloud.as_mut().filter(|cloud| cloud.signing_out) {
+        cloud.drop_login();
+    }
+}
+
 fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
     let mut ipc_conn: Option<IpcStream> = None;
     let mut cloud = CloudState::new();
@@ -1940,9 +1991,11 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
             Ok(cmd) => match cmd {
                 WorkerCommand::Connect => {
                     enabled = true;
+                    abandon_sign_out(&mut cloud);
                 }
                 WorkerCommand::SetActivity(pair) => {
                     enabled = true;
+                    abandon_sign_out(&mut cloud);
                     current = Some(*pair);
                     dirty = true;
                     clear_pending = false;
@@ -1957,22 +2010,33 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                 WorkerCommand::AuthUpdated(new_tokens) => {
                     cloud_retry_after = None;
                     cloud_auth_failed = false;
+                    let app_id = resolved_app_id();
+                    let Some(new_tokens) = new_tokens else {
+                        // Signing out stops sharing too. Without this, the book
+                        // would go to Discord Desktop before the command that
+                        // turns sharing off arrives.
+                        enabled = false;
+                        current = None;
+                        dirty = false;
+                        if let Some(c) = cloud.as_mut()
+                            && let Some(app_id) = app_id
+                        {
+                            clear_pending = !c.sign_out(&app_id);
+                            if clear_pending {
+                                cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                                set_last_error(Some(CLEAR_FAILED.into()));
+                            }
+                        }
+                        continue;
+                    };
                     if let Some(c) = cloud.as_mut() {
-                        if let Some(app_id) = resolved_app_id() {
+                        if let Some(app_id) = app_id {
                             c.delete_session(&app_id, CLEAR_TIMEOUT);
-                            if new_tokens.is_none() {
-                                c.revoke_login(&app_id);
-                            }
                         }
-                        c.forget_session();
+                        c.drop_login();
                         // A renewal that finished meanwhile has written the old login back.
-                        match &new_tokens {
-                            Some(tokens) => {
-                                let _ = save_auth(tokens);
-                            }
-                            None => delete_auth(),
-                        }
-                        c.tokens = new_tokens;
+                        let _ = save_auth(&new_tokens);
+                        c.tokens = Some(new_tokens);
                         if c.has_auth() {
                             // Close local IPC when switching to cloud OAuth so there's no duplicate presence.
                             if let Some(mut stream) = ipc_conn.take() {
@@ -1983,8 +2047,6 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                                 set_state(ConnectionState::ConnectedOAuth);
                                 dirty = current.is_some();
                             }
-                        } else if enabled {
-                            dirty = current.is_some();
                         }
                     }
                 }
@@ -1992,11 +2054,17 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                     enabled = false;
                     current = None;
                     dirty = false;
-                    cloud_retry_after = None;
                     cloud_auth_failed = false;
-                    clear_pending = cloud
-                        .as_ref()
-                        .is_some_and(|c| c.has_auth() && c.headless_token.is_some());
+                    // A sign-out still being retried keeps its own wait and message.
+                    let signing_out = cloud.as_ref().is_some_and(|c| c.signing_out);
+                    if !signing_out {
+                        cloud_retry_after = None;
+                        set_last_error(None);
+                    }
+                    clear_pending = signing_out
+                        || cloud
+                            .as_ref()
+                            .is_some_and(|c| c.has_auth() && c.headless_token.is_some());
                     if let Some(mut stream) = ipc_conn.take() {
                         let _ = send_set_activity(&mut stream, None, &mut nonce);
                         let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
@@ -2042,15 +2110,18 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
             && let Some(c) = cloud.as_mut().filter(|c| c.has_auth())
             && let Some(app_id) = resolved_app_id()
         {
-            if c.delete_session(&app_id, CLEAR_TIMEOUT) {
+            let cleared = if c.signing_out {
+                c.sign_out(&app_id)
+            } else {
+                c.delete_session(&app_id, CLEAR_TIMEOUT)
+            };
+            if cleared {
                 clear_pending = false;
                 cloud_retry_after = None;
                 set_last_error(None);
             } else {
                 cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
-                set_last_error(Some(
-                    "Couldn’t clear your Discord status yet. Trying again soon.".into(),
-                ));
+                set_last_error(Some(CLEAR_FAILED.into()));
             }
         }
 
@@ -2456,7 +2527,7 @@ mod tests {
             ..Default::default()
         };
         let mut published = Published::default();
-        let t0 = Instant::now();
+        let t0 = SystemTime::now();
         let playing = sample_snapshot(true);
         let paused = sample_snapshot(false);
 
@@ -2571,7 +2642,7 @@ mod tests {
             ..Default::default()
         };
         let mut published = Published::default();
-        let now = Instant::now();
+        let now = SystemTime::now();
         assert!(matches!(
             published.decide(Some(&sample_snapshot(true)), &prefs, now),
             Action::Set(_)
