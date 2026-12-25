@@ -183,6 +183,9 @@ impl Shell {
             covers_pending: Default::default(),
             palettes: Default::default(),
             media: Default::default(),
+            discord: Default::default(),
+            discord_sheet_open: false,
+            discord_return_focus: None,
             feedback: None,
             feedback_generation: 0,
             feedback_email: String::new(),
@@ -190,7 +193,11 @@ impl Shell {
         shell.restore(cx);
         shell.offer_whats_new(cx);
         // Closing the last window lets go of this view before the app quits.
-        cx.on_release(|shell, _| shell.keep_own_place()).detach();
+        cx.on_release(|shell, _| {
+            shell.keep_own_place();
+            crate::discord::shutdown();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             let mut shown_second = None;
@@ -304,6 +311,7 @@ impl Shell {
                             ticks = 0;
                         }
                         this.sync_media(cx);
+                        this.sync_discord();
                     })
                     .is_err()
                 {

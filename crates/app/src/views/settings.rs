@@ -277,6 +277,7 @@ impl Shell {
                 appearance,
                 cx,
             ))
+            .child(self.discord_settings(cx))
             .children(self.account_settings(cx))
             .children(self.storage_settings(cx))
             .children(self.speech_settings(cx))
@@ -999,7 +1000,7 @@ impl Shell {
 }
 
 /// A titled settings group: an icon and title over a rounded card.
-fn settings_section(
+pub(super) fn settings_section(
     icon: Icon,
     title: &'static str,
     content: impl IntoElement,

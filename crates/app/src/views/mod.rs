@@ -7,6 +7,7 @@ mod book;
 pub(crate) mod book_menu;
 mod browse;
 mod completed;
+pub(crate) mod discord;
 mod explore;
 pub(crate) mod feedback;
 mod frame;

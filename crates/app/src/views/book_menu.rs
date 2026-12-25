@@ -192,6 +192,27 @@ impl Shell {
                 Box::new(move |this, cx| this.open_book_pdf(asin.clone(), title.clone(), cx)),
             ));
         }
+        if self.prefs.discord.enabled {
+            let book_id = asin.to_string();
+            let hidden = self.prefs.discord.is_book_hidden(&book_id);
+            rows.push((
+                if hidden {
+                    "Show on Discord"
+                } else {
+                    "Hide from Discord"
+                },
+                Icon::Discord,
+                Box::new(move |this, cx| {
+                    let id = book_id.clone();
+                    this.update_discord_prefs(
+                        |d| {
+                            d.toggle_book_hidden(&id);
+                        },
+                        cx,
+                    );
+                }),
+            ));
+        }
 
         let handles = nav_handles("book-menu-rows", rows.len(), window, cx);
         let menu_focus = window

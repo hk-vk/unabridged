@@ -2043,6 +2043,9 @@ pub struct PlaybackPrefs {
     /// Chose to use only their own files, without an Audible account.
     #[serde(default)]
     pub own_files: bool,
+    /// Discord Rich Presence sharing and display preferences.
+    #[serde(default)]
+    pub discord: crate::discord::Prefs,
 }
 
 /// How good, and how big, new downloads are.

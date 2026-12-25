@@ -5,6 +5,7 @@ mod books;
 mod browser_tab;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
+mod discord;
 mod feedback;
 mod file_browser;
 mod library;
@@ -429,6 +430,12 @@ struct Shell {
     palettes: std::collections::HashMap<audible::Asin, ui::theme::BookPalette>,
     /// What the system was last told is playing.
     media: media::Published,
+    /// What Discord Rich Presence was last sent.
+    discord: discord::Published,
+    /// The Discord Customize sheet is open.
+    discord_sheet_open: bool,
+    /// Focus to restore when the Discord Customize sheet closes.
+    discord_return_focus: Option<gpui_kit::FocusHandle>,
     /// The feedback sheet, when open.
     feedback: Option<views::feedback::FeedbackForm>,
     /// Counts openings of the feedback sheet.

@@ -1,0 +1,2312 @@
+//! Discord Rich Presence with two transports:
+//!
+//! 1. **OAuth2 PKCE + Cloud Headless Sessions (primary):** user signs in once with
+//!    Discord in their browser (`openid sdk.social_layer_presence`, zero backend
+//!    server, zero client secret). Updates publish directly to Discord via
+//!    `POST /api/v10/users/@me/headless-sessions` and appear on Discord Web, Mobile,
+//!    and Desktop without requiring the Discord Desktop app.
+//! 2. **Local IPC fallback:** when no Discord account is connected, talks directly
+//!    to Discord Desktop's local socket (`discord-ipc-0..9` on macOS, Linux, Windows).
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::*;
+
+/// Default Discord Developer Portal Application ID for Unabridged.
+pub(crate) const DEFAULT_APP_ID: &str = "1586066723709390850";
+
+/// Website URL used for organic discovery links.
+pub(crate) const UNABRIDGED_URL: &str = "https://unabridged.hari.works?ref=discord";
+
+/// Book preview landing page URL for Discord Rich Presence clicks.
+pub(crate) const LISTENING_BASE_URL: &str = "https://unabridged.hari.works/listening";
+
+/// Localhost OAuth2 PKCE redirect URI registered on the Discord application.
+const OAUTH_PORT: u16 = 42891;
+const OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:42891/discord/callback";
+const OAUTH_SCOPE: &str = "openid sdk.social_layer_presence";
+
+/// Brief grace period after pausing before clearing when `hide_when_paused` is on
+/// (avoids flicker on seeks or chapter switches without showing a paused timer).
+const PAUSE_GRACE: Duration = Duration::from_secs(3);
+
+/// How far (in listening seconds) playback may drift before resending timestamps.
+const SEEK_TOLERANCE: f64 = 2.5;
+
+/// Minimum interval between local IPC reconnect attempts while Discord Desktop isn't open.
+const RECONNECT_BACKOFF: Duration = Duration::from_secs(8);
+
+/// Refresh headless session before Discord's 20-minute TTL expires.
+const HEADLESS_KEEPALIVE: Duration = Duration::from_secs(12 * 60);
+
+/// Corner badge icon rendered in the bottom-right circle of the book cover (`assets.small_image`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeStyle {
+    /// Light Unabridged app icon (high contrast against dark covers).
+    #[default]
+    Light,
+    /// Dark Unabridged app icon.
+    Dark,
+    /// Small open-book glyph.
+    Book,
+    /// No corner badge (bare book cover).
+    None,
+}
+
+impl BadgeStyle {
+    pub const ALL: [Self; 4] = [Self::Dark, Self::Light, Self::Book, Self::None];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+            Self::Book => "Book",
+            Self::None => "None",
+        }
+    }
+
+    pub const fn asset_key(self) -> Option<&'static str> {
+        match self {
+            Self::Dark => Some("unabridged_icon_dark"),
+            Self::Light => Some("unabridged_icon_light"),
+            Self::Book => Some("unabridged_book_badge"),
+            Self::None => None,
+        }
+    }
+}
+
+/// Which timeline the live Discord progress bar tracks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressMode {
+    /// Current chapter progress (speed-adjusted).
+    #[default]
+    Chapter,
+    /// Whole-book progress (speed-adjusted).
+    Book,
+    /// Hide the progress bar.
+    Off,
+}
+
+impl ProgressMode {
+    pub const ALL: [Self; 3] = [Self::Chapter, Self::Book, Self::Off];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Chapter => "Chapter",
+            Self::Book => "Whole book",
+            Self::Off => "Off",
+        }
+    }
+}
+
+/// What appears on Line 3 (`assets.large_text`) of Discord's Listening card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThirdLine {
+    /// Current chapter name (e.g. "Ch. 8: Snowline").
+    #[default]
+    Chapter,
+    /// Branded clickable attribution ("on Unabridged").
+    OnUnabridged,
+    /// Time remaining and playback speed.
+    TimeLeft,
+}
+
+impl ThirdLine {
+    pub const ALL: [Self; 3] = [Self::Chapter, Self::OnUnabridged, Self::TimeLeft];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Chapter => "Chapter",
+            Self::OnUnabridged => "On Unabridged",
+            Self::TimeLeft => "Time left",
+        }
+    }
+}
+
+/// Clickable profile buttons shown at the bottom of the Discord card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonStyle {
+    /// Single clean "Get Unabridged" button (book title still links to Audible).
+    #[default]
+    AppOnly,
+    /// "View on Audible" (when Audible book) + "Get Unabridged".
+    Both,
+    /// No buttons at the bottom of the card.
+    None,
+}
+
+impl ButtonStyle {
+    pub const ALL: [Self; 3] = [Self::AppOnly, Self::Both, Self::None];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AppOnly => "Get Unabridged",
+            Self::Both => "Audible + App",
+            Self::None => "Off",
+        }
+    }
+}
+
+/// Saved Discord Rich Presence preferences (stored inside `playback.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub enabled: bool,
+    pub badge: BadgeStyle,
+    pub progress: ProgressMode,
+    pub third_line: ThirdLine,
+    pub buttons: ButtonStyle,
+    pub hide_when_paused: bool,
+    /// Book IDs (ASINs or local IDs) explicitly hidden from Discord.
+    pub hidden_books: Vec<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            badge: BadgeStyle::Light,
+            progress: ProgressMode::Chapter,
+            third_line: ThirdLine::Chapter,
+            buttons: ButtonStyle::AppOnly,
+            hide_when_paused: true,
+            hidden_books: Vec::new(),
+        }
+    }
+}
+
+impl Prefs {
+    pub fn is_book_hidden(&self, id: &str) -> bool {
+        self.hidden_books.iter().any(|hidden| hidden == id)
+    }
+
+    pub fn toggle_book_hidden(&mut self, id: &str) -> bool {
+        if let Some(pos) = self.hidden_books.iter().position(|hidden| hidden == id) {
+            self.hidden_books.remove(pos);
+            false
+        } else {
+            self.hidden_books.push(id.to_owned());
+            true
+        }
+    }
+}
+
+/// Stored Discord OAuth2 PKCE tokens (private file in app support dir).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AuthTokens {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: u64,
+    pub username: String,
+}
+
+/// Live connection state of Discord Rich Presence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum ConnectionState {
+    Off = 0,
+    MissingAppId = 1,
+    WaitingForDiscord = 2,
+    ConnectedIpc = 3,
+    SigningIn = 4,
+    ConnectedOAuth = 5,
+    AuthError = 6,
+}
+
+impl ConnectionState {
+    fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::MissingAppId,
+            2 => Self::WaitingForDiscord,
+            3 => Self::ConnectedIpc,
+            4 => Self::SigningIn,
+            5 => Self::ConnectedOAuth,
+            6 => Self::AuthError,
+            _ => Self::Off,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::MissingAppId => "App ID not set",
+            Self::WaitingForDiscord => "Discord desktop not open",
+            Self::ConnectedIpc => "Connected (Desktop IPC)",
+            Self::SigningIn => "Signing in to Discord…",
+            Self::ConnectedOAuth => "Connected to Discord",
+            Self::AuthError => "Discord connection needs sign-in",
+        }
+    }
+
+    pub(crate) const fn is_connected(self) -> bool {
+        matches!(self, Self::ConnectedIpc | Self::ConnectedOAuth)
+    }
+}
+
+static CONNECTION_STATE: AtomicU8 = AtomicU8::new(ConnectionState::Off as u8);
+static CONNECTED_USER: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+fn set_state(state: ConnectionState) {
+    CONNECTION_STATE.store(state as u8, Ordering::Relaxed);
+}
+
+pub(crate) fn connection_state() -> ConnectionState {
+    ConnectionState::from_u8(CONNECTION_STATE.load(Ordering::Relaxed))
+}
+
+fn user_slot() -> &'static Mutex<Option<String>> {
+    CONNECTED_USER.get_or_init(|| Mutex::new(load_auth().map(|auth| auth.username)))
+}
+
+fn error_slot() -> &'static Mutex<Option<String>> {
+    LAST_ERROR.get_or_init(|| Mutex::new(None))
+}
+
+fn set_connected_user(name: Option<String>) {
+    if let Ok(mut guard) = user_slot().lock() {
+        *guard = name;
+    }
+}
+
+fn set_last_error(msg: Option<String>) {
+    if let Ok(mut guard) = error_slot().lock() {
+        *guard = msg;
+    }
+}
+
+/// Connected Discord display name when signed in via PKCE OAuth2.
+pub(crate) fn connected_username() -> Option<String> {
+    user_slot().lock().ok().and_then(|g| g.clone())
+}
+
+/// Last sign-in or cloud sync error message, if any.
+pub(crate) fn last_error() -> Option<String> {
+    error_slot().lock().ok().and_then(|g| g.clone())
+}
+
+/// Resolves the Discord Application ID from `UNABRIDGED_DISCORD_APP_ID` or `DEFAULT_APP_ID`.
+pub(crate) fn resolved_app_id() -> Option<String> {
+    if let Ok(value) = std::env::var("UNABRIDGED_DISCORD_APP_ID") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let trimmed = DEFAULT_APP_ID.trim();
+    if !trimmed.is_empty() {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+fn headless_session_path() -> anyhow::Result<PathBuf> {
+    Ok(crate::paths::support()?.join("discord_session.txt"))
+}
+
+fn load_headless_token() -> Option<String> {
+    let path = headless_session_path().ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn save_headless_token(token: Option<&str>) {
+    let Ok(path) = headless_session_path() else {
+        return;
+    };
+    match token {
+        Some(tok) if !tok.is_empty() => {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&path, tok);
+        }
+        _ => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn auth_path() -> anyhow::Result<PathBuf> {
+    Ok(crate::paths::support()?.join("discord_auth.json"))
+}
+
+pub(crate) fn load_auth() -> Option<AuthTokens> {
+    let path = auth_path().ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_auth(tokens: &AuthTokens) -> anyhow::Result<()> {
+    let path = auth_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(tokens)?;
+    std::fs::write(&path, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn delete_auth() {
+    if let Ok(path) = auth_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Snapshot of the currently playing book passed to the Discord presence builder.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Snapshot {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub chapter: Option<String>,
+    pub cover_url: Option<String>,
+    pub audible_url: Option<String>,
+    /// Elapsed audio seconds within the current chapter (or book if no chapters).
+    pub chapter_elapsed: f64,
+    /// Total audio seconds of the current chapter (or book if no chapters).
+    pub chapter_duration: f64,
+    /// Elapsed audio seconds within the whole book.
+    pub book_elapsed: f64,
+    /// Total audio seconds of the whole book.
+    pub book_duration: f64,
+    pub playing: bool,
+    pub rate: f32,
+}
+
+impl Snapshot {
+    /// Builds the intermediate `/listening` book-preview URL on `unabridged.hari.works`,
+    /// guaranteed to fit well under Discord's 256-byte activity URL limit.
+    pub(crate) fn listening_url(&self) -> String {
+        const MAX_URL_BYTES: usize = 248;
+        let title = self.title.trim();
+        if title.is_empty() {
+            return UNABRIDGED_URL.to_owned();
+        }
+
+        // Extract Audible ASIN and marketplace code from `audible_url` when available.
+        let mut suffix = String::new();
+        if let Some(url) = self.audible_url.as_deref()
+            && let Some((host_part, asin)) = url.split_once("/pd/")
+        {
+            let asin_clean = asin.split(['?', '#', '/']).next().unwrap_or("").trim();
+            if asin_clean.len() == 10 && asin_clean.chars().all(|c| c.is_ascii_alphanumeric()) {
+                suffix.push_str("&asin=");
+                suffix.push_str(asin_clean);
+                if let Some(domain) = host_part.rsplit("audible.").next() {
+                    let market = match domain {
+                        "co.uk" => Some("uk"),
+                        "in" => Some("in"),
+                        "ca" => Some("ca"),
+                        "com.au" => Some("au"),
+                        "de" => Some("de"),
+                        "fr" => Some("fr"),
+                        "it" => Some("it"),
+                        "es" => Some("es"),
+                        "co.jp" => Some("jp"),
+                        "com.br" => Some("br"),
+                        _ => None,
+                    };
+                    if let Some(m) = market {
+                        suffix.push_str("&m=");
+                        suffix.push_str(m);
+                    }
+                }
+            }
+        }
+
+        let prefix = format!("{LISTENING_BASE_URL}?t=");
+        let budget = MAX_URL_BYTES.saturating_sub(prefix.len() + suffix.len());
+        let encoded_title = encode_query_capped(title, budget.min(120));
+        if encoded_title.is_empty() {
+            return UNABRIDGED_URL.to_owned();
+        }
+
+        let mut out = format!("{prefix}{encoded_title}");
+        let author = self.author.trim();
+        if !author.is_empty() {
+            let remaining = MAX_URL_BYTES.saturating_sub(out.len() + suffix.len() + 3);
+            if remaining >= 6 {
+                let encoded_author = encode_query_capped(author, remaining);
+                if !encoded_author.is_empty() {
+                    out.push_str("&a=");
+                    out.push_str(&encoded_author);
+                }
+            }
+        }
+        out.push_str(&suffix);
+        out
+    }
+
+    /// Listening-speed-adjusted elapsed/total seconds for the active progress mode.
+    pub(crate) fn progress_times(&self, mode: ProgressMode) -> Option<(f64, f64)> {
+        let rate = safe_rate(self.rate);
+        let (elapsed, total) = match mode {
+            ProgressMode::Off => return None,
+            ProgressMode::Chapter => (self.chapter_elapsed, self.chapter_duration),
+            ProgressMode::Book => (self.book_elapsed, self.book_duration),
+        };
+        if !total.is_finite() || total <= 1.0 {
+            return None;
+        }
+        let elapsed = elapsed.clamp(0.0, total);
+        Some((elapsed / rate, total / rate))
+    }
+
+    /// Listening seconds remaining in the whole book.
+    pub(crate) fn remaining_label(&self) -> String {
+        let rate = safe_rate(self.rate);
+        let left_secs = ((self.book_duration - self.book_elapsed).max(0.0) / rate) as u64;
+        let hours = left_secs / 3600;
+        let mins = (left_secs % 3600) / 60;
+        let base = if hours > 0 {
+            format!("{hours} hr {mins} min left")
+        } else {
+            format!("{} min left", mins.max(1))
+        };
+        if (rate - 1.0).abs() >= 0.04 {
+            format!("{base} · {}", format_speed(rate))
+        } else {
+            base
+        }
+    }
+
+    /// Formatted Line 2 (`state`) for both Discord and the in-app preview.
+    pub(crate) fn line2(&self) -> String {
+        let author = if self.author.trim().is_empty() {
+            "Audiobook".to_owned()
+        } else {
+            self.author.trim().to_owned()
+        };
+        if self.playing {
+            author
+        } else {
+            format!("Paused · {author}")
+        }
+    }
+
+    /// Formatted Line 3 (`assets.large_text`) for both Discord and the in-app preview.
+    pub(crate) fn line3(&self, prefs: &Prefs) -> String {
+        match prefs.third_line {
+            ThirdLine::Chapter => self
+                .chapter
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| "on Unabridged".to_owned()),
+            ThirdLine::OnUnabridged => "on Unabridged".to_owned(),
+            ThirdLine::TimeLeft => self.remaining_label(),
+        }
+    }
+
+    /// Percentage through the whole book (0..=100).
+    pub(crate) fn book_percent(&self) -> u8 {
+        if self.book_duration > 0.0 {
+            ((self.book_elapsed / self.book_duration).clamp(0.0, 1.0) * 100.0).round() as u8
+        } else {
+            0
+        }
+    }
+
+    fn same_metadata(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.title == other.title
+            && self.author == other.author
+            && self.chapter == other.chapter
+            && self.cover_url == other.cover_url
+            && self.audible_url == other.audible_url
+            && self.playing == other.playing
+            && (self.rate - other.rate).abs() < 0.001
+            && (self.chapter_duration - other.chapter_duration).abs() < 0.5
+            && (self.book_duration - other.book_duration).abs() < 0.5
+    }
+}
+
+fn safe_rate(rate: f32) -> f64 {
+    if rate.is_finite() && rate >= 0.1 {
+        f64::from(rate)
+    } else {
+        1.0
+    }
+}
+
+fn format_speed(rate: f64) -> String {
+    let rounded = (rate * 100.0).round() / 100.0;
+    if (rounded.fract()).abs() < 0.005 {
+        format!("{:.0}×", rounded)
+    } else if ((rounded * 10.0).fract()).abs() < 0.05 {
+        format!("{:.1}×", rounded)
+    } else {
+        format!("{:.2}×", rounded)
+    }
+}
+
+/// Formats seconds as `MM:SS` or `HH:MM:SS` for the in-app Discord preview.
+pub(crate) fn format_clock(seconds: f64) -> String {
+    let total = seconds.max(0.0).floor() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+/// Clamps a string to Discord's 2..=128 character requirement for Rich Presence text fields.
+fn discord_text(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    let source = if trimmed.is_empty() {
+        fallback
+    } else {
+        trimmed
+    };
+    let mut out = String::new();
+    for ch in source.chars() {
+        if out.chars().count() >= 127 {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    if out.chars().count() < 2 {
+        out.push(' ');
+        if out.chars().count() < 2 {
+            out.push('·');
+        }
+    }
+    out
+}
+
+/// Builds the official Discord `SET_ACTIVITY` activity JSON object for Local IPC.
+pub(crate) fn build_activity(snapshot: &Snapshot, prefs: &Prefs, now_unix: u64) -> Value {
+    build_activity_inner(snapshot, prefs, now_unix, None, None)
+}
+
+/// Builds the activity payload for Cloud Headless Sessions (includes `application_id`,
+/// `name`, `platform`, millisecond timestamps, and resolved asset IDs / `mp:` paths).
+pub(crate) fn build_headless_activity(
+    app_id: &str,
+    snapshot: &Snapshot,
+    prefs: &Prefs,
+    now_unix: u64,
+    resolved_large_image: Option<&str>,
+    resolved_small_image: Option<&str>,
+) -> Value {
+    let mut act = build_activity_inner(
+        snapshot,
+        prefs,
+        now_unix,
+        resolved_large_image,
+        resolved_small_image,
+    );
+    if let Some(obj) = act.as_object_mut() {
+        obj.insert("application_id".into(), json!(app_id));
+        obj.insert("name".into(), json!("Unabridged"));
+        obj.insert("platform".into(), json!("desktop"));
+        // Discord Gateway / Headless Sessions use millisecond Unix timestamps.
+        if let Some(ts) = obj.get_mut("timestamps").and_then(Value::as_object_mut) {
+            if let Some(start) = ts.get("start").and_then(Value::as_u64) {
+                ts.insert("start".into(), json!(start * 1000));
+            }
+            if let Some(end) = ts.get("end").and_then(Value::as_u64) {
+                ts.insert("end".into(), json!(end * 1000));
+            }
+        }
+    }
+    act
+}
+
+fn build_activity_inner(
+    snapshot: &Snapshot,
+    prefs: &Prefs,
+    now_unix: u64,
+    large_override: Option<&str>,
+    small_override: Option<&str>,
+) -> Value {
+    let title = discord_text(&snapshot.title, "Audiobook");
+    let state = discord_text(&snapshot.line2(), "Unabridged");
+    let line3 = discord_text(&snapshot.line3(prefs), "on Unabridged");
+    let listening_url = snapshot.listening_url();
+
+    let large_image = large_override.unwrap_or_else(|| {
+        snapshot
+            .cover_url
+            .as_deref()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .unwrap_or("unabridged_book_cover")
+    });
+
+    let mut assets = json!({
+        "large_image": large_image,
+        "large_text": line3,
+        "large_url": listening_url,
+    });
+
+    let small_key = if !snapshot.playing {
+        Some("unabridged_paused")
+    } else {
+        prefs.badge.asset_key()
+    };
+    if let Some(key) = small_key {
+        let final_small = small_override.unwrap_or(key);
+        let small_text = if snapshot.playing {
+            discord_text(
+                &format!("Unabridged · {}", snapshot.remaining_label()),
+                "Unabridged",
+            )
+        } else {
+            discord_text(
+                &format!("Paused in Unabridged · {}%", snapshot.book_percent()),
+                "Paused in Unabridged",
+            )
+        };
+        if let Some(obj) = assets.as_object_mut() {
+            obj.insert("small_image".into(), json!(final_small));
+            obj.insert("small_text".into(), json!(small_text));
+            obj.insert("small_url".into(), json!(UNABRIDGED_URL));
+        }
+    }
+
+    let mut activity = json!({
+        "type": 2,
+        "status_display_type": 2,
+        "details": title,
+        "details_url": listening_url,
+        "state": state,
+        "assets": assets,
+    });
+
+    if snapshot.playing
+        && let Some((elapsed, total)) = snapshot.progress_times(prefs.progress)
+    {
+        let elapsed_secs = elapsed.round() as u64;
+        let remaining_secs = (total - elapsed).max(0.0).round() as u64;
+        let start = now_unix.saturating_sub(elapsed_secs);
+        let end = now_unix.saturating_add(remaining_secs);
+        if let Some(obj) = activity.as_object_mut() {
+            obj.insert("timestamps".into(), json!({ "start": start, "end": end }));
+        }
+    }
+
+    let mut buttons = Vec::new();
+    match prefs.buttons {
+        ButtonStyle::AppOnly => {
+            buttons.push(json!({ "label": "Get Unabridged", "url": UNABRIDGED_URL }));
+        }
+        ButtonStyle::Both => {
+            if let Some(audible_url) = &snapshot.audible_url {
+                buttons.push(json!({ "label": "View on Audible", "url": audible_url }));
+            }
+            buttons.push(json!({ "label": "Get Unabridged", "url": UNABRIDGED_URL }));
+        }
+        ButtonStyle::None => {}
+    }
+    if !buttons.is_empty()
+        && let Some(obj) = activity.as_object_mut()
+    {
+        obj.insert("buttons".into(), Value::Array(buttons));
+    }
+
+    activity
+}
+
+/// Tracks what was last sent to Discord so updates only fire on meaningful changes.
+#[derive(Default)]
+pub(crate) struct Published {
+    last: Option<SentState>,
+    paused_since: Option<Instant>,
+    last_enabled: bool,
+    cleared_stale: bool,
+}
+
+struct SentState {
+    snapshot: Snapshot,
+    prefs: Prefs,
+    sent_at: Instant,
+}
+
+impl Published {
+    /// Forces the next `sync_discord` call to resend even if metadata hasn't changed
+    /// (used right after OAuth2 sign-in completes).
+    pub(crate) fn invalidate(&mut self) {
+        self.last = None;
+    }
+
+    fn decide(&mut self, snapshot: Option<&Snapshot>, prefs: &Prefs, now: Instant) -> Action {
+        if !prefs.enabled {
+            self.paused_since = None;
+            let was_enabled = std::mem::replace(&mut self.last_enabled, false);
+            let stale = !std::mem::replace(&mut self.cleared_stale, true);
+            if self.last.take().is_some() || was_enabled || stale {
+                return Action::Disable;
+            }
+            return Action::Noop;
+        }
+        self.last_enabled = true;
+
+        let Some(snapshot) = snapshot.filter(|s| !prefs.is_book_hidden(&s.id)) else {
+            self.paused_since = None;
+            let stale = !std::mem::replace(&mut self.cleared_stale, true);
+            return if self.last.take().is_some() || stale {
+                Action::Clear
+            } else {
+                Action::Noop
+            };
+        };
+
+        if !snapshot.playing {
+            if prefs.hide_when_paused {
+                // Never publish a paused activity (Discord renders an inaccurate
+                // green elapsed timer whenever `timestamps` are omitted).
+                if self.last.is_none() {
+                    let stale = !std::mem::replace(&mut self.cleared_stale, true);
+                    return if stale { Action::Clear } else { Action::Noop };
+                }
+                let since = *self.paused_since.get_or_insert(now);
+                return if now.saturating_duration_since(since) >= PAUSE_GRACE {
+                    self.last = None;
+                    self.cleared_stale = true;
+                    Action::Clear
+                } else {
+                    Action::Noop
+                };
+            }
+            self.paused_since = None;
+        } else {
+            self.paused_since = None;
+        }
+        self.cleared_stale = true;
+
+        if let Some(prev) = &self.last
+            && prev.prefs == *prefs
+            && prev.snapshot.same_metadata(snapshot)
+        {
+            if !snapshot.playing {
+                return Action::Noop;
+            }
+            let elapsed = now.saturating_duration_since(prev.sent_at).as_secs_f64();
+            let prev_pos = prev
+                .snapshot
+                .progress_times(prefs.progress)
+                .map(|(e, _)| e + elapsed);
+            let next_pos = snapshot.progress_times(prefs.progress).map(|(e, _)| e);
+            let drifted = match (prev_pos, next_pos) {
+                (Some(a), Some(b)) => (a - b).abs() > SEEK_TOLERANCE,
+                (None, None) => false,
+                _ => true,
+            };
+            if !drifted {
+                return Action::Noop;
+            }
+        }
+
+        self.last = Some(SentState {
+            snapshot: snapshot.clone(),
+            prefs: prefs.clone(),
+            sent_at: now,
+        });
+        Action::Set(Box::new((snapshot.clone(), prefs.clone())))
+    }
+}
+
+enum Action {
+    Noop,
+    Set(Box<(Snapshot, Prefs)>),
+    Clear,
+    Disable,
+}
+
+enum WorkerCommand {
+    Connect,
+    SetActivity(Box<(Snapshot, Prefs)>),
+    ClearActivity,
+    Disconnect,
+    AuthUpdated(Option<AuthTokens>),
+}
+
+static WORKER: OnceLock<mpsc::Sender<WorkerCommand>> = OnceLock::new();
+
+fn worker_tx() -> &'static mpsc::Sender<WorkerCommand> {
+    WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<WorkerCommand>();
+        let _ = std::thread::Builder::new()
+            .name("discord-rpc".into())
+            .spawn(move || run_worker(rx));
+        tx
+    })
+}
+
+/// Clears any published Discord presence immediately (used on app exit).
+pub(crate) fn shutdown() {
+    if let Some(tx) = WORKER.get() {
+        let _ = tx.send(WorkerCommand::Disconnect);
+    }
+    set_state(ConnectionState::Off);
+}
+
+fn resolve_marketplace(raw: &str) -> Option<audible::Marketplace> {
+    let needle = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    audible::Marketplace::ALL.into_iter().find(|m| {
+        m.country_code() == needle
+            || m.domain() == needle
+            || m.display_name().eq_ignore_ascii_case(&needle)
+    })
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// OAuth2 PKCE flow (zero backend server, zero client secret)
+// ---------------------------------------------------------------------------
+
+fn base64url_nopad(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        }
+    }
+    out
+}
+
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut buf = vec![0u8; len];
+    #[cfg(unix)]
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+        && f.read_exact(&mut buf).is_ok()
+    {
+        return buf;
+    }
+    // Cross-platform fallback entropy mixed via SHA-256.
+    let mut seed = Sha256::new();
+    seed.update(unix_now().to_le_bytes());
+    seed.update(std::process::id().to_le_bytes());
+    let mut counter: u64 = 0;
+    let mut offset = 0;
+    while offset < len {
+        let mut h = seed.clone();
+        h.update(counter.to_le_bytes());
+        let digest = h.finalize();
+        let take = (len - offset).min(digest.len());
+        buf[offset..offset + take].copy_from_slice(&digest[..take]);
+        offset += take;
+        counter += 1;
+    }
+    buf
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_query_capped(input: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(max_bytes.min(input.len() * 2));
+    for ch in input.chars() {
+        let mut piece = String::new();
+        if ch == ' ' {
+            piece.push('+');
+        } else if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~') {
+            piece.push(ch);
+        } else {
+            let mut buf = [0u8; 4];
+            for byte in ch.encode_utf8(&mut buf).as_bytes() {
+                piece.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        if out.len() + piece.len() > max_bytes {
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out.trim_end_matches('+').to_owned()
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(bytes[i]);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_callback_query(request_line: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some(path) = request_line.split_whitespace().nth(1) else {
+        return map;
+    };
+    let Some((_, query)) = path.split_once('?') else {
+        return map;
+    };
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            map.insert(percent_decode(k), percent_decode(v));
+        }
+    }
+    map
+}
+
+/// Starts a one-shot localhost OAuth2 PKCE listener and returns the authorize URL
+/// to open in the user's browser, plus a receiver delivering the completed auth result.
+pub(crate) fn start_pkce_login()
+-> anyhow::Result<(String, mpsc::Receiver<Result<AuthTokens, String>>)> {
+    let app_id = resolved_app_id().ok_or_else(|| anyhow::anyhow!("Discord App ID not set"))?;
+    let listener = TcpListener::bind(("127.0.0.1", OAUTH_PORT))
+        .map_err(|e| anyhow::anyhow!("Could not open local callback port {OAUTH_PORT}: {e}"))?;
+    listener.set_nonblocking(true)?;
+
+    let verifier = base64url_nopad(&random_bytes(32));
+    let challenge = base64url_nopad(&Sha256::digest(verifier.as_bytes()));
+    let expected_state = hex::encode(random_bytes(16));
+
+    let authorize_url = format!(
+        "https://discord.com/oauth2/authorize?client_id={}&response_type=code&scope={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
+        percent_encode(&app_id),
+        percent_encode(OAUTH_SCOPE),
+        percent_encode(OAUTH_REDIRECT_URI),
+        percent_encode(&challenge),
+        percent_encode(&expected_state),
+    );
+
+    let (tx, rx) = mpsc::channel();
+    set_last_error(None);
+    set_state(ConnectionState::SigningIn);
+
+    std::thread::Builder::new()
+        .name("discord-oauth".into())
+        .spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            let result = loop {
+                if Instant::now() >= deadline {
+                    break Err("Discord sign-in timed out. Try again.".to_owned());
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let params = parse_callback_query(first_line);
+
+                        if let Some(err) = params.get("error") {
+                            let desc = params
+                                .get("error_description")
+                                .map(String::as_str)
+                                .unwrap_or(err.as_str());
+                            let heading = if err == "access_denied" {
+                                "Discord sign-in cancelled".to_owned()
+                            } else {
+                                format!("Discord sign-in failed ({err})")
+                            };
+                            let html = format!(
+                                "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:48px;text-align:center;color:#241E2B;\"><h2>{heading}</h2><p>{desc}</p><p>You can close this tab and return to Unabridged.</p></body></html>"
+                            );
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                html.len(),
+                                html
+                            );
+                            break Err(format!("Discord sign-in failed ({err}): {desc}"));
+                        }
+
+                        if params.get("state").map(String::as_str) != Some(expected_state.as_str())
+                        {
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\nConnection: close\r\n\r\nInvalid state"
+                            );
+                            continue;
+                        }
+
+                        let Some(code) = params.get("code") else {
+                            continue;
+                        };
+
+                        let html = "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:48px;text-align:center;background:#FAF8FB;color:#241E2B;\"><h2>Connected to Discord</h2><p>You can close this tab and return to Unabridged.</p></body></html>";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = stream.flush();
+
+                        break exchange_pkce_code(&app_id, code, &verifier);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(120));
+                    }
+                    Err(e) => break Err(format!("Local callback error: {e}")),
+                }
+            };
+
+            match &result {
+                Ok(tokens) => {
+                    let _ = save_auth(tokens);
+                    set_connected_user(Some(tokens.username.clone()));
+                    set_last_error(None);
+                    set_state(ConnectionState::ConnectedOAuth);
+                    let _ = worker_tx().send(WorkerCommand::AuthUpdated(Some(tokens.clone())));
+                }
+                Err(err) => {
+                    set_last_error(Some(err.clone()));
+                    if connected_username().is_some() {
+                        set_state(ConnectionState::ConnectedOAuth);
+                    } else {
+                        set_state(ConnectionState::WaitingForDiscord);
+                    }
+                }
+            }
+            let _ = tx.send(result);
+        })?;
+
+    Ok((authorize_url, rx))
+}
+
+fn discord_http_client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("Unabridged/0.4")
+        .build()?)
+}
+
+fn exchange_pkce_code(app_id: &str, code: &str, verifier: &str) -> Result<AuthTokens, String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let client = discord_http_client().map_err(|e| e.to_string())?;
+        let resp = client
+            .post("https://discord.com/api/v10/oauth2/token")
+            .form(&[
+                ("client_id", app_id),
+                ("grant_type", "authorization_code"),
+                ("code", code),
+                ("redirect_uri", OAUTH_REDIRECT_URI),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("Could not reach Discord: {e}"))?;
+
+        let status = resp.status();
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Discord token response: {e}"))?;
+        if !status.is_success() {
+            let desc = body["error_description"]
+                .as_str()
+                .or_else(|| body["error"].as_str())
+                .unwrap_or("token exchange failed");
+            return Err(format!("Discord OAuth failed ({status}): {desc}"));
+        }
+
+        let access_token = body["access_token"]
+            .as_str()
+            .ok_or_else(|| "Missing access_token from Discord".to_owned())?
+            .to_owned();
+        let refresh_token = body["refresh_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let expires_in = body["expires_in"].as_u64().unwrap_or(604_800);
+        let username = fetch_username(&client, &access_token)
+            .await
+            .unwrap_or_else(|| "Discord user".to_owned());
+
+        Ok(AuthTokens {
+            access_token,
+            refresh_token,
+            expires_at: unix_now().saturating_add(expires_in),
+            username,
+        })
+    })
+}
+
+async fn refresh_oauth_token(
+    client: &reqwest::Client,
+    app_id: &str,
+    tokens: &AuthTokens,
+) -> Result<AuthTokens, String> {
+    if tokens.refresh_token.is_empty() {
+        return Err("Missing refresh token".into());
+    }
+    let resp = client
+        .post("https://discord.com/api/v10/oauth2/token")
+        .form(&[
+            ("client_id", app_id),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", tokens.refresh_token.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Discord token refresh rejected ({status})"));
+    }
+    let access_token = body["access_token"]
+        .as_str()
+        .ok_or_else(|| "Missing refreshed access_token".to_owned())?
+        .to_owned();
+    let refresh_token = body["refresh_token"]
+        .as_str()
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| tokens.refresh_token.clone());
+    let expires_in = body["expires_in"].as_u64().unwrap_or(604_800);
+    let refreshed = AuthTokens {
+        access_token,
+        refresh_token,
+        expires_at: unix_now().saturating_add(expires_in),
+        username: tokens.username.clone(),
+    };
+    let _ = save_auth(&refreshed);
+    Ok(refreshed)
+}
+
+async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<String> {
+    let resp = client
+        .get("https://discord.com/api/v10/users/@me")
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    body["global_name"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| body["username"].as_str())
+        .map(ToOwned::to_owned)
+}
+
+/// Disconnects the stored Discord OAuth2 account and falls back to Local IPC.
+pub(crate) fn disconnect_oauth() {
+    delete_auth();
+    set_connected_user(None);
+    set_last_error(None);
+    let _ = worker_tx().send(WorkerCommand::AuthUpdated(None));
+}
+
+impl Shell {
+    /// Launches Discord OAuth2 PKCE sign-in in the browser.
+    pub(crate) fn begin_discord_sign_in(&mut self, cx: &mut Context<Self>) {
+        match start_pkce_login() {
+            Ok((url, rx)) => {
+                cx.open_url(&url);
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let result = cx.background_spawn(async move { rx.recv() }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if matches!(result, Ok(Ok(_))) {
+                            this.prefs.discord.enabled = true;
+                            this.save_prefs(cx);
+                            this.discord.invalidate();
+                            this.sync_discord();
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Err(err) => {
+                set_last_error(Some(err.to_string()));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Disconnects Discord OAuth2 and falls back to Local IPC if enabled.
+    pub(crate) fn disconnect_discord_account(&mut self, cx: &mut Context<Self>) {
+        disconnect_oauth();
+        self.discord.invalidate();
+        self.sync_discord();
+        cx.notify();
+    }
+
+    /// Builds the current book snapshot for Discord Rich Presence & its in-app preview.
+    pub(crate) fn discord_snapshot(&self) -> Option<Snapshot> {
+        let active = self.player.as_ref()?;
+        let (author, marketplace, library_cover) = match &self.account {
+            Account::Ready(library) => {
+                let item = library.items.iter().find(|item| item.asin == active.asin);
+                let author = item.map(|item| item.author_names()).unwrap_or_default();
+                let cover = item
+                    .and_then(|item| item.product.cover_url(500))
+                    .map(ToOwned::to_owned);
+                let market = if library.is_own_files() {
+                    None
+                } else {
+                    resolve_marketplace(&library.marketplace)
+                };
+                (author, market, cover)
+            }
+            _ => (String::new(), None, None),
+        };
+        let timeline = active.timeline();
+        let chapter = timeline.chapter.as_ref().map(|(_, name)| name.clone());
+        let chapter_elapsed = (timeline.position - timeline.start).clamp(0.0, timeline.length());
+        let chapter_duration = timeline.length();
+        let book_duration = active.player.duration().max(chapter_duration);
+        let book_elapsed = active.player.position().clamp(0.0, book_duration);
+        let is_local = crate::local::is_local(&active.asin);
+        let cover_url = library_cover
+            .or_else(|| {
+                self.search_results
+                    .iter()
+                    .find(|p| p.asin == active.asin)
+                    .and_then(|p| p.cover_url(500))
+                    .map(ToOwned::to_owned)
+            })
+            .or_else(|| self.cover_urls.get(&active.asin).cloned())
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+        let audible_url = if !is_local {
+            let domain = marketplace.map_or("com", |m| m.domain());
+            Some(format!("https://www.audible.{domain}/pd/{}", active.asin))
+        } else {
+            None
+        };
+        Some(Snapshot {
+            id: active.asin.to_string(),
+            title: active.title.clone(),
+            author,
+            chapter,
+            cover_url,
+            audible_url,
+            chapter_elapsed,
+            chapter_duration,
+            book_elapsed,
+            book_duration,
+            playing: active.player.is_playing(),
+            rate: active.player.rate(),
+        })
+    }
+
+    /// Synchronizes Discord Rich Presence when playback or preferences change.
+    pub(crate) fn sync_discord(&mut self) {
+        let prefs = self.prefs.discord.clone();
+        let snapshot = self.discord_snapshot();
+        let now = Instant::now();
+
+        if prefs.enabled && resolved_app_id().is_none() {
+            set_state(ConnectionState::MissingAppId);
+            return;
+        }
+
+        let just_enabled = prefs.enabled && !self.discord.last_enabled;
+        match self.discord.decide(snapshot.as_ref(), &prefs, now) {
+            Action::Noop => {
+                if just_enabled {
+                    let _ = worker_tx().send(WorkerCommand::Connect);
+                }
+            }
+            Action::Set(pair) => {
+                let _ = worker_tx().send(WorkerCommand::SetActivity(pair));
+            }
+            Action::Clear => {
+                let _ = worker_tx().send(WorkerCommand::ClearActivity);
+            }
+            Action::Disable => {
+                let _ = worker_tx().send(WorkerCommand::Disconnect);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Background Dual-Transport Worker (PKCE Cloud Headless + Local IPC Fallback)
+// ---------------------------------------------------------------------------
+
+struct CloudState {
+    rt: tokio::runtime::Runtime,
+    http: reqwest::Client,
+    tokens: Option<AuthTokens>,
+    headless_token: Option<String>,
+    last_push: Option<Instant>,
+    app_assets: HashMap<String, String>,
+    app_assets_loaded: bool,
+    external_assets: HashMap<String, String>,
+    public_covers: HashMap<(String, String), Option<String>>,
+}
+
+impl CloudState {
+    fn new() -> Option<Self> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let http = discord_http_client().ok()?;
+        let tokens = load_auth();
+        if let Some(t) = &tokens {
+            set_connected_user(Some(t.username.clone()));
+        }
+        Some(Self {
+            rt,
+            http,
+            tokens,
+            headless_token: load_headless_token(),
+            last_push: None,
+            app_assets: HashMap::new(),
+            app_assets_loaded: false,
+            external_assets: HashMap::new(),
+            public_covers: HashMap::new(),
+        })
+    }
+
+    fn has_auth(&self) -> bool {
+        self.tokens.is_some()
+    }
+
+    fn ensure_fresh_token(&mut self, app_id: &str) -> Result<String, String> {
+        let Some(tokens) = self.tokens.clone() else {
+            return Err("Not signed in".into());
+        };
+        if unix_now() + 120 < tokens.expires_at {
+            return Ok(tokens.access_token);
+        }
+        let refreshed = self
+            .rt
+            .block_on(refresh_oauth_token(&self.http, app_id, &tokens))?;
+        let access = refreshed.access_token.clone();
+        self.tokens = Some(refreshed);
+        Ok(access)
+    }
+
+    fn load_app_assets_if_needed(&mut self, app_id: &str) {
+        if self.app_assets_loaded {
+            return;
+        }
+        let url = format!("https://discord.com/api/v10/oauth2/applications/{app_id}/assets");
+        let fetched = self.rt.block_on(async {
+            let resp = self.http.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.json::<Vec<Value>>().await.ok()
+        });
+        if let Some(items) = fetched {
+            for item in items {
+                if let (Some(name), Some(id)) = (item["name"].as_str(), item["id"].as_str()) {
+                    self.app_assets.insert(name.to_owned(), id.to_owned());
+                }
+            }
+            self.app_assets_loaded = true;
+        }
+    }
+
+    fn resolve_external_cover(
+        &mut self,
+        app_id: &str,
+        access_token: &str,
+        url: &str,
+    ) -> Option<String> {
+        if let Some(cached) = self.external_assets.get(url) {
+            return Some(cached.clone());
+        }
+        let endpoint = format!("https://discord.com/api/v10/applications/{app_id}/external-assets");
+        let resolved = self.rt.block_on(async {
+            let resp = self
+                .http
+                .post(&endpoint)
+                .bearer_auth(access_token)
+                .json(&json!({ "urls": [url] }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let list: Vec<Value> = resp.json().await.ok()?;
+            let path = list.first()?.get("external_asset_path")?.as_str()?;
+            Some(if path.starts_with("mp:") {
+                path.to_owned()
+            } else {
+                format!("mp:{path}")
+            })
+        });
+        if let Some(path) = &resolved {
+            self.external_assets.insert(url.to_owned(), path.clone());
+        }
+        resolved
+    }
+
+    fn resolve_public_cover(&mut self, title: &str, author: &str) -> Option<String> {
+        let title_trimmed = title.trim();
+        let author_trimmed = author.trim();
+        if title_trimmed.is_empty() {
+            return None;
+        }
+        let cache_key = (
+            title_trimmed.to_ascii_lowercase(),
+            author_trimmed.to_ascii_lowercase(),
+        );
+        if let Some(cached) = self.public_covers.get(&cache_key) {
+            return cached.clone();
+        }
+
+        let query = if author_trimmed.is_empty() {
+            title_trimmed.to_owned()
+        } else {
+            format!("{title_trimmed} {author_trimmed}")
+        };
+        let itunes_url = format!(
+            "https://itunes.apple.com/search?media=audiobook&limit=3&term={}",
+            percent_encode(&query)
+        );
+
+        let found = self.rt.block_on(async {
+            if let Ok(resp) = self
+                .http
+                .get(&itunes_url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(body) = resp.json::<Value>().await
+                && let Some(cover) = extract_itunes_cover(&body, title_trimmed)
+            {
+                return Some(cover);
+            }
+
+            let mut ol_url = format!(
+                "https://openlibrary.org/search.json?limit=1&title={}",
+                percent_encode(title_trimmed)
+            );
+            if !author_trimmed.is_empty() {
+                ol_url.push_str("&author=");
+                ol_url.push_str(&percent_encode(author_trimmed));
+            }
+            if let Ok(resp) = self
+                .http
+                .get(&ol_url)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                && resp.status().is_success()
+                && let Ok(body) = resp.json::<Value>().await
+                && let Some(cover_i) = body["docs"]
+                    .as_array()
+                    .and_then(|docs| docs.first())
+                    .and_then(|doc| doc["cover_i"].as_u64())
+            {
+                return Some(format!(
+                    "https://covers.openlibrary.org/b/id/{cover_i}-L.jpg"
+                ));
+            }
+            None
+        });
+
+        self.public_covers.insert(cache_key, found.clone());
+        found
+    }
+
+    fn push_activity(
+        &mut self,
+        app_id: &str,
+        snapshot: &Snapshot,
+        prefs: &Prefs,
+    ) -> Result<(), bool> {
+        let access_token = match self.ensure_fresh_token(app_id) {
+            Ok(token) => token,
+            Err(err) => {
+                set_last_error(Some(err));
+                return Err(true);
+            }
+        };
+
+        self.load_app_assets_if_needed(app_id);
+
+        let effective_cover_url = snapshot
+            .cover_url
+            .as_deref()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .map(ToOwned::to_owned)
+            .or_else(|| self.resolve_public_cover(&snapshot.title, &snapshot.author));
+
+        let large_resolved = effective_cover_url
+            .as_deref()
+            .map(|url| {
+                self.resolve_external_cover(app_id, &access_token, url)
+                    .unwrap_or_else(|| url.to_owned())
+            })
+            .or_else(|| self.app_assets.get("unabridged_book_cover").cloned());
+
+        let small_key = if !snapshot.playing {
+            Some("unabridged_paused")
+        } else {
+            prefs.badge.asset_key()
+        };
+        let small_resolved = small_key.and_then(|k| self.app_assets.get(k).cloned());
+
+        let activity = build_headless_activity(
+            app_id,
+            snapshot,
+            prefs,
+            unix_now(),
+            large_resolved.as_deref(),
+            small_resolved.as_deref(),
+        );
+
+        let mut payload = json!({ "activities": [activity] });
+        if let Some(tok) = &self.headless_token
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("token".into(), json!(tok));
+        }
+
+        let res = self.rt.block_on(async {
+            let resp = self
+                .http
+                .post("https://discord.com/api/v10/users/@me/headless-sessions")
+                .bearer_auth(&access_token)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| (false, e.to_string()))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status.is_success() {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                Ok(parsed["token"].as_str().map(ToOwned::to_owned))
+            } else {
+                let auth_failed = status.as_u16() == 401 || status.as_u16() == 403;
+                Err((auth_failed, format!("Discord API {status}: {text}")))
+            }
+        });
+
+        match res {
+            Ok(new_token) => {
+                if let Some(tok) = new_token {
+                    save_headless_token(Some(&tok));
+                    self.headless_token = Some(tok);
+                }
+                self.last_push = Some(Instant::now());
+                set_last_error(None);
+                set_state(ConnectionState::ConnectedOAuth);
+                Ok(())
+            }
+            Err((auth_failed, msg)) => {
+                set_last_error(Some(msg));
+                if auth_failed {
+                    self.headless_token = None;
+                    save_headless_token(None);
+                    set_state(ConnectionState::AuthError);
+                }
+                Err(auth_failed)
+            }
+        }
+    }
+
+    fn delete_session(&mut self, app_id: &str) {
+        let Some(tok) = self.headless_token.take() else {
+            save_headless_token(None);
+            return;
+        };
+        save_headless_token(None);
+        let Ok(access_token) = self.ensure_fresh_token(app_id) else {
+            return;
+        };
+        self.rt.block_on(async {
+            let _ = self
+                .http
+                .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
+                .bearer_auth(&access_token)
+                .json(&json!({ "token": tok }))
+                .send()
+                .await;
+        });
+        self.last_push = None;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local Discord IPC wire protocol (macOS / Linux Unix sockets, Windows pipes)
+// ---------------------------------------------------------------------------
+
+const OP_HANDSHAKE: u32 = 0;
+const OP_FRAME: u32 = 1;
+const OP_CLOSE: u32 = 2;
+
+fn encode_frame(opcode: u32, payload: &[u8]) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(8 + payload.len());
+    buf.extend_from_slice(&opcode.to_le_bytes());
+    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    buf.extend_from_slice(payload);
+    buf
+}
+
+fn read_frame(stream: &mut IpcStream) -> io::Result<(u32, Vec<u8>)> {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header)?;
+    let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if len > 1_048_576 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Discord IPC frame too large",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body)?;
+    Ok((opcode, body))
+}
+
+fn send_json(stream: &mut IpcStream, opcode: u32, value: &Value) -> io::Result<()> {
+    let bytes =
+        serde_json::to_vec(value).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    stream.write_all(&encode_frame(opcode, &bytes))?;
+    stream.flush()
+}
+
+fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
+    let mut ipc_conn: Option<IpcStream> = None;
+    let mut cloud = CloudState::new();
+    let mut current: Option<(Snapshot, Prefs)> = None;
+    let mut dirty = false;
+    let mut clear_pending = false;
+    let mut enabled = false;
+    let mut last_ipc_attempt: Option<Instant> = None;
+    let mut nonce: u64 = 1;
+
+    loop {
+        let using_cloud = cloud.as_ref().is_some_and(CloudState::has_auth);
+        let timeout = if enabled && !using_cloud && ipc_conn.is_none() {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(15)
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(cmd) => match cmd {
+                WorkerCommand::Connect => {
+                    enabled = true;
+                }
+                WorkerCommand::SetActivity(pair) => {
+                    enabled = true;
+                    current = Some(*pair);
+                    dirty = true;
+                    clear_pending = false;
+                }
+                WorkerCommand::ClearActivity => {
+                    enabled = true;
+                    current = None;
+                    dirty = false;
+                    clear_pending = true;
+                }
+                WorkerCommand::AuthUpdated(new_tokens) => {
+                    if let Some(c) = cloud.as_mut() {
+                        if let Some(app_id) = resolved_app_id() {
+                            c.delete_session(&app_id);
+                        }
+                        c.tokens = new_tokens;
+                        if c.has_auth() {
+                            // Close local IPC when switching to cloud OAuth so there's no duplicate presence.
+                            if let Some(mut stream) = ipc_conn.take() {
+                                let _ = send_set_activity(&mut stream, None, &mut nonce);
+                                let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
+                            }
+                            if enabled {
+                                set_state(ConnectionState::ConnectedOAuth);
+                                dirty = current.is_some();
+                            }
+                        } else if enabled {
+                            dirty = current.is_some();
+                        }
+                    }
+                }
+                WorkerCommand::Disconnect => {
+                    enabled = false;
+                    current = None;
+                    dirty = false;
+                    clear_pending = false;
+                    if let Some(c) = cloud.as_mut()
+                        && let Some(app_id) = resolved_app_id()
+                    {
+                        c.delete_session(&app_id);
+                    }
+                    if let Some(mut stream) = ipc_conn.take() {
+                        let _ = send_set_activity(&mut stream, None, &mut nonce);
+                        let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
+                    }
+                    set_state(ConnectionState::Off);
+                    continue;
+                }
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Some(c) = cloud.as_mut()
+                    && let Some(app_id) = resolved_app_id()
+                {
+                    c.delete_session(&app_id);
+                }
+                if let Some(mut stream) = ipc_conn.take() {
+                    let _ = send_set_activity(&mut stream, None, &mut nonce);
+                    let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
+                }
+                set_state(ConnectionState::Off);
+                break;
+            }
+        }
+
+        if !enabled {
+            continue;
+        }
+
+        let Some(app_id) = resolved_app_id() else {
+            set_state(ConnectionState::MissingAppId);
+            continue;
+        };
+
+        // 1. Primary path: OAuth2 PKCE Cloud Headless Sessions (works on Discord Web, Mobile & Desktop).
+        if let Some(c) = cloud.as_mut().filter(|c| c.has_auth()) {
+            if clear_pending {
+                c.delete_session(&app_id);
+                clear_pending = false;
+                set_state(ConnectionState::ConnectedOAuth);
+            } else if let Some((snap, prefs)) = &current {
+                let needs_keepalive = c
+                    .last_push
+                    .is_none_or(|prev| prev.elapsed() >= HEADLESS_KEEPALIVE);
+                if (dirty || needs_keepalive) && c.push_activity(&app_id, snap, prefs).is_ok() {
+                    dirty = false;
+                }
+            } else if connection_state() != ConnectionState::SigningIn
+                && connection_state() != ConnectionState::AuthError
+            {
+                set_state(ConnectionState::ConnectedOAuth);
+            }
+            continue;
+        }
+
+        // 2. Automatic fallback: Local Discord Desktop IPC socket.
+        if ipc_conn.is_none() {
+            let due =
+                last_ipc_attempt.is_none_or(|prev| prev.elapsed() >= RECONNECT_BACKOFF || dirty);
+            if due {
+                last_ipc_attempt = Some(Instant::now());
+                match connect_and_handshake(&app_id) {
+                    Ok(stream) => {
+                        ipc_conn = Some(stream);
+                        set_state(ConnectionState::ConnectedIpc);
+                    }
+                    Err(_) => {
+                        if connection_state() != ConnectionState::SigningIn {
+                            set_state(ConnectionState::WaitingForDiscord);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(stream) = ipc_conn.as_mut() {
+            if clear_pending {
+                if send_set_activity(stream, None, &mut nonce).is_ok() {
+                    clear_pending = false;
+                } else {
+                    ipc_conn = None;
+                    set_state(ConnectionState::WaitingForDiscord);
+                }
+            } else if dirty && let Some((snap, prefs)) = &current {
+                let mut enriched = snap.clone();
+                if enriched.cover_url.is_none()
+                    && let Some(c) = cloud.as_mut()
+                {
+                    enriched.cover_url = c.resolve_public_cover(&snap.title, &snap.author);
+                }
+                let activity = build_activity(&enriched, prefs, unix_now());
+                if send_set_activity(stream, Some(&activity), &mut nonce).is_ok() {
+                    dirty = false;
+                } else {
+                    ipc_conn = None;
+                    set_state(ConnectionState::WaitingForDiscord);
+                }
+            }
+        }
+    }
+}
+
+fn extract_itunes_cover(body: &Value, expected_title: &str) -> Option<String> {
+    let results = body["results"].as_array()?;
+    let title_words: Vec<String> = expected_title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect();
+
+    let pick = results
+        .iter()
+        .find(|item| {
+            let Some(name) = item["collectionName"].as_str() else {
+                return false;
+            };
+            let lower = name.to_ascii_lowercase();
+            title_words.is_empty() || title_words.iter().any(|w| lower.contains(w))
+        })
+        .or_else(|| results.first())?;
+
+    let raw = pick["artworkUrl100"]
+        .as_str()
+        .or_else(|| pick["artworkUrl60"].as_str())?;
+    Some(
+        raw.replace("100x100bb", "600x600bb")
+            .replace("60x60bb", "600x600bb"),
+    )
+}
+
+fn connect_and_handshake(app_id: &str) -> io::Result<IpcStream> {
+    let mut stream = IpcStream::connect()?;
+    send_json(
+        &mut stream,
+        OP_HANDSHAKE,
+        &json!({ "v": 1, "client_id": app_id }),
+    )?;
+    let (opcode, _body) = read_frame(&mut stream)?;
+    if opcode == OP_CLOSE {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "Discord closed IPC handshake",
+        ));
+    }
+    Ok(stream)
+}
+
+fn send_set_activity(
+    stream: &mut IpcStream,
+    activity: Option<&Value>,
+    nonce: &mut u64,
+) -> io::Result<()> {
+    *nonce += 1;
+    let payload = json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": std::process::id(),
+            "activity": activity,
+        },
+        "nonce": format!("unabridged-{nonce}"),
+    });
+    send_json(stream, OP_FRAME, &payload)?;
+    let (opcode, _body) = read_frame(stream)?;
+    if opcode == OP_CLOSE {
+        return Err(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "Discord closed IPC connection",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+struct IpcStream(std::os::unix::net::UnixStream);
+
+#[cfg(unix)]
+impl IpcStream {
+    fn connect() -> io::Result<Self> {
+        let mut dirs = Vec::new();
+        for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+            if let Ok(val) = std::env::var(key)
+                && !val.is_empty()
+            {
+                let base = PathBuf::from(val);
+                dirs.push(base.clone());
+                dirs.push(base.join("app/com.discordapp.Discord"));
+                dirs.push(base.join("snap.discord"));
+            }
+        }
+        dirs.push(PathBuf::from("/tmp"));
+
+        for dir in dirs {
+            for i in 0..10 {
+                let path = dir.join(format!("discord-ipc-{i}"));
+                if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                    return Ok(Self(stream));
+                }
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Discord IPC socket not found",
+        ))
+    }
+}
+
+#[cfg(unix)]
+impl Read for IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl Write for IpcStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[cfg(windows)]
+struct IpcStream(std::fs::File);
+
+#[cfg(windows)]
+impl IpcStream {
+    fn connect() -> io::Result<Self> {
+        use std::fs::OpenOptions;
+        for i in 0..10 {
+            let path = format!(r"\\?\pipe\discord-ipc-{i}");
+            if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) {
+                return Ok(Self(file));
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Discord IPC pipe not found",
+        ))
+    }
+}
+
+#[cfg(windows)]
+impl Read for IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+#[cfg(windows)]
+impl Write for IpcStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_snapshot(playing: bool) -> Snapshot {
+        Snapshot {
+            id: "B0LONGWINT".into(),
+            title: "Long Winter Light".into(),
+            author: "Mara Ellison".into(),
+            chapter: Some("Ch. 8: Snowline".into()),
+            cover_url: Some("https://m.media-amazon.com/images/I/cover.jpg".into()),
+            audible_url: Some("https://www.audible.com/pd/B0LONGWINT".into()),
+            chapter_elapsed: 600.0,
+            chapter_duration: 1800.0,
+            book_elapsed: 3600.0,
+            book_duration: 10800.0,
+            playing,
+            rate: 1.5,
+        }
+    }
+
+    #[test]
+    fn builds_official_three_line_listening_payload() {
+        let prefs = Prefs {
+            enabled: true,
+            ..Default::default()
+        };
+        let snap = sample_snapshot(true);
+        let act = build_activity(&snap, &prefs, 1_700_000_000);
+
+        assert_eq!(act["type"], 2);
+        assert_eq!(act["status_display_type"], 2);
+        assert_eq!(act["details"], "Long Winter Light");
+        assert_eq!(
+            act["details_url"],
+            "https://unabridged.hari.works/listening?t=Long+Winter+Light&a=Mara+Ellison&asin=B0LONGWINT"
+        );
+        assert_eq!(act["state"], "Mara Ellison");
+        assert_eq!(
+            act["assets"]["large_image"],
+            "https://m.media-amazon.com/images/I/cover.jpg"
+        );
+        assert_eq!(act["assets"]["large_text"], "Ch. 8: Snowline");
+        assert_eq!(act["assets"]["large_url"], act["details_url"]);
+        assert_eq!(act["assets"]["small_image"], "unabridged_icon_light");
+        assert_eq!(act["assets"]["small_url"], UNABRIDGED_URL);
+
+        // At 1.5x speed: 600s elapsed = 400s listening; 1200s remaining = 800s listening.
+        assert_eq!(act["timestamps"]["start"], 1_700_000_000 - 400);
+        assert_eq!(act["timestamps"]["end"], 1_700_000_000 + 800);
+
+        let buttons = act["buttons"].as_array().unwrap();
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0]["label"], "Get Unabridged");
+        assert_eq!(buttons[0]["url"], UNABRIDGED_URL);
+    }
+
+    #[test]
+    fn builds_headless_activity_with_ms_timestamps_and_resolved_assets() {
+        let prefs = Prefs {
+            enabled: true,
+            ..Default::default()
+        };
+        let snap = sample_snapshot(true);
+        let act = build_headless_activity(
+            DEFAULT_APP_ID,
+            &snap,
+            &prefs,
+            1_700_000_000,
+            Some("mp:external/abc/cover.jpg"),
+            Some("1234567890"),
+        );
+        assert_eq!(act["application_id"], DEFAULT_APP_ID);
+        assert_eq!(act["name"], "Unabridged");
+        assert_eq!(act["platform"], "desktop");
+        assert_eq!(act["assets"]["large_image"], "mp:external/abc/cover.jpg");
+        assert_eq!(act["assets"]["small_image"], "1234567890");
+        assert_eq!(act["timestamps"]["start"], (1_700_000_000u64 - 400) * 1000);
+        assert_eq!(act["timestamps"]["end"], (1_700_000_000u64 + 800) * 1000);
+    }
+
+    #[test]
+    fn pkce_base64url_and_callback_parsing_match_rfc7636() {
+        // RFC 7636 Appendix B test vector:
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        let challenge = base64url_nopad(&Sha256::digest(verifier.as_bytes()));
+        assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+
+        let params =
+            parse_callback_query("GET /discord/callback?code=abc123&state=deadbeef HTTP/1.1");
+        assert_eq!(params.get("code").map(String::as_str), Some("abc123"));
+        assert_eq!(params.get("state").map(String::as_str), Some("deadbeef"));
+    }
+
+    #[test]
+    fn local_book_falls_back_cleanly_without_audible_links() {
+        let prefs = Prefs {
+            enabled: true,
+            buttons: ButtonStyle::Both,
+            badge: BadgeStyle::None,
+            ..Default::default()
+        };
+        let mut snap = sample_snapshot(true);
+        snap.cover_url = None;
+        snap.audible_url = None;
+        let act = build_activity(&snap, &prefs, 1_700_000_000);
+
+        assert_eq!(act["assets"]["large_image"], "unabridged_book_cover");
+        assert!(act["assets"].get("small_image").is_none());
+        assert_eq!(
+            act["details_url"],
+            "https://unabridged.hari.works/listening?t=Long+Winter+Light&a=Mara+Ellison"
+        );
+        let buttons = act["buttons"].as_array().unwrap();
+        assert_eq!(buttons.len(), 1);
+        assert_eq!(buttons[0]["label"], "Get Unabridged");
+    }
+
+    #[test]
+    fn listening_url_encodes_marketplace_and_stays_under_discord_limit() {
+        let mut snap = sample_snapshot(true);
+        snap.title = "Pacha Manja Chuvappu".into();
+        snap.author = "T D Ramakrishnan".into();
+        snap.audible_url = Some("https://www.audible.in/pd/B0F6Q9NGR8".into());
+        assert_eq!(
+            snap.listening_url(),
+            "https://unabridged.hari.works/listening?t=Pacha+Manja+Chuvappu&a=T+D+Ramakrishnan&asin=B0F6Q9NGR8&m=in"
+        );
+
+        snap.title = "A Very Long Audiobook Title ".repeat(15);
+        snap.author = "A Very Long Author Name ".repeat(10);
+        let capped = snap.listening_url();
+        assert!(capped.len() <= 256, "len was {}", capped.len());
+        assert!(capped.ends_with("&asin=B0F6Q9NGR8&m=in"));
+        assert_eq!(
+            resolve_marketplace("India"),
+            Some(audible::Marketplace::India)
+        );
+        assert_eq!(
+            resolve_marketplace("United Kingdom"),
+            Some(audible::Marketplace::UnitedKingdom)
+        );
+        assert_eq!(resolve_marketplace("in"), Some(audible::Marketplace::India));
+    }
+
+    #[test]
+    fn pause_clears_after_grace_and_hidden_book_never_publishes() {
+        let mut prefs = Prefs {
+            enabled: true,
+            hide_when_paused: true,
+            ..Default::default()
+        };
+        let mut published = Published::default();
+        let t0 = Instant::now();
+        let playing = sample_snapshot(true);
+        let paused = sample_snapshot(false);
+
+        // Starting while paused never publishes a bogus paused timer (just clears stale once).
+        assert!(matches!(
+            published.decide(Some(&paused), &prefs, t0),
+            Action::Clear
+        ));
+        assert!(matches!(
+            published.decide(Some(&paused), &prefs, t0 + Duration::from_secs(1)),
+            Action::Noop
+        ));
+
+        // Playing publishes normally; pausing waits PAUSE_GRACE without sending a Paused card, then clears.
+        assert!(matches!(
+            published.decide(Some(&playing), &prefs, t0 + Duration::from_secs(2)),
+            Action::Set(_)
+        ));
+        assert!(matches!(
+            published.decide(Some(&paused), &prefs, t0 + Duration::from_secs(3)),
+            Action::Noop
+        ));
+        assert!(matches!(
+            published.decide(
+                Some(&paused),
+                &prefs,
+                t0 + Duration::from_secs(3) + PAUSE_GRACE
+            ),
+            Action::Clear
+        ));
+
+        // Hidden books clear immediately and never publish.
+        prefs.toggle_book_hidden("B0LONGWINT");
+        assert!(matches!(
+            published.decide(
+                Some(&playing),
+                &prefs,
+                t0 + Duration::from_secs(3) + PAUSE_GRACE
+            ),
+            Action::Noop
+        ));
+    }
+
+    #[test]
+    fn frame_encoding_uses_little_endian_header() {
+        let frame = encode_frame(OP_FRAME, b"{\"ok\":true}");
+        assert_eq!(&frame[0..4], &1u32.to_le_bytes());
+        assert_eq!(&frame[4..8], &11u32.to_le_bytes());
+        assert_eq!(&frame[8..], b"{\"ok\":true}");
+    }
+
+    #[test]
+    fn prefs_default_cleanly_from_empty_json_and_roundtrip() {
+        let loaded: Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(loaded, Prefs::default());
+        assert!(!loaded.enabled);
+        assert_eq!(loaded.badge, BadgeStyle::Light);
+        assert_eq!(loaded.progress, ProgressMode::Chapter);
+        assert_eq!(loaded.third_line, ThirdLine::Chapter);
+        assert_eq!(loaded.buttons, ButtonStyle::AppOnly);
+        assert!(loaded.hide_when_paused);
+
+        let custom = Prefs {
+            enabled: true,
+            badge: BadgeStyle::Dark,
+            progress: ProgressMode::Book,
+            third_line: ThirdLine::OnUnabridged,
+            buttons: ButtonStyle::Both,
+            hide_when_paused: false,
+            hidden_books: vec!["B0123".into()],
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let decoded: Prefs = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
+    }
+
+    #[test]
+    fn extract_itunes_cover_matches_title_and_upgrades_resolution() {
+        let body = json!({
+            "results": [
+                {
+                    "collectionName": "Unrelated Audiobook",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/other/100x100bb.jpg"
+                },
+                {
+                    "collectionName": "The Covenant of Water (Unabridged)",
+                    "artworkUrl100": "https://is1-ssl.mzstatic.com/covenant/100x100bb.jpg"
+                }
+            ]
+        });
+        assert_eq!(
+            extract_itunes_cover(&body, "The Covenant of Water").as_deref(),
+            Some("https://is1-ssl.mzstatic.com/covenant/600x600bb.jpg")
+        );
+    }
+}
