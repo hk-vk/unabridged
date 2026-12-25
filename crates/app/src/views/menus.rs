@@ -941,11 +941,11 @@ impl Shell {
                                 .gap(px(4.))
                                 .child(
                                     div()
-                                        .h(px(30.))
+                                        .h(px(34.))
                                         .flex()
                                         .items_center()
                                         .font_family(header_font.clone())
-                                        .text_size(px(18. * scale))
+                                        .text_size(px(16. * scale.min(1.85)))
                                         .text_color(colors.ink)
                                         .child("Aa"),
                                 )

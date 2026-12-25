@@ -167,7 +167,8 @@ impl ReadAlongAhead {
 }
 
 /// Read along text sizes, as multiples of the design size.
-pub const READ_ALONG_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
+/// Indices `0..=4` preserve existing saved step values.
+pub const READ_ALONG_SCALES: [f32; 8] = [0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.3];
 
 /// The step [`READ_ALONG_SCALES`] starts on: the design size.
 pub const READ_ALONG_DEFAULT_STEP: u8 = 1;

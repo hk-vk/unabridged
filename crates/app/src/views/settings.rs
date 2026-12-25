@@ -972,7 +972,7 @@ impl Shell {
                 .as_ref()
                 .and_then(|active| self.palettes.get(&active.asin).copied());
             let preview_palette = theme.book_palette(cover_palette);
-            let preview_scale = settings.read_along_scale().clamp(0.85, 1.3);
+            let preview_scale = settings.read_along_scale().clamp(0.85, 1.65);
             let at_min = settings.with_read_along_step(-1) == settings;
             let at_max = settings.with_read_along_step(1) == settings;
 
