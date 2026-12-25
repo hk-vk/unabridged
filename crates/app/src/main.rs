@@ -8,6 +8,7 @@ mod chrome;
 mod discord;
 mod feedback;
 mod file_browser;
+mod fonts;
 mod library;
 mod local;
 mod malayalam;
@@ -246,6 +247,7 @@ struct RowLayout {
     text_scale: f32,
     rows: usize,
     ahead: ui::theme::ReadAlongAhead,
+    font_hash: u64,
 }
 
 impl Default for Follow {
@@ -396,8 +398,20 @@ struct Shell {
     /// for the listener to confirm the download.
     confirm_speech_model: Option<crate::whisper::Model>,
     /// Which group of read along's Aa menu is open: 0 for where the spoken
-    /// line sits, 1 for lines ahead, 2 for the style.
+    /// line sits, 1 for lines ahead, 2 for the style, 3 for the font.
     read_along_menu_open: Option<u8>,
+    /// User-imported Read Along fonts saved under `<support>/fonts/`.
+    custom_fonts: Vec<fonts::CustomFont>,
+    /// Installed device font names (cached and refreshed on custom font changes).
+    system_fonts: Vec<String>,
+    /// Filter input for installed device fonts in Settings → Read along.
+    font_system_search: Entity<InputState>,
+    /// Input for a Google Font name/URL or direct `.ttf`/`.otf` URL.
+    font_import_input: Entity<InputState>,
+    /// True while downloading or importing a custom font off the UI thread.
+    font_import_busy: bool,
+    /// Inline status or error notice under "Add any font" (`(is_error, message)`).
+    font_import_notice: Option<(bool, String)>,
     read_along_open: bool,
     /// The sleep timer choice behind `sleep`, for the menu's checkmark.
     sleep_choice: &'static str,
@@ -780,12 +794,18 @@ fn main() {
             }
         })
         .detach();
-        let appearance = backend::load_appearance();
+        fonts::register_saved_fonts(cx);
+        let mut appearance = backend::load_appearance();
         transcript::set_word_by_word(appearance.read_along_word_by_word);
-        if let Err(error) = ui::init(appearance, cx) {
+        if let Err(error) = ui::init(appearance.clone(), cx) {
             eprintln!("Could not initialize the interface: {error:#}");
             cx.quit();
             return;
+        }
+        let resolved_font = fonts::resolve_available_font(&appearance.read_along_font, cx);
+        if resolved_font != appearance.read_along_font {
+            appearance.read_along_font = resolved_font;
+            ui::Theme::apply_settings(appearance, cx);
         }
         sync_app_icon(cx.window_appearance(), cx);
         cx.on_action(toggle_player_search);

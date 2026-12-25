@@ -14,8 +14,73 @@ use gpui_kit::{App, FontFeatures, FontWeight, Styled, px, relative};
 pub mod family {
     /// Interface text: Allo (400, 500, 600).
     pub const UI: &str = "Allo";
-    /// Book titles and listening sentences: Literata.
+    /// Book titles and default listening sentences: Literata.
     pub const BOOK: &str = "Literata";
+    /// Book serif for non-fiction and long sessions: Source Serif 4.
+    pub const SOURCE_SERIF: &str = "Source Serif 4";
+    /// Editorial serif: Newsreader.
+    pub const NEWSREADER: &str = "Newsreader";
+    /// Warm humanist reading sans: Source Sans 3.
+    pub const SOURCE_SANS: &str = "Source Sans 3";
+    /// High-clarity accessibility sans: Atkinson Hyperlegible Next.
+    pub const ATKINSON: &str = "Atkinson Hyperlegible Next";
+    /// Reading-fluency sans: Lexend.
+    pub const LEXEND: &str = "Lexend";
+}
+
+/// One curated, offline-bundled typeface for Read along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CuratedFont {
+    /// Exact font family name registered in GPUI's text system.
+    pub family: &'static str,
+    /// Human-readable label shown in menus and Settings.
+    pub label: &'static str,
+    /// Short note describing its reading character.
+    pub note: &'static str,
+}
+
+/// Curated offline reading fonts shipped in the app (all SIL OFL 1.1).
+pub const CURATED_READ_ALONG_FONTS: [CuratedFont; 6] = [
+    CuratedFont {
+        family: family::BOOK,
+        label: "Literata",
+        note: "Literary serif · Default",
+    },
+    CuratedFont {
+        family: family::SOURCE_SERIF,
+        label: "Source Serif 4",
+        note: "Book serif · Non-fiction",
+    },
+    CuratedFont {
+        family: family::NEWSREADER,
+        label: "Newsreader",
+        note: "Editorial serif · Compact",
+    },
+    CuratedFont {
+        family: family::SOURCE_SANS,
+        label: "Source Sans 3",
+        note: "Warm reading sans",
+    },
+    CuratedFont {
+        family: family::ATKINSON,
+        label: "Atkinson Hyperlegible",
+        note: "High clarity · Low vision",
+    },
+    CuratedFont {
+        family: family::LEXEND,
+        label: "Lexend",
+        note: "Reading fluency",
+    },
+];
+
+/// Display label for any Read along font family (falls back to the family name
+/// itself for system or imported fonts).
+pub fn read_along_font_label(family_name: &str) -> &str {
+    CURATED_READ_ALONG_FONTS
+        .iter()
+        .find(|font| font.family == family_name)
+        .map(|font| font.label)
+        .unwrap_or(family_name)
 }
 
 /// Line height used where the design says `normal` for interface text.
@@ -188,11 +253,18 @@ pub fn tabular_figures() -> FontFeatures {
 }
 
 /// The bundled font files (OFL; licences next to them in `assets/fonts`).
-const FONT_FILES: [&[u8]; 4] = [
+const FONT_FILES: [&[u8]; 9] = [
     include_bytes!("../../../assets/fonts/allo/Allo-Regular.otf"),
     include_bytes!("../../../assets/fonts/allo/Allo-Medium.otf"),
     include_bytes!("../../../assets/fonts/allo/Allo-SemiBold.otf"),
     include_bytes!("../../../assets/fonts/literata/Literata-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/source-serif-4/SourceSerif4-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/newsreader/Newsreader-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/source-sans-3/SourceSans3-Regular.ttf"),
+    include_bytes!(
+        "../../../assets/fonts/atkinson-hyperlegible-next/AtkinsonHyperlegibleNext-Regular.ttf"
+    ),
+    include_bytes!("../../../assets/fonts/lexend/Lexend-Regular.ttf"),
 ];
 
 /// Registers the bundled fonts with GPUI's text system.

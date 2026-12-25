@@ -108,7 +108,7 @@ fn stack_rows(rows: Vec<gpui_kit::AnyElement>, hairline: gpui_kit::Hsla) -> gpui
 
 impl Shell {
     pub(crate) fn apply_appearance(&mut self, settings: ui::ThemeSettings, cx: &mut Context<Self>) {
-        ui::Theme::apply_settings(settings, cx);
+        ui::Theme::apply_settings(settings.clone(), cx);
         crate::sync_app_icon(cx.window_appearance(), cx);
         let version = backend::register_appearance_write();
         cx.spawn(async move |this, cx| {
@@ -123,6 +123,184 @@ impl Shell {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Opens Settings and jumps directly to the Read along section.
+    pub(crate) fn open_read_along_font_settings(&mut self, cx: &mut Context<Self>) {
+        let target_index = self
+            .available_settings_tabs()
+            .iter()
+            .position(|tab| *tab == SettingsTab::ReadAlong)
+            .unwrap_or(1);
+        self.page = Page::Settings;
+        self.settings_tab = SettingsTab::ReadAlong;
+        self.settings_tab_pinned = true;
+        self.settings_scroll.scroll_to_top_of_item(target_index);
+        let main_window = self.main_window;
+        let settings_search = self.settings_search.clone();
+        cx.spawn(async move |this, cx| {
+            // Clear any active Settings filter and scroll once the Settings
+            // view has mounted and laid out its sections.
+            if let Some(handle) = main_window {
+                let _ = handle.update(cx, |_, window, cx| {
+                    settings_search.update(cx, |input, cx| {
+                        if !input.value().is_empty() {
+                            input.set_value("", window, cx);
+                        }
+                    });
+                });
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(40))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.settings_tab = SettingsTab::ReadAlong;
+                this.settings_tab_pinned = true;
+                this.settings_scroll.scroll_to_top_of_item(target_index);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn register_and_select_imported_fonts(
+        &mut self,
+        imported: Vec<(fonts::CustomFont, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let payloads: Vec<std::borrow::Cow<'static, [u8]>> = imported
+            .iter()
+            .map(|(_, bytes)| std::borrow::Cow::Owned(bytes.clone()))
+            .collect();
+        if !payloads.is_empty() {
+            let _ = cx.text_system().add_fonts(payloads);
+        }
+        self.custom_fonts = fonts::load_manifest();
+        self.system_fonts = fonts::system_font_names(cx, &self.custom_fonts);
+        if let Some((first, _)) = imported.first() {
+            let notice = if imported.len() == 1 {
+                format!("Added {} for offline reading.", first.label)
+            } else {
+                format!(
+                    "Added {} fonts ({} selected) for offline reading.",
+                    imported.len(),
+                    first.label
+                )
+            };
+            self.font_import_notice = Some((false, notice));
+            self.set_read_along_font(gpui_kit::SharedString::from(first.family.clone()), cx);
+        }
+        cx.notify();
+    }
+
+    /// Downloads a Google Font (by name or link) or direct `.ttf`/`.otf` URL,
+    /// saves it for offline use, registers it with GPUI, and selects it.
+    pub(crate) fn import_font_from_input(&mut self, cx: &mut Context<Self>) {
+        if self.font_import_busy {
+            return;
+        }
+        let raw = self.font_import_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.font_import_notice = Some((
+                true,
+                "Enter a Google Font name, Google Fonts link, or .ttf/.otf URL.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        self.font_import_busy = true;
+        self.font_import_notice = None;
+        let main_window = self.main_window;
+        let input = self.font_import_input.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { fonts::download_from_input(&raw) })
+                .await;
+            let succeeded = result.is_ok();
+            let _ = this.update(cx, |this, cx| {
+                this.font_import_busy = false;
+                match result {
+                    Ok(imported) => this.register_and_select_imported_fonts(imported, cx),
+                    Err(error) => {
+                        this.font_import_notice = Some((true, error.to_string()));
+                        cx.notify();
+                    }
+                }
+            });
+            if succeeded && let Some(handle) = main_window {
+                let _ = handle.update(cx, |_, window, cx| {
+                    input.update(cx, |field, cx| field.set_value("", window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the OS file picker to import local `.ttf` / `.otf` files (and
+    /// folders on macOS, where one dialog can select both).
+    pub(crate) fn choose_local_font_files(&mut self, cx: &mut Context<Self>) {
+        if self.font_import_busy {
+            return;
+        }
+        let paths = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: cfg!(target_os = "macos"),
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(chosen))) = paths.await else {
+                return;
+            };
+            if chosen.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.font_import_busy = true;
+                this.font_import_notice = None;
+                cx.notify();
+            });
+            let result = cx
+                .background_spawn(async move { fonts::import_local_paths(&chosen) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.font_import_busy = false;
+                match result {
+                    Ok(imported) => this.register_and_select_imported_fonts(imported, cx),
+                    Err(error) => {
+                        this.font_import_notice = Some((true, error.to_string()));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Deletes a saved custom font; falls back to Literata if it was active.
+    pub(crate) fn remove_custom_font(&mut self, family: String, cx: &mut Context<Self>) {
+        if let Err(error) = fonts::remove_custom_font(&family) {
+            self.font_import_notice = Some((true, format!("Could not remove font: {error}")));
+            cx.notify();
+            return;
+        }
+        self.custom_fonts = fonts::load_manifest();
+        self.system_fonts = fonts::system_font_names(cx, &self.custom_fonts);
+        if cx
+            .theme()
+            .settings
+            .read_along_font
+            .eq_ignore_ascii_case(&family)
+        {
+            self.set_read_along_font(
+                gpui_kit::SharedString::new_static(ui::typography::family::BOOK),
+                cx,
+            );
+        }
+        self.font_import_notice = Some((false, format!("Removed {family}.")));
         cx.notify();
     }
 
@@ -261,7 +439,7 @@ impl Shell {
                             .type_style(ui::text::CAPTION)
                             .text_color(theme.colors.ink_secondary)
                             .child(
-                                "Try searching for theme, accent, dock, read along, whisper, discord, storage, or updates.",
+                                "Try searching for theme, accent, font, read along, whisper, discord, storage, or updates.",
                             ),
                     )
             } else {
@@ -392,15 +570,11 @@ impl Shell {
                         this.settings_scroll.scroll_to_top_of_item(index);
                         cx.notify();
                     }))
-                    .child(
-                        ui::icon(tab.icon())
-                            .size(px(14.))
-                            .text_color(if selected {
-                                theme.accent.text
-                            } else {
-                                theme.colors.ink_secondary
-                            }),
-                    )
+                    .child(ui::icon(tab.icon()).size(px(14.)).text_color(if selected {
+                        theme.accent.text
+                    } else {
+                        theme.colors.ink_secondary
+                    }))
                     .child(
                         div()
                             .type_style(if selected {
@@ -476,7 +650,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
-        let settings = theme.settings;
+        let settings = theme.settings.clone();
         let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
 
         if query_matches(
@@ -505,7 +679,7 @@ impl Shell {
                             ButtonVariant::Secondary
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut settings = cx.theme().settings;
+                            let mut settings = cx.theme().settings.clone();
                             settings.mode = mode;
                             this.apply_appearance(settings, cx);
                         }))
@@ -525,7 +699,14 @@ impl Shell {
         #[cfg(target_os = "macos")]
         if query_matches(
             query,
-            &["appearance", "app icon", "dock icon", "light", "dark", "automatic"],
+            &[
+                "appearance",
+                "app icon",
+                "dock icon",
+                "light",
+                "dark",
+                "automatic",
+            ],
         ) {
             let icons = ui::theme::Mode::ALL
                 .into_iter()
@@ -541,7 +722,7 @@ impl Shell {
                             ButtonVariant::Secondary
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut settings = cx.theme().settings;
+                            let mut settings = cx.theme().settings.clone();
                             settings.app_icon = mode;
                             this.apply_appearance(settings, cx);
                         }))
@@ -612,11 +793,17 @@ impl Shell {
                         .hover(|style| style.opacity(0.86))
                         .active(|style| style.opacity(0.72))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut settings = cx.theme().settings;
+                            let mut settings = cx.theme().settings.clone();
                             settings.accent = accent;
                             this.apply_appearance(settings, cx);
                         }))
-                        .child(div().size(px(18.)).flex_none().rounded_full().bg(color.fill))
+                        .child(
+                            div()
+                                .size(px(18.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(color.fill),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -624,11 +811,7 @@ impl Shell {
                                 .flex()
                                 .flex_col()
                                 .gap(px(1.))
-                                .child(
-                                    div()
-                                        .type_style(ui::text::BODY_MEDIUM)
-                                        .child(accent.name()),
-                                )
+                                .child(div().type_style(ui::text::BODY_MEDIUM).child(accent.name()))
                                 .child(
                                     div()
                                         .type_style(ui::text::FOOTNOTE)
@@ -671,12 +854,10 @@ impl Shell {
             let weak = cx.entity().downgrade();
             let toggle = Switch::new("cover-tint", settings.tint_with_cover)
                 .aria_label("Tint Now Playing with the cover")
-                .aria_description(
-                    "The player takes its colour from the book you are listening to.",
-                )
+                .aria_description("The player takes its colour from the book you are listening to.")
                 .on_toggle(move |on, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        let mut settings = cx.theme().settings;
+                        let mut settings = cx.theme().settings.clone();
                         settings.tint_with_cover = on;
                         this.apply_appearance(settings, cx);
                     });
@@ -726,7 +907,12 @@ impl Shell {
             return None;
         }
         let content = stack_rows(rows, theme.colors.hairline);
-        Some(settings_section(Icon::PaintBoard, "Appearance", content, cx))
+        Some(settings_section(
+            Icon::PaintBoard,
+            "Appearance",
+            content,
+            cx,
+        ))
     }
 
     /// Unified Read along settings: display behaviour, speech recognition
@@ -738,10 +924,599 @@ impl Shell {
     ) -> Option<gpui_kit::AnyElement> {
         use crate::transcript::Preference;
         let theme = cx.theme().clone();
-        let settings = theme.settings;
+        let settings = theme.settings.clone();
         let ready = matches!(crate::whisper::status(), Ok(crate::whisper::Status::Ready));
         let apple = crate::transcript::apple_available();
         let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "font",
+                "fonts",
+                "typeface",
+                "typography",
+                "serif",
+                "sans",
+                "literata",
+                "source serif",
+                "newsreader",
+                "source sans",
+                "atkinson",
+                "hyperlegible",
+                "lexend",
+                "dyslexia",
+                "google fonts",
+                "system font",
+                "custom font",
+                "ttf",
+                "otf",
+                "text",
+                "size",
+                "captions",
+                "lyrics",
+            ],
+        ) {
+            let ring = window_focus_ring(cx);
+            let active_font = settings.read_along_font_family();
+            let active_label = ui::typography::read_along_font_label(active_font.as_ref());
+            let cover_palette = self
+                .player
+                .as_ref()
+                .and_then(|active| self.palettes.get(&active.asin).copied());
+            let preview_palette = theme.book_palette(cover_palette);
+            let preview_scale = settings.read_along_scale().clamp(0.85, 1.3);
+            let at_min = settings.with_read_along_step(-1) == settings;
+            let at_max = settings.with_read_along_step(1) == settings;
+
+            let size_step_btn = |id: &'static str, icon: Icon, delta: i8, disabled: bool| {
+                let label = if delta < 0 {
+                    "Smaller read along text"
+                } else {
+                    "Larger read along text"
+                };
+                div()
+                    .id(id)
+                    .size(px(26.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(preview_palette.on_field_track)
+                    .accessible_control(Role::Button, label, preview_palette.on_field, None, None)
+                    .child(ui::icon(icon).size(px(12.)).text_color(if disabled {
+                        preview_palette.on_field_muted.opacity(0.4)
+                    } else {
+                        preview_palette.on_field
+                    }))
+                    .when(!disabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|style| style.bg(preview_palette.on_field_track))
+                            .active(|style| style.opacity(0.72))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.step_read_along_size(delta, cx);
+                            }))
+                    })
+            };
+
+            let preview_strip = div()
+                .rounded(px(12.))
+                .bg(preview_palette.field)
+                .border_1()
+                .border_color(preview_palette.on_field_track)
+                .px(px(18.))
+                .py(px(15.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
+                        .font_family(active_font.clone())
+                        .text_color(preview_palette.on_field_muted.opacity(0.7))
+                        .child("The night was quiet along the ridge,"),
+                )
+                .child(
+                    div()
+                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
+                        .font_family(active_font.clone())
+                        .text_color(preview_palette.on_field)
+                        .child("and every lantern along the harbor burned steady."),
+                )
+                .child(
+                    div()
+                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
+                        .font_family(active_font.clone())
+                        .text_color(preview_palette.on_field_muted.opacity(0.55))
+                        .child("Somewhere below, a bell struck the half hour."),
+                )
+                .child(
+                    div()
+                        .mt(px(8.))
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(preview_palette.on_field_track)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .type_style(ui::text::FOOTNOTE)
+                                .text_color(preview_palette.on_field_muted)
+                                .child(format!("Preview · {active_label}")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .type_style(ui::text::FOOTNOTE)
+                                        .text_color(preview_palette.on_field_muted)
+                                        .child("Size"),
+                                )
+                                .child(size_step_btn(
+                                    "settings-font-smaller",
+                                    Icon::Minus,
+                                    -1,
+                                    at_min,
+                                ))
+                                .child(size_step_btn(
+                                    "settings-font-larger",
+                                    Icon::Plus,
+                                    1,
+                                    at_max,
+                                )),
+                        ),
+                );
+
+            // 2×3 curated offline reading fonts
+            let curated_cards = ui::typography::CURATED_READ_ALONG_FONTS
+                .into_iter()
+                .map(|font| {
+                    let selected = active_font.eq_ignore_ascii_case(font.family);
+                    let fam = gpui_kit::SharedString::new_static(font.family);
+                    let aria = format!("{}, {}", font.label, font.note);
+                    div()
+                        .id(format!("read-along-font-{}", font.family))
+                        .accessible_control(Role::RadioButton, aria, ring, None, None)
+                        .aria_selected(selected)
+                        .aria_toggled(if selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(10.))
+                        .min_w(px(192.))
+                        .flex_1()
+                        .rounded(px(10.))
+                        .bg(if selected {
+                            theme.accent.tint
+                        } else {
+                            theme.colors.window
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            theme.accent.text
+                        } else {
+                            theme.colors.hairline
+                        })
+                        .hover(|style| style.opacity(0.86))
+                        .active(|style| style.opacity(0.72))
+                        .on_click(cx.listener({
+                            let fam = fam.clone();
+                            move |this, _, _, cx| {
+                                this.set_read_along_font(fam.clone(), cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(fam.clone())
+                                .text_size(px(17.))
+                                .text_color(if selected {
+                                    theme.accent.text
+                                } else {
+                                    theme.colors.ink
+                                })
+                                .child("Aa"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .type_style(ui::text::BODY_MEDIUM)
+                                        .font_family(fam)
+                                        .truncate()
+                                        .child(font.label),
+                                )
+                                .child(
+                                    div()
+                                        .type_style(ui::text::FOOTNOTE)
+                                        .text_color(theme.colors.ink_secondary)
+                                        .truncate()
+                                        .child(font.note),
+                                ),
+                        )
+                        .children(selected.then(|| {
+                            ui::icon(Icon::Tick)
+                                .size(px(14.))
+                                .flex_none()
+                                .text_color(theme.accent.text)
+                        }))
+                })
+                .collect::<Vec<_>>();
+
+            // Added / imported fonts (Google Fonts, direct URLs, local files)
+            let custom_chips = self
+                .custom_fonts
+                .iter()
+                .enumerate()
+                .map(|(index, custom)| {
+                    let selected = active_font.eq_ignore_ascii_case(&custom.family);
+                    let fam = gpui_kit::SharedString::from(custom.family.clone());
+                    let remove_family = custom.family.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .rounded(px(10.))
+                        .bg(if selected {
+                            theme.accent.tint
+                        } else {
+                            theme.colors.window
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            theme.accent.text
+                        } else {
+                            theme.colors.hairline
+                        })
+                        .child(
+                            div()
+                                .id(("read-along-custom-font", index))
+                                .accessible_control(
+                                    Role::RadioButton,
+                                    format!("{}, {}", custom.label, custom.source.label()),
+                                    ring,
+                                    None,
+                                    None,
+                                )
+                                .aria_selected(selected)
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .pl(px(11.))
+                                .pr(px(8.))
+                                .py(px(7.))
+                                .hover(|style| style.opacity(0.84))
+                                .on_click(cx.listener({
+                                    let fam = fam.clone();
+                                    move |this, _, _, cx| {
+                                        this.set_read_along_font(fam.clone(), cx);
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .type_style(ui::text::BODY_MEDIUM)
+                                        .font_family(fam)
+                                        .child(custom.label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .type_style(ui::text::FOOTNOTE)
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child(custom.source.label()),
+                                )
+                                .children(selected.then(|| {
+                                    ui::icon(Icon::Tick)
+                                        .size(px(13.))
+                                        .text_color(theme.accent.text)
+                                })),
+                        )
+                        .child(
+                            IconButton::new(("read-along-remove-font", index), Icon::Cancel, 12.)
+                                .hit_area(28.)
+                                .color(theme.colors.ink_secondary)
+                                .hover_fill(theme.colors.fill)
+                                .tooltip(format!("Remove {}", custom.label))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_custom_font(remove_family.clone(), cx);
+                                })),
+                        )
+                })
+                .collect::<Vec<_>>();
+
+            let mut download_btn = Button::new("settings-font-download")
+                .label(if self.font_import_busy {
+                    "Adding…"
+                } else {
+                    "Add font"
+                })
+                .variant(ButtonVariant::Primary);
+            if !self.font_import_busy {
+                download_btn = download_btn.on_click(cx.listener(|this, _, _, cx| {
+                    this.import_font_from_input(cx);
+                }));
+            }
+            let mut file_btn = Button::new("settings-font-from-file")
+                .label("From file…")
+                .icon(Icon::Folder);
+            if !self.font_import_busy {
+                file_btn = file_btn.on_click(cx.listener(|this, _, _, cx| {
+                    this.choose_local_font_files(cx);
+                }));
+            }
+
+            let add_any_block = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().type_style(ui::text::BODY_MEDIUM).child("Add any font"))
+                        .child(
+                            div()
+                                .type_style(ui::text::CAPTION)
+                                .text_color(theme.colors.ink_secondary)
+                                .child(
+                                    "Paste a Google Font name, Google Fonts link, direct .ttf/.otf URL, or pick local font files. Saved for offline reading.",
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                TextField::new(&self.font_import_input)
+                                    .aria_label("Google Font name, Google Fonts link, or font URL"),
+                            ),
+                        )
+                        .child(download_btn)
+                        .child(file_btn),
+                )
+                .children(self.font_import_notice.as_ref().map(|(is_error, msg)| {
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(if *is_error {
+                            theme.accent.text
+                        } else {
+                            theme.colors.ink_secondary
+                        })
+                        .child(msg.clone())
+                }))
+                .when(!custom_chips.is_empty(), |el| {
+                    el.child(div().flex().flex_wrap().gap(px(8.)).children(custom_chips))
+                });
+
+            // Installed device fonts (searchable, cross-platform macOS/Windows/Linux)
+            let system_filter = self
+                .font_system_search
+                .read(cx)
+                .value()
+                .trim()
+                .to_lowercase();
+            let filtered_system: Vec<&String> = self
+                .system_fonts
+                .iter()
+                .filter(|name| {
+                    system_filter.is_empty() || name.to_lowercase().contains(&system_filter)
+                })
+                .collect();
+            let display_cap = if system_filter.is_empty() { 80 } else { 120 };
+            let total_matched = filtered_system.len();
+            let mut shown_system: Vec<&String> =
+                filtered_system.iter().take(display_cap).copied().collect();
+            // Always keep the active installed font visible even if past the display cap.
+            if let Some(active_entry) = filtered_system
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(active_font.as_ref()))
+                && !shown_system
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(active_entry))
+            {
+                shown_system.insert(0, active_entry);
+            }
+
+            let system_count_label = if system_filter.is_empty() {
+                format!("{} installed", self.system_fonts.len())
+            } else {
+                format!("{total_matched} matching")
+            };
+
+            let system_rows = shown_system
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let selected = active_font.eq_ignore_ascii_case(name);
+                    let fam = gpui_kit::SharedString::from(name.clone());
+                    let fill = theme.colors.fill;
+                    div()
+                        .id(("read-along-system-font", index))
+                        .accessible_control(Role::RadioButton, name.clone(), ring, None, None)
+                        .aria_selected(selected)
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(7.))
+                        .bg(if selected {
+                            theme.accent.tint
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .hover(move |style| {
+                            if selected {
+                                style.opacity(0.9)
+                            } else {
+                                style.bg(fill)
+                            }
+                        })
+                        .on_click(cx.listener({
+                            let fam = fam.clone();
+                            move |this, _, _, cx| {
+                                this.set_read_along_font(fam.clone(), cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .type_style(if selected {
+                                    ui::text::BODY_MEDIUM
+                                } else {
+                                    ui::text::BODY
+                                })
+                                .font_family(fam.clone())
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .font_family(fam)
+                                        .text_size(px(14.))
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child("Aa"),
+                                )
+                                .children(selected.then(|| {
+                                    ui::icon(Icon::Tick)
+                                        .size(px(13.))
+                                        .text_color(theme.accent.text)
+                                })),
+                        )
+                })
+                .collect::<Vec<_>>();
+
+            let system_list_body = if system_rows.is_empty() {
+                div()
+                    .px(px(12.))
+                    .py(px(14.))
+                    .type_style(ui::text::CAPTION)
+                    .text_color(theme.colors.ink_secondary)
+                    .child(if system_filter.is_empty() {
+                        device_copy("No additional fonts reported on this Mac.")
+                    } else {
+                        format!("No installed fonts match “{system_filter}”.")
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .id("settings-system-fonts-scroll")
+                    .max_h(px(176.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(system_rows)
+                    .when(total_matched > display_cap, |el| {
+                        el.child(
+                            div()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .border_t_1()
+                                .border_color(theme.colors.hairline)
+                                .type_style(ui::text::FOOTNOTE)
+                                .text_color(theme.colors.ink_secondary)
+                                .child(format!(
+                                    "Showing {display_cap} of {total_matched} — type above to search all installed fonts."
+                                )),
+                        )
+                    })
+                    .into_any_element()
+            };
+
+            let system_fonts_block = div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .type_style(ui::text::BODY_MEDIUM)
+                                .child(device_copy("Installed on this Mac")),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::FOOTNOTE)
+                                .text_color(theme.colors.ink_secondary)
+                                .child(system_count_label),
+                        ),
+                )
+                .child(
+                    TextField::new(&self.font_system_search)
+                        .aria_label(device_copy("Filter fonts installed on this Mac")),
+                )
+                .child(
+                    div()
+                        .rounded(px(10.))
+                        .bg(theme.colors.window)
+                        .border_1()
+                        .border_color(theme.colors.hairline)
+                        .overflow_hidden()
+                        .child(system_list_body),
+                );
+
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().type_style(ui::text::CALLOUT).child("Font"))
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(theme.colors.ink_secondary)
+                                    .child("Choose a reading typeface for Read along in Now Playing and the mini player."),
+                            ),
+                    )
+                    .child(preview_strip)
+                    .child(div().flex().flex_wrap().gap(px(8.)).children(curated_cards))
+                    .child(add_any_block)
+                    .child(system_fonts_block)
+                    .into_any_element(),
+            );
+        }
 
         if query_matches(
             query,
@@ -756,15 +1531,14 @@ impl Shell {
             ],
         ) {
             let weak = cx.entity().downgrade();
-            let word_toggle = Switch::new(
-                "read-along-word-by-word",
-                settings.read_along_word_by_word,
-            )
-            .aria_label("Read along word by word")
-            .aria_description("Short lines in larger type, each word lit as it is spoken.")
-            .on_toggle(move |on, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
-            });
+            let word_toggle =
+                Switch::new("read-along-word-by-word", settings.read_along_word_by_word)
+                    .aria_label("Read along word by word")
+                    .aria_description("Short lines in larger type, each word lit as it is spoken.")
+                    .on_toggle(move |on, _, cx| {
+                        let _ =
+                            weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
+                    });
             rows.push(
                 setting_row(
                     "Read along word by word".into(),
@@ -1164,11 +1938,7 @@ impl Shell {
     }
 
     /// The version, and "Check for Updates…" in release builds.
-    fn about_settings(
-        &self,
-        query: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::AnyElement> {
+    fn about_settings(&self, query: &str, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
 
@@ -1220,7 +1990,9 @@ impl Shell {
 
         if query_matches(
             query,
-            &["about", "feedback", "bug", "idea", "report", "contact", "help"],
+            &[
+                "about", "feedback", "bug", "idea", "report", "contact", "help",
+            ],
         ) {
             rows.push(
                 setting_row(
@@ -1229,7 +2001,9 @@ impl Shell {
                         .into(),
                     Button::new("send-feedback")
                         .label("Send Feedback…")
-                        .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_feedback(window, cx)),
+                        ),
                     &theme,
                 )
                 .into_any_element(),
@@ -1396,35 +2170,29 @@ impl Shell {
         if query_matches(
             query,
             &[
-                "storage",
-                "download",
-                "quality",
-                "high",
-                "standard",
-                "audio",
-                "bitrate",
-                "size",
+                "storage", "download", "quality", "high", "standard", "audio", "bitrate", "size",
                 "offline",
             ],
         ) {
             let current = self.prefs.download_quality;
-            let qualities = backend::DownloadQuality::ALL
-                .into_iter()
-                .map(|quality| {
-                    Button::new(format!("download-quality-{}", quality.label()))
-                        .label(quality.label())
-                        .aria_label(format!("Download quality, {}", quality.label()))
-                        .toggled(quality == current)
-                        .variant(if quality == current {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_download_quality(quality, cx)
-                        }))
-                })
-                .collect::<Vec<_>>();
+            let qualities =
+                backend::DownloadQuality::ALL
+                    .into_iter()
+                    .map(|quality| {
+                        Button::new(format!("download-quality-{}", quality.label()))
+                            .label(quality.label())
+                            .aria_label(format!("Download quality, {}", quality.label()))
+                            .toggled(quality == current)
+                            .variant(if quality == current {
+                                ButtonVariant::Primary
+                            } else {
+                                ButtonVariant::Secondary
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_download_quality(quality, cx)
+                            }))
+                    })
+                    .collect::<Vec<_>>();
             let quality_caption = match current {
                 backend::DownloadQuality::High => {
                     "Best sound, about 55 MB per hour of listening. Applies to new downloads."
@@ -1727,7 +2495,10 @@ mod tests {
     fn active_index_for_scroll_follows_top_section_and_bottom_clamp() {
         assert_eq!(active_index_for_scroll(&[24., 400., 760., 1020.], false), 0);
         assert_eq!(active_index_for_scroll(&[-360., 16., 376., 636.], false), 1);
-        assert_eq!(active_index_for_scroll(&[-720., -344., 16., 276.], false), 2);
+        assert_eq!(
+            active_index_for_scroll(&[-720., -344., 16., 276.], false),
+            2
+        );
         // Short final section still activates when scrolled to the bottom.
         assert_eq!(active_index_for_scroll(&[-720., -344., 16., 276.], true), 3);
     }

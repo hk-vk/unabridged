@@ -349,8 +349,7 @@ fn save_headless_token(token: Option<&str>) {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
                 }
             }
         }
@@ -1916,9 +1915,7 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                 if !cloud_auth_failed {
                     set_state(ConnectionState::ConnectedOAuth);
                 }
-            } else if !cloud_auth_failed
-                && let Some((snap, prefs)) = &current
-            {
+            } else if !cloud_auth_failed && let Some((snap, prefs)) = &current {
                 let needs_keepalive = c
                     .last_push
                     .is_none_or(|prev| prev.elapsed() >= HEADLESS_KEEPALIVE);
@@ -2079,6 +2076,9 @@ impl IpcStream {
                 let base = PathBuf::from(val);
                 dirs.push(base.clone());
                 dirs.push(base.join("app/com.discordapp.Discord"));
+                dirs.push(base.join("app/com.discordapp.DiscordCanary"));
+                dirs.push(base.join("app/com.discordapp.DiscordPTB"));
+                dirs.push(base.join("app/dev.vencord.Vesktop"));
                 dirs.push(base.join("snap.discord"));
             }
         }
@@ -2126,7 +2126,7 @@ impl IpcStream {
     fn connect() -> io::Result<Self> {
         use std::fs::OpenOptions;
         for i in 0..10 {
-            let path = format!(r"\\?\pipe\discord-ipc-{i}");
+            let path = format!(r"\\.\pipe\discord-ipc-{i}");
             if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) {
                 return Ok(Self(file));
             }

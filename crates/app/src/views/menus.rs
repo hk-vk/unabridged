@@ -78,6 +78,8 @@ struct Choice {
     /// A disclosure chevron: whether it is open, and what toggling does.
     /// Toggling keeps the picker open.
     expand: Option<(bool, Pick)>,
+    /// Optional font family override for rendering `label` in its own typeface.
+    font_family: Option<SharedString>,
 }
 
 /// How a picker row reads.
@@ -377,6 +379,7 @@ fn picker(
                                     RowStyle::Plain if choice.indent == 0 => ui::text::BODY_MEDIUM,
                                     _ => ui::text::BODY,
                                 })
+                                .when_some(choice.font_family, |el, family| el.font_family(family))
                                 .text_color(match style {
                                     RowStyle::Heading | RowStyle::Quiet if !choice.selected => {
                                         colors.muted
@@ -543,6 +546,7 @@ impl Shell {
                         style: RowStyle::Plain,
                         indent: 0,
                         expand: None,
+                        font_family: None,
                     })
                     .collect();
             }
@@ -603,6 +607,7 @@ impl Shell {
                         style,
                         indent,
                         expand,
+                        font_family: None,
                     }
                 })
                 .collect()
@@ -700,6 +705,7 @@ impl Shell {
                         style: RowStyle::Radio,
                         indent: 0,
                         expand: None,
+                        font_family: None,
                     }
                 })
                 .collect()
@@ -720,8 +726,8 @@ impl Shell {
         )
     }
 
-    /// Read along's view: text size, sentences or word by word, where the spoken
-    /// line sits, and whether the lines ahead of it show.
+    /// Read along's view: text size, font, sentences or word by word, where
+    /// the spoken line sits, and whether the lines ahead of it show.
     pub(crate) fn read_along_view_picker(
         &self,
         id: &'static str,
@@ -731,7 +737,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let settings = cx.theme().settings;
+        let settings = cx.theme().settings.clone();
+        let active_font = settings.read_along_font_family();
+        let choices_settings = settings.clone();
+        let choices_active_font = active_font.clone();
         let choices: Choices = Rc::new(move |shell: &Shell| {
             let radio = |label: &str, selected: bool, pick: Pick| Choice {
                 label: label.to_string(),
@@ -742,9 +751,10 @@ impl Shell {
                 style: RowStyle::Radio,
                 indent: 0,
                 expand: None,
+                font_family: None,
             };
-            // Two groups, each a row that shows its choice and opens to the
-            // options; one open at a time keeps the menu short.
+            // Disclosure groups, each showing its current choice and opening
+            // to its options; one open at a time keeps the menu short.
             let group = |which: u8, label: &str, choice: &str| {
                 let open = shell.read_along_menu_open == Some(which);
                 let toggle: Pick = Rc::new(move |shell: &mut Shell, cx: &mut Context<Shell>| {
@@ -761,35 +771,124 @@ impl Shell {
                     style: RowStyle::Disclosure,
                     indent: 0,
                     expand: Some((open, toggle)),
+                    font_family: None,
                 }
             };
             let style = |on: bool| if on { "Word by word" } else { "Sentences" };
-            let mut rows = vec![group(2, "Style", style(settings.read_along_word_by_word))];
+            let active_font_label =
+                ui::typography::read_along_font_label(choices_active_font.as_ref());
+            let mut rows = vec![group(3, "Font", active_font_label)];
+            if shell.read_along_menu_open == Some(3) {
+                let mut listed_active = false;
+                for font in ui::typography::CURATED_READ_ALONG_FONTS {
+                    let selected = choices_active_font.eq_ignore_ascii_case(font.family);
+                    if selected {
+                        listed_active = true;
+                    }
+                    let fam = SharedString::new_static(font.family);
+                    rows.push(Choice {
+                        label: font.label.to_string(),
+                        detail: None,
+                        selected,
+                        pick: Rc::new({
+                            let fam = fam.clone();
+                            move |shell, cx| shell.set_read_along_font(fam.clone(), cx)
+                        }),
+                        stepper: None,
+                        style: RowStyle::Radio,
+                        indent: 0,
+                        expand: None,
+                        font_family: Some(fam),
+                    });
+                }
+                for custom in &shell.custom_fonts {
+                    let selected = choices_active_font.eq_ignore_ascii_case(&custom.family);
+                    if selected {
+                        listed_active = true;
+                    }
+                    let fam = SharedString::from(custom.family.clone());
+                    rows.push(Choice {
+                        label: custom.label.clone(),
+                        detail: Some(custom.source.label().to_string()),
+                        selected,
+                        pick: Rc::new({
+                            let fam = fam.clone();
+                            move |shell, cx| shell.set_read_along_font(fam.clone(), cx)
+                        }),
+                        stepper: None,
+                        style: RowStyle::Radio,
+                        indent: 0,
+                        expand: None,
+                        font_family: Some(fam),
+                    });
+                }
+                if !listed_active {
+                    let fam = choices_active_font.clone();
+                    rows.push(Choice {
+                        label: active_font_label.to_string(),
+                        detail: Some("Installed".to_string()),
+                        selected: true,
+                        pick: Rc::new({
+                            let fam = fam.clone();
+                            move |shell, cx| shell.set_read_along_font(fam.clone(), cx)
+                        }),
+                        stepper: None,
+                        style: RowStyle::Radio,
+                        indent: 0,
+                        expand: None,
+                        font_family: Some(fam),
+                    });
+                }
+                rows.push(Choice {
+                    label: "More fonts in Settings…".to_string(),
+                    detail: None,
+                    selected: false,
+                    pick: Rc::new(|shell, cx| shell.open_read_along_font_settings(cx)),
+                    stepper: None,
+                    style: RowStyle::Quiet,
+                    indent: 0,
+                    expand: None,
+                    font_family: None,
+                });
+            }
+            rows.push(group(
+                2,
+                "Style",
+                style(choices_settings.read_along_word_by_word),
+            ));
             if shell.read_along_menu_open == Some(2) {
                 rows.extend([false, true].into_iter().map(|on| {
                     radio(
                         style(on),
-                        settings.read_along_word_by_word == on,
+                        choices_settings.read_along_word_by_word == on,
                         Rc::new(move |shell, cx| shell.set_read_along_word_by_word(on, cx)),
                     )
                 }));
             }
-            rows.push(group(0, "Current line", settings.read_along_anchor.label()));
+            rows.push(group(
+                0,
+                "Current line",
+                choices_settings.read_along_anchor.label(),
+            ));
             if shell.read_along_menu_open == Some(0) {
                 rows.extend(ui::theme::ReadAlongAnchor::ALL.into_iter().map(|place| {
                     radio(
                         place.label(),
-                        settings.read_along_anchor == place,
+                        choices_settings.read_along_anchor == place,
                         Rc::new(move |shell, cx| shell.set_read_along_anchor(place, cx)),
                     )
                 }));
             }
-            rows.push(group(1, "Lines ahead", settings.read_along_ahead.label()));
+            rows.push(group(
+                1,
+                "Lines ahead",
+                choices_settings.read_along_ahead.label(),
+            ));
             if shell.read_along_menu_open == Some(1) {
                 rows.extend(ui::theme::ReadAlongAhead::ALL.into_iter().map(|ahead| {
                     radio(
                         ahead.label(),
-                        settings.read_along_ahead == ahead,
+                        choices_settings.read_along_ahead == ahead,
                         Rc::new(move |shell, cx| shell.set_read_along_ahead(ahead, cx)),
                     )
                 }));
@@ -801,6 +900,7 @@ impl Shell {
         let step_now = usize::from(settings.read_along_step);
         let at_min = settings.with_read_along_step(-1) == settings;
         let at_max = settings.with_read_along_step(1) == settings;
+        let header_font = active_font;
         let header: Header = Rc::new(move |_: &Shell, colors, weak| {
             let step = |id: &'static str, icon: Icon, delta: i8, off: bool| {
                 let weak = weak.clone();
@@ -875,7 +975,7 @@ impl Shell {
                                         .h(px(30.))
                                         .flex()
                                         .items_center()
-                                        .font_family(ui::typography::family::BOOK)
+                                        .font_family(header_font.clone())
                                         .text_size(px(18. * scale))
                                         .text_color(colors.ink)
                                         .child("Aa"),
@@ -897,7 +997,7 @@ impl Shell {
         picker(
             id,
             anchor,
-            220.,
+            248.,
             colors,
             trigger,
             "Read along text and display options",
@@ -933,6 +1033,7 @@ impl Shell {
                     style: RowStyle::Radio,
                     indent: 0,
                     expand: None,
+                    font_family: None,
                 })
                 .collect()
         });

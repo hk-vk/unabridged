@@ -682,11 +682,12 @@ impl Shell {
                     // timer's label the left side had no room and ran into the
                     // transport.
                     .when(self.read_along_open, |el| {
+                        let font_family = cx.theme().settings.read_along_font_family();
                         el.child(self.read_along_view_picker(
                             "read-along-view-menu",
                             gpui_kit::Anchor::BottomRight,
                             menus::PickerColors::field(palette),
-                            read_along_view_trigger(palette),
+                            read_along_view_trigger(palette, font_family),
                             window,
                             cx,
                         ))
@@ -898,11 +899,38 @@ impl Shell {
 
     /// Makes the read along text `delta` steps larger and saves it.
     pub(crate) fn step_read_along_size(&mut self, delta: i8, cx: &mut Context<Self>) {
-        let current = cx.theme().settings;
+        let current = cx.theme().settings.clone();
         let next = current.with_read_along_step(delta);
         if next != current {
             self.apply_appearance(next, cx);
         }
+    }
+
+    /// Changes the typeface used for read along lines and saves it.
+    pub(crate) fn set_read_along_font(
+        &mut self,
+        family: gpui_kit::SharedString,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = family.trim();
+        let normalized = if trimmed.is_empty() {
+            gpui_kit::SharedString::new_static(ui::typography::family::BOOK)
+        } else {
+            gpui_kit::SharedString::from(trimmed.to_owned())
+        };
+        let current = cx.theme().settings.clone();
+        if current.read_along_font == normalized {
+            return;
+        }
+        self.apply_appearance(
+            ui::ThemeSettings {
+                read_along_font: normalized,
+                ..current
+            },
+            cx,
+        );
+        self.read_along_follow.recenter();
+        self.mini_follow.recenter();
     }
 
     /// Moves where read along holds the spoken line, and saves it.
@@ -911,7 +939,7 @@ impl Shell {
         anchor: ui::theme::ReadAlongAnchor,
         cx: &mut Context<Self>,
     ) {
-        let current = cx.theme().settings;
+        let current = cx.theme().settings.clone();
         if current.read_along_anchor == anchor {
             return;
         }
@@ -942,7 +970,7 @@ impl Shell {
 
     /// Switches read along between whole sentences and word by word, and saves it.
     pub(crate) fn set_read_along_word_by_word(&mut self, on: bool, cx: &mut Context<Self>) {
-        let current = cx.theme().settings;
+        let current = cx.theme().settings.clone();
         if current.read_along_word_by_word == on {
             return;
         }
@@ -964,7 +992,7 @@ impl Shell {
         ahead: ui::theme::ReadAlongAhead,
         cx: &mut Context<Self>,
     ) {
-        let current = cx.theme().settings;
+        let current = cx.theme().settings.clone();
         if current.read_along_ahead != ahead {
             self.apply_appearance(
                 ui::ThemeSettings {
@@ -977,9 +1005,12 @@ impl Shell {
     }
 }
 
-/// The trigger for read along's view menu: "Aa" in the book face, in the
-/// field pill the dock's other controls use.
-fn read_along_view_trigger(palette: &ui::theme::BookPalette) -> gpui_kit::Div {
+/// The trigger for read along's view menu: "Aa" in the active read along face,
+/// in the field pill the dock's other controls use.
+fn read_along_view_trigger(
+    palette: &ui::theme::BookPalette,
+    font_family: gpui_kit::SharedString,
+) -> gpui_kit::Div {
     div()
         .h(px(ui::metrics::size::FIELD_PILL))
         .px(px(12.))
@@ -991,7 +1022,7 @@ fn read_along_view_trigger(palette: &ui::theme::BookPalette) -> gpui_kit::Div {
         .border_color(palette.on_field_track)
         .cursor_pointer()
         .hover(|style| style.bg(palette.on_field_track))
-        .font_family(ui::typography::family::BOOK)
+        .font_family(font_family)
         .text_color(palette.on_field)
         .child(div().text_size(px(17.)).child("A"))
         .child(div().text_size(px(13.)).child("a"))
@@ -1076,9 +1107,10 @@ pub(crate) fn read_along_list(
         &shell.read_along_follow
     };
     let reduce_motion = cx.reduce_motion();
-    let settings = cx.theme().settings;
+    let settings = cx.theme().settings.clone();
     let text_scale = settings.read_along_scale();
     let word_by_word = settings.read_along_word_by_word;
+    let font_family = settings.read_along_font_family();
     let message = |text: &str| {
         div()
             .type_style(ui::text::BODY)
@@ -1498,6 +1530,7 @@ pub(crate) fn read_along_list(
                             .flex_1()
                             .min_w_0()
                             .type_style(ui::text::BOOK_CAPTION.scaled(text_scale))
+                            .font_family(font_family.clone())
                             .text_color(base_color)
                             .child(highlight_matches(
                                 &text,
@@ -1622,11 +1655,18 @@ pub(crate) fn read_along_list(
     // Rows out of view are blanks of the height they last had, so a long
     // chapter costs no more to animate than a short one. Anything that could
     // change the heights draws every row again once.
+    let font_hash = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        font_family.as_ref().hash(&mut hasher);
+        hasher.finish()
+    };
     let layout = RowLayout {
         width: viewport.size.width,
         text_scale,
         rows: job.lines.len(),
         ahead: ahead_style,
+        font_hash,
     };
     let heights_known = follow.measured.replace(Some(layout)) == Some(layout);
     let mut list = div()
@@ -1724,6 +1764,7 @@ pub(crate) fn read_along_list(
                 }
                 .scaled(text_scale),
             )
+            .font_family(font_family.clone())
             .text_color(color)
             .on_click({
                 let entity = entity.clone();

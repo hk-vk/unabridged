@@ -33,6 +33,18 @@ impl Shell {
                 .placeholder("Search this chapter and chapter names")
                 .clean_on_escape()
         });
+        let font_system_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter installed fonts")
+                .clean_on_escape()
+        });
+        let font_import_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Google Font name, link, or .ttf/.otf URL")
+                .clean_on_escape()
+        });
+        let custom_fonts = fonts::load_manifest();
+        let system_fonts = fonts::system_font_names(cx, &custom_fonts);
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::Theme::sync_system_appearance(window.appearance(), cx);
@@ -97,6 +109,22 @@ impl Shell {
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.submit_sign_in_address(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &font_system_search,
+                |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &font_import_input,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.import_font_from_input(cx);
                     }
                 },
             ),
@@ -179,6 +207,12 @@ impl Shell {
             confirm_clear_downloads: false,
             confirm_speech_model: None,
             read_along_menu_open: None,
+            custom_fonts,
+            system_fonts,
+            font_system_search,
+            font_import_input,
+            font_import_busy: false,
+            font_import_notice: None,
             read_along_open: false,
             sleep_choice: "Off",
             prefs: backend::load_playback(),
