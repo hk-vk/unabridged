@@ -1,7 +1,92 @@
-//! Settings: appearance, account and storage.
+//! Settings: structured by category (Appearance, Read along, Discord, Account,
+//! Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
 use gpui_kit::{Role, Toggled};
-use ui::components::{AccessibleControlExt as _, Switch, window_focus_ring};
+use ui::components::{
+    AccessibleControlExt as _, NavDirection, Switch, nav_handles, window_focus_ring,
+};
+
+/// Top-level category tabs inside Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Appearance,
+    ReadAlong,
+    Discord,
+    Account,
+    Storage,
+    About,
+}
+
+impl SettingsTab {
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::Appearance,
+        SettingsTab::ReadAlong,
+        SettingsTab::Discord,
+        SettingsTab::Account,
+        SettingsTab::Storage,
+        SettingsTab::About,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "Appearance",
+            SettingsTab::ReadAlong => "Read along",
+            SettingsTab::Discord => "Discord",
+            SettingsTab::Account => "Account",
+            SettingsTab::Storage => "Storage",
+            SettingsTab::About => "About",
+        }
+    }
+
+    pub const fn icon(self) -> Icon {
+        match self {
+            SettingsTab::Appearance => Icon::PaintBoard,
+            SettingsTab::ReadAlong => Icon::Subtitle,
+            SettingsTab::Discord => Icon::Discord,
+            SettingsTab::Account => Icon::UserCircle,
+            SettingsTab::Storage => Icon::HardDrive,
+            SettingsTab::About => Icon::Settings,
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            SettingsTab::Appearance => "settings-tab-appearance",
+            SettingsTab::ReadAlong => "settings-tab-read-along",
+            SettingsTab::Discord => "settings-tab-discord",
+            SettingsTab::Account => "settings-tab-account",
+            SettingsTab::Storage => "settings-tab-storage",
+            SettingsTab::About => "settings-tab-about",
+        }
+    }
+}
+
+/// Case-insensitive multi-token search matcher: every whitespace-separated word
+/// in `query` must appear in at least one entry of `haystack`.
+pub(crate) fn query_matches(query: &str, haystack: &[&str]) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lowered: Vec<String> = haystack.iter().map(|s| s.to_lowercase()).collect();
+    trimmed.split_whitespace().all(|token| {
+        let needle = token.to_lowercase();
+        lowered.iter().any(|entry| entry.contains(&needle))
+    })
+}
+
+/// Joins rows with a 1px hairline divider between adjacent items.
+fn stack_rows(rows: Vec<gpui_kit::AnyElement>, hairline: gpui_kit::Hsla) -> gpui_kit::Div {
+    let mut column = div().flex().flex_col().gap(px(16.));
+    for (idx, row) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            column = column.child(div().h(px(1.)).bg(hairline));
+        }
+        column = column.child(row);
+    }
+    column
+}
 
 impl Shell {
     pub(crate) fn apply_appearance(&mut self, settings: ui::ThemeSettings, cx: &mut Context<Self>) {
@@ -23,213 +108,475 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn settings_view(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn available_settings_tabs(&self) -> Vec<SettingsTab> {
+        let has_account = matches!(self.account, Account::Ready(_));
+        let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files());
+        SettingsTab::ALL
+            .into_iter()
+            .filter(|tab| match tab {
+                SettingsTab::Account => has_account,
+                SettingsTab::Storage => has_storage,
+                _ => true,
+            })
+            .collect()
+    }
+
+    pub(crate) fn settings_view(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let theme = cx.theme().clone();
+        let query = self.settings_search.read(cx).value().trim().to_string();
+        let tabs = self.available_settings_tabs();
+        let active_tab = if tabs.contains(&self.settings_tab) {
+            self.settings_tab
+        } else {
+            SettingsTab::Appearance
+        };
+
+        let mut root = div().max_w(px(680.)).flex().flex_col().gap(px(24.));
+
+        if !query.is_empty() {
+            let mut matches: Vec<gpui_kit::AnyElement> = Vec::new();
+            if let Some(el) = self.appearance_settings(&query, cx) {
+                matches.push(el);
+            }
+            if let Some(el) = self.read_along_settings(&query, cx) {
+                matches.push(el);
+            }
+            if query_matches(
+                &query,
+                &[
+                    "discord",
+                    "rich presence",
+                    "rpc",
+                    "activity",
+                    "status",
+                    "share listening",
+                    "profile",
+                    "badge",
+                    "progress",
+                    "pause",
+                    "connect",
+                    "integrations",
+                ],
+            ) {
+                matches.push(self.discord_settings(cx));
+            }
+            if query_matches(
+                &query,
+                &[
+                    "account",
+                    "audible",
+                    "amazon",
+                    "store",
+                    "marketplace",
+                    "library",
+                    "refresh",
+                    "sign out",
+                    "logout",
+                    "connect",
+                    "sync",
+                ],
+            ) && let Some(el) = self.account_settings(cx)
+            {
+                matches.push(el);
+            }
+            if let Some(el) = self.storage_settings(&query, cx) {
+                matches.push(el);
+            }
+            if let Some(el) = self.about_settings(&query, cx) {
+                matches.push(el);
+            }
+
+            let count = matches.len();
+            let summary = if count == 0 {
+                format!("No settings match “{query}”")
+            } else {
+                format!(
+                    "{} matching {} for “{query}”",
+                    count,
+                    if count == 1 { "section" } else { "sections" }
+                )
+            };
+            let clear_bar = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .type_style(ui::text::CAPTION_MEDIUM)
+                        .text_color(theme.colors.ink_secondary)
+                        .child(summary),
+                )
+                .child(
+                    Button::new("settings-clear-search")
+                        .label("Clear")
+                        .icon(Icon::Cancel)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.settings_search
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            cx.notify();
+                        })),
+                );
+            root = root.child(clear_bar);
+
+            if matches.is_empty() {
+                root = root.child(
+                    div()
+                        .p(px(28.))
+                        .rounded(px(ui::metrics::radius::WINDOW))
+                        .bg(theme.colors.fill)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .type_style(ui::text::LABEL_STRONG)
+                                .child(format!("Nothing found for “{query}”")),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::CAPTION)
+                                .text_color(theme.colors.ink_secondary)
+                                .child(
+                                    "Try searching for theme, accent, dock, read along, whisper, discord, storage, or updates.",
+                                ),
+                        ),
+                );
+            } else {
+                root = root.child(div().flex().flex_col().gap(px(24.)).children(matches));
+            }
+            return root.into_any_element();
+        }
+
+        // Category tab bar with Left/Right/Home/End keyboard navigation.
+        let ring = window_focus_ring(cx);
+        let handles = nav_handles("settings-tabs", tabs.len(), window, cx);
+        let tab_items = tabs.into_iter().enumerate().map(|(index, tab)| {
+            let selected = tab == active_tab;
+            let fill = theme.colors.fill;
+            let focus_handle = handles.get(index).cloned();
+            div()
+                .id(tab.id())
+                .accessible_control(
+                    Role::Tab,
+                    tab.label(),
+                    ring,
+                    None,
+                    focus_handle.as_ref(),
+                )
+                .aria_selected(selected)
+                .aria_toggled(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .arrow_nav(handles.clone(), index, NavDirection::Horizontal, false)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .h(px(34.))
+                .px(px(12.))
+                .rounded(px(9.))
+                .bg(if selected {
+                    theme.accent.tint
+                } else {
+                    gpui_kit::transparent_black()
+                })
+                .hover(move |style| {
+                    if selected {
+                        style.opacity(0.88)
+                    } else {
+                        style.bg(fill)
+                    }
+                })
+                .active(|style| style.opacity(0.75))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings_tab = tab;
+                    cx.notify();
+                }))
+                .child(
+                    ui::icon(tab.icon())
+                        .size(px(15.))
+                        .text_color(if selected {
+                            theme.accent.text
+                        } else {
+                            theme.colors.ink_secondary
+                        }),
+                )
+                .child(
+                    div()
+                        .type_style(if selected {
+                            ui::text::BODY_MEDIUM
+                        } else {
+                            ui::text::BODY
+                        })
+                        .text_color(if selected {
+                            theme.accent.on_tint
+                        } else {
+                            theme.colors.ink
+                        })
+                        .child(tab.label()),
+                )
+        });
+
+        let tab_bar = div()
+            .id("settings-tab-bar")
+            .role(Role::TabList)
+            .aria_label("Settings categories")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(theme.colors.hairline)
+            .children(tab_items);
+
+        let body = match active_tab {
+            SettingsTab::Appearance => self.appearance_settings("", cx),
+            SettingsTab::ReadAlong => self.read_along_settings("", cx),
+            SettingsTab::Discord => Some(self.discord_settings(cx)),
+            SettingsTab::Account => self.account_settings(cx),
+            SettingsTab::Storage => self.storage_settings("", cx),
+            SettingsTab::About => self.about_settings("", cx),
+        };
+
+        root.child(tab_bar).children(body).into_any_element()
+    }
+
+    fn appearance_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         let settings = theme.settings;
-        let modes = ui::theme::Mode::ALL
-            .into_iter()
-            .map(|mode| {
-                let selected = settings.mode == mode;
-                Button::new(format!("appearance-mode-{}", mode.label()))
-                    .label(mode.label())
-                    .aria_label(format!("Mode, {}", mode.label()))
-                    .toggled(selected)
-                    .variant(if selected {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut settings = cx.theme().settings;
-                        settings.mode = mode;
-                        this.apply_appearance(settings, cx);
-                    }))
-            })
-            .collect::<Vec<_>>();
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+
+        if query_matches(
+            query,
+            &[
+                "appearance",
+                "mode",
+                "light",
+                "dark",
+                "automatic",
+                "system",
+                "theme",
+            ],
+        ) {
+            let modes = ui::theme::Mode::ALL
+                .into_iter()
+                .map(|mode| {
+                    let selected = settings.mode == mode;
+                    Button::new(format!("appearance-mode-{}", mode.label()))
+                        .label(mode.label())
+                        .aria_label(format!("Mode, {}", mode.label()))
+                        .toggled(selected)
+                        .variant(if selected {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut settings = cx.theme().settings;
+                            settings.mode = mode;
+                            this.apply_appearance(settings, cx);
+                        }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                setting_row(
+                    "Mode".into(),
+                    "Choose light, dark, or match your system.".into(),
+                    div().flex().gap(px(8.)).children(modes),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
         #[cfg(target_os = "macos")]
-        let icons = ui::theme::Mode::ALL
-            .into_iter()
-            .map(|mode| {
-                let selected = settings.app_icon == mode;
-                Button::new(format!("app-icon-{}", mode.label()))
-                    .label(mode.label())
-                    .aria_label(format!("App icon, {}", mode.label()))
-                    .toggled(selected)
-                    .variant(if selected {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut settings = cx.theme().settings;
-                        settings.app_icon = mode;
-                        this.apply_appearance(settings, cx);
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let ring = window_focus_ring(cx);
-        let accents = ui::theme::AccentTheme::ALL
-            .into_iter()
-            .map(|accent| {
-                let selected = settings.accent == accent;
-                let color =
-                    ui::theme::Accent::resolve(accent, theme.appearance, theme.colors.window);
-                let accent_label = format!("{}, {}", accent.name(), accent.note());
-                div()
-                    .id(format!("appearance-accent-{}", accent.name()))
-                    .accessible_control(Role::RadioButton, accent_label, ring, None, None)
-                    .aria_selected(selected)
-                    .aria_toggled(if selected {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(10.))
-                    .bg(if selected {
-                        theme.accent.tint
-                    } else {
-                        theme.colors.fill
-                    })
-                    .hover(|style| style.opacity(0.85))
-                    .active(|style| style.opacity(0.72))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let mut settings = cx.theme().settings;
-                        settings.accent = accent;
-                        this.apply_appearance(settings, cx);
-                    }))
-                    .child(div().size(px(24.)).rounded_full().bg(color.fill))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .type_style(ui::text::CALLOUT)
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .child(accent.name()),
-                            )
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child(accent.note()),
-                            ),
-                    )
-                    .children(selected.then(|| {
-                        ui::icon(Icon::Tick)
-                            .size(px(16.))
-                            .text_color(theme.accent.text)
-                    }))
-            })
-            .collect::<Vec<_>>();
-        let weak = cx.entity().downgrade();
-        let toggle = Switch::new("cover-tint", settings.tint_with_cover)
-            .aria_label("Tint Now Playing with the cover")
-            .aria_description("The player takes its colour from the book you are listening to.")
-            .on_toggle(move |on, _, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    let mut settings = cx.theme().settings;
-                    settings.tint_with_cover = on;
-                    this.apply_appearance(settings, cx);
-                });
-            });
-        let weak = cx.entity().downgrade();
-        let word_toggle = Switch::new("read-along-word-by-word", settings.read_along_word_by_word)
-            .aria_label("Read along word by word")
-            .aria_description("Short lines in larger type, each word lit as it is spoken.")
-            .on_toggle(move |on, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
-            });
-        let appearance = div().flex().flex_col().gap(px(20.)).child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(div().type_style(ui::text::BODY_MEDIUM).child("Mode"))
-                .child(div().flex().gap(px(10.)).children(modes)),
-        );
-        #[cfg(target_os = "macos")]
-        let appearance = appearance.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(div().type_style(ui::text::BODY_MEDIUM).child("App icon"))
-                .child(div().flex().gap(px(10.)).children(icons)),
-        );
-        let appearance = appearance
-            .child(
+        if query_matches(
+            query,
+            &["appearance", "app icon", "dock icon", "light", "dark", "automatic"],
+        ) {
+            let icons = ui::theme::Mode::ALL
+                .into_iter()
+                .map(|mode| {
+                    let selected = settings.app_icon == mode;
+                    Button::new(format!("app-icon-{}", mode.label()))
+                        .label(mode.label())
+                        .aria_label(format!("App icon, {}", mode.label()))
+                        .toggled(selected)
+                        .variant(if selected {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut settings = cx.theme().settings;
+                            settings.app_icon = mode;
+                            this.apply_appearance(settings, cx);
+                        }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                setting_row(
+                    "App icon".into(),
+                    "Choose which icon Unabridged uses in the Dock.".into(),
+                    div().flex().gap(px(8.)).children(icons),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        if query_matches(
+            query,
+            &[
+                "appearance",
+                "accent",
+                "theme",
+                "colour",
+                "color",
+                "ember",
+                "fjord",
+                "plum",
+                "moss",
+                "saffron",
+            ],
+        ) {
+            let ring = window_focus_ring(cx);
+            let accents = ui::theme::AccentTheme::ALL
+                .into_iter()
+                .map(|accent| {
+                    let selected = settings.accent == accent;
+                    let color =
+                        ui::theme::Accent::resolve(accent, theme.appearance, theme.colors.window);
+                    let accent_label = format!("{}, {}", accent.name(), accent.note());
+                    div()
+                        .id(format!("appearance-accent-{}", accent.name()))
+                        .accessible_control(Role::RadioButton, accent_label, ring, None, None)
+                        .aria_selected(selected)
+                        .aria_toggled(if selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .px(px(12.))
+                        .py(px(9.))
+                        .min_w(px(176.))
+                        .rounded(px(10.))
+                        .bg(if selected {
+                            theme.accent.tint
+                        } else {
+                            theme.colors.window
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            theme.accent.text
+                        } else {
+                            theme.colors.hairline
+                        })
+                        .hover(|style| style.opacity(0.86))
+                        .active(|style| style.opacity(0.72))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut settings = cx.theme().settings;
+                            settings.accent = accent;
+                            this.apply_appearance(settings, cx);
+                        }))
+                        .child(div().size(px(18.)).flex_none().rounded_full().bg(color.fill))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .type_style(ui::text::BODY_MEDIUM)
+                                        .child(accent.name()),
+                                )
+                                .child(
+                                    div()
+                                        .type_style(ui::text::FOOTNOTE)
+                                        .text_color(theme.colors.ink_secondary)
+                                        .truncate()
+                                        .child(accent.note()),
+                                ),
+                        )
+                        .children(selected.then(|| {
+                            ui::icon(Icon::Tick)
+                                .size(px(14.))
+                                .flex_none()
+                                .text_color(theme.accent.text)
+                        }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(div().type_style(ui::text::BODY_MEDIUM).child("Accent theme"))
-                    .children(accents),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .type_style(ui::text::CALLOUT)
-                                    .child("Tint Now Playing with the cover"),
-                            )
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child(
-                                        "The player takes its colour from the book you are listening to.",
-                                    ),
-                            ),
-                    )
-                    .child(toggle),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(
-                                div()
-                                    .type_style(ui::text::CALLOUT)
-                                    .child("Read along word by word"),
-                            )
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child(
-                                        "Short lines in larger type, each word lit as it is spoken.",
-                                    ),
-                            ),
-                    )
-                    .child(word_toggle),
+                    .child(div().type_style(ui::text::CALLOUT).child("Accent theme"))
+                    .child(div().flex().flex_wrap().gap(px(8.)).children(accents))
+                    .into_any_element(),
             );
+        }
+
+        if query_matches(
+            query,
+            &[
+                "appearance",
+                "tint",
+                "now playing",
+                "cover",
+                "colour",
+                "color",
+                "player",
+            ],
+        ) {
+            let weak = cx.entity().downgrade();
+            let toggle = Switch::new("cover-tint", settings.tint_with_cover)
+                .aria_label("Tint Now Playing with the cover")
+                .aria_description(
+                    "The player takes its colour from the book you are listening to.",
+                )
+                .on_toggle(move |on, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        let mut settings = cx.theme().settings;
+                        settings.tint_with_cover = on;
+                        this.apply_appearance(settings, cx);
+                    });
+                });
+            rows.push(
+                setting_row(
+                    "Tint Now Playing with the cover".into(),
+                    "The player takes its colour from the book you are listening to.".into(),
+                    toggle,
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
         #[cfg(target_os = "macos")]
-        let appearance = {
+        if query_matches(
+            query,
+            &["appearance", "dock", "cover", "progress", "icon", "book"],
+        ) {
             let weak = cx.entity().downgrade();
             let dock_toggle = Switch::new("dock-cover", self.prefs.dock_cover)
                 .aria_label("Show the book in the Dock")
@@ -244,71 +591,71 @@ impl Shell {
                         cx.notify();
                     });
                 });
-            appearance.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.))
-                            .child(div().type_style(ui::text::CALLOUT).child("Show the book in the Dock"))
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child("While a book is loaded, the Dock icon shows its cover and progress."),
-                            ),
-                    )
-                    .child(dock_toggle),
-            )
-        };
-        div()
-            .max_w(px(640.))
-            .flex()
-            .flex_col()
-            .gap(px(32.))
-            .child(settings_section(
-                Icon::PaintBoard,
-                "Appearance",
-                appearance,
-                cx,
-            ))
-            .child(self.discord_settings(cx))
-            .children(self.account_settings(cx))
-            .children(self.storage_settings(cx))
-            .children(self.speech_settings(cx))
-            .child(self.about_settings(cx))
-            .into_any_element()
-    }
-
-    /// Switches read along to Whisper with `model`, downloading it first if
-    /// it isn't on this Mac.
-    fn use_whisper_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
-        let switched = self.set_read_along_engine(crate::transcript::Preference::Whisper, cx);
-        if crate::whisper::selected() != model {
-            self.choose_speech_model(model, cx);
-        } else if switched {
-            self.retry_read_along(cx);
+            rows.push(
+                setting_row(
+                    "Show the book in the Dock".into(),
+                    "While a book is loaded, the Dock icon shows its cover and progress.".into(),
+                    dock_toggle,
+                    &theme,
+                )
+                .into_any_element(),
+            );
         }
-    }
 
-    /// Read along's engine and the downloaded Whisper model. Where this Mac
-    /// has Apple's speech recognition, the listener picks Automatic, Apple or
-    /// a Whisper model; elsewhere only the downloaded model can be switched
-    /// or removed. With no choice to make there is nothing to show here
-    /// (first-time download happens in Read along with progress).
-    fn speech_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        use crate::transcript::Preference;
-        let ready = matches!(crate::whisper::status(), Ok(crate::whisper::Status::Ready));
-        let apple = crate::transcript::apple_available();
-        if !apple && !ready && !self.speech_model_busy {
+        if rows.is_empty() {
             return None;
         }
+        let content = stack_rows(rows, theme.colors.hairline);
+        Some(settings_section(Icon::PaintBoard, "Appearance", content, cx))
+    }
+
+    /// Unified Read along settings: display behaviour, speech recognition
+    /// engine, and downloaded Whisper model management.
+    fn read_along_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        use crate::transcript::Preference;
         let theme = cx.theme().clone();
+        let settings = theme.settings;
+        let ready = matches!(crate::whisper::status(), Ok(crate::whisper::Status::Ready));
+        let apple = crate::transcript::apple_available();
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "word by word",
+                "captions",
+                "lyrics",
+                "transcript",
+                "highlight",
+                "text",
+            ],
+        ) {
+            let weak = cx.entity().downgrade();
+            let word_toggle = Switch::new(
+                "read-along-word-by-word",
+                settings.read_along_word_by_word,
+            )
+            .aria_label("Read along word by word")
+            .aria_description("Short lines in larger type, each word lit as it is spoken.")
+            .on_toggle(move |on, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
+            });
+            rows.push(
+                setting_row(
+                    "Read along word by word".into(),
+                    "Short lines in larger type, each word lit as it is spoken.".into(),
+                    word_toggle,
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
         let current = crate::whisper::selected();
         let preference = crate::transcript::preference();
         let model_button = |model: crate::whisper::Model, label: String, selected: bool| {
@@ -321,10 +668,25 @@ impl Shell {
                     ButtonVariant::Secondary
                 })
         };
-        let mut body = div().flex().flex_col().gap(px(14.));
-        if apple {
-            // Apple's is offered unless the book playing is in a language it
-            // doesn't know (or it's already the choice, so that shows).
+
+        if apple
+            && query_matches(
+                query,
+                &[
+                    "read along",
+                    "speech",
+                    "recognition",
+                    "engine",
+                    "apple",
+                    "whisper",
+                    "transcript",
+                    "model",
+                    "automatic",
+                    "accurate",
+                    "fast",
+                ],
+            )
+        {
             let locale = self.read_along.as_ref().map(|read| read.locale);
             let apple_offered = preference == Preference::Apple
                 || locale
@@ -368,7 +730,6 @@ impl Shell {
                     if this.speech_model_busy {
                         return;
                     }
-                    // A model that isn't on this Mac yet asks before downloading.
                     if !crate::whisper::installed(model) {
                         this.confirm_speech_model = Some(model);
                     } else {
@@ -388,7 +749,7 @@ impl Shell {
                     "Whisper, an open speech model, for every book. Fast runs smoothly on most computers; Most accurate is better with accents and names."
                 }
             };
-            body = body.child(
+            rows.push(
                 div()
                     .flex()
                     .flex_col()
@@ -431,10 +792,27 @@ impl Shell {
                                 ),
                             &theme,
                         )
-                    })),
+                    }))
+                    .into_any_element(),
             );
         }
-        if ready || self.speech_model_busy {
+
+        if (ready || self.speech_model_busy)
+            && query_matches(
+                query,
+                &[
+                    "read along",
+                    "whisper",
+                    "speech",
+                    "model",
+                    "download",
+                    "remove",
+                    "transcript",
+                    "accurate",
+                    "fast",
+                ],
+            )
+        {
             let caption = if self.speech_model_busy {
                 let progress = self.speech_model_progress.as_ref().map_or(0., |p| {
                     f32::from_bits(p.load(std::sync::atomic::Ordering::Relaxed))
@@ -473,7 +851,6 @@ impl Shell {
                 action,
                 &theme,
             ));
-            // With Apple's on offer the models are picked in the row above.
             if !apple {
                 let model_buttons = crate::whisper::Model::choices()
                     .into_iter()
@@ -497,12 +874,42 @@ impl Shell {
                         .children(model_buttons),
                 );
             }
-            if apple {
-                body = body.child(div().h(px(1.)).bg(theme.colors.hairline));
-            }
-            body = body.child(model_row);
+            rows.push(model_row.into_any_element());
+        } else if !apple
+            && query_matches(
+                query,
+                &["read along", "whisper", "speech", "model", "transcript"],
+            )
+        {
+            rows.push(
+                setting_row(
+                    "Speech model".into(),
+                    device_copy(
+                        "Not downloaded yet. Open Read along while listening to download an on-device Whisper model onto this Mac.",
+                    ),
+                    div(),
+                    &theme,
+                )
+                .into_any_element(),
+            );
         }
-        Some(settings_section(Icon::Download, "Read along", body, cx))
+
+        if rows.is_empty() {
+            return None;
+        }
+        let content = stack_rows(rows, theme.colors.hairline);
+        Some(settings_section(Icon::Subtitle, "Read along", content, cx))
+    }
+
+    /// Switches read along to Whisper with `model`, downloading it first if
+    /// it isn't on this Mac.
+    fn use_whisper_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
+        let switched = self.set_read_along_engine(crate::transcript::Preference::Whisper, cx);
+        if crate::whisper::selected() != model {
+            self.choose_speech_model(model, cx);
+        } else if switched {
+            self.retry_read_along(cx);
+        }
     }
 
     /// Uses Whisper `model` from now on: straight away when it's downloaded,
@@ -637,94 +1044,141 @@ impl Shell {
     }
 
     /// The version, and "Check for Updates…" in release builds.
-    fn about_settings(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn about_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
-        let updates = crate::UPDATES_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed);
-        let (caption, action) = if updates {
-            self.update_status(cx)
-        } else {
-            (
-                "This copy was built locally, so it doesn’t update itself.".into(),
-                div().into_any_element(),
-            )
-        };
-        let version_row = setting_row(
-            format!("Unabridged {}", env!("CARGO_PKG_VERSION")),
-            caption,
-            div()
+        let mut rows: Vec<gpui_kit::AnyElement> = Vec::new();
+
+        if query_matches(
+            query,
+            &[
+                "about",
+                "version",
+                "unabridged",
+                "updates",
+                "check for updates",
+                "what's new",
+                "whats new",
+                "changelog",
+                env!("CARGO_PKG_VERSION"),
+            ],
+        ) {
+            let updates = crate::UPDATES_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed);
+            let (caption, action) = if updates {
+                self.update_status(cx)
+            } else {
+                (
+                    "This copy was built locally, so it doesn’t update itself.".into(),
+                    div().into_any_element(),
+                )
+            };
+            rows.push(
+                setting_row(
+                    format!("Unabridged {}", env!("CARGO_PKG_VERSION")),
+                    caption,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            Button::new("whats-new-settings")
+                                .label("What’s New")
+                                .icon(Icon::Sparkles)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_whats_new(window, cx)
+                                })),
+                        )
+                        .child(action),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        if query_matches(
+            query,
+            &["about", "feedback", "bug", "idea", "report", "contact", "help"],
+        ) {
+            rows.push(
+                setting_row(
+                    "Feedback".into(),
+                    "Found a bug or have an idea? Tell the developer here. No account needed."
+                        .into(),
+                    Button::new("send-feedback")
+                        .label("Send Feedback…")
+                        .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        if query_matches(
+            query,
+            &[
+                "about",
+                "star",
+                "github",
+                "coffee",
+                "buy me a coffee",
+                "sponsor",
+                "donate",
+                "support",
+                "open source",
+            ],
+        ) {
+            let links = div()
                 .flex()
-                .items_center()
+                .flex_wrap()
                 .gap(px(10.))
                 .child(
-                    Button::new("whats-new-settings")
-                        .label("What’s New")
-                        .icon(Icon::Sparkles)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_whats_new(window, cx)),
-                        ),
+                    Button::new("star-on-github")
+                        .label("Star on GitHub")
+                        .icon(Icon::Github)
+                        .on_click(|_, _, cx| cx.open_url(crate::REPOSITORY_URL)),
                 )
-                .child(action),
-            &theme,
-        );
-        let feedback_row = setting_row(
-            "Feedback".into(),
-            "Found a bug or have an idea? Tell the developer here. No account needed.".into(),
-            Button::new("send-feedback")
-                .label("Send Feedback…")
-                .on_click(cx.listener(|this, _, window, cx| this.open_feedback(window, cx))),
-            &theme,
-        );
-        // A standing invitation, never a prompt: it only shows here. The same
-        // links as the website's "Like Unabridged?" line.
-        let links = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(10.))
-            .child(
-                Button::new("star-on-github")
-                    .label("Star on GitHub")
-                    .icon(Icon::Github)
-                    .on_click(|_, _, cx| cx.open_url(crate::REPOSITORY_URL)),
-            )
-            .child(
-                Button::new("buy-me-a-coffee")
-                    .label("Buy me a coffee")
-                    .image(COFFEE.clone())
-                    .on_click(|_, _, cx| cx.open_url(crate::COFFEE_URL)),
-            )
-            .child(
-                Button::new("sponsor-on-github")
-                    .label("Sponsor")
-                    .icon(Icon::Heart)
-                    .icon_color(gpui_kit::rgb(0xdb61a2).into())
-                    .on_click(|_, _, cx| cx.open_url(crate::SPONSOR_URL)),
+                .child(
+                    Button::new("buy-me-a-coffee")
+                        .label("Buy me a coffee")
+                        .image(COFFEE.clone())
+                        .on_click(|_, _, cx| cx.open_url(crate::COFFEE_URL)),
+                )
+                .child(
+                    Button::new("sponsor-on-github")
+                        .label("Sponsor")
+                        .icon(Icon::Heart)
+                        .icon_color(gpui_kit::rgb(0xdb61a2).into())
+                        .on_click(|_, _, cx| cx.open_url(crate::SPONSOR_URL)),
+                );
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(setting_row(
+                        "Enjoying Unabridged?".into(),
+                        if cfg!(target_os = "macos") {
+                            "It’s free and open source. A star helps other Mac listeners find it, and a coffee keeps it going."
+                        } else {
+                            "It’s free and open source. A star helps other PC listeners find it, and a coffee keeps it going."
+                        }
+                        .into(),
+                        div(),
+                        &theme,
+                    ))
+                    .child(links)
+                    .into_any_element(),
             );
-        let star_row = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(setting_row(
-                "Enjoying Unabridged?".into(),
-                if cfg!(target_os = "macos") {
-                    "It’s free and open source. A star helps other Mac listeners find it, and a coffee keeps it going."
-                } else {
-                    "It’s free and open source. A star helps other PC listeners find it, and a coffee keeps it going."
-                }
-                .into(),
-                div(),
-                &theme,
-            ))
-            .child(links);
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(version_row)
-            .child(div().h(px(1.)).bg(theme.colors.hairline))
-            .child(feedback_row)
-            .child(div().h(px(1.)).bg(theme.colors.hairline))
-            .child(star_row);
-        settings_section(Icon::Settings, "About", content, cx)
+        }
+
+        if rows.is_empty() {
+            return None;
+        }
+        let content = stack_rows(rows, theme.colors.hairline);
+        Some(settings_section(Icon::Settings, "About", content, cx))
     }
 
     /// Sparkle reports in its own window on macOS.
@@ -803,7 +1257,11 @@ impl Shell {
         (caption, action.into_any_element())
     }
 
-    fn storage_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+    fn storage_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
         let Account::Ready(library) = &self.account else {
             return None;
         };
@@ -813,132 +1271,173 @@ impl Shell {
         }
         let theme = cx.theme().clone();
         let directory = backend::books_directory(&library.account_key)?;
+        let mut sections: Vec<gpui_kit::AnyElement> = Vec::new();
 
-        // Download quality: applies to new downloads.
-        let current = self.prefs.download_quality;
-        let qualities = backend::DownloadQuality::ALL
-            .into_iter()
-            .map(|quality| {
-                Button::new(format!("download-quality-{}", quality.label()))
-                    .label(quality.label())
-                    .aria_label(format!("Download quality, {}", quality.label()))
-                    .toggled(quality == current)
-                    .variant(if quality == current {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_download_quality(quality, cx)),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let quality_caption = match current {
-            backend::DownloadQuality::High => {
-                "Best sound, about 55 MB per hour of listening. Applies to new downloads."
-            }
-            backend::DownloadQuality::Standard => {
-                "Half the size, about 28 MB per hour. Voices still sound clear. Applies to new downloads."
-            }
-        };
-        let quality_row = setting_row(
-            "Download quality".into(),
-            quality_caption.into(),
-            div().flex().gap(px(8.)).children(qualities),
-            &theme,
-        );
-
-        // What is downloaded, and how to free the space.
-        let books = backend::downloaded_books(&library.account_key);
-        let total: u64 = books.iter().map(|book| book.bytes).sum();
-        let removable = books.iter().filter(|book| !self.in_use(&book.asin)).count();
-        let summary = match books.len() {
-            0 => "No books downloaded yet.".to_string(),
-            1 => format!(
-                "1 book, {} {}",
-                backend::size_label(total),
-                device_copy("on this Mac.")
-            ),
-            count => format!(
-                "{count} books, {} {}",
-                backend::size_label(total),
-                device_copy("on this Mac.")
-            ),
-        };
-        let caption = if self.confirm_clear_downloads {
-            let kept = books.len() - removable;
-            format!(
-                "Remove {} {}{} Your progress and bookmarks stay, and you can download them again.",
-                model::format::plural(removable as u64, "book"),
-                device_copy("from this Mac?"),
-                if kept > 0 {
-                    " The book you’re listening to stays."
-                } else {
-                    ""
-                }
-            )
-        } else {
-            summary
-        };
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(!self.confirm_clear_downloads, |row| {
-                row.child(
-                    Button::new("settings-reveal")
-                        .label(crate::file_browser::SHOW_LABEL)
-                        .icon(Icon::Folder)
+        if query_matches(
+            query,
+            &[
+                "storage",
+                "download",
+                "quality",
+                "high",
+                "standard",
+                "audio",
+                "bitrate",
+                "size",
+                "offline",
+            ],
+        ) {
+            let current = self.prefs.download_quality;
+            let qualities = backend::DownloadQuality::ALL
+                .into_iter()
+                .map(|quality| {
+                    Button::new(format!("download-quality-{}", quality.label()))
+                        .label(quality.label())
+                        .aria_label(format!("Download quality, {}", quality.label()))
+                        .toggled(quality == current)
+                        .variant(if quality == current {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = std::fs::create_dir_all(&directory);
-                            if let Err(error) = crate::file_browser::open(&directory, false) {
-                                this.download_notice = Some(format!(
-                                    "Could not open {}: {error}",
-                                    crate::file_browser::NAME
-                                ));
-                                cx.notify();
-                            }
-                        })),
-                )
-                .when(removable > 0, |row| {
-                    row.child(
-                        Button::new("settings-clear-downloads")
-                            .label("Remove all")
-                            .icon(Icon::Delete)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_clear_downloads = true;
-                                cx.notify();
-                            })),
-                    )
+                            this.set_download_quality(quality, cx)
+                        }))
                 })
-            })
-            .when(self.confirm_clear_downloads, |row| {
-                row.child(
-                    Button::new("settings-cancel-clear")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_clear_downloads = false;
-                            cx.notify();
-                        })),
+                .collect::<Vec<_>>();
+            let quality_caption = match current {
+                backend::DownloadQuality::High => {
+                    "Best sound, about 55 MB per hour of listening. Applies to new downloads."
+                }
+                backend::DownloadQuality::Standard => {
+                    "Half the size, about 28 MB per hour. Voices still sound clear. Applies to new downloads."
+                }
+            };
+            sections.push(
+                setting_row(
+                    "Download quality".into(),
+                    quality_caption.into(),
+                    div().flex().gap(px(8.)).children(qualities),
+                    &theme,
                 )
-                .child(
-                    Button::new("settings-confirm-clear")
-                        .label("Remove")
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.remove_all_downloads(cx))),
-                )
-            });
-        let downloads_row = setting_row("Downloaded books".into(), caption, actions, &theme);
+                .into_any_element(),
+            );
+        }
 
-        // One line per book, biggest first, each removable on its own.
-        let rows =
-            books.iter().map(|book| {
+        let books = backend::downloaded_books(&library.account_key);
+        let section_matches_downloads = query_matches(
+            query,
+            &[
+                "storage",
+                "downloaded",
+                "books",
+                "disk",
+                "space",
+                "folder",
+                "finder",
+                "remove",
+                "clear",
+                "offline",
+            ],
+        );
+        let matching_books: Vec<_> = books
+            .iter()
+            .filter_map(|book| {
                 let title = library
                     .items
                     .iter()
                     .find(|item| item.asin == book.asin)
                     .and_then(|item| item.product.title.clone())
                     .unwrap_or_else(|| book.asin.to_string());
+                if section_matches_downloads || query_matches(query, &[&title]) {
+                    Some((book, title))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if section_matches_downloads || !matching_books.is_empty() {
+            let total: u64 = books.iter().map(|book| book.bytes).sum();
+            let removable = books.iter().filter(|book| !self.in_use(&book.asin)).count();
+            let summary = match books.len() {
+                0 => "No books downloaded yet.".to_string(),
+                1 => format!(
+                    "1 book, {} {}",
+                    backend::size_label(total),
+                    device_copy("on this Mac.")
+                ),
+                count => format!(
+                    "{count} books, {} {}",
+                    backend::size_label(total),
+                    device_copy("on this Mac.")
+                ),
+            };
+            let caption = if self.confirm_clear_downloads {
+                let kept = books.len() - removable;
+                format!(
+                    "Remove {} {}{} Your progress and bookmarks stay, and you can download them again.",
+                    model::format::plural(removable as u64, "book"),
+                    device_copy("from this Mac?"),
+                    if kept > 0 {
+                        " The book you’re listening to stays."
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                summary
+            };
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(!self.confirm_clear_downloads, |row| {
+                    row.child(
+                        Button::new("settings-reveal")
+                            .label(crate::file_browser::SHOW_LABEL)
+                            .icon(Icon::Folder)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = std::fs::create_dir_all(&directory);
+                                if let Err(error) = crate::file_browser::open(&directory, false) {
+                                    this.download_notice = Some(format!(
+                                        "Could not open {}: {error}",
+                                        crate::file_browser::NAME
+                                    ));
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(removable > 0, |row| {
+                        row.child(
+                            Button::new("settings-clear-downloads")
+                                .label("Remove all")
+                                .icon(Icon::Delete)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_clear_downloads = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                })
+                .when(self.confirm_clear_downloads, |row| {
+                    row.child(
+                        Button::new("settings-cancel-clear")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_clear_downloads = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-confirm-clear")
+                            .label("Remove")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.remove_all_downloads(cx))),
+                    )
+                });
+            let downloads_row = setting_row("Downloaded books".into(), caption, actions, &theme);
+            let rows = matching_books.into_iter().map(|(book, title)| {
                 let in_use = self.in_use(&book.asin);
                 let asin = book.asin.clone();
                 div()
@@ -985,16 +1484,17 @@ impl Shell {
                     }))
             });
 
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(quality_row)
-            .child(div().h(px(1.)).bg(theme.colors.hairline))
-            .child(downloads_row)
-            .when(!books.is_empty(), |content| {
-                content.child(div().flex().flex_col().gap(px(2.)).children(rows))
-            });
+            let mut block = div().flex().flex_col().gap(px(12.)).child(downloads_row);
+            if !books.is_empty() {
+                block = block.child(div().flex().flex_col().gap(px(2.)).children(rows));
+            }
+            sections.push(block.into_any_element());
+        }
+
+        if sections.is_empty() {
+            return None;
+        }
+        let content = stack_rows(sections, theme.colors.hairline);
         Some(settings_section(Icon::HardDrive, "Storage", content, cx))
     }
 }
@@ -1075,4 +1575,31 @@ fn setting_row(
                 ),
         )
         .child(action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_matches_is_case_insensitive_and_multi_token() {
+        let hay = &["Read along", "Whisper speech model", "Most accurate"];
+        assert!(query_matches("", hay));
+        assert!(query_matches("   ", hay));
+        assert!(query_matches("whisper", hay));
+        assert!(query_matches("WHISPER accurate", hay));
+        assert!(query_matches("read model", hay));
+        assert!(!query_matches("whisper discord", hay));
+    }
+
+    #[test]
+    fn settings_tabs_have_unique_ids_and_labels() {
+        let mut ids = std::collections::HashSet::new();
+        let mut labels = std::collections::HashSet::new();
+        for tab in SettingsTab::ALL {
+            assert!(ids.insert(tab.id()));
+            assert!(labels.insert(tab.label()));
+        }
+        assert_eq!(SettingsTab::default(), SettingsTab::Appearance);
+    }
 }

@@ -655,7 +655,9 @@ impl Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                let input = if matches!(this.page, Page::Explore | Page::CatalogBook) {
+                let input = if this.page == Page::Settings {
+                    &this.settings_search
+                } else if matches!(this.page, Page::Explore | Page::CatalogBook) {
                     &this.search
                 } else {
                     &this.library_search
@@ -675,29 +677,21 @@ impl Shell {
                     .flex_col()
                     .child({
                         let search_slot = {
-                            let slot = div().child(
-                                if matches!(self.page, Page::Explore | Page::CatalogBook) {
-                                    SearchField::new(
-                                        &self.search,
-                                        if cfg!(target_os = "macos") {
-                                            "⌘F"
-                                        } else {
-                                            "Ctrl+F"
-                                        },
-                                    )
+                            let shortcut = if cfg!(target_os = "macos") {
+                                "⌘F"
+                            } else {
+                                "Ctrl+F"
+                            };
+                            let slot = div().child(if self.page == Page::Settings {
+                                SearchField::new(&self.settings_search, shortcut)
+                                    .aria_label("Search settings")
+                            } else if matches!(self.page, Page::Explore | Page::CatalogBook) {
+                                SearchField::new(&self.search, shortcut)
                                     .aria_label("Search the Audible catalog")
-                                } else {
-                                    SearchField::new(
-                                        &self.library_search,
-                                        if cfg!(target_os = "macos") {
-                                            "⌘F"
-                                        } else {
-                                            "Ctrl+F"
-                                        },
-                                    )
+                            } else {
+                                SearchField::new(&self.library_search, shortcut)
                                     .aria_label("Search your library")
-                                },
-                            );
+                            });
                             #[cfg(any(target_os = "windows", target_os = "linux"))]
                             let slot = chrome::no_drag(slot);
                             slot

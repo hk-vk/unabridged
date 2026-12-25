@@ -344,6 +344,8 @@ struct Shell {
     connecting_after_sign_in: bool,
     search: Entity<InputState>,
     library_search: Entity<InputState>,
+    settings_search: Entity<InputState>,
+    settings_tab: views::settings::SettingsTab,
     transcript_search: Entity<InputState>,
     transcript_search_scroll: gpui_kit::ScrollHandle,
     transcript_match_cursor: Option<usize>,

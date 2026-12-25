@@ -16,7 +16,7 @@ mod import;
 pub(crate) mod menus;
 pub(crate) mod mini_player;
 pub(crate) mod player;
-mod settings;
+pub(crate) mod settings;
 mod whats_new;
 
 use crate::*;
@@ -281,7 +281,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         if self.page == Page::Settings {
-            return self.settings_view(cx);
+            return self.settings_view(window, cx);
         }
         let library = match &self.account {
             Account::Ready(library) => library,

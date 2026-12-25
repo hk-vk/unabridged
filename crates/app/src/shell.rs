@@ -21,6 +21,11 @@ impl Shell {
         let library_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search titles, authors or narrators")
         });
+        let settings_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search settings")
+                .clean_on_escape()
+        });
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
         let transcript_search = cx.new(|cx| {
@@ -52,6 +57,14 @@ impl Shell {
                         } else if empty && this.page == Page::Search {
                             this.page = Page::Library;
                         }
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &settings_search,
+                |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
                 },
@@ -131,6 +144,8 @@ impl Shell {
             connecting_after_sign_in: false,
             search,
             library_search,
+            settings_search,
+            settings_tab: views::settings::SettingsTab::Appearance,
             transcript_search,
             transcript_search_scroll: Default::default(),
             transcript_match_cursor: None,
