@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Linux: skipping twice quickly goes where you asked.** The second skip could be lost, so the book carried on from the first one, or the place could flash back for a moment.
+
 ## 0.4.1
 
 - **Listen to your own audiobook files on Windows and Linux.** Drop files or a folder anywhere in the window, or choose them in On this PC (Ctrl+O). MP3, M4B, M4A, AAC, WAV, FLAC and AIFF work, chapters come from the files, a Libby download or a cue sheet, and a book split into many files plays as one without gaps. Your files stay where they are.

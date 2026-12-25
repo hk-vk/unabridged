@@ -886,7 +886,7 @@ mod platform {
 
     /// What a rate or position change needs; applied once the pipeline can
     /// take a seek (it cannot while still prerolling toward PAUSED).
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     struct PendingSeek {
         rate: f64,
         position: f64,
@@ -902,9 +902,11 @@ mod platform {
         ready: AtomicBool,
         error: Mutex<Option<String>>,
         rate: Mutex<f64>,
-        /// The last seek asked for, until position catches up with it.
+        /// The last seek asked for, until the pipeline has settled at it.
         seek_target: Mutex<Option<f64>>,
         pending: Mutex<Option<PendingSeek>>,
+        /// Held while a pending seek is applied, so it is applied once.
+        seeking: Mutex<()>,
         /// The caller knows the book's length better than a stream's
         /// container metadata does; when given, it wins.
         duration: Mutex<Option<f64>>,
@@ -1442,21 +1444,45 @@ mod platform {
     fn seek_with_rate(pipeline: &gst::Pipeline, shared: &Shared, position: f64) {
         let rate = *shared.rate.lock().unwrap_or_else(|e| e.into_inner());
         let position = position.max(0.);
-        *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
+        // Pending first: `settle` must never find the new target without it.
         *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(PendingSeek { rate, position });
+        *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = Some(position);
         apply_pending(pipeline, shared);
+    }
+
+    /// Lets the seek target go once the pipeline has settled at it. This asks
+    /// the pipeline rather than trusting `AsyncDone`: after two quick seeks
+    /// the first one's message arrives while the second is still landing.
+    /// Without a settled pipeline, as when a stream fails, the target stays.
+    fn settle(pipeline: &gst::Pipeline, shared: &Shared) {
+        let mut target = shared.seek_target.lock().unwrap_or_else(|e| e.into_inner());
+        if target.is_some()
+            && shared
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none()
+            && matches!(
+                pipeline.state(gst::ClockTime::ZERO).0,
+                Ok(gst::StateChangeSuccess::Success | gst::StateChangeSuccess::NoPreroll)
+            )
+        {
+            *target = None;
+        }
     }
 
     /// Runs the remembered seek once the pipeline can take it. A flushing
     /// seek while prerolling fails; the bus thread retries on every state
-    /// change, and each player call retries as well.
+    /// change, and each player call retries as well. One at a time: a seek
+    /// changes the state itself, and the bus thread repeating it then could
+    /// land after a newer seek and undo it.
     fn apply_pending(pipeline: &gst::Pipeline, shared: &Shared) {
-        let Some(PendingSeek { rate, position }) =
-            *shared.pending.lock().unwrap_or_else(|e| e.into_inner())
-        else {
+        let _seeking = shared.seeking.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(seek) = *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) else {
             return;
         };
+        let PendingSeek { rate, position } = seek;
         let result = pipeline.seek(
             rate,
             gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
@@ -1466,7 +1492,11 @@ mod platform {
             gst::ClockTime::ZERO,
         );
         if result.is_ok() {
-            *shared.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            // A newer seek may have been asked for meanwhile; that one stays.
+            let mut pending = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if *pending == Some(seek) {
+                *pending = None;
+            }
         }
     }
 
@@ -1519,7 +1549,9 @@ mod platform {
                 if closed.load(Ordering::Relaxed) {
                     return;
                 }
-                let Some(message) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) else {
+                let message = bus.timed_pop(gst::ClockTime::from_mseconds(200));
+                settle(&pipeline, &shared);
+                let Some(message) = message else {
                     continue;
                 };
                 match message.view() {
@@ -1540,11 +1572,6 @@ mod platform {
                         shared
                             .buffering
                             .store(buffering.percent() < 100, Ordering::Relaxed);
-                    }
-                    gst::MessageView::AsyncDone(_) => {
-                        // The seek has landed: the position query now answers
-                        // for real, so the optimistic target can go.
-                        *shared.seek_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     }
                     gst::MessageView::StateChanged(changed)
                         if changed
@@ -1607,6 +1634,7 @@ mod platform {
             rate: Mutex::new(1.),
             seek_target: Mutex::new(None),
             pending: Mutex::new(None),
+            seeking: Mutex::new(()),
             duration: Mutex::new(None),
         })
     }
@@ -1767,9 +1795,10 @@ mod platform {
         }
 
         pub fn position(&self) -> f64 {
-            // A seek answers with its target until the bus reports it done,
+            // A seek answers with its target until the pipeline settles at it,
             // so the bar never jumps back to the place it was leaving — and
             // a stream that never loads still reports its place.
+            settle(&self.pipeline, &self.shared);
             if let Some(seek) = *self
                 .shared
                 .seek_target
@@ -2213,6 +2242,43 @@ mod split_tests {
         let speed = (player.position() - from) / start.elapsed().as_secs_f64();
         assert!((1.5..2.8).contains(&speed), "played at {speed}x");
         assert!((player.rate() - 2.).abs() < 0.01);
+    }
+
+    /// The first skip landing must not end the wait for the second: the
+    /// place would jump back to the first one until the second landed too.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn skipping_again_before_landing_never_shows_the_older_place() {
+        let player = open();
+        player.play().unwrap();
+        for round in 0..60 {
+            player.seek(4.);
+            // A different gap each round, to meet the first skip as it lands.
+            std::thread::sleep(Duration::from_millis(round % 20));
+            player.seek(0.5);
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(150) {
+                let place = player.position();
+                assert!((0.45..1.5).contains(&place), "round {round}: at {place}");
+            }
+        }
+    }
+
+    /// A pause makes the pipeline settle again, as a skip does, but the last
+    /// skip is long over: its place must not come back.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn pausing_keeps_the_place_played_to_since_the_last_skip() {
+        let player = open();
+        player.play().unwrap();
+        player.seek(0.5);
+        wait_until(&player, 10., |p| p.position() > 1.5);
+        player.pause();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(300) {
+            let place = player.position();
+            assert!(place > 1.4, "went back to {place}");
+        }
     }
 }
 
