@@ -1512,8 +1512,8 @@ impl Shell {
                     )
                     .child(preview_strip)
                     .child(div().flex().flex_wrap().gap(px(8.)).children(curated_cards))
-                    .child(add_any_block)
                     .child(system_fonts_block)
+                    .child(add_any_block)
                     .into_any_element(),
             );
         }
