@@ -247,21 +247,20 @@ pub(crate) fn build_palette_rows(
     let download_row = (!exact_local_match).then(|| {
         let (label, subtitle) = match fonts::parse_font_request(trimmed) {
             Ok(fonts::FontRequest::DirectUrl(_)) => (
-                "Download font from URL".to_owned(),
-                "Save .ttf/.otf for offline reading".to_owned(),
+                "Download font from link".to_owned(),
+                "Saves offline for Read along".to_owned(),
             ),
             Ok(fonts::FontRequest::GoogleFamilies(ref fams)) if fams.len() == 1 => (
-                format!("Add “{}” from Google Fonts", fams[0]),
-                "Downloads once and saves offline".to_owned(),
+                format!("Download “{}”", fams[0]),
+                "From Google Fonts · saves offline".to_owned(),
             ),
-            Ok(fonts::FontRequest::GoogleFamilies(ref fams)) => (
-                format!("Add {} fonts from Google Fonts", fams.len()),
-                fams.join(", "),
-            ),
+            Ok(fonts::FontRequest::GoogleFamilies(ref fams)) => {
+                (format!("Download {} fonts", fams.len()), fams.join(", "))
+            }
             Err(err) => (format!("Try downloading “{trimmed}”"), err.to_string()),
         };
         PaletteRow {
-            heading: Some("Add from web".to_owned()),
+            heading: Some("Get from Google Fonts".to_owned()),
             item: PaletteItem::Download {
                 query: trimmed.to_owned(),
                 label,
@@ -531,7 +530,6 @@ impl Shell {
                     PaletteItem::Font {
                         family,
                         label,
-                        badge,
                         removable,
                         ..
                     } => {
@@ -570,7 +568,7 @@ impl Shell {
                                     .min_w_0()
                                     .cursor_pointer()
                                     .px(px(10.))
-                                    .py(px(7.))
+                                    .py(px(8.))
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -600,24 +598,12 @@ impl Shell {
                                             .truncate()
                                             .child(label.clone()),
                                     )
-                                    .child(
-                                        div()
+                                    .children(is_active.then(|| {
+                                        ui::icon(Icon::Tick)
+                                            .size(px(14.))
                                             .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(
-                                                div()
-                                                    .type_style(ui::text::FOOTNOTE)
-                                                    .text_color(colors.ink_secondary)
-                                                    .child(badge.clone()),
-                                            )
-                                            .children(is_active.then(|| {
-                                                ui::icon(Icon::Tick)
-                                                    .size(px(13.))
-                                                    .text_color(theme.accent.text)
-                                            })),
-                                    ),
+                                            .text_color(theme.accent.text)
+                                    })),
                             )
                             .when(*removable, |el| {
                                 el.child(
@@ -728,7 +714,7 @@ impl Shell {
             .as_ref()
             .and_then(|active| self.palettes.get(&active.asin).copied());
         let preview_palette = theme.book_palette(cover_palette);
-        let preview_scale = settings.read_along_scale().clamp(0.85, 1.25);
+        let preview_scale = settings.read_along_scale().clamp(0.82, 1.05);
         let (line_prev, line_curr, line_next, from_book) = self.font_preview_lines();
         let at_min = settings.with_read_along_step(-1) == settings;
         let at_max = settings.with_read_along_step(1) == settings;
@@ -808,6 +794,7 @@ impl Shell {
         let right_pane = div()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .p(px(18.))
             .flex()
             .flex_col()
@@ -815,11 +802,15 @@ impl Shell {
             .gap(px(14.))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(12.))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .items_baseline()
                             .justify_between()
@@ -850,24 +841,29 @@ impl Shell {
                                 div()
                                     .flex_none()
                                     .font_family(preview_family.clone())
-                                    .text_size(px(24.))
+                                    .text_size(px(22.))
                                     .text_color(colors.ink_secondary)
                                     .child("Aa"),
                             ),
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
                             .rounded(px(12.))
                             .bg(preview_palette.field)
                             .border_1()
                             .border_color(preview_palette.on_field_track)
-                            .px(px(18.))
-                            .py(px(18.))
+                            .px(px(16.))
+                            .py(px(15.))
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
+                            .gap(px(6.))
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
                                     .font_family(preview_family.clone())
                                     .text_color(preview_palette.on_field_muted.opacity(0.68))
@@ -875,6 +871,8 @@ impl Shell {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
                                     .font_family(preview_family.clone())
                                     .text_color(preview_palette.on_field)
@@ -882,6 +880,8 @@ impl Shell {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
                                     .font_family(preview_family)
                                     .text_color(preview_palette.on_field_muted.opacity(0.5))
@@ -901,9 +901,9 @@ impl Shell {
                                             .type_style(ui::text::FOOTNOTE)
                                             .text_color(preview_palette.on_field_muted)
                                             .child(if from_book {
-                                                "Live from this chapter"
+                                                "From this chapter"
                                             } else {
-                                                "Read along preview"
+                                                "Sample text"
                                             }),
                                     )
                                     .child(
@@ -990,11 +990,12 @@ impl Shell {
                     }
                 }),
             )
+            .occlude()
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
-            .w(px(740.))
-            .h(px(476.))
+            .w(px(680.))
+            .h(px(444.))
             .max_w(gpui_kit::relative(0.92))
             .max_h(gpui_kit::relative(0.86))
             .rounded(px(ui::metrics::radius::WINDOW))
@@ -1003,7 +1004,7 @@ impl Shell {
             .font_family(ui::typography::family::UI)
             .border_1()
             .border_color(colors.hairline)
-            .elevation(Elevation::FloatingPlayer, &theme, window)
+            .shadow_lg()
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -1057,7 +1058,7 @@ impl Shell {
                     .child(
                         div()
                             .id("font-palette-list")
-                            .w(px(308.))
+                            .w(px(268.))
                             .flex_none()
                             .h_full()
                             .overflow_y_scroll()
@@ -1086,7 +1087,7 @@ impl Shell {
                         div()
                             .type_style(ui::text::FOOTNOTE)
                             .text_color(colors.ink_secondary)
-                            .child("↑↓ Preview · ↵ Select or download · Esc Close"),
+                            .child("Click a font to use it · ↑↓ to preview · Esc to close"),
                     )
                     .child(
                         div()
@@ -1132,7 +1133,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(colors.shadow.opacity(0.24))
+                    .bg(colors.shadow.opacity(0.48))
                     .child(sheet),
             )
             .with_priority(2)

@@ -452,3 +452,195 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
     press_key(cx, "escape");
     assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_none()));
 }
+
+#[gpui::test]
+fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
+    cx: &mut TestAppContext,
+) {
+    init_test_ui(cx);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| {
+            let mut shell = Shell::new(window, cx);
+            shell.account = Account::Ready(backend::Library {
+                account_key: "test-key".into(),
+                marketplace: "Your files".into(),
+                items: vec![sample_local_item("LOCALBOOK1", "The Mountain Is You")],
+                offline: true,
+                listened: Default::default(),
+            });
+            let job = std::sync::Arc::new(std::sync::Mutex::new(transcript::Job {
+                phase: transcript::Phase::Ready,
+                lines: vec![
+                    phrases::Phrase {
+                        start: 0.0,
+                        end: 4.0,
+                        text: "The night was quiet along the ridge,".into(),
+                        words: Vec::new(),
+                        opens: true,
+                    },
+                    phrases::Phrase {
+                        start: 4.0,
+                        end: 9.0,
+                        text: "and every lantern along the harbor burned steady.".into(),
+                        words: Vec::new(),
+                        opens: false,
+                    },
+                    phrases::Phrase {
+                        start: 9.0,
+                        end: 14.0,
+                        text: "Somewhere below, a bell struck the half hour.".into(),
+                        words: Vec::new(),
+                        opens: true,
+                    },
+                ],
+                prepended: 0,
+            }));
+            shell.player = Some(ActivePlayer {
+                asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+                account_key: "test-key".into(),
+                title: "The Mountain Is You".into(),
+                player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
+                was_playing: false,
+                chapters: Vec::new(),
+                outline: Vec::new(),
+                chapters_loading: false,
+                stream: None,
+                streaming: true,
+                stall: None,
+            });
+            shell.read_along = Some(ReadAlong {
+                asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+                start_ms: 0,
+                started_at: 0.0,
+                seek_generation: 0,
+                locale: "en",
+                job,
+                downloading: false,
+            });
+            shell.read_along_open = true;
+            shell.page = Page::NowPlaying;
+            shell
+        });
+        Root::new(shell, window, cx)
+    });
+    let shell = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<Shell>().unwrap()
+    });
+    activate_and_draw(cx);
+
+    // 1. Now Playing with Read Along lines: exercise left-click seek & right-click context menu.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.seek_fraction(0.2, cx);
+            shell.open_read_along_context_menu(point(px(420.), px(260.)), window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_some()));
+
+    // Expand every disclosure group (Font=3, Style=2, Current line=0, Lines ahead=1) inside the context menu.
+    for group in [3u8, 2, 0, 1] {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.read_along_menu_open = Some(group);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    // Pick a font & step size while the context menu is open, then open Font Picker and dismiss context menu.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.set_read_along_font(gpui_kit::SharedString::new_static("Lexend"), cx);
+            shell.step_read_along_size(1, cx);
+            shell.step_read_along_size(-1, cx);
+            shell.open_font_picker(cx);
+            shell.close_read_along_context_menu(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.font_picker_open));
+
+    // 2. Font Picker modal: search local font, search Google Font (inline download row), arrow nav, Enter select.
+    for query in [
+        "Newsreader",
+        "Merriweather",
+        "https://fonts.google.com/specimen/Lora",
+        "",
+    ] {
+        cx.update(|window, cx| {
+            let input = shell.read(cx).font_picker_input.clone();
+            input.update(cx, |field, cx| field.set_value(query, window, cx));
+            window.draw(cx).clear(cx);
+        });
+    }
+    press_key(cx, "down");
+    press_key(cx, "up");
+    press_key(cx, "enter");
+    assert!(!shell.read_with(cx, |s, _| s.font_picker_open));
+
+    // 3. Settings page: jump to Read along, cycle every Settings tab, search, and open Discord Customize modal.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open_read_along_font_settings(cx));
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.page == Page::Settings));
+
+    for tab in views::settings::SettingsTab::ALL {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.settings_tab = tab;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    for q in ["font", "discord", "whisper", "zzzz-no-match", ""] {
+        cx.update(|window, cx| {
+            let input = shell.read(cx).settings_search.clone();
+            input.update(cx, |field, cx| field.set_value(q, window, cx));
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    // Exercise Settings → Read along font filter + curated selection + empty import error notice.
+    cx.update(|window, cx| {
+        let sys_search = shell.read(cx).font_system_search.clone();
+        sys_search.update(cx, |field, cx| field.set_value("a", window, cx));
+        shell.update(cx, |shell, cx| {
+            shell.set_read_along_font(
+                gpui_kit::SharedString::new_static("Atkinson Hyperlegible Next"),
+                cx,
+            );
+            shell.import_font_from_input(cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+
+    // 4. Discord Customize modal: open, toggle preferences, draw, and close with Escape.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_discord_sheet(window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.discord_sheet_open));
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.update_discord_prefs(
+                |p| {
+                    p.enabled = true;
+                    p.hide_when_paused = !p.hide_when_paused;
+                    p.badge = crate::discord::BadgeStyle::Book;
+                },
+                cx,
+            );
+        });
+        window.draw(cx).clear(cx);
+    });
+    press_key(cx, "escape");
+    assert!(!shell.read_with(cx, |s, _| s.discord_sheet_open));
+}

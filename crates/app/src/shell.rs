@@ -44,8 +44,7 @@ impl Shell {
                 .clean_on_escape()
         });
         let font_picker_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Search fonts, or paste a Google Font name / link / .ttf URL…")
+            InputState::new(window, cx).placeholder("Search fonts or type any Google Font name…")
         });
         let custom_fonts = fonts::load_manifest();
         let mut recent_fonts = fonts::load_recent_fonts();
