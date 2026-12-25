@@ -146,6 +146,7 @@ impl Shell {
             library_search,
             settings_search,
             settings_tab: views::settings::SettingsTab::Appearance,
+            settings_scroll: Default::default(),
             transcript_search,
             transcript_search_scroll: Default::default(),
             transcript_match_cursor: None,

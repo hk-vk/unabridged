@@ -128,14 +128,6 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let query = self.settings_search.read(cx).value().trim().to_string();
-        let tabs = self.available_settings_tabs();
-        let active_tab = if tabs.contains(&self.settings_tab) {
-            self.settings_tab
-        } else {
-            SettingsTab::Appearance
-        };
-
-        let mut root = div().max_w(px(680.)).flex().flex_col().gap(px(24.));
 
         if !query.is_empty() {
             let mut matches: Vec<gpui_kit::AnyElement> = Vec::new();
@@ -201,153 +193,236 @@ impl Shell {
                 )
             };
             let clear_bar = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
+                .flex_none()
+                .px(px(36.))
+                .py(px(12.))
+                .border_b_1()
+                .border_color(theme.colors.hairline)
                 .child(
                     div()
-                        .type_style(ui::text::CAPTION_MEDIUM)
-                        .text_color(theme.colors.ink_secondary)
-                        .child(summary),
-                )
-                .child(
-                    Button::new("settings-clear-search")
-                        .label("Clear")
-                        .icon(Icon::Cancel)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings_search
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            cx.notify();
-                        })),
-                );
-            root = root.child(clear_bar);
-
-            if matches.is_empty() {
-                root = root.child(
-                    div()
-                        .p(px(28.))
-                        .rounded(px(ui::metrics::radius::WINDOW))
-                        .bg(theme.colors.fill)
+                        .max_w(px(680.))
                         .flex()
-                        .flex_col()
                         .items_center()
-                        .gap(px(8.))
+                        .justify_between()
+                        .gap(px(12.))
                         .child(
                             div()
-                                .type_style(ui::text::LABEL_STRONG)
-                                .child(format!("Nothing found for “{query}”")),
+                                .type_style(ui::text::CAPTION_MEDIUM)
+                                .text_color(theme.colors.ink_secondary)
+                                .child(summary),
                         )
                         .child(
-                            div()
-                                .type_style(ui::text::CAPTION)
-                                .text_color(theme.colors.ink_secondary)
-                                .child(
-                                    "Try searching for theme, accent, dock, read along, whisper, discord, storage, or updates.",
-                                ),
+                            Button::new("settings-clear-search")
+                                .label("Clear")
+                                .icon(Icon::Cancel)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings_search
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    cx.notify();
+                                })),
                         ),
                 );
-            } else {
-                root = root.child(div().flex().flex_col().gap(px(24.)).children(matches));
-            }
-            return root.into_any_element();
-        }
 
-        // Category tab bar with Left/Right/Home/End keyboard navigation.
-        let ring = window_focus_ring(cx);
-        let handles = nav_handles("settings-tabs", tabs.len(), window, cx);
-        let tab_items = tabs.into_iter().enumerate().map(|(index, tab)| {
-            let selected = tab == active_tab;
-            let fill = theme.colors.fill;
-            let focus_handle = handles.get(index).cloned();
-            div()
-                .id(tab.id())
-                .accessible_control(
-                    Role::Tab,
-                    tab.label(),
-                    ring,
-                    None,
-                    focus_handle.as_ref(),
-                )
-                .aria_selected(selected)
-                .aria_toggled(if selected {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .arrow_nav(handles.clone(), index, NavDirection::Horizontal, false)
-                .cursor_pointer()
+            let body = if matches.is_empty() {
+                div()
+                    .max_w(px(680.))
+                    .p(px(28.))
+                    .rounded(px(ui::metrics::radius::WINDOW))
+                    .bg(theme.colors.fill)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .type_style(ui::text::LABEL_STRONG)
+                            .child(format!("Nothing found for “{query}”")),
+                    )
+                    .child(
+                        div()
+                            .type_style(ui::text::CAPTION)
+                            .text_color(theme.colors.ink_secondary)
+                            .child(
+                                "Try searching for theme, accent, dock, read along, whisper, discord, storage, or updates.",
+                            ),
+                    )
+            } else {
+                div()
+                    .max_w(px(680.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(28.))
+                    .children(matches)
+            };
+
+            return div()
+                .size_full()
                 .flex()
-                .items_center()
-                .gap(px(7.))
-                .h(px(34.))
-                .px(px(12.))
-                .rounded(px(9.))
-                .bg(if selected {
-                    theme.accent.tint
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .hover(move |style| {
-                    if selected {
-                        style.opacity(0.88)
-                    } else {
-                        style.bg(fill)
-                    }
-                })
-                .active(|style| style.opacity(0.75))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.settings_tab = tab;
-                    cx.notify();
-                }))
-                .child(
-                    ui::icon(tab.icon())
-                        .size(px(15.))
-                        .text_color(if selected {
-                            theme.accent.text
-                        } else {
-                            theme.colors.ink_secondary
-                        }),
-                )
+                .flex_col()
+                .child(clear_bar)
                 .child(
                     div()
-                        .type_style(if selected {
-                            ui::text::BODY_MEDIUM
-                        } else {
-                            ui::text::BODY
-                        })
-                        .text_color(if selected {
-                            theme.accent.on_tint
-                        } else {
-                            theme.colors.ink
-                        })
-                        .child(tab.label()),
+                        .id("settings-search-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px(px(36.))
+                        .pt(px(24.))
+                        .pb(px(40.))
+                        .child(body),
                 )
-        });
+                .into_any_element();
+        }
+
+        // Build all available sections in order so the whole Settings page stays
+        // smoothly scrollable while the pinned bar above jumps to any section.
+        let mut sections: Vec<(SettingsTab, gpui_kit::AnyElement)> = Vec::new();
+        for tab in self.available_settings_tabs() {
+            let section = match tab {
+                SettingsTab::Appearance => self.appearance_settings("", cx),
+                SettingsTab::ReadAlong => self.read_along_settings("", cx),
+                SettingsTab::Discord => Some(self.discord_settings(cx)),
+                SettingsTab::Account => self.account_settings(cx),
+                SettingsTab::Storage => self.storage_settings("", cx),
+                SettingsTab::About => self.about_settings("", cx),
+            };
+            if let Some(el) = section {
+                sections.push((tab, el));
+            }
+        }
+
+        let active_tab = if sections.iter().any(|(tab, _)| *tab == self.settings_tab) {
+            self.settings_tab
+        } else {
+            sections
+                .first()
+                .map(|(tab, _)| *tab)
+                .unwrap_or(SettingsTab::Appearance)
+        };
+
+        let ring = window_focus_ring(cx);
+        let handles = nav_handles("settings-tabs", sections.len(), window, cx);
+        let tab_items = sections
+            .iter()
+            .enumerate()
+            .map(|(index, (tab, _))| {
+                let tab = *tab;
+                let selected = tab == active_tab;
+                let fill = theme.colors.fill;
+                let focus_handle = handles.get(index).cloned();
+                div()
+                    .id(tab.id())
+                    .accessible_control(
+                        Role::Tab,
+                        tab.label(),
+                        ring,
+                        None,
+                        focus_handle.as_ref(),
+                    )
+                    .aria_selected(selected)
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .arrow_nav(handles.clone(), index, NavDirection::Horizontal, false)
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .h(px(32.))
+                    .px(px(11.))
+                    .rounded(px(9.))
+                    .bg(if selected {
+                        theme.accent.tint
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .hover(move |style| {
+                        if selected {
+                            style.opacity(0.88)
+                        } else {
+                            style.bg(fill)
+                        }
+                    })
+                    .active(|style| style.opacity(0.75))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_tab = tab;
+                        this.settings_scroll.scroll_to_top_of_item(index);
+                        cx.notify();
+                    }))
+                    .child(
+                        ui::icon(tab.icon())
+                            .size(px(14.))
+                            .text_color(if selected {
+                                theme.accent.text
+                            } else {
+                                theme.colors.ink_secondary
+                            }),
+                    )
+                    .child(
+                        div()
+                            .type_style(if selected {
+                                ui::text::BODY_MEDIUM
+                            } else {
+                                ui::text::BODY
+                            })
+                            .text_color(if selected {
+                                theme.accent.on_tint
+                            } else {
+                                theme.colors.ink
+                            })
+                            .child(tab.label()),
+                    )
+            })
+            .collect::<Vec<_>>();
 
         let tab_bar = div()
             .id("settings-tab-bar")
             .role(Role::TabList)
-            .aria_label("Settings categories")
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .pb(px(12.))
+            .aria_label("Settings sections")
+            .flex_none()
+            .px(px(36.))
+            .py(px(12.))
             .border_b_1()
             .border_color(theme.colors.hairline)
-            .children(tab_items);
+            .child(
+                div()
+                    .max_w(px(680.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(tab_items),
+            );
 
-        let body = match active_tab {
-            SettingsTab::Appearance => self.appearance_settings("", cx),
-            SettingsTab::ReadAlong => self.read_along_settings("", cx),
-            SettingsTab::Discord => Some(self.discord_settings(cx)),
-            SettingsTab::Account => self.account_settings(cx),
-            SettingsTab::Storage => self.storage_settings("", cx),
-            SettingsTab::About => self.about_settings("", cx),
-        };
+        // Each section is a direct child of the scroll container so
+        // `scroll_to_top_of_item(index)` lands accurately at its top edge.
+        let scroll_items = sections.into_iter().enumerate().map(|(index, (_, el))| {
+            div()
+                .max_w(px(680.))
+                .when(index > 0, |slot| slot.pt(px(28.)))
+                .child(el)
+        });
 
-        root.child(tab_bar).children(body).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(tab_bar)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
+                    .px(px(36.))
+                    .pt(px(24.))
+                    .pb(px(48.))
+                    .children(scroll_items),
+            )
+            .into_any_element()
     }
 
     fn appearance_settings(

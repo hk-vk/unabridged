@@ -608,10 +608,10 @@ impl Shell {
         let bar = self.floating_bar(window, cx);
         let book_menu = self.book_menu_view(window, cx);
         let completed_popup = self.completed_popup(cx);
-        let pdf = self.page == Page::BookPdf;
+        let full_bleed = matches!(self.page, Page::BookPdf | Page::Settings);
         let content = div()
             .w_full()
-            .when(pdf, |content| content.h_full())
+            .when(full_bleed, |content| content.h_full())
             .child(self.content_view(window, cx));
         let content = if matches!(self.page, Page::Book | Page::CatalogBook) && !cx.reduce_motion()
         {
@@ -704,8 +704,9 @@ impl Shell {
                     .children(download_panel)
                     .children(place_question)
                     .children(notice)
-                    .child(if pdf {
-                        // The PDF scrolls its own pages, edge to edge.
+                    .child(if full_bleed {
+                        // PDF and Settings manage their own scroll container (Settings keeps
+                        // its section jump bar pinned above the scrollable sections).
                         div().id("content").flex_1().min_h_0().child(content)
                     } else {
                         div()
