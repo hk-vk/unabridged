@@ -121,6 +121,11 @@ pub(crate) fn register_saved_fonts(cx: &mut App) {
 /// (excluding hidden macOS `.`-prefixed fonts, Windows `@`-prefixed vertical CJK
 /// aliases, and fonts already in Unabridged's curated/custom lists).
 pub(crate) fn system_font_names(cx: &App, custom: &[CustomFont]) -> Vec<String> {
+    installed_fonts(cx.text_system().all_font_names(), custom)
+}
+
+/// [`system_font_names`] from a list already read from the text system.
+pub(crate) fn installed_fonts(all: Vec<String>, custom: &[CustomFont]) -> Vec<String> {
     let mut excluded: HashSet<String> = ui::typography::CURATED_READ_ALONG_FONTS
         .iter()
         .map(|f| f.family.to_ascii_lowercase())
@@ -129,9 +134,7 @@ pub(crate) fn system_font_names(cx: &App, custom: &[CustomFont]) -> Vec<String> 
         excluded.insert(c.family.to_ascii_lowercase());
     }
     let mut seen = HashSet::new();
-    let mut names: Vec<String> = cx
-        .text_system()
-        .all_font_names()
+    let mut names: Vec<String> = all
         .into_iter()
         .filter(|name| {
             let trimmed = name.trim();

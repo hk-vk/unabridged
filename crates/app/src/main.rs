@@ -837,6 +837,15 @@ fn main() {
                 .try_global::<MainShell>()
                 .and_then(|main| main.0.upgrade())
             {
+                // From the mini player, the picker would open out of sight.
+                let main = shell.read(cx).main_window;
+                if cx.active_window() != main {
+                    cx.defer(move |cx| {
+                        if let Some(main) = main {
+                            let _ = main.update(cx, |_, window, _| window.activate_window());
+                        }
+                    });
+                }
                 shell.update(cx, |shell, cx| shell.open_font_picker(cx));
             }
         });

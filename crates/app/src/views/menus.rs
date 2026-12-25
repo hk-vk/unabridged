@@ -1068,6 +1068,10 @@ impl Shell {
         );
         let menu = div()
             .id("read-along-context-menu-surface")
+            // The lines underneath seek when clicked and scroll with the wheel,
+            // and Space and the arrows drive playback outside a menu.
+            .occlude()
+            .key_context("BookMenu")
             .w(px(258.))
             .p(px(6.))
             .rounded(px(14.))

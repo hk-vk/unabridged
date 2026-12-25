@@ -903,6 +903,9 @@ impl Shell {
         let next = current.with_read_along_step(delta);
         if next != current {
             self.apply_appearance(next, cx);
+            // Every line changes height, which moves the spoken one away.
+            self.read_along_follow.recenter();
+            self.mini_follow.recenter();
         }
     }
 
@@ -1121,7 +1124,13 @@ pub(crate) fn read_along_list(
     };
     let reduce_motion = cx.reduce_motion();
     let settings = cx.theme().settings.clone();
-    let text_scale = settings.read_along_scale();
+    // The mini player is too small for the largest sizes: a sentence would be
+    // taller than the window.
+    let text_scale = if mini {
+        settings.read_along_scale().min(1.5)
+    } else {
+        settings.read_along_scale()
+    };
     let word_by_word = settings.read_along_word_by_word;
     let font_family = settings.read_along_font_family();
     let message = |text: &str| {

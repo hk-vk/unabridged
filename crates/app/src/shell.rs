@@ -54,7 +54,18 @@ impl Shell {
                 cx.theme().settings.read_along_font_family().as_ref(),
             );
         }
-        let system_fonts = fonts::system_font_names(cx, &custom_fonts);
+        // Listing every installed font is slow; don't hold up the first window.
+        let text_system = cx.text_system().clone();
+        cx.spawn(async move |this, cx| {
+            let names = cx
+                .background_spawn(async move { text_system.all_font_names() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.system_fonts = fonts::installed_fonts(names, &this.custom_fonts);
+                cx.notify();
+            });
+        })
+        .detach();
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::Theme::sync_system_appearance(window.appearance(), cx);
@@ -237,7 +248,7 @@ impl Shell {
             read_along_context_menu_needs_focus: false,
             custom_fonts,
             recent_fonts,
-            system_fonts,
+            system_fonts: Vec::new(),
             font_system_search,
             font_import_input,
             font_import_busy: false,

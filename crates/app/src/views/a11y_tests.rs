@@ -363,27 +363,29 @@ fn sample_local_item(asin: &str, title: &str) -> audible::models::LibraryItem {
 fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext) {
     init_test_ui(cx);
     let (root, cx) = cx.add_window_view(|window, cx| {
-        let shell = cx.new(|cx| {
-            let mut shell = Shell::new(window, cx);
-            shell.account = Account::Ready(backend::Library {
-                account_key: "test-key".into(),
-                marketplace: "Your files".into(),
-                items: vec![
-                    sample_local_item("LOCALBOOK1", "Dune"),
-                    sample_local_item("LOCALBOOK2", "Dune Messiah"),
-                ],
-                offline: true,
-                listened: Default::default(),
-            });
-            shell.page = Page::AllBooks;
-            shell
-        });
+        let shell = cx.new(|cx| Shell::new(window, cx));
         Root::new(shell, window, cx)
     });
     let shell = root.read_with(cx, |root, _| {
         root.view().clone().downcast::<Shell>().unwrap()
     });
     activate_and_draw(cx);
+    // Launch ends signed out here; put the stand-in library back.
+    cx.run_until_parked();
+    shell.update(cx, |shell, _| {
+        shell.account = Account::Ready(backend::Library {
+            account_key: "test-key".into(),
+            marketplace: "Your files".into(),
+            items: vec![
+                sample_local_item("LOCALBOOK1", "Dune"),
+                sample_local_item("LOCALBOOK2", "Dune Messiah"),
+            ],
+            offline: true,
+            listened: Default::default(),
+        });
+        shell.page = Page::AllBooks;
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 
     // Open What's new sheet and verify Escape closes it immediately (proving focus entered the dialog).
     cx.update(|window, cx| {
@@ -536,6 +538,35 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
         window.draw(cx).clear(cx);
     });
+    assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_some()));
+
+    // A click on the menu must not reach the line under it, which would seek.
+    // Click a line to be sure one is there, then open the menu over that spot.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.close_read_along_context_menu(window, cx)
+        });
+        window.draw(cx).clear(cx);
+    });
+    let position = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| s.player.as_ref().unwrap().player.position())
+    };
+    let line = point(px(900.), px(200.));
+    shell.update(cx, |shell, cx| shell.seek_fraction(0.5, cx));
+    cx.simulate_click(line, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(position(cx) < 10., "no line to click there");
+    let elsewhere = cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.seek_fraction(0.5, cx);
+            shell.open_read_along_context_menu(line - point(px(40.), px(16.)), window, cx);
+        });
+        window.draw(cx).clear(cx);
+        shell.read(cx).player.as_ref().unwrap().player.position()
+    });
+    cx.simulate_click(line, gpui_kit::Modifiers::none());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(position(cx), elsewhere, "the click went through the menu");
     assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_some()));
 
     // Expand every disclosure group (Font=3, Style=2, Current line=0, Lines ahead=1) inside the context menu.

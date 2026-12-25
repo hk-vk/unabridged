@@ -1491,15 +1491,13 @@ pub(crate) fn anchor_top(
     viewport: gpui_kit::Pixels,
     line: gpui_kit::Pixels,
 ) -> gpui_kit::Pixels {
+    // The lowest a line can start with its foot just above where the list fades
+    // out, so a long line grows upward instead of into the fade.
+    let lowest = (viewport * 0.78 - line).max(px(0.));
     match anchor {
         ui::theme::ReadAlongAnchor::Top => px(0.),
-        ui::theme::ReadAlongAnchor::Middle => viewport * 0.3,
-        // The line's foot rests just above where the list fades out, so a
-        // long line grows upward instead of into the fade.
-        ui::theme::ReadAlongAnchor::Bottom => {
-            let top = viewport * 0.78 - line;
-            if top > px(0.) { top } else { px(0.) }
-        }
+        ui::theme::ReadAlongAnchor::Middle => lowest.min(viewport * 0.3),
+        ui::theme::ReadAlongAnchor::Bottom => lowest,
     }
 }
 
@@ -1717,6 +1715,8 @@ mod tests {
         let line = px(60.);
         assert_eq!(anchor_top(ReadAlongAnchor::Top, view, line), px(0.));
         assert_eq!(anchor_top(ReadAlongAnchor::Middle, view, line), px(150.));
+        // Large text: a tall line moves up so all of it can be read.
+        assert_eq!(anchor_top(ReadAlongAnchor::Middle, view, px(340.)), px(50.));
         // Bottom rests the line's foot at 78%, above the fade.
         assert_eq!(anchor_top(ReadAlongAnchor::Bottom, view, line), px(330.));
         // A line taller than the room above that stays in view from the top.

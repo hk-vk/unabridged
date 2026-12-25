@@ -336,7 +336,7 @@ impl Shell {
             if let Some(el) = self.appearance_settings(&query, cx) {
                 matches.push(el);
             }
-            if let Some(el) = self.read_along_settings(&query, cx) {
+            if let Some(el) = self.read_along_settings(&query, window, cx) {
                 matches.push(el);
             }
             if query_matches(
@@ -482,7 +482,7 @@ impl Shell {
         for tab in self.available_settings_tabs() {
             let section = match tab {
                 SettingsTab::Appearance => self.appearance_settings("", cx),
-                SettingsTab::ReadAlong => self.read_along_settings("", cx),
+                SettingsTab::ReadAlong => self.read_along_settings("", window, cx),
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
                 SettingsTab::Account => self.account_settings(cx),
                 SettingsTab::Storage => self.storage_settings("", cx),
@@ -926,6 +926,7 @@ impl Shell {
     fn read_along_settings(
         &self,
         query: &str,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         use crate::transcript::Preference;
@@ -1343,6 +1344,12 @@ impl Shell {
                 format!("{total_matched} matching")
             };
 
+            // One Tab stop for the whole list, at the chosen font; arrows move in it.
+            let font_handles = nav_handles("settings-system-fonts", shown_system.len(), window, cx);
+            let tab_stop = shown_system
+                .iter()
+                .position(|name| active_font.eq_ignore_ascii_case(name))
+                .unwrap_or(0);
             let system_rows = shown_system
                 .into_iter()
                 .enumerate()
@@ -1353,6 +1360,13 @@ impl Shell {
                     div()
                         .id(("read-along-system-font", index))
                         .accessible_control(Role::RadioButton, name.clone(), ring, None, None)
+                        .track_focus(
+                            &font_handles[index]
+                                .clone()
+                                .tab_index(0)
+                                .tab_stop(index == tab_stop),
+                        )
+                        .arrow_nav(font_handles.clone(), index, NavDirection::Vertical, false)
                         .aria_selected(selected)
                         .cursor_pointer()
                         .flex()
