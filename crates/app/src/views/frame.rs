@@ -591,7 +591,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         if self.page == Page::NowPlaying && self.player.is_some() {
-            return self.player_view(window, cx);
+            let player = self.player_view(window, cx);
+            return div()
+                .size_full()
+                .child(player)
+                .children(self.font_picker_sheet(window, cx))
+                .into_any_element();
         }
         let theme = cx.theme().clone();
         let title = match self.page {

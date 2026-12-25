@@ -990,6 +990,8 @@ impl Shell {
             .max_h(gpui_kit::relative(0.86))
             .rounded(px(ui::metrics::radius::WINDOW))
             .bg(colors.window)
+            .text_color(colors.ink)
+            .font_family(ui::typography::family::UI)
             .border_1()
             .border_color(colors.hairline)
             .elevation(Elevation::FloatingPlayer, &theme, window)
