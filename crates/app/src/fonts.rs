@@ -640,6 +640,170 @@ fn collect_font_paths(path: &Path, out: &mut Vec<PathBuf>, saw_zip: &mut bool) {
     }
 }
 
+/// Maximum number of recently used font family names persisted in `recent.json`.
+const MAX_RECENT_FONTS: usize = 12;
+
+/// Maximum number of installed system fonts surfaced inside the inline `Aa` picker.
+const MAX_RECENT_SYSTEM_IN_PICKER: usize = 3;
+
+/// One ordered font row for the inline `Aa` popover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PickerFont {
+    pub family: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub selected: bool,
+}
+
+fn recent_path() -> anyhow::Result<PathBuf> {
+    Ok(fonts_dir()?.join("recent.json"))
+}
+
+/// Loads the MRU list of recently used Read Along font family names.
+pub(crate) fn load_recent_fonts() -> Vec<String> {
+    let Ok(path) = recent_path() else {
+        return Vec::new();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let raw: Vec<String> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let mut out = Vec::new();
+    for name in raw {
+        let trimmed = name.trim();
+        if !trimmed.is_empty()
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_owned());
+            if out.len() >= MAX_RECENT_FONTS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Persists the MRU list of recently used Read Along font family names.
+pub(crate) fn save_recent_fonts(entries: &[String]) {
+    let Ok(dir) = fonts_dir() else {
+        return;
+    };
+    let Ok(path) = recent_path() else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_ok()
+        && let Ok(bytes) = serde_json::to_vec_pretty(entries)
+    {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+/// Moves `family` to the front of `recent` (case-insensitively deduplicated).
+pub(crate) fn push_recent_font(recent: &mut Vec<String>, family: &str) {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    recent.retain(|existing| !existing.eq_ignore_ascii_case(trimmed));
+    recent.insert(0, trimmed.to_owned());
+    recent.truncate(MAX_RECENT_FONTS);
+}
+
+/// Removes `family` from `recent`.
+pub(crate) fn remove_recent_font(recent: &mut Vec<String>, family: &str) {
+    recent.retain(|existing| !existing.eq_ignore_ascii_case(family));
+}
+
+/// Builds the ordered font list for the inline `Aa` picker:
+/// 1. The active font first, followed by other recently used fonts (MRU order,
+///    capping installed system fonts so the popover stays compact).
+/// 2. Remaining curated reading fonts in their default order.
+/// 3. Remaining user-imported custom fonts.
+pub(crate) fn picker_fonts(
+    active: &str,
+    recent: &[String],
+    custom: &[CustomFont],
+    system: &[String],
+) -> Vec<PickerFont> {
+    let describe = |name: &str| -> Option<(String, String, Option<String>, bool)> {
+        if let Some(curated) = ui::typography::CURATED_READ_ALONG_FONTS
+            .iter()
+            .find(|f| f.family.eq_ignore_ascii_case(name))
+        {
+            return Some((
+                curated.family.to_owned(),
+                curated.label.to_owned(),
+                None,
+                false,
+            ));
+        }
+        if let Some(entry) = custom.iter().find(|c| c.family.eq_ignore_ascii_case(name)) {
+            return Some((
+                entry.family.clone(),
+                entry.label.clone(),
+                Some(entry.source.label().to_owned()),
+                false,
+            ));
+        }
+        if let Some(sys) = system.iter().find(|s| s.eq_ignore_ascii_case(name)) {
+            return Some((sys.clone(), sys.clone(), Some("Installed".to_owned()), true));
+        }
+        None
+    };
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut system_count = 0usize;
+
+    let mut try_push = |name: &str, force: bool| {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some((family, label, detail, is_system)) = describe(trimmed) else {
+            return;
+        };
+        if is_system && !force && system_count >= MAX_RECENT_SYSTEM_IN_PICKER {
+            return;
+        }
+        if !seen.insert(family.to_ascii_lowercase()) {
+            return;
+        }
+        if is_system {
+            system_count += 1;
+        }
+        let selected = family.eq_ignore_ascii_case(active);
+        out.push(PickerFont {
+            family,
+            label,
+            detail,
+            selected,
+        });
+    };
+
+    // 1. Active font always sits at the top.
+    try_push(active, true);
+
+    // 2. Recently used fonts in MRU order.
+    for name in recent {
+        try_push(name, false);
+    }
+
+    // 3. Remaining curated fonts in their default order.
+    for font in ui::typography::CURATED_READ_ALONG_FONTS {
+        try_push(font.family, false);
+    }
+
+    // 4. Remaining imported custom fonts.
+    for entry in custom {
+        try_push(&entry.family, false);
+    }
+
+    out
+}
+
 /// Removes a custom imported font from disk and the manifest.
 pub(crate) fn remove_custom_font(family: &str) -> anyhow::Result<()> {
     let dir = fonts_dir()?;
@@ -743,5 +907,55 @@ mod tests {
             assert_eq!(parse_sfnt_family(bytes).as_deref(), Some(*expected));
         }
         assert!(!is_valid_sfnt(b"not a font file"));
+    }
+
+    #[test]
+    fn inline_picker_orders_fonts_by_recent_usage_and_caps_system_fonts() {
+        let custom = vec![CustomFont {
+            family: "Lora".into(),
+            label: "Lora".into(),
+            file: "lora.ttf".into(),
+            source: FontSource::GoogleFonts,
+        }];
+        let system = vec![
+            "Georgia".into(),
+            "Helvetica".into(),
+            "Iowan Old Style".into(),
+            "Palatino".into(),
+        ];
+
+        // Fresh user with default Literata gets curated order + custom at end.
+        let fresh = picker_fonts("Literata", &[], &custom, &system);
+        assert_eq!(fresh[0].family, "Literata");
+        assert!(fresh[0].selected);
+        assert_eq!(fresh[1].family, "Source Serif 4");
+        assert_eq!(fresh.last().unwrap().family, "Lora");
+
+        // Recent usage promotes active + MRU fonts (curated, custom, system)
+        // to the top, drops missing fonts, and caps installed system fonts at 3.
+        let mut recent = Vec::new();
+        for f in [
+            "Palatino",
+            "Iowan Old Style",
+            "Helvetica",
+            "Georgia",
+            "Uninstalled Font",
+            "Lora",
+            "Lexend",
+        ] {
+            push_recent_font(&mut recent, f);
+        }
+        let ordered = picker_fonts("Lexend", &recent, &custom, &system);
+        let families: Vec<&str> = ordered.iter().map(|f| f.family.as_str()).collect();
+        assert_eq!(
+            &families[..5],
+            &["Lexend", "Lora", "Georgia", "Helvetica", "Iowan Old Style"]
+        );
+        assert!(ordered[0].selected);
+        assert!(!families.contains(&"Uninstalled Font"));
+        // 4th recent system font ("Palatino") is omitted so the popover stays short.
+        assert!(!families.contains(&"Palatino"));
+        // Unused curated fonts still follow in default order.
+        assert_eq!(families[5], "Literata");
     }
 }

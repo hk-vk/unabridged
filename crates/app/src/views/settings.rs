@@ -288,6 +288,12 @@ impl Shell {
             return;
         }
         self.custom_fonts = fonts::load_manifest();
+        fonts::remove_recent_font(&mut self.recent_fonts, &family);
+        let recent_snapshot = self.recent_fonts.clone();
+        cx.background_spawn(async move {
+            fonts::save_recent_fonts(&recent_snapshot);
+        })
+        .detach();
         self.system_fonts = fonts::system_font_names(cx, &self.custom_fonts);
         if cx
             .theme()

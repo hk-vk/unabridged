@@ -44,6 +44,13 @@ impl Shell {
                 .clean_on_escape()
         });
         let custom_fonts = fonts::load_manifest();
+        let mut recent_fonts = fonts::load_recent_fonts();
+        if recent_fonts.is_empty() {
+            fonts::push_recent_font(
+                &mut recent_fonts,
+                cx.theme().settings.read_along_font_family().as_ref(),
+            );
+        }
         let system_fonts = fonts::system_font_names(cx, &custom_fonts);
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -208,6 +215,7 @@ impl Shell {
             confirm_speech_model: None,
             read_along_menu_open: None,
             custom_fonts,
+            recent_fonts,
             system_fonts,
             font_system_search,
             font_import_input,

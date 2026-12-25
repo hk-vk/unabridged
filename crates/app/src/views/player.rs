@@ -919,7 +919,20 @@ impl Shell {
             gpui_kit::SharedString::from(trimmed.to_owned())
         };
         let current = cx.theme().settings.clone();
+        let already_first = self
+            .recent_fonts
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(normalized.as_ref()));
+        if !already_first {
+            fonts::push_recent_font(&mut self.recent_fonts, normalized.as_ref());
+            let snapshot = self.recent_fonts.clone();
+            cx.background_spawn(async move {
+                fonts::save_recent_fonts(&snapshot);
+            })
+            .detach();
+        }
         if current.read_along_font == normalized {
+            cx.notify();
             return;
         }
         self.apply_appearance(

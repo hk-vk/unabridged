@@ -779,55 +779,17 @@ impl Shell {
                 ui::typography::read_along_font_label(choices_active_font.as_ref());
             let mut rows = vec![group(3, "Font", active_font_label)];
             if shell.read_along_menu_open == Some(3) {
-                let mut listed_active = false;
-                for font in ui::typography::CURATED_READ_ALONG_FONTS {
-                    let selected = choices_active_font.eq_ignore_ascii_case(font.family);
-                    if selected {
-                        listed_active = true;
-                    }
-                    let fam = SharedString::new_static(font.family);
+                for entry in fonts::picker_fonts(
+                    choices_active_font.as_ref(),
+                    &shell.recent_fonts,
+                    &shell.custom_fonts,
+                    &shell.system_fonts,
+                ) {
+                    let fam = SharedString::from(entry.family);
                     rows.push(Choice {
-                        label: font.label.to_string(),
-                        detail: None,
-                        selected,
-                        pick: Rc::new({
-                            let fam = fam.clone();
-                            move |shell, cx| shell.set_read_along_font(fam.clone(), cx)
-                        }),
-                        stepper: None,
-                        style: RowStyle::Radio,
-                        indent: 0,
-                        expand: None,
-                        font_family: Some(fam),
-                    });
-                }
-                for custom in &shell.custom_fonts {
-                    let selected = choices_active_font.eq_ignore_ascii_case(&custom.family);
-                    if selected {
-                        listed_active = true;
-                    }
-                    let fam = SharedString::from(custom.family.clone());
-                    rows.push(Choice {
-                        label: custom.label.clone(),
-                        detail: Some(custom.source.label().to_string()),
-                        selected,
-                        pick: Rc::new({
-                            let fam = fam.clone();
-                            move |shell, cx| shell.set_read_along_font(fam.clone(), cx)
-                        }),
-                        stepper: None,
-                        style: RowStyle::Radio,
-                        indent: 0,
-                        expand: None,
-                        font_family: Some(fam),
-                    });
-                }
-                if !listed_active {
-                    let fam = choices_active_font.clone();
-                    rows.push(Choice {
-                        label: active_font_label.to_string(),
-                        detail: Some("Installed".to_string()),
-                        selected: true,
+                        label: entry.label,
+                        detail: entry.detail,
+                        selected: entry.selected,
                         pick: Rc::new({
                             let fam = fam.clone();
                             move |shell, cx| shell.set_read_along_font(fam.clone(), cx)

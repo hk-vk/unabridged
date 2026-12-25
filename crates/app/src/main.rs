@@ -402,6 +402,8 @@ struct Shell {
     read_along_menu_open: Option<u8>,
     /// User-imported Read Along fonts saved under `<support>/fonts/`.
     custom_fonts: Vec<fonts::CustomFont>,
+    /// Recently used Read Along font family names (most recent first).
+    recent_fonts: Vec<String>,
     /// Installed device font names (cached and refreshed on custom font changes).
     system_fonts: Vec<String>,
     /// Filter input for installed device fonts in Settings → Read along.
