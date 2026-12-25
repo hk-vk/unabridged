@@ -429,4 +429,26 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
             .map(|a| a.as_str().to_string())),
         Some(first_asin)
     );
+
+    // Open the command-palette Font Picker, render it, arrow down, and close with Escape.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open_font_picker(cx));
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.font_picker_open));
+    press_key(cx, "down");
+    assert_eq!(shell.read_with(cx, |s, _| s.font_picker_cursor), 1);
+    press_key(cx, "escape");
+    assert!(!shell.read_with(cx, |s, _| s.font_picker_open));
+
+    // Open the Read along right-click context menu, draw it inside Shell::render, and close with Escape.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_read_along_context_menu(point(px(220.), px(200.)), window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_some()));
+    press_key(cx, "escape");
+    assert!(shell.read_with(cx, |s, _| s.read_along_context_menu.is_none()));
 }

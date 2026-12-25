@@ -302,6 +302,17 @@ impl Shell {
         self.font_picker_needs_focus = true;
         self.font_picker_cursor = 0;
         self.font_import_notice = None;
+        if !self.font_picker_input.read(cx).value().is_empty()
+            && let Some(handle) = self.main_window
+        {
+            let input = self.font_picker_input.clone();
+            cx.spawn(async move |_, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    input.update(cx, |field, cx| field.set_value("", window, cx));
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -450,8 +461,6 @@ impl Shell {
             if self.font_picker_return_focus.is_none() {
                 self.font_picker_return_focus = window.focused(cx);
             }
-            self.font_picker_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
             self.font_picker_cursor = 0;
             self.font_picker_input.focus_handle(cx).focus(window, cx);
         }

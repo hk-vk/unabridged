@@ -133,13 +133,15 @@ fn radio(selected: bool, colors: PickerColors) -> gpui_kit::Div {
 type Dismiss = Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
 
 /// Builds the inner scrollable menu body shared by both `Popover` pickers and
-/// right-click context menus.
+/// right-click context menus. `rows` and `header_el` are built by the caller so
+/// this works both from `Popover::content` and directly inside `Shell::render`
+/// without re-entering `Entity<Shell>`.
 #[allow(clippy::too_many_arguments)]
 fn picker_body(
     id: &'static str,
     colors: PickerColors,
-    header: Option<Header>,
-    choices: Choices,
+    header_el: Option<gpui_kit::AnyElement>,
+    rows: Vec<Choice>,
     scroll: Option<gpui_kit::ScrollHandle>,
     focus: gpui_kit::FocusHandle,
     shell: gpui_kit::WeakEntity<Shell>,
@@ -147,10 +149,6 @@ fn picker_body(
     window: &mut Window,
     cx: &mut gpui_kit::App,
 ) -> gpui_kit::AnyElement {
-    let Some(entity) = shell.upgrade() else {
-        return div().into_any_element();
-    };
-    let rows = choices(entity.read(cx));
     let interactive_count = rows
         .iter()
         .filter(|choice| choice.style != RowStyle::Section)
@@ -412,11 +410,7 @@ fn picker_body(
                 nav_handles_for_open[target].focus(window, cx);
             }
         })
-        .children(
-            header
-                .as_ref()
-                .map(|header| header(entity.read(cx), colors, shell.clone())),
-        )
+        .children(header_el)
         .child(list)
         .into_any_element()
 }
@@ -478,6 +472,13 @@ fn picker(
             }
         })
         .content(move |_, window, cx| {
+            let Some(entity) = shell.upgrade() else {
+                return div().into_any_element();
+            };
+            let rows = choices(entity.read(cx));
+            let header_el = header
+                .as_ref()
+                .map(|header| header(entity.read(cx), colors, shell.clone()));
             let popover = cx.entity();
             let dismiss: Dismiss = Rc::new(move |window, cx| {
                 popover.update(cx, |state, cx| state.dismiss(window, cx));
@@ -485,8 +486,8 @@ fn picker(
             picker_body(
                 id,
                 colors,
-                header.clone(),
-                choices.clone(),
+                header_el,
+                rows,
                 scroll.clone(),
                 content_focus.clone(),
                 shell.clone(),
@@ -1052,11 +1053,13 @@ impl Shell {
                 this.close_read_along_context_menu(window, cx);
             });
         });
+        let rows = choices(self);
+        let header_el = Some(header(self, colors, shell.clone()));
         let body = picker_body(
             "read-along-context-menu",
             colors,
-            Some(header),
-            choices,
+            header_el,
+            rows,
             None,
             container_focus,
             shell,
