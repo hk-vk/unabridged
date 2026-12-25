@@ -6,6 +6,11 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Show what you're listening to on Discord.** Turn it on in Settings → Discord to put your book, chapter and live progress on your profile. Connect your Discord account to show it on the web, phone and desktop, or just keep Discord open on this computer. Choose what appears with Customize, and hide any single book from its right-click menu. It's off until you turn it on.
+- **Choose your read along font.** Six reading fonts are built in, including Atkinson Hyperlegible Next and Lexend for easier reading. You can also use any font on your computer, or add one from Google Fonts by name or link, from a web address, or from a file. Press ⌘⇧F (Ctrl+Shift+F) to search fonts with a live preview.
+- **Larger read along text.** Three new sizes go up to 2.3×.
+- **Right-click the read along lines** for text size, font and display options.
+- **Settings are easier to find your way around.** Everything is in six sections with a bar to jump between them, and you can search with ⌘F (Ctrl+F).
 - **VoiceOver and keyboard navigation across the app.** Every button, sidebar item, book row, cover badge, switch, slider and menu now has a screen-reader name and role, a visible keyboard focus ring, Tab order and Return/Space activation. Move through the sidebar, book lists, shelves and pickers with the arrow keys, scrub playback and volume from the keyboard, and open a book's actions menu with Control+Return or Shift+F10 (or remove a local book from its book page).
 - **Linux: skipping twice quickly goes where you asked.** The second skip could be lost, so the book carried on from the first one, or the place could flash back for a moment.
 

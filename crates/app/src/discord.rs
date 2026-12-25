@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::local::{same_title, title_words};
 use crate::*;
 
 /// Default Discord Developer Portal Application ID for Unabridged.
@@ -48,6 +49,14 @@ const RECONNECT_BACKOFF: Duration = Duration::from_secs(8);
 
 /// Minimum interval between cloud headless-session retries after a transient error.
 const CLOUD_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How long clearing a published status may take while the app keeps running.
+const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long clearing a published status may take while the app is quitting.
+const QUIT_CLEAR_TIMEOUT: Duration = Duration::from_millis(1200);
+
+const UNREACHABLE: &str = "Couldn’t reach Discord. Trying again soon.";
 
 /// Maximum time `shutdown()` waits for the worker thread to clear Discord presence.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(1500);
@@ -767,9 +776,11 @@ struct SentState {
 
 impl Published {
     /// Forces the next `sync_discord` call to resend even if metadata hasn't changed
-    /// (used right after OAuth2 sign-in completes).
+    /// (used right after OAuth2 sign-in completes). A status the worker may
+    /// still be showing is cleared if there turns out to be nothing to send.
     pub(crate) fn invalidate(&mut self) {
         self.last = None;
+        self.cleared_stale = false;
     }
 
     fn decide(&mut self, snapshot: Option<&Snapshot>, prefs: &Prefs, now: Instant) -> Action {
@@ -856,9 +867,17 @@ enum Action {
     Disable,
 }
 
+/// What to show, and when it was true: every send of it, however late, counts
+/// progress from that moment.
+struct Listening {
+    snapshot: Snapshot,
+    prefs: Prefs,
+    at_unix: u64,
+}
+
 enum WorkerCommand {
     Connect,
-    SetActivity(Box<(Snapshot, Prefs)>),
+    SetActivity(Box<Listening>),
     ClearActivity,
     Disconnect(Option<mpsc::Sender<()>>),
     AuthUpdated(Option<AuthTokens>),
@@ -871,7 +890,14 @@ fn worker_tx() -> &'static mpsc::Sender<WorkerCommand> {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let _ = std::thread::Builder::new()
             .name("discord-rpc".into())
-            .spawn(move || run_worker(rx));
+            .spawn(move || {
+                if cfg!(test) {
+                    // Tests must not publish to the Discord on this computer.
+                    rx.into_iter().for_each(drop);
+                } else {
+                    run_worker(rx);
+                }
+            });
         tx
     })
 }
@@ -1055,6 +1081,15 @@ fn parse_callback_query(request_line: &str) -> HashMap<String, String> {
     map
 }
 
+/// The page of a sign-in still waiting for the browser.
+static PENDING_LOGIN: Mutex<Option<String>> = Mutex::new(None);
+
+fn set_pending_login(url: Option<String>) {
+    if let Ok(mut pending) = PENDING_LOGIN.lock() {
+        *pending = url;
+    }
+}
+
 /// Starts a one-shot localhost OAuth2 PKCE listener and returns the authorize URL
 /// to open in the user's browser, plus a receiver delivering the completed auth result.
 pub(crate) fn start_pkce_login()
@@ -1080,6 +1115,7 @@ pub(crate) fn start_pkce_login()
     let (tx, rx) = mpsc::channel();
     set_last_error(None);
     set_state(ConnectionState::SigningIn);
+    set_pending_login(Some(authorize_url.clone()));
 
     std::thread::Builder::new()
         .name("discord-oauth".into())
@@ -1097,6 +1133,16 @@ pub(crate) fn start_pkce_login()
                         let req = String::from_utf8_lossy(&buf[..n]);
                         let first_line = req.lines().next().unwrap_or("");
                         let params = parse_callback_query(first_line);
+
+                        // Any page can call this address, so nothing counts without the state.
+                        if params.get("state").map(String::as_str) != Some(expected_state.as_str())
+                        {
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\nConnection: close\r\n\r\nInvalid state"
+                            );
+                            continue;
+                        }
 
                         if let Some(err) = params.get("error") {
                             let desc = params
@@ -1122,15 +1168,6 @@ pub(crate) fn start_pkce_login()
                             break Err(format!("Discord sign-in failed ({err}): {desc}"));
                         }
 
-                        if params.get("state").map(String::as_str) != Some(expected_state.as_str())
-                        {
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\nConnection: close\r\n\r\nInvalid state"
-                            );
-                            continue;
-                        }
-
                         let Some(code) = params.get("code") else {
                             continue;
                         };
@@ -1153,6 +1190,8 @@ pub(crate) fn start_pkce_login()
                 }
             };
 
+            drop(listener);
+            set_pending_login(None);
             match &result {
                 Ok(tokens) => {
                     let _ = save_auth(tokens);
@@ -1238,13 +1277,21 @@ fn exchange_pkce_code(app_id: &str, code: &str, verifier: &str) -> Result<AuthTo
     })
 }
 
+/// Why a login couldn't be renewed.
+enum RefreshError {
+    /// Discord no longer accepts it; only signing in again helps.
+    Rejected(String),
+    /// Offline, or Discord is having trouble. Worth another try.
+    Unreachable,
+}
+
 async fn refresh_oauth_token(
     client: &reqwest::Client,
     app_id: &str,
     tokens: &AuthTokens,
-) -> Result<AuthTokens, String> {
+) -> Result<AuthTokens, RefreshError> {
     if tokens.refresh_token.is_empty() {
-        return Err("Missing refresh token".into());
+        return Err(RefreshError::Rejected("Missing refresh token".into()));
     }
     let resp = client
         .post("https://discord.com/api/v10/oauth2/token")
@@ -1255,15 +1302,20 @@ async fn refresh_oauth_token(
         ])
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| RefreshError::Unreachable)?;
     let status = resp.status();
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("Discord token refresh rejected ({status})"));
+    if matches!(status.as_u16(), 400 | 401) {
+        return Err(RefreshError::Rejected(format!(
+            "Discord token refresh rejected ({status})"
+        )));
     }
+    if !status.is_success() {
+        return Err(RefreshError::Unreachable);
+    }
+    let body: Value = resp.json().await.map_err(|_| RefreshError::Unreachable)?;
     let access_token = body["access_token"]
         .as_str()
-        .ok_or_else(|| "Missing refreshed access_token".to_owned())?
+        .ok_or(RefreshError::Unreachable)?
         .to_owned();
     let refresh_token = body["refresh_token"]
         .as_str()
@@ -1298,7 +1350,7 @@ async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<
         .map(ToOwned::to_owned)
 }
 
-/// Disconnects the stored Discord OAuth2 account and falls back to Local IPC.
+/// Signs out of the stored Discord OAuth2 account.
 pub(crate) fn disconnect_oauth() {
     delete_auth();
     set_connected_user(None);
@@ -1309,6 +1361,12 @@ pub(crate) fn disconnect_oauth() {
 impl Shell {
     /// Launches Discord OAuth2 PKCE sign-in in the browser.
     pub(crate) fn begin_discord_sign_in(&mut self, cx: &mut Context<Self>) {
+        // The tab may have been closed: show the same page again.
+        let pending = PENDING_LOGIN.lock().ok().and_then(|url| url.clone());
+        if let Some(url) = pending {
+            cx.open_url(&url);
+            return;
+        }
         match start_pkce_login() {
             Ok((url, rx)) => {
                 cx.open_url(&url);
@@ -1334,8 +1392,11 @@ impl Shell {
         }
     }
 
-    /// Disconnects Discord OAuth2 and falls back to Local IPC if enabled.
+    /// Signs out of Discord and stops sharing. Left on, sharing would carry on
+    /// through Discord Desktop right after pressing Disconnect.
     pub(crate) fn disconnect_discord_account(&mut self, cx: &mut Context<Self>) {
+        self.prefs.discord.enabled = false;
+        self.save_prefs(cx);
         disconnect_oauth();
         self.discord.invalidate();
         self.sync_discord();
@@ -1419,7 +1480,12 @@ impl Shell {
                 }
             }
             Action::Set(pair) => {
-                let _ = worker_tx().send(WorkerCommand::SetActivity(pair));
+                let (snapshot, prefs) = *pair;
+                let _ = worker_tx().send(WorkerCommand::SetActivity(Box::new(Listening {
+                    snapshot,
+                    prefs,
+                    at_unix: unix_now(),
+                })));
             }
             Action::Clear => {
                 let _ = worker_tx().send(WorkerCommand::ClearActivity);
@@ -1482,9 +1548,9 @@ impl CloudState {
         self.tokens.is_some()
     }
 
-    fn ensure_fresh_token(&mut self, app_id: &str) -> Result<String, String> {
+    fn ensure_fresh_token(&mut self, app_id: &str) -> Result<String, RefreshError> {
         let Some(tokens) = self.tokens.clone() else {
-            return Err("Not signed in".into());
+            return Err(RefreshError::Rejected("Not signed in".into()));
         };
         if unix_now() + 120 < tokens.expires_at {
             return Ok(tokens.access_token);
@@ -1594,7 +1660,7 @@ impl CloudState {
             }
 
             let mut ol_url = format!(
-                "https://openlibrary.org/search.json?limit=1&title={}",
+                "https://openlibrary.org/search.json?limit=5&fields=title,cover_i&title={}",
                 percent_encode(title_trimmed)
             );
             if !author_trimmed.is_empty() {
@@ -1609,10 +1675,7 @@ impl CloudState {
                 .await
                 && resp.status().is_success()
                 && let Ok(body) = resp.json::<Value>().await
-                && let Some(cover_i) = body["docs"]
-                    .as_array()
-                    .and_then(|docs| docs.first())
-                    .and_then(|doc| doc["cover_i"].as_u64())
+                && let Some(cover_i) = extract_open_library_cover(&body, title_trimmed)
             {
                 return Some(format!(
                     "https://covers.openlibrary.org/b/id/{cover_i}-L.jpg"
@@ -1638,7 +1701,7 @@ impl CloudState {
                 .json(payload)
                 .send()
                 .await
-                .map_err(|e| (0u16, e.to_string()))?;
+                .map_err(|_| (0u16, UNREACHABLE.to_owned()))?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if status.is_success() {
@@ -1650,10 +1713,19 @@ impl CloudState {
         })
     }
 
-    fn push_activity(&mut self, app_id: &str, snapshot: &Snapshot, prefs: &Prefs) -> PushOutcome {
+    fn push_activity(&mut self, app_id: &str, listening: &Listening) -> PushOutcome {
+        let Listening {
+            snapshot,
+            prefs,
+            at_unix,
+        } = listening;
         let mut access_token = match self.ensure_fresh_token(app_id) {
             Ok(token) => token,
-            Err(err) => {
+            Err(RefreshError::Unreachable) => {
+                set_last_error(Some(UNREACHABLE.into()));
+                return PushOutcome::TransientError;
+            }
+            Err(RefreshError::Rejected(err)) => {
                 set_last_error(Some(err));
                 set_state(ConnectionState::AuthError);
                 return PushOutcome::AuthError;
@@ -1688,7 +1760,7 @@ impl CloudState {
             app_id,
             snapshot,
             prefs,
-            unix_now(),
+            *at_unix,
             large_resolved.as_deref(),
             small_resolved.as_deref(),
         );
@@ -1704,14 +1776,19 @@ impl CloudState {
         // On 401, try a single OAuth2 token refresh before asking the user to reconnect.
         if let Err((401, _)) = &res
             && let Some(tokens) = self.tokens.clone()
-            && !tokens.refresh_token.is_empty()
-            && let Ok(refreshed) = self
+        {
+            match self
                 .rt
                 .block_on(refresh_oauth_token(&self.http, app_id, &tokens))
-        {
-            access_token = refreshed.access_token.clone();
-            self.tokens = Some(refreshed);
-            res = self.send_headless_post(&access_token, &payload);
+            {
+                Ok(refreshed) => {
+                    access_token = refreshed.access_token.clone();
+                    self.tokens = Some(refreshed);
+                    res = self.send_headless_post(&access_token, &payload);
+                }
+                Err(RefreshError::Unreachable) => res = Err((0, UNREACHABLE.into())),
+                Err(RefreshError::Rejected(_)) => {}
+            }
         }
 
         match res {
@@ -1728,37 +1805,76 @@ impl CloudState {
             Err((status, msg)) => {
                 set_last_error(Some(msg));
                 if status == 401 || status == 403 {
-                    self.headless_token = None;
-                    save_headless_token(None);
+                    self.forget_session();
                     set_state(ConnectionState::AuthError);
                     PushOutcome::AuthError
                 } else {
+                    // The session has expired; the next try starts a new one.
+                    if status == 404 {
+                        self.forget_session();
+                    }
                     PushOutcome::TransientError
                 }
             }
         }
     }
 
-    fn delete_session(&mut self, app_id: &str) {
-        let Some(tok) = self.headless_token.take() else {
-            save_headless_token(None);
-            return;
-        };
+    fn forget_session(&mut self) {
+        self.headless_token = None;
         save_headless_token(None);
-        let Ok(access_token) = self.ensure_fresh_token(app_id) else {
+        self.last_push = None;
+    }
+
+    /// Takes the published status off the user's profile. Returns false if
+    /// Discord hasn't confirmed it, so it may still be showing.
+    fn delete_session(&mut self, app_id: &str, timeout: Duration) -> bool {
+        let Some(token) = self.headless_token.clone() else {
+            return true;
+        };
+        let access_token = match self.ensure_fresh_token(app_id) {
+            Ok(access_token) => access_token,
+            Err(RefreshError::Unreachable) => return false,
+            // Without a login it can't be removed; Discord drops it within 20 minutes.
+            Err(RefreshError::Rejected(_)) => {
+                self.forget_session();
+                return true;
+            }
+        };
+        let response = self.rt.block_on(async {
+            self.http
+                .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
+                .timeout(timeout)
+                .bearer_auth(&access_token)
+                .json(&json!({ "token": token }))
+                .send()
+                .await
+        });
+        let done = response.is_ok_and(|response| {
+            response.status().is_success() || matches!(response.status().as_u16(), 401 | 403 | 404)
+        });
+        if done {
+            self.forget_session();
+        }
+        done
+    }
+
+    /// Takes Unabridged off the user's authorised apps when they sign out.
+    fn revoke_login(&mut self, app_id: &str) {
+        let Some(tokens) = &self.tokens else {
             return;
         };
-        self.rt.block_on(async {
-            let _ = self
-                .http
-                .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
-                .timeout(Duration::from_millis(1200))
-                .bearer_auth(&access_token)
-                .json(&json!({ "token": tok }))
+        let _ = self.rt.block_on(async {
+            self.http
+                .post("https://discord.com/api/v10/oauth2/token/revoke")
+                .timeout(CLEAR_TIMEOUT)
+                .form(&[
+                    ("client_id", app_id),
+                    ("token", tokens.refresh_token.as_str()),
+                    ("token_type_hint", "refresh_token"),
+                ])
                 .send()
-                .await;
+                .await
         });
-        self.last_push = None;
     }
 }
 
@@ -1804,7 +1920,7 @@ fn send_json(stream: &mut IpcStream, opcode: u32, value: &Value) -> io::Result<(
 fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
     let mut ipc_conn: Option<IpcStream> = None;
     let mut cloud = CloudState::new();
-    let mut current: Option<(Snapshot, Prefs)> = None;
+    let mut current: Option<Listening> = None;
     let mut dirty = false;
     let mut clear_pending = false;
     let mut enabled = false;
@@ -1836,13 +1952,25 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                     current = None;
                     dirty = false;
                     clear_pending = true;
+                    cloud_retry_after = None;
                 }
                 WorkerCommand::AuthUpdated(new_tokens) => {
                     cloud_retry_after = None;
                     cloud_auth_failed = false;
                     if let Some(c) = cloud.as_mut() {
                         if let Some(app_id) = resolved_app_id() {
-                            c.delete_session(&app_id);
+                            c.delete_session(&app_id, CLEAR_TIMEOUT);
+                            if new_tokens.is_none() {
+                                c.revoke_login(&app_id);
+                            }
+                        }
+                        c.forget_session();
+                        // A renewal that finished meanwhile has written the old login back.
+                        match &new_tokens {
+                            Some(tokens) => {
+                                let _ = save_auth(tokens);
+                            }
+                            None => delete_auth(),
                         }
                         c.tokens = new_tokens;
                         if c.has_auth() {
@@ -1864,30 +1992,39 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                     enabled = false;
                     current = None;
                     dirty = false;
-                    clear_pending = false;
                     cloud_retry_after = None;
-                    if let Some(c) = cloud.as_mut()
-                        && let Some(app_id) = resolved_app_id()
-                    {
-                        c.delete_session(&app_id);
-                    }
+                    cloud_auth_failed = false;
+                    clear_pending = cloud
+                        .as_ref()
+                        .is_some_and(|c| c.has_auth() && c.headless_token.is_some());
                     if let Some(mut stream) = ipc_conn.take() {
                         let _ = send_set_activity(&mut stream, None, &mut nonce);
                         let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
                     }
                     set_state(ConnectionState::Off);
                     if let Some(tx) = done {
+                        if let Some(c) = cloud.as_mut()
+                            && let Some(app_id) = resolved_app_id()
+                        {
+                            c.delete_session(&app_id, QUIT_CLEAR_TIMEOUT);
+                        }
                         let _ = tx.send(());
+                        continue;
                     }
-                    continue;
                 }
             },
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Discord Desktop may have been closed and reopened, which only
+                // shows on a write: send the same status again to find out.
+                if ipc_conn.is_some() {
+                    dirty |= current.is_some();
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 if let Some(c) = cloud.as_mut()
                     && let Some(app_id) = resolved_app_id()
                 {
-                    c.delete_session(&app_id);
+                    c.delete_session(&app_id, QUIT_CLEAR_TIMEOUT);
                 }
                 if let Some(mut stream) = ipc_conn.take() {
                     let _ = send_set_activity(&mut stream, None, &mut nonce);
@@ -1895,6 +2032,25 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                 }
                 set_state(ConnectionState::Off);
                 break;
+            }
+        }
+
+        // Hiding a book, pausing or turning sharing off must reach Discord, so
+        // keep at it until it does, even once sharing is off.
+        if clear_pending
+            && cloud_retry_after.is_none_or(|at| Instant::now() >= at)
+            && let Some(c) = cloud.as_mut().filter(|c| c.has_auth())
+            && let Some(app_id) = resolved_app_id()
+        {
+            if c.delete_session(&app_id, CLEAR_TIMEOUT) {
+                clear_pending = false;
+                cloud_retry_after = None;
+                set_last_error(None);
+            } else {
+                cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                set_last_error(Some(
+                    "Couldn’t clear your Discord status yet. Trying again soon.".into(),
+                ));
             }
         }
 
@@ -1909,19 +2065,13 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
 
         // 1. Primary path: OAuth2 PKCE Cloud Headless Sessions (works on Discord Web, Mobile & Desktop).
         if let Some(c) = cloud.as_mut().filter(|c| c.has_auth()) {
-            if clear_pending {
-                c.delete_session(&app_id);
-                clear_pending = false;
-                if !cloud_auth_failed {
-                    set_state(ConnectionState::ConnectedOAuth);
-                }
-            } else if !cloud_auth_failed && let Some((snap, prefs)) = &current {
+            if !cloud_auth_failed && let Some(listening) = &current {
                 let needs_keepalive = c
                     .last_push
                     .is_none_or(|prev| prev.elapsed() >= HEADLESS_KEEPALIVE);
                 let backoff_elapsed = cloud_retry_after.is_none_or(|at| Instant::now() >= at);
                 if (dirty || needs_keepalive) && backoff_elapsed {
-                    match c.push_activity(&app_id, snap, prefs) {
+                    match c.push_activity(&app_id, listening) {
                         PushOutcome::Ok => {
                             dirty = false;
                             cloud_retry_after = None;
@@ -1973,14 +2123,14 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                     ipc_conn = None;
                     set_state(ConnectionState::WaitingForDiscord);
                 }
-            } else if dirty && let Some((snap, prefs)) = &current {
-                let mut enriched = snap.clone();
+            } else if dirty && let Some(listening) = &current {
+                let mut enriched = listening.snapshot.clone();
                 if enriched.cover_url.is_none()
                     && let Some(c) = cloud.as_mut()
                 {
-                    enriched.cover_url = c.resolve_public_cover(&snap.title, &snap.author);
+                    enriched.cover_url = c.resolve_public_cover(&enriched.title, &enriched.author);
                 }
-                let activity = build_activity(&enriched, prefs, unix_now());
+                let activity = build_activity(&enriched, &listening.prefs, listening.at_unix);
                 if send_set_activity(stream, Some(&activity), &mut nonce).is_ok() {
                     dirty = false;
                 } else {
@@ -1992,24 +2142,22 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
     }
 }
 
-fn extract_itunes_cover(body: &Value, expected_title: &str) -> Option<String> {
-    let results = body["results"].as_array()?;
-    let title_words: Vec<String> = expected_title
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() >= 3)
-        .map(str::to_ascii_lowercase)
-        .collect();
+fn extract_open_library_cover(body: &Value, expected_title: &str) -> Option<u64> {
+    let words = title_words(expected_title);
+    body["docs"].as_array()?.iter().find_map(|doc| {
+        same_title(&words, doc["title"].as_str()?)
+            .then(|| doc["cover_i"].as_u64())
+            .flatten()
+    })
+}
 
-    let pick = results
-        .iter()
-        .find(|item| {
-            let Some(name) = item["collectionName"].as_str() else {
-                return false;
-            };
-            let lower = name.to_ascii_lowercase();
-            title_words.is_empty() || title_words.iter().any(|w| lower.contains(w))
-        })
-        .or_else(|| results.first())?;
+fn extract_itunes_cover(body: &Value, expected_title: &str) -> Option<String> {
+    let words = title_words(expected_title);
+    let pick = body["results"].as_array()?.iter().find(|item| {
+        item["collectionName"]
+            .as_str()
+            .is_some_and(|name| same_title(&words, name))
+    })?;
 
     let raw = pick["artworkUrl100"]
         .as_str()
@@ -2403,6 +2551,41 @@ mod tests {
             extract_itunes_cover(&body, "The Covenant of Water").as_deref(),
             Some("https://is1-ssl.mzstatic.com/covenant/600x600bb.jpg")
         );
+        // Another book's cover is worse than none.
+        assert_eq!(extract_itunes_cover(&body, "The Garden Notes"), None);
+        let library = json!({ "docs": [
+            { "title": "The Garden", "cover_i": 1 },
+            { "title": "The Garden Notes: A Diary", "cover_i": 2 },
+        ]});
+        assert_eq!(
+            extract_open_library_cover(&library, "The Garden Notes"),
+            Some(2)
+        );
+        assert_eq!(extract_open_library_cover(&library, "Meeting 2024"), None);
+    }
+
+    #[test]
+    fn signing_in_or_out_right_after_a_pause_still_clears_the_status() {
+        let prefs = Prefs {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut published = Published::default();
+        let now = Instant::now();
+        assert!(matches!(
+            published.decide(Some(&sample_snapshot(true)), &prefs, now),
+            Action::Set(_)
+        ));
+        let paused = sample_snapshot(false);
+        assert!(matches!(
+            published.decide(Some(&paused), &prefs, now),
+            Action::Noop
+        ));
+        published.invalidate();
+        assert!(matches!(
+            published.decide(Some(&paused), &prefs, now),
+            Action::Clear
+        ));
     }
 
     #[test]

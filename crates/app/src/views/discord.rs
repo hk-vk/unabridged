@@ -312,7 +312,7 @@ impl Shell {
                                     .type_style(ui::text::CAPTION)
                                     .text_color(colors.ink_secondary)
                                     .child(
-                                        "Shows your current book and live progress on Discord Web, Mobile, and Desktop.",
+                                        "Shows your current book and live progress on Discord Web, Mobile, and Desktop. Books without a cover online are looked up by title and author with Apple and Open Library.",
                                     ),
                             ),
                     )

@@ -55,6 +55,9 @@ speech recognition. macOS 14 and 15, and languages it doesn’t handle, use an
 open Whisper model you download once: most accurate (575 MB) or smaller
 (265 MB). Transcription stays on your Mac.
 
+**Your reading font.** Six reading fonts are built in, or use any font on your
+computer, one from Google Fonts, or a font file.
+
 **A mini player that floats.** Keep listening in a small window above your other
 apps.
 
@@ -63,6 +66,9 @@ what's left and where you last listened.
 
 **Stream or download.** Play any book straight away, or download it to listen
 offline. Either way, pick up where you left off on your phone.
+
+**Show what you're listening to on Discord.** Your book, chapter and live
+progress on your profile, if you turn it on.
 
 **Your own audiobook files.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
 AIFF files, or a whole folder, and listen to them beside your Audible books.
@@ -151,8 +157,19 @@ checks GitHub for updates, downloads a speech model from Hugging Face if read
 along uses Whisper, and, when you choose Send Feedback in Settings, sends your
 message to the Unabridged website, which files it in a private GitHub
 repository. If an audiobook file you add has no cover, its title and author are
-sent to Open Library and Google Books to find one. There are no analytics. Your
-sign-in stays on your computer, and read along transcribes on your computer too.
+sent to Open Library and Google Books to find one. If you add a read along font
+by name or link, it's downloaded once from Google Fonts or the address you gave.
+There are no analytics. Your sign-in stays on your computer, and read along
+transcribes on your computer too.
+
+Discord sharing is off until you turn it on in Settings. While it's on, Discord
+gets the title, author, cover, chapter and progress of the book you're playing,
+with a link to its page on Audible if it's from there and one to the Unabridged
+website that carries the title and author. If the book has no cover online, its
+title and author are sent to Apple and Open Library to find one. For your own
+files without tags, the title is the file or folder name. Hide a single book
+from its right-click menu. Disconnect signs Unabridged out of your Discord
+account.
 
 Downloads are unlocked with your own account's keys so they play offline. Use
 it only for books you've bought.
