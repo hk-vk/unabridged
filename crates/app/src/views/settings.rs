@@ -76,6 +76,24 @@ pub(crate) fn query_matches(query: &str, haystack: &[&str]) -> bool {
     })
 }
 
+/// Picks which Settings section is active given each section's visual top
+/// offset relative to the scroll viewport (`<= 0` once scrolled past the top).
+fn active_index_for_scroll(tops: &[f32], at_bottom: bool) -> usize {
+    if tops.is_empty() {
+        return 0;
+    }
+    if at_bottom {
+        return tops.len() - 1;
+    }
+    const THRESHOLD: f32 = 56.0;
+    tops.iter()
+        .enumerate()
+        .rev()
+        .find(|(_, top)| **top <= THRESHOLD)
+        .map(|(index, _)| index)
+        .unwrap_or(0)
+}
+
 /// Joins rows with a 1px hairline divider between adjacent items.
 fn stack_rows(rows: Vec<gpui_kit::AnyElement>, hairline: gpui_kit::Hsla) -> gpui_kit::Div {
     let mut column = div().flex().flex_col().gap(px(16.));
@@ -291,14 +309,36 @@ impl Shell {
             }
         }
 
-        let active_tab = if sections.iter().any(|(tab, _)| *tab == self.settings_tab) {
-            self.settings_tab
+        let scroll_active_tab = if !self.settings_tab_pinned && !sections.is_empty() {
+            let viewport = self.settings_scroll.bounds();
+            let offset_y = self.settings_scroll.offset().y;
+            let max_y = self.settings_scroll.max_offset().y;
+            let at_bottom = max_y > px(0.) && (-offset_y) >= (max_y - px(8.));
+            let tops: Option<Vec<f32>> = (0..sections.len())
+                .map(|i| {
+                    self.settings_scroll
+                        .bounds_for_item(i)
+                        .map(|item| f32::from(item.origin.y + offset_y - viewport.origin.y))
+                })
+                .collect();
+            tops.map(|tops| sections[active_index_for_scroll(&tops, at_bottom)].0)
         } else {
-            sections
-                .first()
-                .map(|(tab, _)| *tab)
-                .unwrap_or(SettingsTab::Appearance)
+            None
         };
+
+        let active_tab = scroll_active_tab
+            .or_else(|| {
+                sections
+                    .iter()
+                    .any(|(tab, _)| *tab == self.settings_tab)
+                    .then_some(self.settings_tab)
+            })
+            .unwrap_or_else(|| {
+                sections
+                    .first()
+                    .map(|(tab, _)| *tab)
+                    .unwrap_or(SettingsTab::Appearance)
+            });
 
         let ring = window_focus_ring(cx);
         let handles = nav_handles("settings-tabs", sections.len(), window, cx);
@@ -348,6 +388,7 @@ impl Shell {
                     .active(|style| style.opacity(0.75))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_tab = tab;
+                        this.settings_tab_pinned = true;
                         this.settings_scroll.scroll_to_top_of_item(index);
                         cx.notify();
                     }))
@@ -417,6 +458,10 @@ impl Shell {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.settings_scroll)
+                    .on_scroll(cx.listener(|this, _, _, cx| {
+                        this.settings_tab_pinned = false;
+                        cx.notify();
+                    }))
                     .px(px(36.))
                     .pt(px(24.))
                     .pb(px(48.))
@@ -1676,5 +1721,14 @@ mod tests {
             assert!(labels.insert(tab.label()));
         }
         assert_eq!(SettingsTab::default(), SettingsTab::Appearance);
+    }
+
+    #[test]
+    fn active_index_for_scroll_follows_top_section_and_bottom_clamp() {
+        assert_eq!(active_index_for_scroll(&[24., 400., 760., 1020.], false), 0);
+        assert_eq!(active_index_for_scroll(&[-360., 16., 376., 636.], false), 1);
+        assert_eq!(active_index_for_scroll(&[-720., -344., 16., 276.], false), 2);
+        // Short final section still activates when scrolled to the bottom.
+        assert_eq!(active_index_for_scroll(&[-720., -344., 16., 276.], true), 3);
     }
 }

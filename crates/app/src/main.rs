@@ -346,6 +346,7 @@ struct Shell {
     library_search: Entity<InputState>,
     settings_search: Entity<InputState>,
     settings_tab: views::settings::SettingsTab,
+    settings_tab_pinned: bool,
     settings_scroll: gpui_kit::ScrollHandle,
     transcript_search: Entity<InputState>,
     transcript_search_scroll: gpui_kit::ScrollHandle,
