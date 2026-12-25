@@ -808,6 +808,17 @@ impl Shell {
                         font_family: Some(fam),
                     });
                 }
+                rows.push(Choice {
+                    label: "Search & add fonts…".to_string(),
+                    detail: Some(views::font_picker::font_picker_shortcut_hint().to_string()),
+                    selected: false,
+                    pick: Rc::new(|shell, cx| shell.open_font_picker(cx)),
+                    stepper: None,
+                    style: RowStyle::Quiet,
+                    indent: 0,
+                    expand: None,
+                    font_family: None,
+                });
             }
             rows.push(group(
                 2,
@@ -851,18 +862,6 @@ impl Shell {
                     )
                 }));
             }
-            // Quick jump to the command-palette Font Picker sits at the bottom.
-            rows.push(Choice {
-                label: "Search & add fonts…".to_string(),
-                detail: Some(views::font_picker::font_picker_shortcut_hint().to_string()),
-                selected: false,
-                pick: Rc::new(|shell, cx| shell.open_font_picker(cx)),
-                stepper: None,
-                style: RowStyle::Plain,
-                indent: 0,
-                expand: None,
-                font_family: None,
-            });
             rows
         });
         // Text size on top: − and + round buttons either side of a sample
