@@ -595,6 +595,7 @@ impl Shell {
             return div()
                 .size_full()
                 .child(player)
+                .children(self.read_along_context_menu_view(window, cx))
                 .children(self.font_picker_sheet(window, cx))
                 .into_any_element();
         }

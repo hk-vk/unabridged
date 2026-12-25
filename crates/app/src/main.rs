@@ -400,6 +400,12 @@ struct Shell {
     /// Which group of read along's Aa menu is open: 0 for where the spoken
     /// line sits, 1 for lines ahead, 2 for the style, 3 for the font.
     read_along_menu_open: Option<u8>,
+    /// Right-click context menu on Read along lines, anchored at the click point.
+    read_along_context_menu: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// Focus to restore when the Read along context menu closes.
+    read_along_context_menu_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the Read along context menu should take focus on the next render.
+    read_along_context_menu_needs_focus: bool,
     /// User-imported Read Along fonts saved under `<support>/fonts/`.
     custom_fonts: Vec<fonts::CustomFont>,
     /// Recently used Read Along font family names (most recent first).

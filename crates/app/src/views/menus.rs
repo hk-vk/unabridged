@@ -129,6 +129,298 @@ fn radio(selected: bool, colors: PickerColors) -> gpui_kit::Div {
         })
 }
 
+/// Dismiss callback invoked when a non-disclosure picker row is chosen.
+type Dismiss = Rc<dyn Fn(&mut Window, &mut gpui_kit::App)>;
+
+/// Builds the inner scrollable menu body shared by both `Popover` pickers and
+/// right-click context menus.
+#[allow(clippy::too_many_arguments)]
+fn picker_body(
+    id: &'static str,
+    colors: PickerColors,
+    header: Option<Header>,
+    choices: Choices,
+    scroll: Option<gpui_kit::ScrollHandle>,
+    focus: gpui_kit::FocusHandle,
+    shell: gpui_kit::WeakEntity<Shell>,
+    dismiss: Dismiss,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::AnyElement {
+    let Some(entity) = shell.upgrade() else {
+        return div().into_any_element();
+    };
+    let rows = choices(entity.read(cx));
+    let interactive_count = rows
+        .iter()
+        .filter(|choice| choice.style != RowStyle::Section)
+        .count();
+    let handles = nav_handles(
+        SharedString::from(format!("picker-rows-{id}")),
+        interactive_count,
+        window,
+        cx,
+    );
+    let selected_nav_index = rows
+        .iter()
+        .filter(|choice| choice.style != RowStyle::Section)
+        .position(|choice| choice.selected)
+        .unwrap_or(0);
+    let mut list = div()
+        .id(SharedString::from(format!("picker-rows-{id}")))
+        .role(Role::Menu)
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(4.))
+        .max_h(px(380.))
+        .overflow_y_scroll();
+    if let Some(handle) = &scroll {
+        list = list.track_scroll(handle);
+    }
+    let mut nav_index = 0usize;
+    for (index, choice) in rows.into_iter().enumerate() {
+        if choice.style == RowStyle::Section {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .pt(px(12.))
+                    .pb(px(4.))
+                    .type_style(ui::text::FOOTNOTE_STRONG)
+                    .text_color(colors.muted)
+                    .child(choice.label),
+            );
+            continue;
+        }
+        let row_nav = nav_index;
+        nav_index += 1;
+        let stepper = choice.stepper;
+        let pick = choice.pick.clone();
+        let weak = shell.clone();
+        let dismiss = dismiss.clone();
+        let style = choice.style;
+        let heading = style == RowStyle::Heading;
+        let expanded_state = choice.expand.as_ref().map(|(open, _)| *open);
+        let expand_for_keys = choice.expand.clone();
+        let row_a11y_label = match (&choice.detail, style != RowStyle::Radio && choice.selected) {
+            (Some(detail), true) => format!("{}, {detail}, current", choice.label),
+            (Some(detail), false) => format!("{}, {detail}", choice.label),
+            (None, true) => format!("{}, current", choice.label),
+            (None, false) => choice.label.clone(),
+        };
+        let row_role = if style == RowStyle::Radio {
+            Role::MenuItemRadio
+        } else {
+            Role::MenuItem
+        };
+        let disclosure = (style != RowStyle::Radio && choice.indent == 0 && !heading).then(|| {
+            match choice.expand {
+                Some((open, toggle)) => {
+                    let glyph = ui::icon(if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    })
+                    .size(px(12.))
+                    .text_color(colors.muted);
+                    if style == RowStyle::Disclosure {
+                        div()
+                            .flex_none()
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(glyph)
+                            .into_any_element()
+                    } else {
+                        let weak = shell.clone();
+                        div()
+                            .id(("picker-expand", index))
+                            .flex_none()
+                            .size(px(20.))
+                            .rounded(px(ui::metrics::radius::POPUP))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(colors.selected))
+                            .child(glyph)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = weak.update(cx, |shell, cx| toggle(shell, cx));
+                            })
+                            .into_any_element()
+                    }
+                }
+                None => div().flex_none().size(px(20.)).into_any_element(),
+            }
+        });
+        let key_weak = shell.clone();
+        list = list.child(
+            div()
+                .id(("picker-row", index))
+                .flex()
+                .items_center()
+                .gap(px(if style == RowStyle::Radio { 10. } else { 6. }))
+                .min_h(px(if heading { 28. } else { 36. }))
+                .pl(px(match choice.indent {
+                    _ if style == RowStyle::Radio || heading => 10.,
+                    0 => 4.,
+                    indent => 30. + f32::from(indent) * 14.,
+                }))
+                .pr(px(10.))
+                .py(px(6.))
+                .when(heading, |row| row.mt(px(8.)))
+                .rounded(px(9.))
+                .accessible_control(
+                    row_role,
+                    row_a11y_label,
+                    colors.focus_ring,
+                    None,
+                    handles.get(row_nav),
+                )
+                .arrow_nav(handles.clone(), row_nav, NavDirection::Vertical, true)
+                .when_some(expand_for_keys, |row, (open, toggle)| {
+                    row.on_key_down(move |event, _, cx| {
+                        if event.keystroke.modifiers.number_of_modifiers() != 0 {
+                            return;
+                        }
+                        let want_toggle = matches!(
+                            (event.keystroke.key.as_str(), open),
+                            ("right", false) | ("left", true)
+                        );
+                        if want_toggle {
+                            cx.stop_propagation();
+                            let _ = key_weak.update(cx, |shell, cx| toggle(shell, cx));
+                        }
+                    })
+                })
+                .aria_selected(choice.selected)
+                .when(style == RowStyle::Radio, |row| {
+                    row.aria_toggled(if choice.selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                })
+                .when_some(expanded_state, |row, open| row.aria_expanded(open))
+                .cursor_pointer()
+                .when(choice.selected, |row| row.bg(colors.selected))
+                .when(!choice.selected, |row| {
+                    row.hover(move |style| style.bg(colors.selected.opacity(0.5)))
+                })
+                .active(|style| style.opacity(0.8))
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |shell, cx| pick(shell, cx));
+                    if style != RowStyle::Disclosure {
+                        dismiss(window, cx);
+                    }
+                })
+                .when(style == RowStyle::Radio, |row| {
+                    row.child(radio(choice.selected, colors))
+                })
+                .children(disclosure)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .type_style(match style {
+                            RowStyle::Heading => ui::text::FOOTNOTE_STRONG,
+                            _ if choice.selected => ui::text::BODY_STRONG,
+                            RowStyle::Plain if choice.indent == 0 => ui::text::BODY_MEDIUM,
+                            _ => ui::text::BODY,
+                        })
+                        .when_some(choice.font_family, |el, family| el.font_family(family))
+                        .text_color(match style {
+                            RowStyle::Heading | RowStyle::Quiet if !choice.selected => colors.muted,
+                            _ => colors.ink,
+                        })
+                        .child(choice.label),
+                )
+                .children(choice.detail.map(|detail| {
+                    div()
+                        .flex_none()
+                        .type_style(ui::text::CAPTION.tabular())
+                        .text_color(colors.muted)
+                        .child(detail)
+                })),
+        );
+        if let Some(stepper) = stepper {
+            let step = |id: &'static str, icon: Icon, tooltip: &'static str, pick: Option<Pick>| {
+                let button = IconButton::new((id, index), icon, 14.)
+                    .hit_area(28.)
+                    .focus_ring_color(colors.focus_ring)
+                    .tooltip(tooltip);
+                match pick {
+                    Some(pick) => {
+                        let weak = shell.clone();
+                        button
+                            .color(colors.ink)
+                            .hover_fill(colors.selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |shell, cx| pick(shell, cx));
+                            })
+                    }
+                    None => button
+                        .color(colors.muted.opacity(0.4))
+                        .on_click(|_, _, _| {}),
+                }
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(4.))
+                    .px(px(4.))
+                    .child(step(
+                        "picker-less",
+                        Icon::Minus,
+                        "Fewer chapters",
+                        stepper.less,
+                    ))
+                    .child(step(
+                        "picker-more",
+                        Icon::Plus,
+                        "More chapters",
+                        stepper.more,
+                    )),
+            );
+        }
+    }
+    let nav_handles_for_open = handles;
+    div()
+        .id(SharedString::from(format!("picker-body-{id}")))
+        .track_focus(&focus)
+        .focus_trap(SharedString::from(format!("picker-trap-{id}")), &focus)
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .on_key_down(move |event, window, cx| {
+            if event.keystroke.modifiers.number_of_modifiers() != 0
+                || nav_handles_for_open.is_empty()
+            {
+                return;
+            }
+            let target = match event.keystroke.key.as_str() {
+                "down" | "up" => Some(selected_nav_index.min(nav_handles_for_open.len() - 1)),
+                "home" => Some(0),
+                "end" => Some(nav_handles_for_open.len() - 1),
+                _ => None,
+            };
+            if let Some(target) = target {
+                cx.stop_propagation();
+                nav_handles_for_open[target].focus(window, cx);
+            }
+        })
+        .children(
+            header
+                .as_ref()
+                .map(|header| header(entity.read(cx), colors, shell.clone())),
+        )
+        .child(list)
+        .into_any_element()
+}
+
 /// A popover of radio rows opened from `trigger`. Rows are rebuilt from the
 /// shell on every render, so the selection stays live; picking one closes it.
 #[allow(clippy::too_many_arguments)]
@@ -186,300 +478,22 @@ fn picker(
             }
         })
         .content(move |_, window, cx| {
-            let Some(entity) = shell.upgrade() else {
-                return div().into_any_element();
-            };
             let popover = cx.entity();
-            let rows = choices(entity.read(cx));
-            let interactive_count = rows
-                .iter()
-                .filter(|choice| choice.style != RowStyle::Section)
-                .count();
-            let handles = nav_handles(
-                SharedString::from(format!("picker-rows-{id}")),
-                interactive_count,
+            let dismiss: Dismiss = Rc::new(move |window, cx| {
+                popover.update(cx, |state, cx| state.dismiss(window, cx));
+            });
+            picker_body(
+                id,
+                colors,
+                header.clone(),
+                choices.clone(),
+                scroll.clone(),
+                content_focus.clone(),
+                shell.clone(),
+                dismiss,
                 window,
                 cx,
-            );
-            let selected_nav_index = rows
-                .iter()
-                .filter(|choice| choice.style != RowStyle::Section)
-                .position(|choice| choice.selected)
-                .unwrap_or(0);
-            let mut list = div()
-                .id("picker-rows")
-                .role(Role::Menu)
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p(px(4.))
-                .max_h(px(380.))
-                .overflow_y_scroll();
-            if let Some(handle) = &scroll {
-                list = list.track_scroll(handle);
-            }
-            let mut nav_index = 0usize;
-            for (index, choice) in rows.into_iter().enumerate() {
-                if choice.style == RowStyle::Section {
-                    list = list.child(
-                        div()
-                            .px(px(10.))
-                            .pt(px(12.))
-                            .pb(px(4.))
-                            .type_style(ui::text::FOOTNOTE_STRONG)
-                            .text_color(colors.muted)
-                            .child(choice.label),
-                    );
-                    continue;
-                }
-                let row_nav = nav_index;
-                nav_index += 1;
-                let stepper = choice.stepper;
-                let pick = choice.pick.clone();
-                let weak = shell.clone();
-                let popover = popover.clone();
-                let style = choice.style;
-                let heading = style == RowStyle::Heading;
-                let expanded_state = choice.expand.as_ref().map(|(open, _)| *open);
-                let expand_for_keys = choice.expand.clone();
-                let row_a11y_label =
-                    match (&choice.detail, style != RowStyle::Radio && choice.selected) {
-                        (Some(detail), true) => format!("{}, {detail}, current", choice.label),
-                        (Some(detail), false) => format!("{}, {detail}", choice.label),
-                        (None, true) => format!("{}, current", choice.label),
-                        (None, false) => choice.label.clone(),
-                    };
-                let row_role = if style == RowStyle::Radio {
-                    Role::MenuItemRadio
-                } else {
-                    Role::MenuItem
-                };
-                // A chevron, or room for one, so chapter titles line up.
-                // Rendered without a nested Role::Button so VoiceOver treats
-                // the row as one menu item; Left/Right expands/collapses by keyboard.
-                let disclosure =
-                    (style != RowStyle::Radio && choice.indent == 0 && !heading).then(|| {
-                        match choice.expand {
-                            Some((open, toggle)) => {
-                                let glyph = ui::icon(if open {
-                                    Icon::ChevronDown
-                                } else {
-                                    Icon::ChevronRight
-                                })
-                                .size(px(12.))
-                                .text_color(colors.muted);
-                                if style == RowStyle::Disclosure {
-                                    div()
-                                        .flex_none()
-                                        .size(px(20.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(glyph)
-                                        .into_any_element()
-                                } else {
-                                    let weak = shell.clone();
-                                    div()
-                                        .id(("picker-expand", index))
-                                        .flex_none()
-                                        .size(px(20.))
-                                        .rounded(px(ui::metrics::radius::POPUP))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(colors.selected))
-                                        .child(glyph)
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let _ = weak.update(cx, |shell, cx| toggle(shell, cx));
-                                        })
-                                        .into_any_element()
-                                }
-                            }
-                            None => div().flex_none().size(px(20.)).into_any_element(),
-                        }
-                    });
-                let key_weak = shell.clone();
-                list = list.child(
-                    div()
-                        .id(("picker-row", index))
-                        .flex()
-                        .items_center()
-                        .gap(px(if style == RowStyle::Radio { 10. } else { 6. }))
-                        .min_h(px(if heading { 28. } else { 36. }))
-                        // Chapter titles sit after the chevron (4 + 20 + 6);
-                        // each level of section steps in from there.
-                        .pl(px(match choice.indent {
-                            _ if style == RowStyle::Radio || heading => 10.,
-                            0 => 4.,
-                            indent => 30. + f32::from(indent) * 14.,
-                        }))
-                        .pr(px(10.))
-                        .py(px(6.))
-                        .when(heading, |row| row.mt(px(8.)))
-                        .rounded(px(9.))
-                        .accessible_control(
-                            row_role,
-                            row_a11y_label,
-                            colors.focus_ring,
-                            None,
-                            handles.get(row_nav),
-                        )
-                        .arrow_nav(handles.clone(), row_nav, NavDirection::Vertical, true)
-                        .when_some(expand_for_keys, |row, (open, toggle)| {
-                            row.on_key_down(move |event, _, cx| {
-                                if event.keystroke.modifiers.number_of_modifiers() != 0 {
-                                    return;
-                                }
-                                let want_toggle = matches!(
-                                    (event.keystroke.key.as_str(), open),
-                                    ("right", false) | ("left", true)
-                                );
-                                if want_toggle {
-                                    cx.stop_propagation();
-                                    let _ = key_weak.update(cx, |shell, cx| toggle(shell, cx));
-                                }
-                            })
-                        })
-                        .aria_selected(choice.selected)
-                        .when(style == RowStyle::Radio, |row| {
-                            row.aria_toggled(if choice.selected {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                        })
-                        .when_some(expanded_state, |row, open| row.aria_expanded(open))
-                        .cursor_pointer()
-                        // Hover is fainter than the selected row, so the one
-                        // under the pointer never reads as a second selection.
-                        .when(choice.selected, |row| row.bg(colors.selected))
-                        .when(!choice.selected, |row| {
-                            row.hover(move |style| style.bg(colors.selected.opacity(0.5)))
-                        })
-                        .active(|style| style.opacity(0.8))
-                        .on_click(move |_, window, cx| {
-                            let _ = weak.update(cx, |shell, cx| pick(shell, cx));
-                            if style != RowStyle::Disclosure {
-                                popover.update(cx, |state, cx| state.dismiss(window, cx));
-                            }
-                        })
-                        .when(style == RowStyle::Radio, |row| {
-                            row.child(radio(choice.selected, colors))
-                        })
-                        .children(disclosure)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .type_style(match style {
-                                    RowStyle::Heading => ui::text::FOOTNOTE_STRONG,
-                                    _ if choice.selected => ui::text::BODY_STRONG,
-                                    RowStyle::Plain if choice.indent == 0 => ui::text::BODY_MEDIUM,
-                                    _ => ui::text::BODY,
-                                })
-                                .when_some(choice.font_family, |el, family| el.font_family(family))
-                                .text_color(match style {
-                                    RowStyle::Heading | RowStyle::Quiet if !choice.selected => {
-                                        colors.muted
-                                    }
-                                    _ => colors.ink,
-                                })
-                                .child(choice.label),
-                        )
-                        .children(choice.detail.map(|detail| {
-                            div()
-                                .flex_none()
-                                .type_style(ui::text::CAPTION.tabular())
-                                .text_color(colors.muted)
-                                .child(detail)
-                        })),
-                );
-                // Outside the row, so stepping keeps the picker open.
-                if let Some(stepper) = stepper {
-                    let step = |id: &'static str,
-                                icon: Icon,
-                                tooltip: &'static str,
-                                pick: Option<Pick>| {
-                        let button = IconButton::new((id, index), icon, 14.)
-                            .hit_area(28.)
-                            .focus_ring_color(colors.focus_ring)
-                            .tooltip(tooltip);
-                        match pick {
-                            Some(pick) => {
-                                let weak = shell.clone();
-                                button
-                                    .color(colors.ink)
-                                    .hover_fill(colors.selected)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = weak.update(cx, |shell, cx| pick(shell, cx));
-                                    })
-                            }
-                            None => button
-                                .color(colors.muted.opacity(0.4))
-                                // Keep focusable so hitting min/max doesn't drop focus out of the popover.
-                                .on_click(|_, _, _| {}),
-                        }
-                    };
-                    list = list.child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(4.))
-                            .px(px(4.))
-                            .child(step(
-                                "picker-less",
-                                Icon::Minus,
-                                "Fewer chapters",
-                                stepper.less,
-                            ))
-                            .child(step(
-                                "picker-more",
-                                Icon::Plus,
-                                "More chapters",
-                                stepper.more,
-                            )),
-                    );
-                }
-            }
-            let nav_handles_for_open = handles;
-            let focus = content_focus.clone();
-            div()
-                .id(SharedString::from(format!("picker-body-{id}")))
-                .track_focus(&focus)
-                .focus_trap(SharedString::from(format!("picker-trap-{id}")), &focus)
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                // Popover focuses this container on open; Up/Down/Home/End
-                // immediately enter the row list at the selected row.
-                .on_key_down(move |event, window, cx| {
-                    if event.keystroke.modifiers.number_of_modifiers() != 0
-                        || nav_handles_for_open.is_empty()
-                    {
-                        return;
-                    }
-                    let target = match event.keystroke.key.as_str() {
-                        "down" | "up" => {
-                            Some(selected_nav_index.min(nav_handles_for_open.len() - 1))
-                        }
-                        "home" => Some(0),
-                        "end" => Some(nav_handles_for_open.len() - 1),
-                        _ => None,
-                    };
-                    if let Some(target) = target {
-                        cx.stop_propagation();
-                        nav_handles_for_open[target].focus(window, cx);
-                    }
-                })
-                .children(
-                    header
-                        .as_ref()
-                        .map(|header| header(entity.read(cx), colors, shell.clone())),
-                )
-                .child(list)
-                .into_any_element()
+            )
         })
 }
 
@@ -726,17 +740,9 @@ impl Shell {
         )
     }
 
-    /// Read along's view: text size, font, sentences or word by word, where
-    /// the spoken line sits, and whether the lines ahead of it show.
-    pub(crate) fn read_along_view_picker(
-        &self,
-        id: &'static str,
-        anchor: gpui_kit::Anchor,
-        colors: PickerColors,
-        trigger: impl IntoElement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    /// Shared header and rows for both the `Aa` popover and the right-click
+    /// context menu on Read along lines.
+    fn read_along_view_parts(cx: &gpui_kit::App) -> (Header, Choices) {
         let settings = cx.theme().settings.clone();
         let active_font = settings.read_along_font_family();
         let choices_settings = settings.clone();
@@ -801,17 +807,6 @@ impl Shell {
                         font_family: Some(fam),
                     });
                 }
-                rows.push(Choice {
-                    label: "Search & add fonts…".to_string(),
-                    detail: Some(views::font_picker::font_picker_shortcut_hint().to_string()),
-                    selected: false,
-                    pick: Rc::new(|shell, cx| shell.open_font_picker(cx)),
-                    stepper: None,
-                    style: RowStyle::Quiet,
-                    indent: 0,
-                    expand: None,
-                    font_family: None,
-                });
             }
             rows.push(group(
                 2,
@@ -855,6 +850,18 @@ impl Shell {
                     )
                 }));
             }
+            // Quick jump to the command-palette Font Picker sits at the bottom.
+            rows.push(Choice {
+                label: "Search & add fonts…".to_string(),
+                detail: Some(views::font_picker::font_picker_shortcut_hint().to_string()),
+                selected: false,
+                pick: Rc::new(|shell, cx| shell.open_font_picker(cx)),
+                stepper: None,
+                style: RowStyle::Plain,
+                indent: 0,
+                expand: None,
+                font_family: None,
+            });
             rows
         });
         // Text size on top: − and + round buttons either side of a sample
@@ -956,10 +963,25 @@ impl Shell {
                 )
                 .into_any_element()
         });
+        (header, choices)
+    }
+
+    /// Read along's view: text size, font, sentences or word by word, where
+    /// the spoken line sits, and whether the lines ahead of it show.
+    pub(crate) fn read_along_view_picker(
+        &self,
+        id: &'static str,
+        anchor: gpui_kit::Anchor,
+        colors: PickerColors,
+        trigger: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (header, choices) = Self::read_along_view_parts(cx);
         picker(
             id,
             anchor,
-            248.,
+            258.,
             colors,
             trigger,
             "Read along text and display options",
@@ -968,6 +990,115 @@ impl Shell {
             None,
             window,
             cx,
+        )
+    }
+
+    /// Opens the Read along options context menu at `position` (right-click on
+    /// Read along transcript lines).
+    pub(crate) fn open_read_along_context_menu(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_along_context_menu_return_focus = window.focused(cx);
+        self.read_along_context_menu = Some(position);
+        self.read_along_context_menu_needs_focus = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_read_along_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.read_along_context_menu = None;
+        self.read_along_context_menu_needs_focus = false;
+        if let Some(previous) = self.read_along_context_menu_return_focus.take() {
+            previous.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Renders the Read along right-click context menu anchored at the click
+    /// point, showing the exact same controls as the `Aa` popover.
+    pub(crate) fn read_along_context_menu_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let position = self.read_along_context_menu?;
+        let container_focus = window
+            .use_keyed_state("read-along-context-menu-focus", cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        if self.read_along_context_menu_needs_focus {
+            self.read_along_context_menu_needs_focus = false;
+            container_focus.focus(window, cx);
+        }
+        let cover_palette = self
+            .player
+            .as_ref()
+            .and_then(|active| self.palettes.get(&active.asin).copied());
+        let palette = cx.theme().book_palette(cover_palette);
+        let colors = PickerColors::field(&palette);
+        let (header, choices) = Self::read_along_view_parts(cx);
+        let shell = cx.entity().downgrade();
+        let dismiss_shell = shell.clone();
+        let dismiss: Dismiss = Rc::new(move |window, cx| {
+            let _ = dismiss_shell.update(cx, |this, cx| {
+                this.close_read_along_context_menu(window, cx);
+            });
+        });
+        let body = picker_body(
+            "read-along-context-menu",
+            colors,
+            Some(header),
+            choices,
+            None,
+            container_focus,
+            shell,
+            dismiss,
+            window,
+            cx,
+        );
+        let menu = div()
+            .id("read-along-context-menu-surface")
+            .w(px(258.))
+            .p(px(6.))
+            .rounded(px(14.))
+            .bg(colors.surface)
+            .text_color(colors.ink)
+            .font_family(ui::typography::family::UI)
+            .border_1()
+            .border_color(colors.hairline)
+            .shadow_lg()
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                    {
+                        cx.stop_propagation();
+                        this.close_read_along_context_menu(window, cx);
+                    }
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_read_along_context_menu(window, cx);
+            }))
+            .child(body);
+
+        Some(
+            gpui_kit::deferred(
+                gpui_kit::anchored()
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 
