@@ -313,7 +313,7 @@ impl Shell {
                 div()
                     .id(tab.id())
                     .accessible_control(
-                        Role::Tab,
+                        Role::Button,
                         tab.label(),
                         ring,
                         None,
@@ -379,7 +379,7 @@ impl Shell {
 
         let tab_bar = div()
             .id("settings-tab-bar")
-            .role(Role::TabList)
+            .role(Role::Navigation)
             .aria_label("Settings sections")
             .flex_none()
             .px(px(36.))

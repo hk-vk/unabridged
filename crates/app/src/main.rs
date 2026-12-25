@@ -439,6 +439,8 @@ struct Shell {
     discord_sheet_open: bool,
     /// Focus to restore when the Discord Customize sheet closes.
     discord_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the Discord Customize sheet should take focus on the next render.
+    discord_sheet_needs_focus: bool,
     /// The feedback sheet, when open.
     feedback: Option<views::feedback::FeedbackForm>,
     /// Counts openings of the feedback sheet.

@@ -46,6 +46,12 @@ const SEEK_TOLERANCE: f64 = 2.5;
 /// Minimum interval between local IPC reconnect attempts while Discord Desktop isn't open.
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(8);
 
+/// Minimum interval between cloud headless-session retries after a transient error.
+const CLOUD_RETRY_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Maximum time `shutdown()` waits for the worker thread to clear Discord presence.
+const SHUTDOWN_WAIT: Duration = Duration::from_millis(1500);
+
 /// Refresh headless session before Discord's 20-minute TTL expires.
 const HEADLESS_KEEPALIVE: Duration = Duration::from_secs(12 * 60);
 
@@ -339,7 +345,14 @@ fn save_headless_token(token: Option<&str>) {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let _ = std::fs::write(&path, tok);
+            if std::fs::write(&path, tok).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+            }
         }
         _ => {
             let _ = std::fs::remove_file(path);
@@ -848,7 +861,7 @@ enum WorkerCommand {
     Connect,
     SetActivity(Box<(Snapshot, Prefs)>),
     ClearActivity,
-    Disconnect,
+    Disconnect(Option<mpsc::Sender<()>>),
     AuthUpdated(Option<AuthTokens>),
 }
 
@@ -864,10 +877,14 @@ fn worker_tx() -> &'static mpsc::Sender<WorkerCommand> {
     })
 }
 
-/// Clears any published Discord presence immediately (used on app exit).
+/// Clears any published Discord presence immediately (used on app exit),
+/// waiting briefly for the worker to finish clearing cloud/IPC state.
 pub(crate) fn shutdown() {
     if let Some(tx) = WORKER.get() {
-        let _ = tx.send(WorkerCommand::Disconnect);
+        let (done_tx, done_rx) = mpsc::channel();
+        if tx.send(WorkerCommand::Disconnect(Some(done_tx))).is_ok() {
+            let _ = done_rx.recv_timeout(SHUTDOWN_WAIT);
+        }
     }
     set_state(ConnectionState::Off);
 }
@@ -915,15 +932,39 @@ fn base64url_nopad(bytes: &[u8]) -> String {
     out
 }
 
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn random_bytes(len: usize) -> Vec<u8> {
     let mut buf = vec![0u8; len];
     #[cfg(unix)]
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom")
-        && f.read_exact(&mut buf).is_ok()
     {
-        return buf;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom")
+            && f.read_exact(&mut buf).is_ok()
+        {
+            return buf;
+        }
     }
-    // Cross-platform fallback entropy mixed via SHA-256.
+    #[cfg(not(unix))]
+    {
+        use ring::rand::SecureRandom as _;
+        if ring::rand::SystemRandom::new().fill(&mut buf).is_ok() {
+            return buf;
+        }
+    }
+    // Last-resort fallback only if the OS CSPRNG itself fails.
     let mut seed = Sha256::new();
     seed.update(unix_now().to_le_bytes());
     seed.update(std::process::id().to_le_bytes());
@@ -1069,7 +1110,9 @@ pub(crate) fn start_pkce_login()
                                 format!("Discord sign-in failed ({err})")
                             };
                             let html = format!(
-                                "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:48px;text-align:center;color:#241E2B;\"><h2>{heading}</h2><p>{desc}</p><p>You can close this tab and return to Unabridged.</p></body></html>"
+                                "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:48px;text-align:center;color:#241E2B;\"><h2>{}</h2><p>{}</p><p>You can close this tab and return to Unabridged.</p></body></html>",
+                                escape_html(&heading),
+                                escape_html(desc)
                             );
                             let _ = write!(
                                 stream,
@@ -1137,7 +1180,7 @@ pub(crate) fn start_pkce_login()
 fn discord_http_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
-        .user_agent("Unabridged/0.4")
+        .user_agent(concat!("Unabridged/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
 
@@ -1383,7 +1426,7 @@ impl Shell {
                 let _ = worker_tx().send(WorkerCommand::ClearActivity);
             }
             Action::Disable => {
-                let _ = worker_tx().send(WorkerCommand::Disconnect);
+                let _ = worker_tx().send(WorkerCommand::Disconnect(None));
             }
         }
     }
@@ -1403,6 +1446,13 @@ struct CloudState {
     app_assets_loaded: bool,
     external_assets: HashMap<String, String>,
     public_covers: HashMap<(String, String), Option<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushOutcome {
+    Ok,
+    TransientError,
+    AuthError,
 }
 
 impl CloudState {
@@ -1576,17 +1626,38 @@ impl CloudState {
         found
     }
 
-    fn push_activity(
-        &mut self,
-        app_id: &str,
-        snapshot: &Snapshot,
-        prefs: &Prefs,
-    ) -> Result<(), bool> {
-        let access_token = match self.ensure_fresh_token(app_id) {
+    fn send_headless_post(
+        &self,
+        access_token: &str,
+        payload: &Value,
+    ) -> Result<Option<String>, (u16, String)> {
+        self.rt.block_on(async {
+            let resp = self
+                .http
+                .post("https://discord.com/api/v10/users/@me/headless-sessions")
+                .bearer_auth(access_token)
+                .json(payload)
+                .send()
+                .await
+                .map_err(|e| (0u16, e.to_string()))?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if status.is_success() {
+                let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                Ok(parsed["token"].as_str().map(ToOwned::to_owned))
+            } else {
+                Err((status.as_u16(), format!("Discord API {status}: {text}")))
+            }
+        })
+    }
+
+    fn push_activity(&mut self, app_id: &str, snapshot: &Snapshot, prefs: &Prefs) -> PushOutcome {
+        let mut access_token = match self.ensure_fresh_token(app_id) {
             Ok(token) => token,
             Err(err) => {
                 set_last_error(Some(err));
-                return Err(true);
+                set_state(ConnectionState::AuthError);
+                return PushOutcome::AuthError;
             }
         };
 
@@ -1630,25 +1701,19 @@ impl CloudState {
             obj.insert("token".into(), json!(tok));
         }
 
-        let res = self.rt.block_on(async {
-            let resp = self
-                .http
-                .post("https://discord.com/api/v10/users/@me/headless-sessions")
-                .bearer_auth(&access_token)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| (false, e.to_string()))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if status.is_success() {
-                let parsed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                Ok(parsed["token"].as_str().map(ToOwned::to_owned))
-            } else {
-                let auth_failed = status.as_u16() == 401 || status.as_u16() == 403;
-                Err((auth_failed, format!("Discord API {status}: {text}")))
-            }
-        });
+        let mut res = self.send_headless_post(&access_token, &payload);
+        // On 401, try a single OAuth2 token refresh before asking the user to reconnect.
+        if let Err((401, _)) = &res
+            && let Some(tokens) = self.tokens.clone()
+            && !tokens.refresh_token.is_empty()
+            && let Ok(refreshed) = self
+                .rt
+                .block_on(refresh_oauth_token(&self.http, app_id, &tokens))
+        {
+            access_token = refreshed.access_token.clone();
+            self.tokens = Some(refreshed);
+            res = self.send_headless_post(&access_token, &payload);
+        }
 
         match res {
             Ok(new_token) => {
@@ -1659,16 +1724,18 @@ impl CloudState {
                 self.last_push = Some(Instant::now());
                 set_last_error(None);
                 set_state(ConnectionState::ConnectedOAuth);
-                Ok(())
+                PushOutcome::Ok
             }
-            Err((auth_failed, msg)) => {
+            Err((status, msg)) => {
                 set_last_error(Some(msg));
-                if auth_failed {
+                if status == 401 || status == 403 {
                     self.headless_token = None;
                     save_headless_token(None);
                     set_state(ConnectionState::AuthError);
+                    PushOutcome::AuthError
+                } else {
+                    PushOutcome::TransientError
                 }
-                Err(auth_failed)
             }
         }
     }
@@ -1686,6 +1753,7 @@ impl CloudState {
             let _ = self
                 .http
                 .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
+                .timeout(Duration::from_millis(1200))
                 .bearer_auth(&access_token)
                 .json(&json!({ "token": tok }))
                 .send()
@@ -1742,6 +1810,8 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
     let mut clear_pending = false;
     let mut enabled = false;
     let mut last_ipc_attempt: Option<Instant> = None;
+    let mut cloud_retry_after: Option<Instant> = None;
+    let mut cloud_auth_failed = false;
     let mut nonce: u64 = 1;
 
     loop {
@@ -1769,6 +1839,8 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                     clear_pending = true;
                 }
                 WorkerCommand::AuthUpdated(new_tokens) => {
+                    cloud_retry_after = None;
+                    cloud_auth_failed = false;
                     if let Some(c) = cloud.as_mut() {
                         if let Some(app_id) = resolved_app_id() {
                             c.delete_session(&app_id);
@@ -1789,11 +1861,12 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                         }
                     }
                 }
-                WorkerCommand::Disconnect => {
+                WorkerCommand::Disconnect(done) => {
                     enabled = false;
                     current = None;
                     dirty = false;
                     clear_pending = false;
+                    cloud_retry_after = None;
                     if let Some(c) = cloud.as_mut()
                         && let Some(app_id) = resolved_app_id()
                     {
@@ -1804,6 +1877,9 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                         let _ = send_json(&mut stream, OP_CLOSE, &json!({}));
                     }
                     set_state(ConnectionState::Off);
+                    if let Some(tx) = done {
+                        let _ = tx.send(());
+                    }
                     continue;
                 }
             },
@@ -1837,15 +1913,34 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
             if clear_pending {
                 c.delete_session(&app_id);
                 clear_pending = false;
-                set_state(ConnectionState::ConnectedOAuth);
-            } else if let Some((snap, prefs)) = &current {
+                if !cloud_auth_failed {
+                    set_state(ConnectionState::ConnectedOAuth);
+                }
+            } else if !cloud_auth_failed
+                && let Some((snap, prefs)) = &current
+            {
                 let needs_keepalive = c
                     .last_push
                     .is_none_or(|prev| prev.elapsed() >= HEADLESS_KEEPALIVE);
-                if (dirty || needs_keepalive) && c.push_activity(&app_id, snap, prefs).is_ok() {
-                    dirty = false;
+                let backoff_elapsed = cloud_retry_after.is_none_or(|at| Instant::now() >= at);
+                if (dirty || needs_keepalive) && backoff_elapsed {
+                    match c.push_activity(&app_id, snap, prefs) {
+                        PushOutcome::Ok => {
+                            dirty = false;
+                            cloud_retry_after = None;
+                        }
+                        PushOutcome::TransientError => {
+                            cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                        }
+                        PushOutcome::AuthError => {
+                            dirty = false;
+                            cloud_auth_failed = true;
+                            cloud_retry_after = None;
+                        }
+                    }
                 }
-            } else if connection_state() != ConnectionState::SigningIn
+            } else if !cloud_auth_failed
+                && connection_state() != ConnectionState::SigningIn
                 && connection_state() != ConnectionState::AuthError
             {
                 set_state(ConnectionState::ConnectedOAuth);
@@ -2308,5 +2403,23 @@ mod tests {
             extract_itunes_cover(&body, "The Covenant of Water").as_deref(),
             Some("https://is1-ssl.mzstatic.com/covenant/600x600bb.jpg")
         );
+    }
+
+    #[test]
+    fn escape_html_neutralizes_callback_injection() {
+        assert_eq!(
+            escape_html("<script>alert(\"x\" & 'y')</script>"),
+            "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn random_bytes_returns_distinct_non_zero_entropy() {
+        let a = random_bytes(32);
+        let b = random_bytes(32);
+        assert_eq!(a.len(), 32);
+        assert_eq!(b.len(), 32);
+        assert!(a.iter().any(|&byte| byte != 0));
+        assert_ne!(a, b);
     }
 }

@@ -202,6 +202,7 @@ impl Shell {
             discord: Default::default(),
             discord_sheet_open: false,
             discord_return_focus: None,
+            discord_sheet_needs_focus: false,
             feedback: None,
             feedback_generation: 0,
             feedback_email: String::new(),

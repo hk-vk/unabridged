@@ -86,11 +86,13 @@ impl Shell {
         }
         self.discord_return_focus = window.focused(cx);
         self.discord_sheet_open = true;
+        self.discord_sheet_needs_focus = true;
         cx.notify();
     }
 
     pub(crate) fn close_discord_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.discord_sheet_open = false;
+        self.discord_sheet_needs_focus = false;
         if let Some(previous) = self.discord_return_focus.take() {
             previous.focus(window, cx);
         }
@@ -339,6 +341,10 @@ impl Shell {
             .clone();
         if !self.discord_sheet_open {
             return None;
+        }
+        if self.discord_sheet_needs_focus {
+            self.discord_sheet_needs_focus = false;
+            sheet_focus.focus(window, cx);
         }
 
         let theme = cx.theme().clone();
