@@ -1,9 +1,13 @@
 //! Pickers for the playback controls (chapters, sleep timer, speed): one
 //! popover style with radio rows, in the colours of the surface it opens on.
 use crate::*;
-use gpui_kit::component::popover::Popover;
+use gpui_kit::{
+    Role, SharedString, Toggled, base::FocusTrapElement as _, component::popover::Popover,
+};
 use std::rc::Rc;
-use ui::components::MenuTrigger;
+use ui::components::{
+    AccessibleControlExt as _, MenuTrigger, NavDirection, nav_handles, window_focus_ring,
+};
 
 /// Sleep timer choices, in order.
 pub(crate) const SLEEP_CHOICES: [&str; 6] = [
@@ -28,6 +32,7 @@ pub(crate) struct PickerColors {
     muted: gpui_kit::Hsla,
     selected: gpui_kit::Hsla,
     hairline: gpui_kit::Hsla,
+    focus_ring: gpui_kit::Hsla,
 }
 
 impl PickerColors {
@@ -38,6 +43,7 @@ impl PickerColors {
             muted: palette.on_field_muted,
             selected: palette.on_field_track,
             hairline: palette.on_field_track,
+            focus_ring: palette.on_field,
         }
     }
 
@@ -49,6 +55,7 @@ impl PickerColors {
             muted: colors.ink_secondary,
             selected: colors.fill,
             hairline: colors.hairline,
+            focus_ring: window_focus_ring(cx),
         }
     }
 }
@@ -129,18 +136,35 @@ fn picker(
     width: f32,
     colors: PickerColors,
     trigger: impl IntoElement,
+    trigger_label: impl Into<SharedString>,
     header: Option<Header>,
     choices: Choices,
     scroll: Option<gpui_kit::ScrollHandle>,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let shell = cx.entity().downgrade();
     let on_open_scroll = scroll.clone();
     let choices_for_open = choices.clone();
     let shell_for_open = shell.clone();
+    let trigger_label: SharedString = trigger_label.into();
+    let container_focus = window
+        .use_keyed_state(
+            SharedString::from(format!("picker-focus-{id}")),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone();
+    let content_focus = container_focus.clone();
     Popover::new(id)
         .anchor(anchor)
-        .trigger(MenuTrigger::new(format!("{id}-trigger"), trigger))
+        .track_focus(&container_focus)
+        .trigger(
+            MenuTrigger::new(format!("{id}-trigger"), trigger)
+                .aria_label(trigger_label)
+                .focus_ring_color(colors.focus_ring),
+        )
         .w(px(width))
         .p(px(6.))
         .rounded(px(14.))
@@ -159,22 +183,40 @@ fn picker(
                 handle.scroll_to_top_of_item(index.saturating_sub(2));
             }
         })
-        .content(move |_, _, cx| {
+        .content(move |_, window, cx| {
             let Some(entity) = shell.upgrade() else {
                 return div().into_any_element();
             };
             let popover = cx.entity();
             let rows = choices(entity.read(cx));
+            let interactive_count = rows
+                .iter()
+                .filter(|choice| choice.style != RowStyle::Section)
+                .count();
+            let handles = nav_handles(
+                SharedString::from(format!("picker-rows-{id}")),
+                interactive_count,
+                window,
+                cx,
+            );
+            let selected_nav_index = rows
+                .iter()
+                .filter(|choice| choice.style != RowStyle::Section)
+                .position(|choice| choice.selected)
+                .unwrap_or(0);
             let mut list = div()
                 .id("picker-rows")
+                .role(Role::Menu)
                 .flex()
                 .flex_col()
                 .gap(px(2.))
+                .p(px(4.))
                 .max_h(px(380.))
                 .overflow_y_scroll();
             if let Some(handle) = &scroll {
                 list = list.track_scroll(handle);
             }
+            let mut nav_index = 0usize;
             for (index, choice) in rows.into_iter().enumerate() {
                 if choice.style == RowStyle::Section {
                     list = list.child(
@@ -188,44 +230,75 @@ fn picker(
                     );
                     continue;
                 }
+                let row_nav = nav_index;
+                nav_index += 1;
                 let stepper = choice.stepper;
                 let pick = choice.pick.clone();
                 let weak = shell.clone();
                 let popover = popover.clone();
                 let style = choice.style;
                 let heading = style == RowStyle::Heading;
+                let expanded_state = choice.expand.as_ref().map(|(open, _)| *open);
+                let expand_for_keys = choice.expand.clone();
+                let row_a11y_label =
+                    match (&choice.detail, style != RowStyle::Radio && choice.selected) {
+                        (Some(detail), true) => format!("{}, {detail}, current", choice.label),
+                        (Some(detail), false) => format!("{}, {detail}", choice.label),
+                        (None, true) => format!("{}, current", choice.label),
+                        (None, false) => choice.label.clone(),
+                    };
+                let row_role = if style == RowStyle::Radio {
+                    Role::MenuItemRadio
+                } else {
+                    Role::MenuItem
+                };
                 // A chevron, or room for one, so chapter titles line up.
+                // Rendered without a nested Role::Button so VoiceOver treats
+                // the row as one menu item; Left/Right expands/collapses by keyboard.
                 let disclosure =
                     (style != RowStyle::Radio && choice.indent == 0 && !heading).then(|| {
                         match choice.expand {
                             Some((open, toggle)) => {
-                                let weak = shell.clone();
-                                IconButton::new(
-                                    ("picker-expand", index),
-                                    if open {
-                                        Icon::ChevronDown
-                                    } else {
-                                        Icon::ChevronRight
-                                    },
-                                    12.,
-                                )
-                                .hit_area(20.)
-                                .color(colors.muted)
-                                .hover_fill(colors.selected)
-                                .tooltip(if open {
-                                    "Hide sections"
+                                let glyph = ui::icon(if open {
+                                    Icon::ChevronDown
                                 } else {
-                                    "Show sections"
+                                    Icon::ChevronRight
                                 })
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    let _ = weak.update(cx, |shell, cx| toggle(shell, cx));
-                                })
-                                .into_any_element()
+                                .size(px(12.))
+                                .text_color(colors.muted);
+                                if style == RowStyle::Disclosure {
+                                    div()
+                                        .flex_none()
+                                        .size(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(glyph)
+                                        .into_any_element()
+                                } else {
+                                    let weak = shell.clone();
+                                    div()
+                                        .id(("picker-expand", index))
+                                        .flex_none()
+                                        .size(px(20.))
+                                        .rounded(px(ui::metrics::radius::POPUP))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(colors.selected))
+                                        .child(glyph)
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = weak.update(cx, |shell, cx| toggle(shell, cx));
+                                        })
+                                        .into_any_element()
+                                }
                             }
                             None => div().flex_none().size(px(20.)).into_any_element(),
                         }
                     });
+                let key_weak = shell.clone();
                 list = list.child(
                     div()
                         .id(("picker-row", index))
@@ -244,6 +317,38 @@ fn picker(
                         .py(px(6.))
                         .when(heading, |row| row.mt(px(8.)))
                         .rounded(px(9.))
+                        .accessible_control(
+                            row_role,
+                            row_a11y_label,
+                            colors.focus_ring,
+                            None,
+                            handles.get(row_nav),
+                        )
+                        .arrow_nav(handles.clone(), row_nav, NavDirection::Vertical, true)
+                        .when_some(expand_for_keys, |row, (open, toggle)| {
+                            row.on_key_down(move |event, _, cx| {
+                                if event.keystroke.modifiers.number_of_modifiers() != 0 {
+                                    return;
+                                }
+                                let want_toggle = matches!(
+                                    (event.keystroke.key.as_str(), open),
+                                    ("right", false) | ("left", true)
+                                );
+                                if want_toggle {
+                                    cx.stop_propagation();
+                                    let _ = key_weak.update(cx, |shell, cx| toggle(shell, cx));
+                                }
+                            })
+                        })
+                        .aria_selected(choice.selected)
+                        .when(style == RowStyle::Radio, |row| {
+                            row.aria_toggled(if choice.selected {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                        })
+                        .when_some(expanded_state, |row, open| row.aria_expanded(open))
                         .cursor_pointer()
                         // Hover is fainter than the selected row, so the one
                         // under the pointer never reads as a second selection.
@@ -296,6 +401,7 @@ fn picker(
                                 pick: Option<Pick>| {
                         let button = IconButton::new((id, index), icon, 14.)
                             .hit_area(28.)
+                            .focus_ring_color(colors.focus_ring)
                             .tooltip(tooltip);
                         match pick {
                             Some(pick) => {
@@ -307,7 +413,10 @@ fn picker(
                                         let _ = weak.update(cx, |shell, cx| pick(shell, cx));
                                     })
                             }
-                            None => button.color(colors.muted.opacity(0.4)),
+                            None => button
+                                .color(colors.muted.opacity(0.4))
+                                // Keep focusable so hitting min/max doesn't drop focus out of the popover.
+                                .on_click(|_, _, _| {}),
                         }
                     };
                     list = list.child(
@@ -316,15 +425,51 @@ fn picker(
                             .justify_end()
                             .gap(px(4.))
                             .px(px(4.))
-                            .child(step("picker-less", Icon::Minus, "Fewer", stepper.less))
-                            .child(step("picker-more", Icon::Plus, "More", stepper.more)),
+                            .child(step(
+                                "picker-less",
+                                Icon::Minus,
+                                "Fewer chapters",
+                                stepper.less,
+                            ))
+                            .child(step(
+                                "picker-more",
+                                Icon::Plus,
+                                "More chapters",
+                                stepper.more,
+                            )),
                     );
                 }
             }
+            let nav_handles_for_open = handles;
+            let focus = content_focus.clone();
             div()
+                .id(SharedString::from(format!("picker-body-{id}")))
+                .track_focus(&focus)
+                .focus_trap(SharedString::from(format!("picker-trap-{id}")), &focus)
                 .flex()
                 .flex_col()
                 .gap(px(4.))
+                // Popover focuses this container on open; Up/Down/Home/End
+                // immediately enter the row list at the selected row.
+                .on_key_down(move |event, window, cx| {
+                    if event.keystroke.modifiers.number_of_modifiers() != 0
+                        || nav_handles_for_open.is_empty()
+                    {
+                        return;
+                    }
+                    let target = match event.keystroke.key.as_str() {
+                        "down" | "up" => {
+                            Some(selected_nav_index.min(nav_handles_for_open.len() - 1))
+                        }
+                        "home" => Some(0),
+                        "end" => Some(nav_handles_for_open.len() - 1),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        cx.stop_propagation();
+                        nav_handles_for_open[target].focus(window, cx);
+                    }
+                })
                 .children(
                     header
                         .as_ref()
@@ -361,6 +506,7 @@ impl Shell {
         anchor: gpui_kit::Anchor,
         colors: PickerColors,
         trigger: impl IntoElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let choices: Choices = Rc::new(|shell: &Shell| {
@@ -461,15 +607,26 @@ impl Shell {
                 })
                 .collect()
         });
+        let trigger_label = self
+            .player
+            .as_ref()
+            .and_then(|active| {
+                let (index, name) = active.timeline().chapter?;
+                let (number, total) = active.chapter_number(index);
+                Some(format!("Chapters, {name}, {number} of {total}"))
+            })
+            .unwrap_or_else(|| "Chapters".to_string());
         picker(
             id,
             anchor,
             380.,
             colors,
             trigger,
+            trigger_label,
             Some(Rc::new(|_, colors, _| title("Chapters", colors))),
             choices,
             Some(self.chapter_picker_scroll.clone()),
+            window,
             cx,
         )
     }
@@ -481,6 +638,7 @@ impl Shell {
         anchor: gpui_kit::Anchor,
         colors: PickerColors,
         trigger: impl IntoElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let choices: Choices = Rc::new(|shell: &Shell| {
@@ -546,15 +704,18 @@ impl Shell {
                 })
                 .collect()
         });
+        let trigger_label = self.sleep.label(std::time::Instant::now());
         picker(
             id,
             anchor,
             260.,
             colors,
             trigger,
+            trigger_label,
             Some(Rc::new(|_, colors, _| title("Stop playing", colors))),
             choices,
             None,
+            window,
             cx,
         )
     }
@@ -567,6 +728,7 @@ impl Shell {
         anchor: gpui_kit::Anchor,
         colors: PickerColors,
         trigger: impl IntoElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let settings = cx.theme().settings;
@@ -642,6 +804,11 @@ impl Shell {
         let header: Header = Rc::new(move |_: &Shell, colors, weak| {
             let step = |id: &'static str, icon: Icon, delta: i8, off: bool| {
                 let weak = weak.clone();
+                let label = if delta < 0 {
+                    "Smaller read along text"
+                } else {
+                    "Larger read along text"
+                };
                 div()
                     .id(id)
                     .flex_none()
@@ -661,6 +828,7 @@ impl Shell {
                     } else {
                         colors.ink
                     }))
+                    .accessible_control(Role::Button, label, colors.focus_ring, None, None)
                     .when(!off, |el| {
                         el.cursor_pointer()
                             .hover(|style| style.bg(colors.selected))
@@ -732,9 +900,11 @@ impl Shell {
             220.,
             colors,
             trigger,
+            "Read along text and display options",
             Some(header),
             choices,
             None,
+            window,
             cx,
         )
     }
@@ -747,6 +917,7 @@ impl Shell {
         anchor: gpui_kit::Anchor,
         colors: PickerColors,
         trigger: impl IntoElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let choices: Choices = Rc::new(|shell: &Shell| {
@@ -776,6 +947,7 @@ impl Shell {
                     IconButton::new(id, icon, 14.)
                         .hit_area(32.)
                         .color(colors.ink)
+                        .focus_ring_color(colors.focus_ring)
                         .hover_fill(colors.selected)
                         .tooltip(if delta < 0. { "Slower" } else { "Faster" })
                         .on_click(move |_, _, cx| {
@@ -804,15 +976,22 @@ impl Shell {
                 .child(step("speed-faster", Icon::Plus, SPEED_STEP, weak))
                 .into_any_element()
         });
+        let rate = self
+            .player
+            .as_ref()
+            .map(|active| active.player.rate())
+            .unwrap_or(1.);
         picker(
             id,
             anchor,
             220.,
             colors,
             trigger,
+            format!("Playback speed, {}", model::format::speed(rate)),
             Some(header),
             choices,
             None,
+            window,
             cx,
         )
     }

@@ -1,10 +1,12 @@
 //! The Now Playing screen.
 use crate::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, field_focus_ring};
 
 impl Shell {
     pub(crate) fn player_view(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let Some(active) = &self.player else {
@@ -66,6 +68,7 @@ impl Shell {
                 CoverSize::Square(side),
                 ui::metrics::radius::COVER_LARGE,
             )
+            .alt("now-playing-cover", format!("Cover of {title}"))
             .elevation(Elevation::CoverStage)
         };
         let weak = cx.entity().downgrade();
@@ -75,6 +78,8 @@ impl Shell {
             ScrubberColors::field(&palette, true),
         )
         .hit_area(24.)
+        .aria_label("Chapter progress")
+        .aria_value(format!("{time} elapsed, {chapter_countdown} remaining"))
         .on_seek({
             let timeline = timeline.clone();
             move |value, _, cx| {
@@ -91,11 +96,14 @@ impl Shell {
             content: palette.on_field_muted,
         };
         let volume_weak = cx.entity().downgrade();
+        let volume_level = active.player.volume();
         let volume_control = Scrubber::new(
             "full-volume",
-            active.player.volume(),
+            volume_level,
             ScrubberColors::field(&palette, false),
         )
+        .aria_label("Volume")
+        .aria_value(format!("{}%", (volume_level * 100.0).round() as u32))
         .on_seek(move |volume, _, cx| {
             let _ = volume_weak.update(cx, |this, cx| this.set_volume(volume, cx));
         });
@@ -187,6 +195,7 @@ impl Shell {
                                 gpui_kit::Anchor::TopCenter,
                                 menus::PickerColors::field(&palette),
                                 trigger,
+                                window,
                                 cx,
                             ))
                             // Search the transcript and chapter names,
@@ -203,6 +212,13 @@ impl Shell {
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .accessible_control(
+                                            Role::Button,
+                                            "Search transcript and chapters",
+                                            field_focus_ring(&palette),
+                                            None,
+                                            None,
+                                        )
                                         .cursor_pointer()
                                         .hover(|style| style.opacity(0.86))
                                         .child(
@@ -232,6 +248,7 @@ impl Shell {
                         let back = div().child(
                             BackLink::new("player-back", self.back_label())
                                 .color(palette.on_field_muted)
+                                .focus_ring_color(field_focus_ring(&palette))
                                 .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                         );
                         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -246,6 +263,7 @@ impl Shell {
                             IconButton::new("open-pdf", Icon::Pdf, 18.)
                                 .hit_area(28.)
                                 .color(palette.on_field_muted)
+                                .focus_ring_color(field_focus_ring(&palette))
                                 .hover_fill(palette.on_field_track)
                                 .tooltip("Companion PDF")
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -261,6 +279,7 @@ impl Shell {
                             IconButton::new("open-mini", Icon::Pip, 17.)
                                 .hit_area(28.)
                                 .color(palette.on_field_muted)
+                                .focus_ring_color(field_focus_ring(&palette))
                                 .hover_fill(palette.on_field_track)
                                 .tooltip("Open mini player")
                                 .on_click(cx.listener(|this, _, _, cx| this.open_mini_player(cx))),
@@ -279,6 +298,9 @@ impl Shell {
             )
             .children(self.download_notice.as_ref().map(|message| {
                 div()
+                    .id("player-status-notice")
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
                     .mx(px(if compact { 24. } else { 56. }))
                     .mt(px(8.))
                     .px(px(14.))
@@ -300,6 +322,7 @@ impl Shell {
                         IconButton::new("dismiss-player-status", Icon::Cancel, 14.)
                             .hit_area(24.)
                             .color(palette.on_field_muted)
+                            .focus_ring_color(field_focus_ring(&palette))
                             .hover_fill(palette.on_field_track)
                             .tooltip("Dismiss")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -344,6 +367,10 @@ impl Shell {
                                     .child(cover(cover_size))
                                     .child(
                                         div()
+                                            .id("player-title")
+                                            .role(Role::Heading)
+                                            .aria_level(1)
+                                            .aria_label(title.clone())
                                             .mt(px(24.))
                                             .type_style(ui::text::BOOK_TITLE)
                                             .child(title.clone()),
@@ -418,6 +445,10 @@ impl Shell {
                                     .flex_col()
                                     .child(
                                         div()
+                                            .id("player-title")
+                                            .role(Role::Heading)
+                                            .aria_level(1)
+                                            .aria_label(title.clone())
                                             .type_style(if compact {
                                                 ui::text::BOOK_TITLE
                                             } else {
@@ -477,6 +508,7 @@ impl Shell {
                         field_pill,
                         field_pill_muted,
                         volume_control,
+                        window,
                         cx,
                     )),
             );
@@ -507,6 +539,7 @@ impl Shell {
         field_pill: ChipStyle,
         field_pill_muted: ChipStyle,
         volume_control: Scrubber,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let Some(active) = &self.player else {
@@ -549,6 +582,8 @@ impl Shell {
             (field_pill_muted, palette.on_field_muted)
         };
         let mut read_chip = Chip::new("show-read-along")
+            .aria_label("Read along")
+            .toggled(self.read_along_open)
             .icon(Icon::Subtitle, read_content)
             .height(ui::metrics::size::FIELD_PILL)
             .style(read_style)
@@ -586,6 +621,7 @@ impl Shell {
                                 .height(ui::metrics::size::FIELD_PILL)
                                 .style(field_pill)
                                 .text(ui::text::BODY_MEDIUM),
+                            window,
                             cx,
                         ),
                     )
@@ -594,6 +630,7 @@ impl Shell {
                         gpui_kit::Anchor::BottomLeft,
                         menus::PickerColors::field(palette),
                         sleep_chip,
+                        window,
                         cx,
                     ))
                     .child(read_chip),
@@ -608,11 +645,13 @@ impl Shell {
                         IconButton::new("full-back30", Icon::Back30, 32.)
                             .hit_area(40.)
                             .color(palette.on_field)
+                            .focus_ring_color(field_focus_ring(palette))
                             .tooltip("Back 30 seconds")
                             .on_click(cx.listener(|this, _, _, cx| this.skip(-30., cx))),
                     )
                     .child(
                         Button::new("full-play")
+                            .aria_label(if playing { "Pause" } else { "Play" })
                             .icon(if playing { Icon::Pause } else { Icon::Play })
                             .variant(ButtonVariant::LightLarge(*palette))
                             .shape(ButtonShape::Circle {
@@ -625,6 +664,7 @@ impl Shell {
                         IconButton::new("full-forward30", Icon::Forward30, 32.)
                             .hit_area(40.)
                             .color(palette.on_field)
+                            .focus_ring_color(field_focus_ring(palette))
                             .tooltip("Forward 30 seconds")
                             .on_click(cx.listener(|this, _, _, cx| this.skip(30., cx))),
                     ),
@@ -647,6 +687,7 @@ impl Shell {
                             gpui_kit::Anchor::BottomRight,
                             menus::PickerColors::field(palette),
                             read_along_view_trigger(palette),
+                            window,
                             cx,
                         ))
                     })
@@ -673,6 +714,7 @@ impl Shell {
                         IconButton::new("add-bookmark", Icon::BookmarkAdd, 18.)
                             .hit_area(28.)
                             .color(palette.on_field_muted)
+                            .focus_ring_color(field_focus_ring(palette))
                             .hover_fill(palette.on_field_track)
                             .tooltip("Add bookmark")
                             .on_click(cx.listener(|this, _, _, cx| this.add_current_bookmark(cx))),
@@ -765,7 +807,11 @@ impl Shell {
                     .min_w_0()
                     .type_style(ui::text::BODY)
                     .text_color(palette.on_field)
-                    .child(self.transcript_search.clone()),
+                    .child(
+                        gpui_kit::component::input::Input::new(&self.transcript_search)
+                            .appearance(false)
+                            .aria_label("Search transcript and chapters"),
+                    ),
             )
             .children(count_label.map(|label| {
                 div()
@@ -795,6 +841,7 @@ impl Shell {
                 IconButton::new("close-transcript-search", Icon::Cancel, 13.)
                     .hit_area(24.)
                     .color(palette.on_field_muted)
+                    .focus_ring_color(field_focus_ring(&palette))
                     .hover_fill(palette.on_field_track)
                     .tooltip("Close search")
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1319,6 +1366,7 @@ pub(crate) fn read_along_list(
             .flex()
             .flex_col()
             .gap(px(8.))
+            .p(px(4.))
             .pb(px(120.));
         let group_label = |label: &'static str| {
             div()
@@ -1342,6 +1390,13 @@ pub(crate) fn read_along_list(
             results = results.child(
                 div()
                     .id(("read-along-chapter-match", index))
+                    .accessible_control(
+                        Role::Button,
+                        format!("{}, starts at {starts_at}", chapter.title),
+                        field_focus_ring(palette),
+                        None,
+                        None,
+                    )
                     .cursor_pointer()
                     .px(px(8.))
                     .py(px(6.))
@@ -1403,6 +1458,13 @@ pub(crate) fn read_along_list(
             results = results.child(
                 div()
                     .id(("read-along-match", line_index))
+                    .accessible_control(
+                        Role::Button,
+                        format!("{timestamp}, {text}"),
+                        field_focus_ring(palette),
+                        None,
+                        None,
+                    )
                     .cursor_pointer()
                     .px(px(8.))
                     .py(px(6.))
@@ -1503,7 +1565,7 @@ pub(crate) fn read_along_list(
         None => upcoming,
     };
     let id = if mini {
-        "mini-read-along"
+        "mini-read-along-list"
     } else {
         "read-along"
     };
@@ -1587,7 +1649,8 @@ pub(crate) fn read_along_list(
         })
         .flex()
         .flex_col()
-        .pt(px(pad_top))
+        .px(px(4.))
+        .pt(px(pad_top.max(4.)))
         .pb(px(pad_bottom));
     for (index, line) in job.lines.iter().enumerate() {
         let target = (line.start / duration).clamp(0., 1.) as f32;
@@ -1621,9 +1684,31 @@ pub(crate) fn read_along_list(
         } else {
             resting(index, current)
         };
+        // Lines ahead draw in the chosen style until they are reached; the
+        // spoken line and the ones before it always show in full.
+        let veiled =
+            ahead_style != ui::theme::ReadAlongAhead::Show && current.is_none_or(|at| index > at);
+        let visible = near_view(index);
+        let is_tab_stop = current == Some(index) || (current.is_none() && index == 0);
+        let row_label = if veiled {
+            "Hidden upcoming line".to_string()
+        } else {
+            line.text.clone()
+        };
         let row = div()
             .id((id, index))
             .opacity(edge_fade(index))
+            .when(visible, |el| {
+                el.accessible_control(
+                    Role::Button,
+                    row_label,
+                    field_focus_ring(palette),
+                    None,
+                    None,
+                )
+                .tab_stop(is_tab_stop)
+                .aria_selected(current == Some(index))
+            })
             .cursor_pointer()
             .px(px(8.))
             .py(px(if mini { 3. } else { 4. }))
@@ -1657,10 +1742,6 @@ pub(crate) fn read_along_list(
             && (word_by_word || mini)
             && (current == Some(index)
                 || (follow.previous == Some(index) && current == Some(index + 1)));
-        // Lines ahead draw in the chosen style until they are reached; the
-        // spoken line and the ones before it always show in full.
-        let veiled =
-            ahead_style != ui::theme::ReadAlongAhead::Show && current.is_none_or(|at| index > at);
         // The line just reached: its spoiler dissolves as the words fade up
         // into place, so it reads as uncovering, not swapping.
         let revealing = (!veiled

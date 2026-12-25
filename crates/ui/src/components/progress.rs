@@ -4,11 +4,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div, prelude::FluentBuilder as _,
-    px, relative,
+    AccessibleAction, App, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement,
+    MouseButton, Orientation, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 
+use super::focus::{SLIDER_CONTEXT, apply_focus_ring, field_focus_ring, window_focus_ring};
 use crate::color::{hex, with_alpha};
 use crate::metrics::size;
 use crate::theme::{ActiveTheme, BookPalette};
@@ -26,6 +28,8 @@ pub struct ScrubberColors {
     pub fill: Hsla,
     /// Knob.
     pub knob: Hsla,
+    /// Keyboard focus ring colour.
+    pub focus_ring: Hsla,
     /// Whether the knob casts a small shadow (on fields).
     pub knob_shadow: bool,
 }
@@ -38,6 +42,7 @@ impl ScrubberColors {
             track: c.hairline,
             fill: c.ink_secondary,
             knob: c.ink,
+            focus_ring: window_focus_ring(cx),
             knob_shadow: false,
         }
     }
@@ -48,6 +53,7 @@ impl ScrubberColors {
             track: book.on_field_track,
             fill: book.on_field,
             knob: book.on_field,
+            focus_ring: field_focus_ring(book),
             knob_shadow,
         }
     }
@@ -56,7 +62,8 @@ impl ScrubberColors {
 /// Knob shadow alpha on fields (`0 1px 4px` black 35%).
 const KNOB_SHADOW: (f32, f32, f32) = (1.0, 4.0, 0.35);
 
-/// A horizontal playback position bar with a round knob. Click or drag to seek.
+/// A horizontal playback position bar with a round knob. Click, drag, or use
+/// arrow keys / Home / End when focused to seek.
 #[derive(IntoElement)]
 pub struct Scrubber {
     id: ElementId,
@@ -65,6 +72,10 @@ pub struct Scrubber {
     track: f32,
     knob: f32,
     hit: f32,
+    step: f32,
+    large_step: f32,
+    aria_label: Option<SharedString>,
+    aria_value: Option<SharedString>,
     on_seek: Option<SeekHandler>,
 }
 
@@ -78,6 +89,10 @@ impl Scrubber {
             track: size::SCRUBBER_TRACK,
             knob: size::SCRUBBER_KNOB,
             hit: 0.0,
+            step: 0.05,
+            large_step: 0.10,
+            aria_label: None,
+            aria_value: None,
             on_seek: None,
         }
     }
@@ -92,6 +107,25 @@ impl Scrubber {
     /// Makes the clickable strip at least `height` tall, centred on the track.
     pub fn hit_area(mut self, height: f32) -> Self {
         self.hit = height;
+        self
+    }
+
+    /// Sets the fraction step for arrow keys and VoiceOver increment/decrement.
+    pub fn step(mut self, step: f32) -> Self {
+        self.step = step.clamp(0.005, 0.5);
+        self.large_step = (self.step * 2.0).max(self.large_step).min(0.5);
+        self
+    }
+
+    /// Sets the accessibility label announced by screen readers (e.g. "Chapter progress").
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Sets the spoken current value (e.g. "12:34 of 45:00" or "80%").
+    pub fn aria_value(mut self, value: impl Into<SharedString>) -> Self {
+        self.aria_value = Some(value.into());
         self
     }
 
@@ -124,6 +158,16 @@ impl RenderOnce for Scrubber {
                 .blur_radius(px(KNOB_SHADOW.1)),
             ]
         });
+        let ring = c.focus_ring;
+        let fraction = self.fraction;
+        let step = self.step;
+        let large_step = self.large_step;
+        let a11y_label = self
+            .aria_label
+            .unwrap_or_else(|| SharedString::from("Progress"));
+        let a11y_value = self.aria_value.unwrap_or_else(|| {
+            SharedString::from(format!("{}%", (fraction * 100.0).round() as u32))
+        });
 
         let height = self.hit.max(self.knob);
         div()
@@ -131,6 +175,7 @@ impl RenderOnce for Scrubber {
             .relative()
             .w_full()
             .h(px(height))
+            .rounded_full()
             .flex()
             .items_center()
             .child({
@@ -148,7 +193,7 @@ impl RenderOnce for Scrubber {
                     .child(
                         div()
                             .h_full()
-                            .w(relative(self.fraction))
+                            .w(relative(fraction))
                             .rounded_full()
                             .bg(c.fill),
                     ),
@@ -157,7 +202,7 @@ impl RenderOnce for Scrubber {
                 div()
                     .absolute()
                     .top(px((height - self.knob) / 2.0))
-                    .left(relative(self.fraction))
+                    .left(relative(fraction))
                     .ml(px(-self.knob / 2.0))
                     .size(px(self.knob))
                     .rounded_full()
@@ -167,18 +212,71 @@ impl RenderOnce for Scrubber {
             .when_some(self.on_seek, |el, handler| {
                 let down = handler.clone();
                 let down_bounds = bounds.clone();
-                el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    if let Some(b) = down_bounds.get() {
-                        down(fraction_at(b, event.position.x), window, cx);
-                    }
-                })
-                .on_mouse_move(move |event, window, cx| {
-                    if event.pressed_button == Some(MouseButton::Left)
-                        && let Some(b) = bounds.get()
-                    {
-                        handler(fraction_at(b, event.position.x), window, cx);
-                    }
-                })
+                let key_handler = handler.clone();
+                let inc_handler = handler.clone();
+                let dec_handler = handler.clone();
+                let set_handler = handler.clone();
+                el.cursor_pointer()
+                    .role(Role::Slider)
+                    .aria_orientation(Orientation::Horizontal)
+                    .aria_label(a11y_label)
+                    .aria_value(a11y_value)
+                    .aria_numeric_value(f64::from((fraction * 100.0).round()))
+                    .aria_min_numeric_value(0.0)
+                    .aria_max_numeric_value(100.0)
+                    .aria_numeric_value_step(f64::from(step * 100.0))
+                    .focusable()
+                    .tab_index(0)
+                    .key_context(SLIDER_CONTEXT)
+                    .focus_visible(move |style| apply_focus_ring(style, ring, None))
+                    .on_key_down(move |event, window, cx| {
+                        let shift = event.keystroke.modifiers.shift;
+                        let other_mods = event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.alt
+                            || event.keystroke.modifiers.platform
+                            || event.keystroke.modifiers.function;
+                        if other_mods {
+                            return;
+                        }
+                        let delta = if shift { large_step } else { step };
+                        let next = match event.keystroke.key.as_str() {
+                            "left" | "down" => Some((fraction - delta).clamp(0.0, 1.0)),
+                            "right" | "up" => Some((fraction + delta).clamp(0.0, 1.0)),
+                            "pagedown" => Some((fraction - large_step).clamp(0.0, 1.0)),
+                            "pageup" => Some((fraction + large_step).clamp(0.0, 1.0)),
+                            "home" => Some(0.0),
+                            "end" => Some(1.0),
+                            _ => None,
+                        };
+                        if let Some(next) = next {
+                            cx.stop_propagation();
+                            key_handler(next, window, cx);
+                        }
+                    })
+                    .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
+                        inc_handler((fraction + step).clamp(0.0, 1.0), window, cx);
+                    })
+                    .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
+                        dec_handler((fraction - step).clamp(0.0, 1.0), window, cx);
+                    })
+                    .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+                        if let Some(gpui_kit::accesskit::ActionData::NumericValue(v)) = data {
+                            set_handler((*v as f32 / 100.0).clamp(0.0, 1.0), window, cx);
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        window.prevent_default();
+                        if let Some(b) = down_bounds.get() {
+                            down(fraction_at(b, event.position.x), window, cx);
+                        }
+                    })
+                    .on_mouse_move(move |event, window, cx| {
+                        if event.pressed_button == Some(MouseButton::Left)
+                            && let Some(b) = bounds.get()
+                        {
+                            handler(fraction_at(b, event.position.x), window, cx);
+                        }
+                    })
             })
     }
 }

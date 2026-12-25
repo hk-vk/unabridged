@@ -1,5 +1,7 @@
 //! A small floating window that shares the active player with the main app.
 use super::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, field_focus_ring};
 
 /// Mini player window size, as in the design.
 pub(crate) const SIZE: (f32, f32) = (420., 132.);
@@ -168,7 +170,7 @@ impl Render for MiniPlayer {
         #[cfg(target_os = "linux")]
         {
             self.shortcuts.prepare(window, cx);
-            self.shortcuts.wrap(player)
+            self.shortcuts.wrap_standalone(player)
         }
         #[cfg(not(target_os = "linux"))]
         player
@@ -258,6 +260,12 @@ impl MiniPlayer {
             ScrubberColors::field(&palette, false),
         )
         .thickness(4., 10.)
+        .aria_label(if book_time {
+            "Book progress"
+        } else {
+            "Chapter progress"
+        })
+        .aria_value(left.clone())
         .on_seek(move |value, _, cx| {
             let target = timeline.book_fraction(value);
             let _ = seek_shell.update(cx, |shell, cx| shell.seek_fraction(target, cx));
@@ -359,6 +367,7 @@ impl MiniPlayer {
                             CoverSize::Square(cover_size),
                             ui::metrics::radius::COVER_LARGE,
                         )
+                        .alt("mini-cover-img", format!("Cover of {title}"))
                         .elevation(Elevation::CoverOnField),
                     ),
             )
@@ -401,11 +410,13 @@ impl MiniPlayer {
                             .child(
                                 IconButton::new("mini-read-along", Icon::Subtitle, 13.)
                                     .hit_area(22.)
+                                    .toggled(lyrics_on)
                                     .color(if lyrics_on {
                                         palette.on_field
                                     } else {
                                         palette.on_field_muted
                                     })
+                                    .focus_ring_color(field_focus_ring(&palette))
                                     .hover_fill(palette.on_field_track)
                                     .tooltip(if lyrics_on {
                                         "Hide read along"
@@ -425,6 +436,7 @@ impl MiniPlayer {
                                         IconButton::new("mini-expand", Icon::Expand, 13.)
                                             .hit_area(22.)
                                             .color(palette.on_field_muted)
+                                            .focus_ring_color(field_focus_ring(&palette))
                                             .hover_fill(palette.on_field_track)
                                             .tooltip("Open full player")
                                             .on_click(on_shell(|shell, cx| {
@@ -437,6 +449,7 @@ impl MiniPlayer {
                                 IconButton::new("mini-close", Icon::Cancel, 13.)
                                     .hit_area(22.)
                                     .color(palette.on_field_muted)
+                                    .focus_ring_color(field_focus_ring(&palette))
                                     .hover_fill(palette.on_field_track)
                                     .tooltip("Close mini player")
                                     .on_click(on_shell(|shell, cx| shell.close_mini_player(cx))),
@@ -464,6 +477,14 @@ impl MiniPlayer {
                                     slot.child(
                                         div()
                                             .id("mini-time")
+                                            .rounded(px(ui::metrics::radius::POPUP))
+                                            .accessible_control(
+                                                Role::Button,
+                                                format!("{left}, {left_tip}"),
+                                                field_focus_ring(&palette),
+                                                None,
+                                                None,
+                                            )
                                             .cursor_pointer()
                                             .hover(|style| style.opacity(0.72))
                                             .type_style(ui::text::CAPTION.tabular())
@@ -498,6 +519,7 @@ impl MiniPlayer {
                                                 )
                                                 .hit_area(22.)
                                                 .color(palette.on_field_muted)
+                                                .focus_ring_color(field_focus_ring(&palette))
                                                 .tooltip("Previous chapter")
                                                 .on_click(on_shell(|shell, cx| {
                                                     shell.step_chapter(false, cx)
@@ -509,11 +531,13 @@ impl MiniPlayer {
                                         IconButton::new("mini-back", Icon::Back30, 21.)
                                             .hit_area(26.)
                                             .color(palette.on_field)
+                                            .focus_ring_color(field_focus_ring(&palette))
                                             .tooltip("Back 30 seconds")
                                             .on_click(on_shell(|shell, cx| shell.skip(-30., cx))),
                                     )
                                     .child(
                                         Button::new("mini-play")
+                                            .aria_label(if playing { "Pause" } else { "Play" })
                                             .icon(if playing { Icon::Pause } else { Icon::Play })
                                             .variant(ButtonVariant::Light(palette))
                                             .shape(ButtonShape::Circle {
@@ -528,6 +552,7 @@ impl MiniPlayer {
                                         IconButton::new("mini-forward", Icon::Forward30, 21.)
                                             .hit_area(26.)
                                             .color(palette.on_field)
+                                            .focus_ring_color(field_focus_ring(&palette))
                                             .tooltip("Forward 30 seconds")
                                             .on_click(on_shell(|shell, cx| shell.skip(30., cx))),
                                     )
@@ -538,6 +563,7 @@ impl MiniPlayer {
                                                 IconButton::new("mini-next", Icon::Next, 15.)
                                                     .hit_area(22.)
                                                     .color(palette.on_field_muted)
+                                                    .focus_ring_color(field_focus_ring(&palette))
                                                     .tooltip("Next chapter")
                                                     .on_click(on_shell(|shell, cx| {
                                                         shell.step_chapter(true, cx)
@@ -563,6 +589,7 @@ impl MiniPlayer {
                                                 } else {
                                                     palette.on_field_muted
                                                 })
+                                                .focus_ring_color(field_focus_ring(&palette))
                                                 .hover_fill(palette.on_field_track)
                                                 .tooltip(sleep_tip)
                                                 .on_click(on_shell(|shell, cx| {
@@ -572,6 +599,17 @@ impl MiniPlayer {
                                         .child(
                                             div()
                                                 .id("mini-speed")
+                                                .rounded(px(ui::metrics::radius::POPUP))
+                                                .accessible_control(
+                                                    Role::Button,
+                                                    format!(
+                                                        "Playback speed, {}",
+                                                        model::format::speed(speed)
+                                                    ),
+                                                    field_focus_ring(&palette),
+                                                    None,
+                                                    None,
+                                                )
                                                 .cursor_pointer()
                                                 .hover(|style| style.opacity(0.72))
                                                 .type_style(ui::text::CAPTION_MEDIUM)

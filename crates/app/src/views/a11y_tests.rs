@@ -1,0 +1,432 @@
+//! Headless GPUI keyboard-navigation and accessibility tests for shared
+//! components, pickers, book context menus, and modal sheets.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use crate::*;
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _, TestAppContext,
+    VisualTestContext, Window, div,
+};
+use ui::components::{
+    AccessibleControlExt as _, Button, IconButton, MenuTrigger, NavDirection, Scrubber,
+    ScrubberColors, SidebarItem, Switch, nav_handles, window_focus_ring,
+};
+
+fn init_test_ui(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(playback::HeldSpace::default());
+        Root::register_plugin(cx, playback::PlaybackShortcutSurface::new);
+        ui::Theme::init(ui::ThemeSettings::default(), cx);
+    });
+}
+
+fn press_key(cx: &mut VisualTestContext, key: &str) {
+    let keystroke =
+        cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn activate_and_draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+}
+
+struct ControlsFixture {
+    clicks: Rc<Cell<u32>>,
+    icon_clicks: Rc<Cell<u32>>,
+    switch_on: bool,
+    scrub_value: f32,
+}
+
+impl Render for ControlsFixture {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let clicks = self.clicks.clone();
+        let icon_clicks = self.icon_clicks.clone();
+        let weak = cx.entity().downgrade();
+        let scrub_weak = cx.entity().downgrade();
+        div()
+            .id("fixture-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                Button::new("btn-play")
+                    .label("Play")
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+            .child(
+                IconButton::new("btn-skip", Icon::Forward30, 18.)
+                    .tooltip("Forward 30 seconds")
+                    .on_click(move |_, _, _| icon_clicks.set(icon_clicks.get() + 1)),
+            )
+            .child(
+                Switch::new("sw-tint", self.switch_on)
+                    .aria_label("Tint Now Playing")
+                    .on_toggle(move |on, _, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.switch_on = on;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Scrubber::new("scrubber", self.scrub_value, ScrubberColors::window(cx))
+                    .aria_label("Chapter progress")
+                    .step(0.1)
+                    .on_seek(move |value, _, cx| {
+                        let _ = scrub_weak.update(cx, |this, cx| {
+                            this.scrub_value = value;
+                            cx.notify();
+                        });
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn tab_return_space_and_scrubber_keys_drive_shared_controls(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    let clicks = Rc::new(Cell::new(0u32));
+    let icon_clicks = Rc::new(Cell::new(0u32));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let fixture = cx.new(|_| ControlsFixture {
+            clicks: clicks.clone(),
+            icon_clicks: icon_clicks.clone(),
+            switch_on: false,
+            scrub_value: 0.5,
+        });
+        Root::new(fixture, window, cx)
+    });
+    let fixture = view.read_with(cx, |root, _| {
+        root.view().clone().downcast::<ControlsFixture>().unwrap()
+    });
+    activate_and_draw(cx);
+
+    // Tab to Button -> Enter activates it, Space activates it too.
+    press_key(cx, "tab");
+    press_key(cx, "enter");
+    press_key(cx, "space");
+    assert_eq!(clicks.get(), 2);
+
+    // Tab to IconButton -> Enter activates it.
+    press_key(cx, "tab");
+    press_key(cx, "enter");
+    assert_eq!(icon_clicks.get(), 1);
+
+    // Tab to Switch -> Space toggles on, Enter toggles off.
+    press_key(cx, "tab");
+    press_key(cx, "space");
+    assert!(fixture.read_with(cx, |f, _| f.switch_on));
+    press_key(cx, "enter");
+    assert!(!fixture.read_with(cx, |f, _| f.switch_on));
+
+    // Tab to Scrubber -> Right increments by 0.1, Left decrements, Home=0, End=1.
+    press_key(cx, "tab");
+    press_key(cx, "right");
+    assert!((fixture.read_with(cx, |f, _| f.scrub_value) - 0.6).abs() < 0.01);
+    press_key(cx, "left");
+    assert!((fixture.read_with(cx, |f, _| f.scrub_value) - 0.5).abs() < 0.01);
+    press_key(cx, "home");
+    assert!((fixture.read_with(cx, |f, _| f.scrub_value) - 0.0).abs() < 0.01);
+    press_key(cx, "end");
+    assert!((fixture.read_with(cx, |f, _| f.scrub_value) - 1.0).abs() < 0.01);
+}
+
+struct NavListsFixture {
+    active_sidebar: usize,
+    opened_book: Option<usize>,
+}
+
+impl Render for NavListsFixture {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_handles = nav_handles("test-sidebar", 3, window, cx);
+        let shelf_handles = nav_handles("test-shelf", 3, window, cx);
+        let ring = window_focus_ring(cx);
+        div()
+            .id("nav-fixture")
+            .size_full()
+            .flex()
+            .gap(px(16.))
+            .child(
+                div()
+                    .id("sidebar")
+                    .role(Role::Navigation)
+                    .aria_label("Sidebar")
+                    .flex()
+                    .flex_col()
+                    .children(
+                        ["Library", "In progress", "Settings"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, label)| {
+                                SidebarItem::new(label, Icon::Library, label)
+                                    .selected(self.active_sidebar == i)
+                                    .nav(sidebar_handles.clone(), i)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.active_sidebar = i;
+                                        cx.notify();
+                                    }))
+                            }),
+                    ),
+            )
+            .child(
+                div().id("shelf").flex().gap(px(12.)).children(
+                    ["Dune", "Foundation", "Neuromancer"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, title)| {
+                            div()
+                                .id(("book", i))
+                                .accessible_control(
+                                    Role::Button,
+                                    title,
+                                    ring,
+                                    None,
+                                    shelf_handles.get(i),
+                                )
+                                .arrow_nav(
+                                    shelf_handles.clone(),
+                                    i,
+                                    NavDirection::Horizontal,
+                                    false,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.opened_book = Some(i);
+                                    cx.notify();
+                                }))
+                                .child(title)
+                        }),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn arrow_keys_navigate_sidebar_vertically_and_shelf_horizontally(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let fixture = cx.new(|_| NavListsFixture {
+            active_sidebar: 0,
+            opened_book: None,
+        });
+        Root::new(fixture, window, cx)
+    });
+    let fixture = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<NavListsFixture>().unwrap()
+    });
+    activate_and_draw(cx);
+
+    // Tab to first sidebar item ("Library"), press Down twice -> "Settings", press Enter.
+    for key in ["tab", "down", "down", "enter"] {
+        press_key(cx, key);
+    }
+    assert_eq!(fixture.read_with(cx, |f, _| f.active_sidebar), 2);
+
+    // Press Home -> "Library", Down -> "In progress", Space activates it.
+    for key in ["home", "down", "space"] {
+        press_key(cx, key);
+    }
+    assert_eq!(fixture.read_with(cx, |f, _| f.active_sidebar), 1);
+
+    // Tab past "Settings" into shelf item 0 ("Dune"), press Right twice -> "Neuromancer", Enter.
+    for key in ["tab", "tab", "right", "right", "enter"] {
+        press_key(cx, key);
+    }
+    assert_eq!(fixture.read_with(cx, |f, _| f.opened_book), Some(2));
+
+    // Left -> "Foundation", Space opens it.
+    press_key(cx, "left");
+    press_key(cx, "space");
+    assert_eq!(fixture.read_with(cx, |f, _| f.opened_book), Some(1));
+}
+
+struct PopoverFixture {
+    picked: Option<usize>,
+}
+
+impl Render for PopoverFixture {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        let container_focus = window
+            .use_keyed_state("popover-fixture-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let content_focus = container_focus.clone();
+        let ring = window_focus_ring(cx);
+        div().id("popover-fixture").size_full().child(
+            gpui_kit::component::popover::Popover::new("speed-test")
+                .track_focus(&container_focus)
+                .trigger(
+                    MenuTrigger::new("speed-test-trigger", div().child("1×"))
+                        .aria_label("Playback speed, 1×"),
+                )
+                .content(move |_, window, cx| {
+                    let popover = cx.entity();
+                    let handles = nav_handles("test-popover-rows", 3, window, cx);
+                    let open_handles = handles.clone();
+                    let focus = content_focus.clone();
+                    div()
+                        .id("test-popover-body")
+                        .track_focus(&focus)
+                        .on_key_down(move |event, window, cx| {
+                            if event.keystroke.key == "down" {
+                                cx.stop_propagation();
+                                open_handles[0].focus(window, cx);
+                            }
+                        })
+                        .children(
+                            ["1×", "1.5×", "2×"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, label)| {
+                                    let entity = entity.clone();
+                                    let popover = popover.clone();
+                                    div()
+                                        .id(("speed-opt", i))
+                                        .accessible_control(
+                                            Role::MenuItemRadio,
+                                            label,
+                                            ring,
+                                            None,
+                                            handles.get(i),
+                                        )
+                                        .arrow_nav(handles.clone(), i, NavDirection::Vertical, true)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = entity.update(cx, |this, cx| {
+                                                this.picked = Some(i);
+                                                cx.notify();
+                                            });
+                                            popover
+                                                .update(cx, |state, cx| state.dismiss(window, cx));
+                                        })
+                                        .child(label)
+                                }),
+                        )
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn popover_opens_with_enter_navigates_with_arrows_and_dismisses_with_escape(
+    cx: &mut TestAppContext,
+) {
+    init_test_ui(cx);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let fixture = cx.new(|_| PopoverFixture { picked: None });
+        Root::new(fixture, window, cx)
+    });
+    let fixture = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<PopoverFixture>().unwrap()
+    });
+    activate_and_draw(cx);
+
+    // Tab onto trigger -> Enter opens popover -> Down enters row 0 -> Down moves to row 1 -> Enter picks it.
+    for key in ["tab", "enter", "down", "down", "enter"] {
+        press_key(cx, key);
+    }
+    assert_eq!(fixture.read_with(cx, |f, _| f.picked), Some(1));
+
+    // Focus was restored to the trigger, so pressing Space opens it again and Escape dismisses without changing selection.
+    press_key(cx, "space");
+    press_key(cx, "escape");
+    assert_eq!(fixture.read_with(cx, |f, _| f.picked), Some(1));
+}
+
+fn sample_local_item(asin: &str, title: &str) -> audible::models::LibraryItem {
+    serde_json::from_value(serde_json::json!({
+        "asin": asin,
+        "title": title,
+        "authors": [{"name": "Frank Herbert"}],
+        "narrators": [{"name": "Scott Brick"}],
+        "runtime_length_min": 600,
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| {
+            let mut shell = Shell::new(window, cx);
+            shell.account = Account::Ready(backend::Library {
+                account_key: "test-key".into(),
+                marketplace: "Your files".into(),
+                items: vec![
+                    sample_local_item("LOCALBOOK1", "Dune"),
+                    sample_local_item("LOCALBOOK2", "Dune Messiah"),
+                ],
+                offline: true,
+                listened: Default::default(),
+            });
+            shell.page = Page::AllBooks;
+            shell
+        });
+        Root::new(shell, window, cx)
+    });
+    let shell = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<Shell>().unwrap()
+    });
+    activate_and_draw(cx);
+
+    // Open What's new sheet and verify Escape closes it immediately (proving focus entered the dialog).
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open_whats_new(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    assert!(shell.read_with(cx, |s, _| s.whats_new_open));
+    press_key(cx, "escape");
+    assert!(!shell.read_with(cx, |s, _| s.whats_new_open));
+
+    let first_asin = shell.read_with(cx, |s, _| match &s.account {
+        Account::Ready(lib) => lib.items[0].asin.as_str().to_string(),
+        _ => panic!("expected ready library"),
+    });
+
+    // Tab forward until a book row receives focus (past sidebar + toolbar search),
+    // then open its context menu via ctrl-enter.
+    let mut opened = false;
+    for _ in 0..20 {
+        press_key(cx, "tab");
+        press_key(cx, "ctrl-enter");
+        if shell.read_with(cx, |s, _| s.book_menu.is_some()) {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "Tab + Ctrl+Enter should open a book's context menu");
+
+    // Escape closes the book menu and restores focus to that book row.
+    press_key(cx, "escape");
+    assert!(shell.read_with(cx, |s, _| s.book_menu.is_none()));
+
+    // Shift+F10 reopens it on the same book row; Down -> "Details" -> Enter opens Book page.
+    for key in ["shift-f10", "down", "enter"] {
+        press_key(cx, key);
+    }
+    assert!(shell.read_with(cx, |s, _| s.book_menu.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.page == Page::Book));
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .selected_book
+            .as_ref()
+            .map(|a| a.as_str().to_string())),
+        Some(first_asin)
+    );
+}

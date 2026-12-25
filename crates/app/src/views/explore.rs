@@ -1,5 +1,7 @@
 //! Explore: featured title, genres, new releases and catalog search results.
 use crate::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
 
 impl Shell {
     pub(crate) fn explore_view(
@@ -10,8 +12,10 @@ impl Shell {
         let color = cx.theme().colors.ink_secondary;
         let hairline = cx.theme().colors.hairline;
         let hover_fill = cx.theme().colors.fill;
+        let ring = window_focus_ring(cx);
         let mut view = div().flex().flex_col().gap(px(36.));
         if self.showing_search {
+            let handles = nav_handles("explore-search-nav", self.search_results.len(), window, cx);
             view = view
                 .child(
                     div()
@@ -39,8 +43,14 @@ impl Shell {
                         .children(self.search_message.clone())
                         .into_any_element()
                 })
-                .children(self.search_results.iter().map(|item| {
+                .children(self.search_results.iter().enumerate().map(|(index, item)| {
                     let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+                    let authors = item.author_names();
+                    let row_label = if authors.is_empty() {
+                        title.clone()
+                    } else {
+                        format!("{title}, {authors}")
+                    };
                     let image = self.listing_cover(
                         &item.asin,
                         72.,
@@ -51,6 +61,8 @@ impl Shell {
                     let product = item.clone();
                     div()
                         .id(format!("catalog-{}", item.asin))
+                        .accessible_control(Role::Button, row_label, ring, None, handles.get(index))
+                        .arrow_nav(handles.clone(), index, NavDirection::Vertical, false)
                         .cursor_pointer()
                         .rounded(px(8.))
                         .hover(|style| style.bg(hover_fill))
@@ -75,7 +87,7 @@ impl Shell {
                                     div()
                                         .type_style(ui::text::BODY)
                                         .text_color(color)
-                                        .child(item.author_names()),
+                                        .child(authors),
                                 ),
                         )
                 }));
@@ -149,6 +161,8 @@ impl Shell {
                 );
             }
             if !feed.genres.is_empty() {
+                let genre_count = feed.genres.len().min(6);
+                let genre_handles = nav_handles("explore-genres-nav", genre_count, window, cx);
                 view = view.child(
                     div()
                         .flex()
@@ -165,6 +179,7 @@ impl Shell {
                                         let id = genre.id.clone();
                                         let name = genre.name.clone();
                                         let search_name = name.clone();
+                                        let genre_label = format!("Browse {name}");
                                         let accent = ui::theme::Accent::resolve(
                                             ui::theme::AccentTheme::ALL
                                                 [index % ui::theme::AccentTheme::ALL.len()],
@@ -173,6 +188,19 @@ impl Shell {
                                         );
                                         div()
                                             .id(("genre", index))
+                                            .accessible_control(
+                                                Role::Button,
+                                                genre_label,
+                                                ring,
+                                                None,
+                                                genre_handles.get(index),
+                                            )
+                                            .arrow_nav(
+                                                genre_handles.clone(),
+                                                index,
+                                                NavDirection::Horizontal,
+                                                false,
+                                            )
                                             .cursor_pointer()
                                             .flex_1()
                                             .min_w_0()
@@ -200,57 +228,81 @@ impl Shell {
                 );
             }
             if !feed.new_releases.is_empty() {
-                view = view.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(14.))
-                        .child(SectionHeader::new("releases-header", "New and noteworthy"))
-                        .child(div().flex().flex_wrap().gap(px(20.)).children(
-                            feed.new_releases.iter().take(6).map(|item| {
-                                let product = item.clone();
-                                let image = self.listing_cover(
-                                    &item.asin,
-                                    160.,
-                                    ui::metrics::radius::COVER,
-                                    Elevation::CoverShelf,
-                                    cx,
-                                );
-                                div()
-                                    .id(format!("release-{}", item.asin))
-                                    .w(px(160.))
-                                    .flex_none()
-                                    .cursor_pointer()
-                                    .hover(|style| style.opacity(0.86))
-                                    .active(|style| style.opacity(0.72))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_catalog_book(product.clone(), cx)
-                                    }))
-                                    .flex()
-                                    .flex_col()
-                                    .child(image)
-                                    .child(
+                let release_count = feed.new_releases.len().min(6);
+                let release_handles =
+                    nav_handles("explore-releases-nav", release_count, window, cx);
+                view =
+                    view.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(SectionHeader::new("releases-header", "New and noteworthy"))
+                            .child(div().flex().flex_wrap().gap(px(20.)).children(
+                                feed.new_releases.iter().take(6).enumerate().map(
+                                    |(index, item)| {
+                                        let product = item.clone();
+                                        let title =
+                                            item.title.clone().unwrap_or_else(|| "Untitled".into());
+                                        let authors = item.author_names();
+                                        let release_label = if authors.is_empty() {
+                                            title.clone()
+                                        } else {
+                                            format!("{title}, {authors}")
+                                        };
+                                        let image = self.listing_cover(
+                                            &item.asin,
+                                            160.,
+                                            ui::metrics::radius::COVER,
+                                            Elevation::CoverShelf,
+                                            cx,
+                                        );
                                         div()
-                                            .mt(px(10.))
-                                            .truncate()
-                                            .type_style(ui::text::CAPTION_MEDIUM)
+                                            .id(format!("release-{}", item.asin))
+                                            .rounded(px(ui::metrics::radius::COVER))
+                                            .accessible_control(
+                                                Role::Button,
+                                                release_label,
+                                                ring,
+                                                None,
+                                                release_handles.get(index),
+                                            )
+                                            .arrow_nav(
+                                                release_handles.clone(),
+                                                index,
+                                                NavDirection::Horizontal,
+                                                false,
+                                            )
+                                            .w(px(160.))
+                                            .flex_none()
+                                            .cursor_pointer()
+                                            .hover(|style| style.opacity(0.86))
+                                            .active(|style| style.opacity(0.72))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_catalog_book(product.clone(), cx)
+                                            }))
+                                            .flex()
+                                            .flex_col()
+                                            .child(image)
                                             .child(
-                                                item.title
-                                                    .clone()
-                                                    .unwrap_or_else(|| "Untitled".into()),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt(px(2.))
-                                            .truncate()
-                                            .type_style(ui::text::FOOTNOTE)
-                                            .text_color(color)
-                                            .child(item.author_names()),
-                                    )
-                            }),
-                        )),
-                );
+                                                div()
+                                                    .mt(px(10.))
+                                                    .truncate()
+                                                    .type_style(ui::text::CAPTION_MEDIUM)
+                                                    .child(title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .mt(px(2.))
+                                                    .truncate()
+                                                    .type_style(ui::text::FOOTNOTE)
+                                                    .text_color(color)
+                                                    .child(authors),
+                                            )
+                                    },
+                                ),
+                            )),
+                    );
             }
             if feed.warning.is_some() {
                 view = view.child(Button::new("retry-explore").label("Try again").on_click(

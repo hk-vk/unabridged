@@ -2,7 +2,8 @@
 //! chapter ends, with books to listen to next. Away from Now Playing, a
 //! popup leads to it.
 use crate::*;
-use gpui_kit::AnimationExt;
+use gpui_kit::{AnimationExt, Role};
+use ui::components::{AccessibleControlExt as _, NavDirection, field_focus_ring, nav_handles};
 
 /// Fades and lifts `element` into place after `delay` ms, over `length` ms.
 /// Reduced motion shows it at once (the animation's end state).
@@ -52,7 +53,7 @@ impl Shell {
 
     pub(crate) fn completed_view(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let done = self.completed.as_ref()?;
@@ -75,12 +76,20 @@ impl Shell {
             Some(true) => "Marked as finished on Audible",
             Some(false) => "It will be marked finished on Audible when you're back online",
         };
+        let ring = field_focus_ring(&palette);
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
                 .px(px(18.))
                 .py(px(10.))
                 .rounded(px(9.))
+                .accessible_control(
+                    Role::Button,
+                    label,
+                    ring,
+                    primary.then_some(palette.field_deep),
+                    None,
+                )
                 .cursor_pointer()
                 .type_style(ui::text::BODY_STRONG)
                 .when(primary, |b| {
@@ -126,6 +135,7 @@ impl Shell {
                         CoverSize::Square(cover_side),
                         ui::metrics::radius::COVER_LARGE,
                     )
+                    .alt("completed-cover", format!("Cover of {title}"))
                     .elevation(Elevation::CoverStage),
                 ),
                 ("complete-cover", generation as usize),
@@ -165,6 +175,10 @@ impl Shell {
                     .items_center()
                     .child(
                         div()
+                            .id("completed-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(title.clone())
                             .mt(px(14.))
                             .max_w(px(760.))
                             .type_style(if compact {
@@ -214,6 +228,7 @@ impl Shell {
             ));
 
         let next = self.up_next(library, &done.asin);
+        let next_handles = nav_handles("completed-next-nav", next.len(), window, cx);
         let row = (!next.is_empty()).then(|| {
             let cards = next.into_iter().enumerate().map(|(index, book)| {
                 let percent = book_progress(book).unwrap_or(0.);
@@ -234,6 +249,7 @@ impl Shell {
                 };
                 let name = book.title.clone().unwrap_or_else(|| "Untitled".into());
                 let (key, asin, play_title) = (key.clone(), book.asin.clone(), name.clone());
+                let card_label = format!("Play {name}, {detail}");
                 let card = div()
                     .id(("complete-next", index))
                     .relative()
@@ -244,6 +260,14 @@ impl Shell {
                     .p(px(8.))
                     .ml(px(-8.))
                     .rounded(px(10.))
+                    .accessible_control(
+                        Role::Button,
+                        card_label,
+                        ring,
+                        None,
+                        next_handles.get(index),
+                    )
+                    .arrow_nav(next_handles.clone(), index, NavDirection::Horizontal, false)
                     .cursor_pointer()
                     .hover(|style| style.bg(palette.on_field_track))
                     .active(|style| style.opacity(0.8))
@@ -297,6 +321,10 @@ impl Shell {
                     .bg(gpui_kit::black().opacity(0.14))
                     .child(
                         div()
+                            .id("completed-up-next-heading")
+                            .role(Role::Heading)
+                            .aria_level(2)
+                            .aria_label("Up next from your library")
                             .mb(px(12.))
                             .type_style(ui::text::BODY_STRONG)
                             .text_color(palette.on_field_muted)
@@ -359,8 +387,12 @@ impl Shell {
             .theme()
             .book_palette(self.palettes.get(&done.asin).copied());
         let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+        let popup_label = format!("You finished {title}. See what's next");
+        let ring = field_focus_ring(&palette);
         let popup = div()
             .id("complete-popup")
+            .role(Role::Region)
+            .aria_label(format!("Finished {title}"))
             .relative()
             .w(px(340.))
             .flex()
@@ -371,42 +403,54 @@ impl Shell {
             .bg(palette.field_deep)
             .text_color(palette.on_field)
             .shadow_lg()
-            .cursor_pointer()
             .occlude()
-            .on_click(cx.listener(|this, _, _, cx| this.open_player(cx)))
-            .child(Cover::new(
-                self.covers
-                    .get(&done.asin)
-                    .cloned()
-                    .map(gpui_kit::ImageSource::from)
-                    .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
-                CoverSize::Square(48.),
-                ui::metrics::radius::COVER,
-            ))
             .child(
                 div()
+                    .id("complete-popup-open")
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .accessible_control(Role::Button, popup_label, ring, None, None)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.open_player(cx)))
+                    .child(Cover::new(
+                        self.covers
+                            .get(&done.asin)
+                            .cloned()
+                            .map(gpui_kit::ImageSource::from)
+                            .unwrap_or_else(|| gpui_kit::ImageSource::from("")),
+                        CoverSize::Square(48.),
+                        ui::metrics::radius::COVER,
+                    ))
                     .child(
                         div()
-                            .type_style(ui::text::BODY_STRONG)
-                            .line_clamp(2)
-                            .child(format!("You finished {title}")),
-                    )
-                    .child(
-                        div()
-                            .type_style(ui::text::CAPTION)
-                            .text_color(palette.on_field_muted)
-                            .child("See what's next"),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .type_style(ui::text::BODY_STRONG)
+                                    .line_clamp(2)
+                                    .child(format!("You finished {title}")),
+                            )
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(palette.on_field_muted)
+                                    .child("See what's next"),
+                            ),
                     ),
             )
             .child(
                 IconButton::new("complete-popup-close", Icon::Cancel, 12.)
                     .hit_area(24.)
                     .color(palette.on_field_muted)
+                    .focus_ring_color(ring)
                     .hover_fill(palette.on_field_track)
                     .tooltip("Dismiss")
                     .on_click(cx.listener(|this, _, _, cx| {

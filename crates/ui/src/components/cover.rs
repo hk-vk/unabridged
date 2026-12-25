@@ -1,7 +1,8 @@
 //! Book cover art with the cover elevation.
 
 use gpui_kit::{
-    App, ImageSource, IntoElement, ObjectFit, ParentElement, RenderOnce, Resource, Styled,
+    App, ElementId, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement,
+    RenderOnce, Resource, Role, SharedString, StatefulInteractiveElement as _, Styled,
     StyledImage as _, Window, div, img, px, relative,
 };
 
@@ -24,6 +25,8 @@ pub enum CoverSize {
 /// and the shadow of its elevation level.
 #[derive(IntoElement)]
 pub struct Cover {
+    id: Option<ElementId>,
+    alt: Option<SharedString>,
     source: ImageSource,
     size: CoverSize,
     radius: f32,
@@ -35,12 +38,22 @@ impl Cover {
     /// A cover loaded from `source` (an asset path, URL or file path).
     pub fn new(source: impl Into<ImageSource>, size: CoverSize, radius: f32) -> Self {
         Self {
+            id: None,
+            alt: None,
             source: source.into(),
             size,
             radius,
             elevation: Elevation::Cover,
             fade: false,
         }
+    }
+
+    /// Exposes this cover as an accessible image with the given description
+    /// (use for standalone covers; omit inside an already-labelled book button).
+    pub fn alt(mut self, id: impl Into<ElementId>, alt: impl Into<SharedString>) -> Self {
+        self.id = Some(id.into());
+        self.alt = Some(alt.into());
+        self
     }
 
     /// Fade in newly decoded artwork.
@@ -88,7 +101,7 @@ impl RenderOnce for Cover {
         };
         // The ring is a border, which GPUI paints above children, so it outlines
         // the image edge; the image carries the same radius to clip its corners.
-        frame
+        let frame = frame
             .bg(cx.theme().colors.fill)
             .elevation(self.elevation, cx.theme(), window)
             .child(
@@ -97,6 +110,15 @@ impl RenderOnce for Cover {
                     .size_full()
                     .rounded(px(self.radius))
                     .object_fit(ObjectFit::Cover),
-            )
+            );
+        if let (Some(id), Some(alt)) = (self.id, self.alt) {
+            frame
+                .id(id)
+                .role(Role::Image)
+                .aria_label(alt)
+                .into_any_element()
+        } else {
+            frame.into_any_element()
+        }
     }
 }

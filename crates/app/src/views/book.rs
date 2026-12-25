@@ -1,5 +1,7 @@
 //! Book pages for library and catalog titles.
 use crate::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, window_focus_ring};
 
 impl Shell {
     /// A book page: back link, hero (cover, title, credit, optional sentence,
@@ -73,7 +75,15 @@ impl Shell {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().type_style(ui::text::BOOK_DISPLAY).child(title))
+                            .child(
+                                div()
+                                    .id("book-detail-title")
+                                    .role(Role::Heading)
+                                    .aria_level(1)
+                                    .aria_label(title.clone())
+                                    .type_style(ui::text::BOOK_DISPLAY)
+                                    .child(title),
+                            )
                             .children(product.subtitle.clone().map(|subtitle| {
                                 // The display title's descenders need room.
                                 div()
@@ -224,9 +234,17 @@ impl Shell {
                             div()
                                 .id("pdf-zoom-fit")
                                 .w(px(48.))
+                                .rounded(px(ui::metrics::radius::POPUP))
                                 .text_center()
                                 .type_style(ui::text::CAPTION)
                                 .text_color(muted)
+                                .accessible_control(
+                                    Role::Button,
+                                    format!("Zoom {:.0}%, fit to window", zoom * 100.),
+                                    window_focus_ring(cx),
+                                    None,
+                                    None,
+                                )
                                 .cursor_pointer()
                                 .tooltip(|window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new("Fit to window")
@@ -562,6 +580,15 @@ impl Shell {
                             ));
                             cx.notify();
                         }
+                    }))
+            }))
+            .children(crate::local::is_local(&item.asin).then(|| {
+                let asin = item.asin.clone();
+                Button::new("book-remove")
+                    .label("Remove from library")
+                    .icon(Icon::Delete)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_local_book(asin.clone(), cx);
                     }))
             }));
         self.book_detail("book-back", item, sentence, actions.into_any_element(), cx)

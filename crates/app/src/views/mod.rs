@@ -1,6 +1,8 @@
 //! Views: one module per screen, plus the window frame. Each adds `Shell`
 //! methods that build that screen from the current state.
 
+#[cfg(test)]
+mod a11y_tests;
 mod book;
 pub(crate) mod book_menu;
 mod browse;
@@ -63,8 +65,14 @@ pub(crate) fn credits(
 pub(crate) const YOUR_FILE: &str = "Your file";
 
 /// A page heading for empty and status states.
-pub(crate) fn heading(title: &'static str) -> gpui_kit::Div {
-    div().type_style(ui::text::BOOK_TITLE).child(title)
+pub(crate) fn heading(title: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(gpui_kit::SharedString::from(format!("heading-{title}")))
+        .role(gpui_kit::Role::Heading)
+        .aria_level(2)
+        .aria_label(title)
+        .type_style(ui::text::BOOK_TITLE)
+        .child(title)
 }
 
 /// Secondary explanatory copy under a heading.
@@ -279,16 +287,16 @@ impl Shell {
             _ => return self.account_status_view(cx),
         };
         match self.page {
-            Page::Bookmarks => self.bookmarks_view(library, cx),
-            Page::Library if library.is_own_files() => self.own_library_view(library, cx),
-            Page::Library if !library.items.is_empty() => self.home_view(library, cx),
-            Page::Progress => self.progress_view(library, cx),
+            Page::Bookmarks => self.bookmarks_view(library, window, cx),
+            Page::Library if library.is_own_files() => self.own_library_view(library, window, cx),
+            Page::Library if !library.items.is_empty() => self.home_view(library, window, cx),
+            Page::Progress => self.progress_view(library, window, cx),
             Page::CatalogBook => self.catalog_book_view(library, cx),
             Page::Book => self.book_view(library, cx),
             Page::BookPdf => self.book_pdf_view(cx),
             Page::Explore => self.explore_view(window, cx),
-            Page::Authors | Page::Series => self.groups_view(library, cx),
-            _ => self.book_list_view(library, cx),
+            Page::Authors | Page::Series => self.groups_view(library, window, cx),
+            _ => self.book_list_view(library, window, cx),
         }
     }
 
@@ -368,13 +376,27 @@ impl Shell {
                             .child(copy("Not continuing? On Amazon’s error page (it looks like this), click the address bar, copy the address (⌘L, then ⌘C), and paste it here.".into()))
                             .child(gpui_kit::img(AMAZON_PAGE.clone()).w(px(570.)).h(px(182.)).rounded(px(8.)))
                             .child(div().flex().items_center().gap(px(12.))
-                                .child(div().flex_1().min_w_0().child(TextField::new(&self.sign_in_address)))
+                                .child(div().flex_1().min_w_0().child(TextField::new(&self.sign_in_address).aria_label("Amazon redirect address")))
                                 .child(Button::new("sign-in-continue").label("Continue").variant(ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.submit_sign_in_address(cx)))))
                             .into_any_element()
                     } else {
                         let accent = cx.theme().accent.text;
-                        div().id("sign-in-manual").mt(px(6.)).cursor_pointer()
-                            .type_style(ui::text::BODY).text_color(accent)
+                        let ring = ui::components::window_focus_ring(cx);
+                        use ui::components::AccessibleControlExt as _;
+                        div()
+                            .id("sign-in-manual")
+                            .mt(px(6.))
+                            .rounded(px(ui::metrics::radius::POPUP))
+                            .accessible_control(
+                                gpui_kit::Role::Button,
+                                "Not continuing? Paste the address yourself",
+                                ring,
+                                None,
+                                None,
+                            )
+                            .cursor_pointer()
+                            .type_style(ui::text::BODY)
+                            .text_color(accent)
                             .hover(|style| style.underline())
                             .child("Not continuing? Paste the address yourself")
                             .on_click(cx.listener(|this, _, _, cx| {

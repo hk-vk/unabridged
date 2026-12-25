@@ -1,8 +1,12 @@
 //! The feedback sheet, opened from Settings or What's new: a message, an optional email
 //! for a reply, and the app details, sent privately (see `crate::feedback`).
 use crate::*;
-use gpui_kit::component::input::{Textarea, TextareaState};
-use ui::components::Switch;
+use gpui_kit::{
+    Focusable as _, Role,
+    base::FocusTrapElement as _,
+    component::input::{Textarea, TextareaState},
+};
+use ui::components::{Switch, focus_ring_shadows, window_focus_ring};
 
 /// The open feedback form.
 pub(crate) struct FeedbackForm {
@@ -10,6 +14,8 @@ pub(crate) struct FeedbackForm {
     email: Entity<InputState>,
     include_details: bool,
     status: Status,
+    /// Focuses the Done button once after transitioning to `Status::Sent`.
+    sent_needs_focus: bool,
     /// Which opening of the form a send belongs to, so a reply that comes
     /// back after it closed and opened again is dropped.
     generation: u64,
@@ -41,6 +47,7 @@ impl Shell {
             let saved = self.feedback_email.clone();
             email.update(cx, |email, cx| email.set_value(saved, window, cx));
         }
+        self.feedback_return_focus = window.focused(cx);
         message.update(cx, |message, cx| message.focus(window, cx));
         self.feedback_generation += 1;
         self.feedback = Some(FeedbackForm {
@@ -48,13 +55,17 @@ impl Shell {
             email,
             include_details: true,
             status: Status::Editing,
+            sent_needs_focus: false,
             generation: self.feedback_generation,
         });
         cx.notify();
     }
 
-    fn close_feedback(&mut self, cx: &mut Context<Self>) {
+    fn close_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.feedback = None;
+        if let Some(previous) = self.feedback_return_focus.take() {
+            previous.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -114,7 +125,10 @@ impl Shell {
                     && form.generation == generation
                 {
                     form.status = match sent {
-                        Ok(()) => Status::Sent,
+                        Ok(()) => {
+                            form.sent_needs_focus = true;
+                            Status::Sent
+                        }
                         Err(error) => Status::Failed(error.to_string()),
                     };
                 }
@@ -126,13 +140,28 @@ impl Shell {
 
     /// The sheet, when open.
     pub(crate) fn feedback_sheet(
-        &self,
-        window: &Window,
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
+        let sheet_focus = window
+            .use_keyed_state("feedback-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        let done_focus = window
+            .use_keyed_state("feedback-done-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        if let Some(form) = &mut self.feedback
+            && form.sent_needs_focus
+        {
+            form.sent_needs_focus = false;
+            done_focus.focus(window, cx);
+        }
         let form = self.feedback.as_ref()?;
         let theme = cx.theme().clone();
         let colors = theme.colors;
+        let ring = window_focus_ring(cx);
         let sending = form.status == Status::Sending;
         let label = |text: &'static str| {
             div()
@@ -165,16 +194,16 @@ impl Shell {
                 ))
         } else {
             let weak = cx.entity().downgrade();
-            let details_toggle = Switch::new("feedback-details", form.include_details).on_toggle(
-                move |on, _, cx| {
+            let details_toggle = Switch::new("feedback-details", form.include_details)
+                .aria_label("Include app details")
+                .on_toggle(move |on, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         if let Some(form) = &mut this.feedback {
                             form.include_details = on;
                         }
                         cx.notify();
                     });
-                },
-            );
+                });
             let details = self
                 .feedback_details()
                 .into_iter()
@@ -200,9 +229,13 @@ impl Shell {
                                 .py(px(8.))
                                 .rounded(px(ui::metrics::radius::FIELD))
                                 .elevation(Elevation::Field, &theme, window)
+                                .when(form.message.focus_handle(cx).is_focused(window), |el| {
+                                    el.shadow(focus_ring_shadows(ring, None))
+                                })
                                 .child(
                                     Textarea::new(&form.message)
                                         .appearance(false)
+                                        .aria_label("Feedback message")
                                         .text_color(colors.ink)
                                         .type_style(ui::text::BODY),
                                 ),
@@ -214,7 +247,7 @@ impl Shell {
                         .flex_col()
                         .gap(px(6.))
                         .child(label("Email (optional)"))
-                        .child(TextField::new(&form.email))
+                        .child(TextField::new(&form.email).aria_label("Email address (optional)"))
                         .child(caption(
                             "Only if you’d like a reply. It’s never made public or saved on this computer.".into(),
                         )),
@@ -255,8 +288,9 @@ impl Shell {
             div().child(
                 Button::new("feedback-done")
                     .label("Done")
+                    .track_focus(&done_focus)
                     .variant(ButtonVariant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_feedback(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close_feedback(window, cx))),
             )
         } else {
             div()
@@ -264,9 +298,9 @@ impl Shell {
                 .items_center()
                 .gap(px(10.))
                 .child(
-                    Button::new("feedback-cancel")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| this.close_feedback(cx))),
+                    Button::new("feedback-cancel").label("Cancel").on_click(
+                        cx.listener(|this, _, window, cx| this.close_feedback(window, cx)),
+                    ),
                 )
                 .child(
                     Button::new("feedback-send")
@@ -278,6 +312,11 @@ impl Shell {
 
         let sheet = div()
             .id("feedback")
+            .role(Role::Dialog)
+            .aria_label("Send feedback")
+            .key_context("ModalSheet")
+            .track_focus(&sheet_focus)
+            .focus_trap("feedback-trap", &sheet_focus)
             .occlude()
             .w(px(520.))
             .flex()
@@ -288,6 +327,16 @@ impl Shell {
             .border_color(colors.hairline)
             .shadow_lg()
             .overflow_hidden()
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                    {
+                        cx.stop_propagation();
+                        this.close_feedback(window, cx);
+                    }
+                }),
+            )
             // Clicks inside stay inside; the backdrop closes the sheet.
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation()
@@ -310,6 +359,10 @@ impl Shell {
                             .gap(px(4.))
                             .child(
                                 div()
+                                    .id("feedback-title")
+                                    .role(Role::Heading)
+                                    .aria_level(1)
+                                    .aria_label("Send feedback")
                                     .type_style(ui::text::SECTION_TITLE)
                                     .child("Send feedback"),
                             )
@@ -323,7 +376,9 @@ impl Shell {
                             .color(colors.ink_secondary)
                             .hover_fill(colors.fill)
                             .tooltip("Close")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_feedback(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_feedback(window, cx)),
+                            ),
                     ),
             )
             .child(body)
@@ -345,14 +400,14 @@ impl Shell {
                     .occlude()
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(|this, _, window, cx| {
                             // A message being typed isn't thrown away by a stray click.
                             let typed = this.feedback.as_ref().is_some_and(|form| {
                                 form.status != Status::Sent
                                     && !form.message.read(cx).value().trim().is_empty()
                             });
                             if !typed {
-                                this.close_feedback(cx);
+                                this.close_feedback(window, cx);
                             }
                         }),
                     )

@@ -35,6 +35,7 @@ impl PlaybackShortcutSurface {
     }
 
     pub(crate) fn wrap(&self, content: impl IntoElement) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let fallback = self.0.clone();
         div()
             .id("playback-shortcut-surface")
             .size_full()
@@ -44,9 +45,35 @@ impl PlaybackShortcutSurface {
                     cx.defer(|cx| cx.global_mut::<HeldSpace>().0 = false);
                 }
             })
-            // Keep the keyboard fallback out of pointer hit testing.
-            .child(div().absolute().size(px(0.)).track_focus(&self.0))
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && !fallback.is_focused(window)
+                {
+                    fallback.focus(window, cx);
+                }
+            })
             .child(content)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wrap_standalone(
+        &self,
+        content: impl IntoElement,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        self.wrap(content)
+            .on_key_down(|event, window, cx| {
+                let mods = event.keystroke.modifiers;
+                if event.keystroke.key == "tab" && !mods.control && !mods.alt && !mods.platform {
+                    cx.stop_propagation();
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+            })
+            .child(div().absolute().size(px(0.)).track_focus(&self.0))
     }
 }
 
@@ -68,7 +95,9 @@ impl gpui_kit::base::RootPlugin for PlaybackShortcutSurface {
 
 impl Render for PlaybackShortcutSurface {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui_kit::Empty
+        // Rendered inside Root's key_context("Root") so Tab / Shift+Tab reach
+        // Root::on_action_tab even while focus rests on this fallback handle.
+        div().absolute().size(px(0.)).track_focus(&self.0)
     }
 }
 
@@ -84,10 +113,44 @@ pub(crate) fn shortcut_command(event: &KeystrokeEvent, held: bool) -> Option<med
     {
         return None;
     }
+    let has_context = |name: &str| event.context_stack.iter().any(|ctx| ctx.contains(name));
     match event.keystroke.key.as_str() {
-        "space" if !held => Some(media::Command::Toggle),
-        "left" => Some(media::Command::Skip(-30.)),
-        "right" => Some(media::Command::Skip(30.)),
+        // When a control, menu or dialog owns focus, Space activates it
+        // instead of toggling global playback. (On a playback slider, Space
+        // still toggles play/pause while Left/Right scrub.)
+        "space"
+            if !held
+                && !has_context(ui::components::CONTROL_CONTEXT)
+                && !has_context("Popover")
+                && !has_context("PopoverContent")
+                && !has_context("Select")
+                && !has_context("BookMenu")
+                && !has_context("ModalSheet") =>
+        {
+            Some(media::Command::Toggle)
+        }
+        // When a slider, horizontal shelf, menu or modal owns focus, Left/Right
+        // belongs to that widget instead of global ±30 s skips.
+        "left"
+            if !has_context(ui::components::SLIDER_CONTEXT)
+                && !has_context(ui::components::HORIZONTAL_LIST_CONTEXT)
+                && !has_context("PopoverContent")
+                && !has_context("Select")
+                && !has_context("BookMenu")
+                && !has_context("ModalSheet") =>
+        {
+            Some(media::Command::Skip(-30.))
+        }
+        "right"
+            if !has_context(ui::components::SLIDER_CONTEXT)
+                && !has_context(ui::components::HORIZONTAL_LIST_CONTEXT)
+                && !has_context("PopoverContent")
+                && !has_context("Select")
+                && !has_context("BookMenu")
+                && !has_context("ModalSheet") =>
+        {
+            Some(media::Command::Skip(30.))
+        }
         _ => None,
     }
 }
@@ -1591,6 +1654,59 @@ mod tests {
 
             event.keystroke.modifiers.shift = true;
             assert_eq!(shortcut_command(&event, false), None);
+        }
+    }
+
+    #[test]
+    fn playback_shortcuts_yield_to_focused_controls_sliders_and_menus() {
+        use media::Command::{Skip, Toggle};
+
+        let make = |key: &'static str, ctx: &str| KeystrokeEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            input_preference: InputPreference::KeyBindings,
+            action: None,
+            context_stack: vec![KeyContext::parse(ctx).unwrap()],
+        };
+
+        // Focused control owns Space, but does not block Left/Right skips.
+        assert_eq!(
+            shortcut_command(&make("space", ui::components::CONTROL_CONTEXT), false),
+            None
+        );
+        assert_eq!(
+            shortcut_command(&make("left", ui::components::CONTROL_CONTEXT), false),
+            Some(Skip(-30.))
+        );
+
+        // Focused slider owns Left/Right scrubbing while Space still toggles playback.
+        assert_eq!(
+            shortcut_command(&make("left", ui::components::SLIDER_CONTEXT), false),
+            None
+        );
+        assert_eq!(
+            shortcut_command(&make("right", ui::components::SLIDER_CONTEXT), false),
+            None
+        );
+        assert_eq!(
+            shortcut_command(&make("space", ui::components::SLIDER_CONTEXT), false),
+            Some(Toggle)
+        );
+
+        // Focused horizontal shelf owns Left/Right AND Space (as UiControl).
+        let shelf_ctx = format!(
+            "{} {}",
+            ui::components::CONTROL_CONTEXT,
+            ui::components::HORIZONTAL_LIST_CONTEXT
+        );
+        assert_eq!(shortcut_command(&make("left", &shelf_ctx), false), None);
+        assert_eq!(shortcut_command(&make("right", &shelf_ctx), false), None);
+        assert_eq!(shortcut_command(&make("space", &shelf_ctx), false), None);
+
+        // Menus and modals suppress Space, Left and Right.
+        for ctx in ["BookMenu", "ModalSheet", "PopoverContent"] {
+            assert_eq!(shortcut_command(&make("space", ctx), false), None);
+            assert_eq!(shortcut_command(&make("left", ctx), false), None);
+            assert_eq!(shortcut_command(&make("right", ctx), false), None);
         }
     }
 

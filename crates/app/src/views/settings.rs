@@ -1,6 +1,7 @@
 //! Settings: appearance, account and storage.
 use super::*;
-use ui::components::Switch;
+use gpui_kit::{Role, Toggled};
+use ui::components::{AccessibleControlExt as _, Switch, window_focus_ring};
 
 impl Shell {
     pub(crate) fn apply_appearance(&mut self, settings: ui::ThemeSettings, cx: &mut Context<Self>) {
@@ -31,6 +32,8 @@ impl Shell {
                 let selected = settings.mode == mode;
                 Button::new(format!("appearance-mode-{}", mode.label()))
                     .label(mode.label())
+                    .aria_label(format!("Mode, {}", mode.label()))
+                    .toggled(selected)
                     .variant(if selected {
                         ButtonVariant::Primary
                     } else {
@@ -50,6 +53,8 @@ impl Shell {
                 let selected = settings.app_icon == mode;
                 Button::new(format!("app-icon-{}", mode.label()))
                     .label(mode.label())
+                    .aria_label(format!("App icon, {}", mode.label()))
+                    .toggled(selected)
                     .variant(if selected {
                         ButtonVariant::Primary
                     } else {
@@ -62,14 +67,23 @@ impl Shell {
                     }))
             })
             .collect::<Vec<_>>();
+        let ring = window_focus_ring(cx);
         let accents = ui::theme::AccentTheme::ALL
             .into_iter()
             .map(|accent| {
                 let selected = settings.accent == accent;
                 let color =
                     ui::theme::Accent::resolve(accent, theme.appearance, theme.colors.window);
+                let accent_label = format!("{}, {}", accent.name(), accent.note());
                 div()
                     .id(format!("appearance-accent-{}", accent.name()))
+                    .accessible_control(Role::RadioButton, accent_label, ring, None, None)
+                    .aria_selected(selected)
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -117,8 +131,10 @@ impl Shell {
             })
             .collect::<Vec<_>>();
         let weak = cx.entity().downgrade();
-        let toggle =
-            Switch::new("cover-tint", settings.tint_with_cover).on_toggle(move |on, _, cx| {
+        let toggle = Switch::new("cover-tint", settings.tint_with_cover)
+            .aria_label("Tint Now Playing with the cover")
+            .aria_description("The player takes its colour from the book you are listening to.")
+            .on_toggle(move |on, _, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     let mut settings = cx.theme().settings;
                     settings.tint_with_cover = on;
@@ -127,6 +143,8 @@ impl Shell {
             });
         let weak = cx.entity().downgrade();
         let word_toggle = Switch::new("read-along-word-by-word", settings.read_along_word_by_word)
+            .aria_label("Read along word by word")
+            .aria_description("Short lines in larger type, each word lit as it is spoken.")
             .on_toggle(move |on, _, cx| {
                 let _ = weak.update(cx, |this, cx| this.set_read_along_word_by_word(on, cx));
             });
@@ -213,8 +231,12 @@ impl Shell {
         #[cfg(target_os = "macos")]
         let appearance = {
             let weak = cx.entity().downgrade();
-            let dock_toggle =
-                Switch::new("dock-cover", self.prefs.dock_cover).on_toggle(move |on, _, cx| {
+            let dock_toggle = Switch::new("dock-cover", self.prefs.dock_cover)
+                .aria_label("Show the book in the Dock")
+                .aria_description(
+                    "While a book is loaded, the Dock icon shows its cover and progress.",
+                )
+                .on_toggle(move |on, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.prefs.dock_cover = on;
                         this.save_prefs(cx);
@@ -291,6 +313,7 @@ impl Shell {
         let model_button = |model: crate::whisper::Model, label: String, selected: bool| {
             Button::new(format!("settings-speech-model-{}", model.id()))
                 .label(label)
+                .toggled(selected)
                 .variant(if selected {
                     ButtonVariant::Primary
                 } else {
@@ -313,6 +336,7 @@ impl Shell {
                     Preference::Whisper => "settings-engine-whisper",
                 })
                 .label(label)
+                .toggled(preference == preference_choice)
                 .variant(if preference == preference_choice {
                     ButtonVariant::Primary
                 } else {
@@ -634,7 +658,9 @@ impl Shell {
                     Button::new("whats-new-settings")
                         .label("What’s New")
                         .icon(Icon::Sparkles)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_whats_new(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_whats_new(window, cx)),
+                        ),
                 )
                 .child(action),
             &theme,
@@ -794,6 +820,8 @@ impl Shell {
             .map(|quality| {
                 Button::new(format!("download-quality-{}", quality.label()))
                     .label(quality.label())
+                    .aria_label(format!("Download quality, {}", quality.label()))
+                    .toggled(quality == current)
                     .variant(if quality == current {
                         ButtonVariant::Primary
                     } else {
@@ -923,7 +951,7 @@ impl Shell {
                             .min_w_0()
                             .truncate()
                             .type_style(ui::text::BODY)
-                            .child(title),
+                            .child(title.clone()),
                     )
                     .child(
                         div()
@@ -937,6 +965,7 @@ impl Shell {
                             }),
                     )
                     .child(div().flex_none().w(px(30.)).when(!in_use, |slot| {
+                        let remove_label = format!("Remove download for {title}");
                         slot.child(
                             IconButton::new(
                                 format!("remove-download-{}", book.asin),
@@ -947,6 +976,7 @@ impl Shell {
                             .color(theme.colors.ink_secondary)
                             .hover_fill(theme.colors.fill)
                             .tooltip("Remove download")
+                            .aria_label(remove_label)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| this.remove_download(asin.clone(), cx),
                             )),
@@ -986,7 +1016,17 @@ fn settings_section(
                 .items_center()
                 .gap(px(8.))
                 .child(ui::icon(icon).size(px(18.)).text_color(theme.accent.text))
-                .child(div().type_style(ui::text::GROUP_TITLE).child(title)),
+                .child(
+                    div()
+                        .id(gpui_kit::SharedString::from(format!(
+                            "settings-section-{title}"
+                        )))
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(title)
+                        .type_style(ui::text::GROUP_TITLE)
+                        .child(title),
+                ),
         )
         .child(
             div()

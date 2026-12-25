@@ -6,6 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **VoiceOver and keyboard navigation across the app.** Every button, sidebar item, book row, cover badge, switch, slider and menu now has a screen-reader name and role, a visible keyboard focus ring, Tab order and Return/Space activation. Move through the sidebar, book lists, shelves and pickers with the arrow keys, scrub playback and volume from the keyboard, and open a book's actions menu with Control+Return or Shift+F10 (or remove a local book from its book page).
 - **Linux: skipping twice quickly goes where you asked.** The second skip could be lost, so the book carried on from the first one, or the place could flash back for a moment.
 
 ## 0.4.1

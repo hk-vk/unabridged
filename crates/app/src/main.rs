@@ -363,6 +363,16 @@ struct Shell {
     place_elsewhere: Option<(audible::Asin, u64)>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Focus to restore when the book menu closes.
+    book_menu_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the book menu should focus its first row on the next render.
+    book_menu_needs_focus: bool,
+    /// Focus to restore when the What's new sheet closes.
+    whats_new_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the What's new sheet should take focus on the next render.
+    whats_new_needs_focus: bool,
+    /// Focus to restore when the feedback sheet closes.
+    feedback_return_focus: Option<gpui_kit::FocusHandle>,
     /// A book playback just finished: Now Playing shows the book-complete
     /// screen, and other pages a popup leading to it.
     completed: Option<Completed>,
@@ -524,10 +534,16 @@ fn pdf_scroll_key(
 ) -> bool {
     if event.action.is_some()
         || event.keystroke.modifiers.number_of_modifiers() != 0
-        || event
-            .context_stack
-            .iter()
-            .any(|context| context.contains("Input"))
+        || event.context_stack.iter().any(|context| {
+            context.contains("Input")
+                || context.contains(ui::components::CONTROL_CONTEXT)
+                || context.contains(ui::components::SLIDER_CONTEXT)
+                || context.contains(ui::components::HORIZONTAL_LIST_CONTEXT)
+                || context.contains("Popover")
+                || context.contains("Select")
+                || context.contains("BookMenu")
+                || context.contains("ModalSheet")
+        })
     {
         return false;
     }
