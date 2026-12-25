@@ -10,6 +10,7 @@ mod completed;
 pub(crate) mod discord;
 mod explore;
 pub(crate) mod feedback;
+pub(crate) mod font_picker;
 mod frame;
 mod home;
 mod import;

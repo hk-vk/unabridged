@@ -633,7 +633,17 @@ impl Shell {
                         window,
                         cx,
                     ))
-                    .child(read_chip),
+                    .child(
+                        div()
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_font_picker(cx);
+                                }),
+                            )
+                            .child(read_chip),
+                    ),
             )
             .child(
                 div()
@@ -683,14 +693,24 @@ impl Shell {
                     // transport.
                     .when(self.read_along_open, |el| {
                         let font_family = cx.theme().settings.read_along_font_family();
-                        el.child(self.read_along_view_picker(
-                            "read-along-view-menu",
-                            gpui_kit::Anchor::BottomRight,
-                            menus::PickerColors::field(palette),
-                            read_along_view_trigger(palette, font_family),
-                            window,
-                            cx,
-                        ))
+                        el.child(
+                            div()
+                                .on_mouse_down(
+                                    gpui_kit::MouseButton::Right,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_font_picker(cx);
+                                    }),
+                                )
+                                .child(self.read_along_view_picker(
+                                    "read-along-view-menu",
+                                    gpui_kit::Anchor::BottomRight,
+                                    menus::PickerColors::field(palette),
+                                    read_along_view_trigger(palette, font_family),
+                                    window,
+                                    cx,
+                                )),
+                        )
                     })
                     .children(
                         active

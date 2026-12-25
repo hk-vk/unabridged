@@ -165,7 +165,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn register_and_select_imported_fonts(
+    pub(crate) fn register_and_select_imported_fonts(
         &mut self,
         imported: Vec<(fonts::CustomFont, Vec<u8>)>,
         cx: &mut Context<Self>,

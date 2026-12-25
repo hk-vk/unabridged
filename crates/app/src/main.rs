@@ -414,6 +414,18 @@ struct Shell {
     font_import_busy: bool,
     /// Inline status or error notice under "Add any font" (`(is_error, message)`).
     font_import_notice: Option<(bool, String)>,
+    /// Command-palette Font Picker modal is open (`⌘⇧F` / right-click on Read along).
+    font_picker_open: bool,
+    /// Focus the Font Picker search box on the next render.
+    font_picker_needs_focus: bool,
+    /// Focus to restore when the Font Picker modal closes.
+    font_picker_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Unified search/add input inside the Font Picker modal.
+    font_picker_input: Entity<InputState>,
+    /// Highlighted row index inside the Font Picker modal.
+    font_picker_cursor: usize,
+    /// Scroll state for the Font Picker's left font list.
+    font_picker_scroll: gpui_kit::ScrollHandle,
     read_along_open: bool,
     /// The sleep timer choice behind `sleep`, for the menu's checkmark.
     sleep_choice: &'static str,
@@ -516,6 +528,8 @@ gpui_kit::actions!(
     [
         /// Focuses the toolbar search field (⌘F).
         FocusSearch,
+        /// Opens the command-palette Read along font picker (⌘⇧F).
+        OpenFontPicker,
         /// Larger read along text (⌘+).
         ReadAlongLarger,
         /// Smaller read along text (⌘−).
@@ -778,6 +792,7 @@ fn main() {
         Root::register_plugin(cx, playback::PlaybackShortcutSurface::new);
         cx.bind_keys([
             gpui_kit::KeyBinding::new(shortcut!("f"), FocusSearch, None),
+            gpui_kit::KeyBinding::new(shortcut!("shift-f"), OpenFontPicker, None),
             gpui_kit::KeyBinding::new(shortcut!("="), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("+"), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("-"), ReadAlongSmaller, None),
@@ -811,6 +826,14 @@ fn main() {
         }
         sync_app_icon(cx.window_appearance(), cx);
         cx.on_action(toggle_player_search);
+        cx.on_action(|_: &OpenFontPicker, cx| {
+            if let Some(shell) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+            {
+                shell.update(cx, |shell, cx| shell.open_font_picker(cx));
+            }
+        });
         // The PDF's shortcuts, wherever focus is; other pages pass them on.
         cx.on_action(|_: &CopyPdfText, cx| on_pdf(cx, |shell, cx| shell.copy_pdf_text(cx)));
         cx.on_action(|_: &SelectAllPdf, cx| on_pdf(cx, |shell, cx| shell.select_all_pdf(cx)));

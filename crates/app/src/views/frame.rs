@@ -725,6 +725,7 @@ impl Shell {
             .children(self.whats_new_sheet(window, cx))
             .children(self.feedback_sheet(window, cx))
             .children(self.discord_sheet(window, cx))
+            .children(self.font_picker_sheet(window, cx))
             .into_any_element()
     }
 }

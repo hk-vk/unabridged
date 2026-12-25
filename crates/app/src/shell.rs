@@ -43,6 +43,10 @@ impl Shell {
                 .placeholder("Google Font name, link, or .ttf/.otf URL")
                 .clean_on_escape()
         });
+        let font_picker_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search fonts, or paste a Google Font name / link / .ttf URL…")
+        });
         let custom_fonts = fonts::load_manifest();
         let mut recent_fonts = fonts::load_recent_fonts();
         if recent_fonts.is_empty() {
@@ -135,6 +139,21 @@ impl Shell {
                     }
                 },
             ),
+            cx.subscribe_in(
+                &font_picker_input,
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.font_picker_cursor = 0;
+                        this.font_picker_scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.activate_font_picker_selection(window, cx);
+                    }
+                    _ => {}
+                },
+            ),
         ];
         let marketplaces = SearchableVec::new(
             Marketplace::ALL
@@ -221,6 +240,12 @@ impl Shell {
             font_import_input,
             font_import_busy: false,
             font_import_notice: None,
+            font_picker_open: false,
+            font_picker_needs_focus: false,
+            font_picker_return_focus: None,
+            font_picker_input,
+            font_picker_cursor: 0,
+            font_picker_scroll: Default::default(),
             read_along_open: false,
             sleep_choice: "Off",
             prefs: backend::load_playback(),

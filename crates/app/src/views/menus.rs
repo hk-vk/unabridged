@@ -802,10 +802,10 @@ impl Shell {
                     });
                 }
                 rows.push(Choice {
-                    label: "More fonts in Settings…".to_string(),
-                    detail: None,
+                    label: "Search & add fonts…".to_string(),
+                    detail: Some(views::font_picker::font_picker_shortcut_hint().to_string()),
                     selected: false,
-                    pick: Rc::new(|shell, cx| shell.open_read_along_font_settings(cx)),
+                    pick: Rc::new(|shell, cx| shell.open_font_picker(cx)),
                     stepper: None,
                     style: RowStyle::Quiet,
                     indent: 0,
