@@ -46,6 +46,61 @@ pub(crate) const fn font_picker_shortcut_hint() -> &'static str {
     FONT_PICKER_SHORTCUT
 }
 
+/// Three read along lines at the real text size, in a box of fixed `height` so
+/// the size buttons under it stay put. The lines either side of the spoken one
+/// give way when the text is too large for them.
+pub(crate) fn read_along_preview(
+    [before, spoken, after]: [String; 3],
+    family: gpui_kit::SharedString,
+    scale: f32,
+    height: f32,
+    palette: &ui::theme::BookPalette,
+) -> gpui_kit::Div {
+    const GAP: f32 = 6.;
+    let style = ui::text::BOOK_READ_ALONG.scaled(scale);
+    let line_height = style.size * style.leading;
+    let neighbours = 4. * line_height + 2. * GAP <= height;
+    let room = if neighbours {
+        height - 2. * (line_height + GAP)
+    } else {
+        height
+    };
+    let spoken_lines = ((room / line_height) as usize).max(1);
+    let neighbour = |text: String, opacity: f32| {
+        neighbours.then(|| {
+            div()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_color(palette.on_field_muted.opacity(opacity))
+                .child(text)
+        })
+    };
+    div()
+        .h(px(height))
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(GAP))
+        .type_style(style)
+        .font_family(family)
+        .children(neighbour(before, 0.7))
+        .child(
+            div()
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .line_clamp(spoken_lines)
+                .text_color(palette.on_field)
+                .child(spoken),
+        )
+        .children(neighbour(after, 0.55))
+}
+
 /// Builds the ordered, deduplicated command-palette list for `query`.
 pub(crate) fn build_palette_rows(
     query: &str,
@@ -170,7 +225,7 @@ pub(crate) fn build_palette_rows(
     // curated, custom, and installed fonts.
     let mut matches: Vec<(u8, PaletteItem)> = Vec::new();
     let mut exact_local_match = false;
-    let is_url = trimmed.starts_with("http://") || trimmed.starts_with("https://");
+    let is_url = fonts::is_link(trimmed);
 
     let mut consider = |item: PaletteItem| {
         if let PaletteItem::Font {
@@ -714,7 +769,6 @@ impl Shell {
             .as_ref()
             .and_then(|active| self.palettes.get(&active.asin).copied());
         let preview_palette = theme.book_palette(cover_palette);
-        let preview_scale = settings.read_along_scale().clamp(0.82, 1.05);
         let (line_prev, line_curr, line_next, from_book) = self.font_preview_lines();
         let at_min = settings.with_read_along_step(-1) == settings;
         let at_max = settings.with_read_along_step(1) == settings;
@@ -860,33 +914,13 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                                    .font_family(preview_family.clone())
-                                    .text_color(preview_palette.on_field_muted.opacity(0.68))
-                                    .child(line_prev),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                                    .font_family(preview_family.clone())
-                                    .text_color(preview_palette.on_field)
-                                    .child(line_curr),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                                    .font_family(preview_family)
-                                    .text_color(preview_palette.on_field_muted.opacity(0.5))
-                                    .child(line_next),
-                            )
+                            .child(read_along_preview(
+                                [line_prev, line_curr, line_next],
+                                preview_family,
+                                settings.read_along_scale(),
+                                124.,
+                                &preview_palette,
+                            ))
                             .child(
                                 div()
                                     .mt(px(6.))
@@ -995,7 +1029,7 @@ impl Shell {
                 cx.stop_propagation();
             })
             .w(px(680.))
-            .h(px(444.))
+            .h(px(490.))
             .max_w(gpui_kit::relative(0.92))
             .max_h(gpui_kit::relative(0.86))
             .rounded(px(ui::metrics::radius::WINDOW))

@@ -972,7 +972,6 @@ impl Shell {
                 .as_ref()
                 .and_then(|active| self.palettes.get(&active.asin).copied());
             let preview_palette = theme.book_palette(cover_palette);
-            let preview_scale = settings.read_along_scale().clamp(0.85, 1.65);
             let at_min = settings.with_read_along_step(-1) == settings;
             let at_max = settings.with_read_along_step(1) == settings;
 
@@ -1017,27 +1016,17 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(5.))
-                .child(
-                    div()
-                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                        .font_family(active_font.clone())
-                        .text_color(preview_palette.on_field_muted.opacity(0.7))
-                        .child("The night was quiet along the ridge,"),
-                )
-                .child(
-                    div()
-                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                        .font_family(active_font.clone())
-                        .text_color(preview_palette.on_field)
-                        .child("and every lantern along the harbor burned steady."),
-                )
-                .child(
-                    div()
-                        .type_style(ui::text::BOOK_READ_ALONG.scaled(preview_scale))
-                        .font_family(active_font.clone())
-                        .text_color(preview_palette.on_field_muted.opacity(0.55))
-                        .child("Somewhere below, a bell struck the half hour."),
-                )
+                .child(super::font_picker::read_along_preview(
+                    [
+                        "The night was quiet along the ridge,".into(),
+                        "and every lantern along the harbor burned steady.".into(),
+                        "Somewhere below, a bell struck the half hour.".into(),
+                    ],
+                    active_font.clone(),
+                    settings.read_along_scale(),
+                    144.,
+                    &preview_palette,
+                ))
                 .child(
                     div()
                         .mt(px(8.))

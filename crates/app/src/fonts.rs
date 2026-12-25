@@ -8,8 +8,9 @@
 //!   * Local `.ttf` / `.otf` files or folders
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use gpui_kit::{App, SharedString};
@@ -169,6 +170,45 @@ pub(crate) fn resolve_available_font(saved: &str, cx: &App) -> SharedString {
     SharedString::new_static(ui::typography::family::BOOK)
 }
 
+/// The web links in `raw`: the whole text when it is one link, with or without
+/// `https://`, or each link inside pasted embed code (`<link …>`, `@import …`).
+fn find_links(raw: &str) -> Vec<String> {
+    let text = raw.trim().replace("&amp;", "&");
+    let lower = text.to_ascii_lowercase();
+    let is_http = |rest: &str| rest.starts_with("https://") || rest.starts_with("http://");
+    if is_http(&lower) && lower.matches("://").count() == 1 {
+        return vec![text];
+    }
+    let mut links = Vec::new();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("http") {
+        let start = from + found;
+        if !is_http(&lower[start..]) {
+            from = start + 4;
+            continue;
+        }
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '<' | '>'))
+            .map_or(text.len(), |len| start + len);
+        links.push(text[start..end].to_owned());
+        from = end;
+    }
+    if links.is_empty()
+        && !text.contains("://")
+        && !text.contains(char::is_whitespace)
+        && let Some((host, _)) = text.split_once('/')
+        && host.contains('.')
+    {
+        links.push(format!("https://{text}"));
+    }
+    links
+}
+
+/// Whether `raw` is, or contains, a web link rather than a font name.
+pub(crate) fn is_link(raw: &str) -> bool {
+    !find_links(raw).is_empty()
+}
+
 /// Parses a user-entered font query into a Google Fonts request or direct URL.
 ///
 /// Accepts:
@@ -176,88 +216,39 @@ pub(crate) fn resolve_available_font(saved: &str, cx: &App) -> SharedString {
 /// - Google Fonts specimen URL (`https://fonts.google.com/specimen/Merriweather`)
 /// - Google Fonts share URL (`https://fonts.google.com/share?selection.family=IBM+Plex+Serif|Lora`)
 /// - Google Fonts CSS / CSS2 URL (`https://fonts.googleapis.com/css2?family=Lora:wght@400&display=swap`)
-/// - Any direct HTTPS `.ttf` or `.otf` font URL
+/// - The embed code Google Fonts offers to copy (`<link …>`, `@import …`, `font-family: …`)
+/// - Any direct HTTPS `.ttf` or `.otf` font URL, or a font file's page on GitHub
 pub(crate) fn parse_font_request(raw: &str) -> anyhow::Result<FontRequest> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         anyhow::bail!("Enter a Google Font name, Google Fonts link, or .ttf/.otf URL.");
     }
 
-    if let Ok(url) = reqwest::Url::parse(trimmed) {
-        if url.scheme() != "https" && url.scheme() != "http" {
-            anyhow::bail!("Only https:// font links are supported.");
+    // Embed code opens with links to the font servers themselves, so the first
+    // link that names a font wins.
+    let mut first_error = None;
+    for link in find_links(trimmed) {
+        match parse_font_link(&link) {
+            Ok(request) => return Ok(request),
+            Err(error) => first_error = first_error.or(Some(error)),
         }
-        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
-        let path_lower = url.path().to_ascii_lowercase();
-
-        // Direct .ttf / .otf URL on any host
-        if path_lower.ends_with(".ttf") || path_lower.ends_with(".otf") {
-            if url.scheme() != "https" {
-                anyhow::bail!("Use an https:// URL to download font files.");
-            }
-            return Ok(FontRequest::DirectUrl(url.to_string()));
-        }
-
-        // Google Fonts specimen page: https://fonts.google.com/specimen/Merriweather
-        if host == "fonts.google.com" || host == "www.fonts.google.com" {
-            let segments: Vec<&str> = url
-                .path_segments()
-                .map(Iterator::collect)
-                .unwrap_or_default();
-            if let Some(pos) = segments
-                .iter()
-                .position(|s| s.eq_ignore_ascii_case("specimen"))
-                && let Some(raw_name) = segments.get(pos + 1)
-            {
-                let name = decode_font_name(raw_name);
-                if !name.is_empty() {
-                    return Ok(FontRequest::GoogleFamilies(vec![name]));
-                }
-            }
-            // Share link: https://fonts.google.com/share?selection.family=IBM+Plex+Serif|Lora
-            let mut families = Vec::new();
-            for (k, v) in url.query_pairs() {
-                if k == "selection.family" || k == "family" {
-                    for part in v.split('|') {
-                        let clean = clean_google_family_spec(part);
-                        if !clean.is_empty() && !families.contains(&clean) {
-                            families.push(clean);
-                        }
-                    }
-                }
-            }
-            if !families.is_empty() {
-                return Ok(FontRequest::GoogleFamilies(families));
-            }
-            anyhow::bail!("Couldn’t find a font name in that Google Fonts link.");
-        }
-
-        // Google Fonts CSS / CSS2 stylesheet URL
-        if host == "fonts.googleapis.com" {
-            let mut families = Vec::new();
-            for (k, v) in url.query_pairs() {
-                if k == "family" {
-                    for part in v.split('|') {
-                        let clean = clean_google_family_spec(part);
-                        if !clean.is_empty() && !families.contains(&clean) {
-                            families.push(clean);
-                        }
-                    }
-                }
-            }
-            if !families.is_empty() {
-                return Ok(FontRequest::GoogleFamilies(families));
-            }
-            anyhow::bail!("Couldn’t find a family parameter in that Google Fonts CSS link.");
-        }
-
-        anyhow::bail!(
-            "Unsupported link. Paste a Google Fonts link, a direct .ttf/.otf URL, or just the font name."
-        );
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    if trimmed.contains("://") {
+        anyhow::bail!("Only https:// font links are supported.");
     }
 
+    // A CSS rule lists fallbacks after the font it is for.
+    let names = match trimmed.get(..12) {
+        Some(rule) if rule.eq_ignore_ascii_case("font-family:") => {
+            trimmed[12..].split([',', ';']).next().unwrap_or_default()
+        }
+        _ => trimmed,
+    };
     // Plain family name(s), comma-separated or single.
-    let families: Vec<String> = trimmed
+    let families: Vec<String> = names
         .split(',')
         .map(clean_google_family_spec)
         .filter(|s| !s.is_empty())
@@ -266,6 +257,83 @@ pub(crate) fn parse_font_request(raw: &str) -> anyhow::Result<FontRequest> {
         anyhow::bail!("Enter a font name or link.");
     }
     Ok(FontRequest::GoogleFamilies(families))
+}
+
+fn parse_font_link(link: &str) -> anyhow::Result<FontRequest> {
+    let mut url = reqwest::Url::parse(link)
+        .map_err(|_| anyhow::anyhow!("That link doesn’t look right. Copy it again."))?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let path_lower = url.path().to_ascii_lowercase();
+
+    // A file's page on GitHub is HTML; the file itself is under `raw`.
+    if host == "github.com" && url.path().split('/').nth(3) == Some("blob") {
+        url.set_path(&url.path().replacen("/blob/", "/raw/", 1));
+    }
+
+    // Direct .ttf / .otf URL on any host
+    if path_lower.ends_with(".ttf") || path_lower.ends_with(".otf") {
+        if url.scheme() != "https" {
+            anyhow::bail!("Use an https:// URL to download font files.");
+        }
+        return Ok(FontRequest::DirectUrl(url.to_string()));
+    }
+
+    // Google Fonts specimen page: https://fonts.google.com/specimen/Merriweather
+    if host == "fonts.google.com" || host == "www.fonts.google.com" {
+        let segments: Vec<&str> = url
+            .path_segments()
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        if let Some(pos) = segments
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case("specimen"))
+            && let Some(raw_name) = segments.get(pos + 1)
+        {
+            let name = decode_font_name(raw_name);
+            if !name.is_empty() {
+                return Ok(FontRequest::GoogleFamilies(vec![name]));
+            }
+        }
+        // Share link: https://fonts.google.com/share?selection.family=IBM+Plex+Serif|Lora
+        let mut families = Vec::new();
+        for (k, v) in url.query_pairs() {
+            if k == "selection.family" || k == "family" {
+                for part in v.split('|') {
+                    let clean = clean_google_family_spec(part);
+                    if !clean.is_empty() && !families.contains(&clean) {
+                        families.push(clean);
+                    }
+                }
+            }
+        }
+        if !families.is_empty() {
+            return Ok(FontRequest::GoogleFamilies(families));
+        }
+        anyhow::bail!("Couldn’t find a font name in that Google Fonts link.");
+    }
+
+    // Google Fonts CSS / CSS2 stylesheet URL
+    if host == "fonts.googleapis.com" {
+        let mut families = Vec::new();
+        for (k, v) in url.query_pairs() {
+            if k == "family" {
+                for part in v.split('|') {
+                    let clean = clean_google_family_spec(part);
+                    if !clean.is_empty() && !families.contains(&clean) {
+                        families.push(clean);
+                    }
+                }
+            }
+        }
+        if !families.is_empty() {
+            return Ok(FontRequest::GoogleFamilies(families));
+        }
+        anyhow::bail!("Couldn’t find a family parameter in that Google Fonts CSS link.");
+    }
+
+    anyhow::bail!(
+        "Unsupported link. Paste a Google Fonts link, a direct .ttf/.otf URL, or just the font name."
+    );
 }
 
 fn decode_font_name(raw: &str) -> String {
@@ -293,16 +361,39 @@ fn decode_font_name(raw: &str) -> String {
 }
 
 fn clean_google_family_spec(raw: &str) -> String {
-    let base = raw.split(':').next().unwrap_or("").trim();
+    let base = raw
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(['"', '\'']);
     base.replace('+', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+/// Rejects bytes that are not a font, or are too large to keep, saying which.
+fn check_font_bytes(bytes: &[u8]) -> anyhow::Result<()> {
+    if bytes.len() > MAX_FONT_BYTES {
+        return Err(font_too_large());
+    }
+    if !is_valid_sfnt(bytes) {
+        anyhow::bail!("That file is not a valid TrueType (.ttf) or OpenType (.otf) font.");
+    }
+    Ok(())
+}
+
+fn font_too_large() -> anyhow::Error {
+    anyhow::anyhow!(
+        "That font is too large. Fonts can be up to {} MB.",
+        MAX_FONT_BYTES / (1024 * 1024)
+    )
+}
+
 /// Validates that `bytes` start with a TrueType / OpenType / TTC header.
 pub(crate) fn is_valid_sfnt(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 || bytes.len() > MAX_FONT_BYTES {
+    if bytes.len() < 12 {
         return false;
     }
     matches!(
@@ -434,9 +525,7 @@ fn store_font_bytes(
     fallback_name: &str,
     source: FontSource,
 ) -> anyhow::Result<(CustomFont, Vec<u8>)> {
-    if !is_valid_sfnt(&bytes) {
-        anyhow::bail!("That file is not a valid TrueType (.ttf) or OpenType (.otf) font.");
-    }
+    check_font_bytes(&bytes)?;
     let family = parse_sfnt_family(&bytes)
         .or_else(|| {
             let clean = fallback_name.trim();
@@ -456,8 +545,14 @@ fn store_font_bytes(
 
     let mut entries = load_manifest();
     entries.retain(|existing| !existing.family.eq_ignore_ascii_case(&family));
+    // Google lists some fonts under a different name than the file carries
+    // ("M PLUS Rounded 1c" is "Rounded Mplus 1c" inside); show the one searched for.
+    let label = match source {
+        FontSource::GoogleFonts => fallback_name.to_owned(),
+        FontSource::DirectUrl | FontSource::LocalFile => family.clone(),
+    };
     let entry = CustomFont {
-        label: family.clone(),
+        label,
         family,
         file,
         source,
@@ -497,75 +592,230 @@ fn percent_encode_family(name: &str) -> String {
     out
 }
 
+/// One family in Google Fonts' catalog, with its styles keyed `400`, `700i`…
+#[derive(Debug, Deserialize)]
+struct CatalogFont {
+    family: String,
+    #[serde(default)]
+    fonts: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Catalog {
+    #[serde(rename = "familyMetadataList")]
+    families: Vec<CatalogFont>,
+}
+
+impl CatalogFont {
+    /// The CSS2 axis list for the style closest to regular: upright before
+    /// italic, then the nearest weight to 400.
+    fn regular_axes(&self) -> String {
+        self.fonts
+            .keys()
+            .filter_map(|style| {
+                let weight = style.trim_end_matches('i');
+                Some((style.ends_with('i'), weight.parse::<u16>().ok()?))
+            })
+            .min_by_key(|(italic, weight)| (*italic, weight.abs_diff(400)))
+            .map_or_else(
+                || "wght@400".to_owned(),
+                |(italic, weight)| match italic {
+                    true => format!("ital,wght@1,{weight}"),
+                    false => format!("wght@{weight}"),
+                },
+            )
+    }
+}
+
+/// A font name without case, spaces or punctuation, for matching what people type.
+fn name_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitute = diagonal + usize::from(ca != *cb);
+            diagonal = row[j + 1];
+            row[j + 1] = substitute.min(row[j] + 1).min(row[j + 1] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The catalog's name closest to a misspelled `name`, if one is close enough.
+fn closest_family<'a>(catalog: &'a [CatalogFont], name: &str) -> Option<&'a str> {
+    let key = name_key(name);
+    let allowed = (key.chars().count() / 4).min(3);
+    catalog
+        .iter()
+        .map(|font| (edit_distance(&key, &name_key(&font.family)), &font.family))
+        .filter(|(distance, _)| *distance <= allowed)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, family)| family.as_str())
+}
+
+fn unreachable_host(url: &str) -> anyhow::Error {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "the server".to_owned());
+    anyhow::anyhow!("Couldn’t reach {host}. Check your internet connection and try again.")
+}
+
+/// Google Fonts' own list of families. Read once per launch, and only when a
+/// name isn't found as typed.
+async fn google_catalog(client: &reqwest::Client) -> anyhow::Result<&'static [CatalogFont]> {
+    static CATALOG: OnceLock<Vec<CatalogFont>> = OnceLock::new();
+    if let Some(catalog) = CATALOG.get() {
+        return Ok(catalog);
+    }
+    let body = client
+        .get("https://fonts.google.com/metadata/fonts")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    // Google sometimes puts an anti-hijacking line ahead of the JSON.
+    let json = body.find('{').map_or("", |start| &body[start..]);
+    let catalog: Catalog = serde_json::from_str(json)?;
+    Ok(CATALOG.get_or_init(|| catalog.families))
+}
+
+/// The `.ttf` address of one style of a family, or `None` if Google has no such
+/// family or style.
+async fn google_ttf_url(
+    client: &reqwest::Client,
+    family: &str,
+    axes: &str,
+) -> anyhow::Result<Option<String>> {
+    let encoded = percent_encode_family(family);
+    let css_url = format!("https://fonts.googleapis.com/css2?family={encoded}:{axes}");
+    let resp = client
+        .get(&css_url)
+        .send()
+        .await
+        .map_err(|_| unreachable_host(&css_url))?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        anyhow::bail!("Google Fonts isn’t answering (HTTP {status}). Try again in a moment.");
+    }
+    Ok(extract_ttf_url(&resp.text().await?))
+}
+
+/// Finds a family on Google Fonts, returning its proper name and `.ttf` address.
+async fn find_google_font(
+    client: &reqwest::Client,
+    family: &str,
+) -> anyhow::Result<(String, String)> {
+    // Weight 400 by name, so variable fonts don't come back ExtraLight.
+    if let Some(url) = google_ttf_url(client, family, "wght@400").await? {
+        return Ok((family.to_owned(), url));
+    }
+    // Google only knows exact names, and a few families have no 400: look up
+    // how it is spelled and which styles there are.
+    let catalog = google_catalog(client).await.unwrap_or_default();
+    let key = name_key(family);
+    if let Some(font) = catalog.iter().find(|font| name_key(&font.family) == key)
+        && let Some(url) = google_ttf_url(client, &font.family, &font.regular_axes()).await?
+    {
+        return Ok((font.family.clone(), url));
+    }
+    if let Some(suggestion) = closest_family(catalog, family) {
+        anyhow::bail!("Couldn’t find “{family}” on Google Fonts. Did you mean “{suggestion}”?");
+    }
+    // Retired families are still served but no longer listed.
+    for axes in ["wght@300", "wght@700", "wght@800"] {
+        if let Some(url) = google_ttf_url(client, family, axes).await? {
+            return Ok((family.to_owned(), url));
+        }
+    }
+    anyhow::bail!("Couldn’t find “{family}” on Google Fonts.")
+}
+
+/// Downloads one font file, stopping as soon as it proves too large.
+async fn fetch_font(client: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| unreachable_host(url))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("Could not download font (HTTP {}).", resp.status());
+    }
+    if resp
+        .content_length()
+        .is_some_and(|length| length > MAX_FONT_BYTES as u64)
+    {
+        return Err(font_too_large());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| unreachable_host(url))? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > MAX_FONT_BYTES {
+            return Err(font_too_large());
+        }
+    }
+    check_font_bytes(&bytes)?;
+    Ok(bytes)
+}
+
 /// Downloads and saves one or more fonts from a Google Fonts name/URL or direct
-/// `.ttf`/`.otf` URL. Runs off the UI thread.
+/// `.ttf`/`.otf` URL. Nothing is saved unless every font asked for was found.
+/// Runs off the UI thread.
 pub(crate) fn download_from_input(raw: &str) -> anyhow::Result<Vec<(CustomFont, Vec<u8>)>> {
     let request = parse_font_request(raw)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        // Fonts for Chinese, Japanese and Korean run past 10 MB, so limit the
+        // wait for data rather than the whole download.
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(20))
         // Non-browser User-Agent instructs Google Fonts CSS2 to serve direct
         // TrueType (.ttf) URLs rather than woff2.
         .user_agent(concat!("Unabridged/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
-    rt.block_on(async {
+    let (downloads, source) = rt.block_on(async {
         match request {
             FontRequest::DirectUrl(url) => {
-                let resp = client.get(&url).send().await?;
-                if !resp.status().is_success() {
-                    anyhow::bail!("Could not download font (HTTP {}).", resp.status());
-                }
-                let bytes = resp.bytes().await?.to_vec();
                 let fallback = url
                     .rsplit('/')
                     .next()
                     .and_then(|f| f.split('?').next())
                     .map(|f| f.trim_end_matches(".ttf").trim_end_matches(".otf"))
-                    .unwrap_or("Custom Font");
-                Ok(vec![store_font_bytes(
-                    bytes,
-                    fallback,
-                    FontSource::DirectUrl,
-                )?])
+                    .unwrap_or("Custom Font")
+                    .to_owned();
+                let bytes = fetch_font(&client, &url).await?;
+                anyhow::Ok((vec![(fallback, bytes)], FontSource::DirectUrl))
             }
             FontRequest::GoogleFamilies(families) => {
-                let mut results = Vec::new();
+                let mut downloads = Vec::new();
                 for family in families {
-                    let encoded = percent_encode_family(&family);
-                    // Try explicit weight 400 first (prevents variable fonts from
-                    // returning ExtraLight); fall back to plain family if no `wght` axis.
-                    let candidates = [
-                        format!("https://fonts.googleapis.com/css2?family={encoded}:wght@400"),
-                        format!("https://fonts.googleapis.com/css2?family={encoded}"),
-                    ];
-                    let mut ttf_url = None;
-                    for css_url in &candidates {
-                        let resp = client.get(css_url).send().await?;
-                        if resp.status().is_success() {
-                            let css = resp.text().await?;
-                            if let Some(found) = extract_ttf_url(&css) {
-                                ttf_url = Some(found);
-                                break;
-                            }
-                        }
-                    }
-                    let Some(ttf_url) = ttf_url else {
-                        anyhow::bail!("Couldn’t find “{family}” on Google Fonts.");
-                    };
-                    let resp = client.get(&ttf_url).send().await?;
-                    if !resp.status().is_success() {
-                        anyhow::bail!("Could not download “{family}” (HTTP {}).", resp.status());
-                    }
-                    let bytes = resp.bytes().await?.to_vec();
-                    results.push(store_font_bytes(bytes, &family, FontSource::GoogleFonts)?);
+                    let (name, url) = find_google_font(&client, &family).await?;
+                    downloads.push((name, fetch_font(&client, &url).await?));
                 }
-                Ok(results)
+                Ok((downloads, FontSource::GoogleFonts))
             }
         }
-    })
+    })?;
+    downloads
+        .into_iter()
+        .map(|(name, bytes)| store_font_bytes(bytes, &name, source))
+        .collect()
 }
 
 /// Imports local `.ttf` / `.otf` files (or scans chosen folders for font files).
@@ -597,9 +847,11 @@ pub(crate) fn import_local_paths(paths: &[PathBuf]) -> anyhow::Result<Vec<(Custo
 
     let mut imported = Vec::new();
     let mut seen_families = HashSet::new();
+    let mut rejected = None;
     for path in font_files {
         let bytes = std::fs::read(&path)?;
-        if !is_valid_sfnt(&bytes) {
+        if let Err(error) = check_font_bytes(&bytes) {
+            rejected = Some(error);
             continue;
         }
         let stem = path
@@ -614,10 +866,10 @@ pub(crate) fn import_local_paths(paths: &[PathBuf]) -> anyhow::Result<Vec<(Custo
         }
         imported.push(store_font_bytes(bytes, stem, FontSource::LocalFile)?);
     }
-    if imported.is_empty() {
-        anyhow::bail!("None of the selected files were valid .ttf or .otf fonts.");
+    match rejected {
+        Some(error) if imported.is_empty() => Err(error),
+        _ => Ok(imported),
     }
-    Ok(imported)
 }
 
 fn collect_font_paths(path: &Path, out: &mut Vec<PathBuf>, saw_zip: &mut bool) {
@@ -859,8 +1111,78 @@ mod tests {
             parse_font_request("https://example.com/fonts/OpenDyslexic-Regular.otf").unwrap(),
             FontRequest::DirectUrl("https://example.com/fonts/OpenDyslexic-Regular.otf".into())
         );
+        // Pasted without https://, as embed code, as CSS, or from GitHub's file page.
+        let lora = FontRequest::GoogleFamilies(vec!["Lora".into()]);
+        for pasted in [
+            "fonts.google.com/specimen/Lora",
+            "Fonts.Google.com/specimen/Lora",
+            "<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"> <link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin> <link href=\"https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400..700;1,400..700&amp;display=swap\" rel=\"stylesheet\">",
+            "@import url('https://fonts.googleapis.com/css2?family=Lora:wght@400;700&display=swap');",
+            "@import url(https://fonts.googleapis.com/css2?family=Lora:wght@400;700&display=swap);",
+            "font-family: \"Lora\", serif;",
+            "'Lora'",
+            "Lora:wght@400",
+        ] {
+            assert_eq!(parse_font_request(pasted).unwrap(), lora, "{pasted}");
+        }
+        assert_eq!(
+            parse_font_request(
+                "https://github.com/google/fonts/blob/main/ofl/lora/Lora%5Bwght%5D.ttf"
+            )
+            .unwrap(),
+            FontRequest::DirectUrl(
+                "https://github.com/google/fonts/raw/main/ofl/lora/Lora%5Bwght%5D.ttf".into()
+            )
+        );
+        assert!(is_link("fonts.google.com/specimen/Lora"));
+        assert!(!is_link("M PLUS 1p"));
+        assert!(parse_font_request("ftp://example.com/font.ttf").is_err());
         assert!(parse_font_request("   ").is_err());
         assert!(parse_font_request("http://example.com/font.ttf").is_err());
+    }
+
+    fn catalog_font(family: &str, styles: &[&str]) -> CatalogFont {
+        CatalogFont {
+            family: family.into(),
+            fonts: styles
+                .iter()
+                .map(|style| ((*style).to_owned(), serde::de::IgnoredAny))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn asks_google_for_the_style_closest_to_regular() {
+        let axes = |styles: &[&str]| catalog_font("Any", styles).regular_axes();
+        assert_eq!(axes(&["100", "400", "400i", "700"]), "wght@400");
+        assert_eq!(axes(&["300", "500i", "700"]), "wght@300");
+        assert_eq!(axes(&["700"]), "wght@700");
+        assert_eq!(axes(&["400i"]), "ital,wght@1,400");
+    }
+
+    #[test]
+    fn matches_font_names_however_they_are_typed() {
+        for typed in ["eb garamond", "EBGaramond", "Eb-Garamond", "EB GARAMOND"] {
+            assert_eq!(name_key(typed), name_key("EB Garamond"));
+        }
+        let catalog = [
+            catalog_font("Lora", &["400"]),
+            catalog_font("Merriweather", &["400"]),
+            catalog_font("Merriweather Sans", &["400"]),
+        ];
+        assert_eq!(
+            closest_family(&catalog, "merriwether"),
+            Some("Merriweather")
+        );
+        assert_eq!(closest_family(&catalog, "Comic Sans"), None);
+    }
+
+    #[test]
+    fn says_when_a_font_is_too_large_rather_than_invalid() {
+        let mut bytes = vec![0; MAX_FONT_BYTES + 1];
+        bytes[..4].copy_from_slice(&[0, 1, 0, 0]);
+        let error = check_font_bytes(&bytes).unwrap_err().to_string();
+        assert!(error.contains("too large"), "{error}");
     }
 
     #[test]
