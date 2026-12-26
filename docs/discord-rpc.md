@@ -46,8 +46,9 @@ Go to **Rich Presence → Art Assets** and upload:
    - Just toggle **Share listening activity** on with Discord Desktop open to use local IPC.
 3. Play any audiobook — the status dot turns green and your Discord profile shows:
    - **Header:** `Listening to Unabridged`
-   - **Line 1:** Book title (clickable → Audible)
+   - **Line 1:** Book title (clickable → the book's page at `unabridged.hari.works/listening`)
    - **Line 2:** Author
-   - **Line 3:** Current chapter (clickable → `unabridged.hari.works?ref=discord`)
+   - **Line 3:** Current chapter
    - **Line 4:** Speed-adjusted live progress bar
    - **Button:** `Get Unabridged` *(note: Discord disables clicking your own buttons; verify click-through with a second account or a friend)*
+4. Click **Disconnect** — sharing turns off, the status goes away, and Unabridged is gone from Discord's **User Settings → Authorized Apps**.

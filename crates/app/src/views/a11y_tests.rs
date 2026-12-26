@@ -551,11 +551,17 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     let position = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, _| s.player.as_ref().unwrap().player.position())
     };
-    let line = point(px(900.), px(200.));
-    shell.update(cx, |shell, cx| shell.seek_fraction(0.5, cx));
-    cx.simulate_click(line, gpui_kit::Modifiers::none());
-    cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(position(cx) < 10., "no line to click there");
+    // Where the lines sit differs with each platform's title bar.
+    let line = (6..30)
+        .map(|step| point(px(900.), px(20. * step as f32)))
+        .find(|line| {
+            shell.update(cx, |shell, cx| shell.seek_fraction(0.5, cx));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_click(*line, gpui_kit::Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            position(cx) < 10.
+        })
+        .expect("a line to click");
     let elsewhere = cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
             shell.seek_fraction(0.5, cx);
