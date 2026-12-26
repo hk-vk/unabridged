@@ -160,9 +160,9 @@ impl Shell {
             .flex()
             .flex_col()
             .rounded(px(14.))
-            .bg(colors.window)
+            .bg(colors.surface_raised)
             .border_1()
-            .border_color(colors.hairline)
+            .border_color(colors.border)
             .shadow_lg()
             .overflow_hidden()
             .on_key_down(

@@ -11,7 +11,7 @@ const DERIVED_TOP_LIFT: f32 = 0.14;
 /// Share of white mixed into the accent for a derived glow tone.
 const DERIVED_GLOW_LIFT: f32 = 0.4;
 /// Accent opacity of the selected-row tint in dark mode.
-const DARK_TINT_ALPHA: f32 = 0.2;
+const DARK_TINT_ALPHA: f32 = 0.16;
 /// Share of white mixed into the glow for text on the dark tint.
 const DARK_DEEP_LIFT: f32 = 0.3;
 /// Minimum contrast for accent-coloured text (links, sidebar glyphs) on the window.

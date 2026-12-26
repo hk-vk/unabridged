@@ -26,30 +26,37 @@ pub mod light {
     pub const FLOATING: u32 = 0xF8F6FAC7;
 }
 
-/// Dark window palette. The design only sketches dark mode (Appearance
-/// settings preview: ground `#17141b`, text `#f4eff7`); the rest is derived
-/// in the same plum family.
+/// Dark window palette: 5-step warm plum-obsidian elevation ladder
+/// (well `#0D0B11` → ground `#121016` → sidebar `#17141D` → surface `#1B1822` → raised `#211D2A`).
 pub mod dark {
-    /// Window ground, from the settings preview.
-    pub const WINDOW: u32 = 0x17141B;
+    /// Window ground.
+    pub const WINDOW: u32 = 0x121016;
     /// Sidebar: one step above the ground.
-    pub const SIDEBAR: u32 = 0x1C1921;
-    /// Primary text, from the settings preview.
-    pub const INK: u32 = 0xF4EFF7;
-    /// Secondary text: keeps 4.5:1 on the ground.
-    pub const INK_SECONDARY: u32 = 0xA69EB0;
+    pub const SIDEBAR: u32 = 0x17141D;
+    /// Card / section surface above the ground.
+    pub const SURFACE: u32 = 0x1B1822;
+    /// Raised nested tiles, modals, and popovers.
+    pub const SURFACE_RAISED: u32 = 0x211D2A;
+    /// Recessed input / search well below the ground.
+    pub const FIELD: u32 = 0x0D0B11;
+    /// Primary text.
+    pub const INK: u32 = 0xF5F1F8;
+    /// Secondary text: keeps >7:1 on the ground.
+    pub const INK_SECONDARY: u32 = 0xACA4B8;
     /// Top of the inverted (light) play button gradient.
     pub const INK_TOP: u32 = 0xFFFFFF;
-    /// Hairline (RGBA).
-    pub const HAIRLINE: u32 = 0xF4EFF71F;
-    /// Subtle control background (RGBA).
-    pub const FILL: u32 = 0xF4EFF714;
+    /// Quiet structural hairline (RGBA, ~7% white).
+    pub const HAIRLINE: u32 = 0xF4EFF712;
+    /// Interactive control & card border (RGBA, ~11% white).
+    pub const BORDER: u32 = 0xF4EFF71C;
+    /// Subtle control hover/fill background (RGBA, ~6.7% white).
+    pub const FILL: u32 = 0xF4EFF711;
     /// Secondary button gradient top.
-    pub const BUTTON_TOP: u32 = 0x3A3442;
+    pub const BUTTON_TOP: u32 = 0x282432;
     /// Secondary button gradient bottom.
-    pub const BUTTON_BOTTOM: u32 = 0x2D2834;
+    pub const BUTTON_BOTTOM: u32 = 0x211D29;
     /// Floating player material (RGBA).
-    pub const FLOATING: u32 = 0x26222DD9;
+    pub const FLOATING: u32 = 0x201C28E3;
 }
 
 /// Pure white and black, used for highlights and shadows.

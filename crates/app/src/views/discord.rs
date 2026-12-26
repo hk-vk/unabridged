@@ -248,9 +248,9 @@ impl Shell {
             .px(px(12.))
             .py(px(10.))
             .rounded(px(10.))
-            .bg(colors.window)
+            .bg(colors.surface_raised)
             .border_1()
-            .border_color(colors.hairline)
+            .border_color(colors.border)
             .child(thumb)
             .child(
                 div()
@@ -763,9 +763,9 @@ impl Shell {
             .flex()
             .flex_col()
             .rounded(px(14.))
-            .bg(colors.window)
+            .bg(colors.surface_raised)
             .border_1()
-            .border_color(colors.hairline)
+            .border_color(colors.border)
             .shadow_lg()
             .overflow_hidden()
             .on_key_down(
@@ -860,7 +860,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(colors.shadow.opacity(0.22))
+                    .bg(colors
+                        .shadow
+                        .opacity(if theme.appearance == ui::theme::Appearance::Dark {
+                            0.58
+                        } else {
+                            0.22
+                        }))
                     .child(sheet),
             )
             .with_priority(2)

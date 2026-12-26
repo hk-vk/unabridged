@@ -1033,11 +1033,11 @@ impl Shell {
             .max_w(gpui_kit::relative(0.92))
             .max_h(gpui_kit::relative(0.86))
             .rounded(px(ui::metrics::radius::WINDOW))
-            .bg(colors.window)
+            .bg(colors.surface_raised)
             .text_color(colors.ink)
             .font_family(ui::typography::family::UI)
             .border_1()
-            .border_color(colors.hairline)
+            .border_color(colors.border)
             .shadow_lg()
             .overflow_hidden()
             .flex()
@@ -1167,7 +1167,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(colors.shadow.opacity(0.48))
+                    .bg(colors
+                        .shadow
+                        .opacity(if theme.appearance == ui::theme::Appearance::Dark {
+                            0.60
+                        } else {
+                            0.36
+                        }))
                     .child(sheet),
             )
             .with_priority(2)

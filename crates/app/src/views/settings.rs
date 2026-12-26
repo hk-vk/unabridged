@@ -797,13 +797,13 @@ impl Shell {
                         .bg(if selected {
                             theme.accent.tint
                         } else {
-                            theme.colors.window
+                            theme.colors.surface_raised
                         })
                         .border_1()
                         .border_color(if selected {
                             theme.accent.text
                         } else {
-                            theme.colors.hairline
+                            theme.colors.border
                         })
                         .hover(|style| style.opacity(0.86))
                         .active(|style| style.opacity(0.72))
@@ -1107,13 +1107,13 @@ impl Shell {
                         .bg(if selected {
                             theme.accent.tint
                         } else {
-                            theme.colors.window
+                            theme.colors.surface_raised
                         })
                         .border_1()
                         .border_color(if selected {
                             theme.accent.text
                         } else {
-                            theme.colors.hairline
+                            theme.colors.border
                         })
                         .hover(|style| style.opacity(0.86))
                         .active(|style| style.opacity(0.72))
@@ -1186,13 +1186,13 @@ impl Shell {
                         .bg(if selected {
                             theme.accent.tint
                         } else {
-                            theme.colors.window
+                            theme.colors.surface_raised
                         })
                         .border_1()
                         .border_color(if selected {
                             theme.accent.text
                         } else {
-                            theme.colors.hairline
+                            theme.colors.border
                         })
                         .child(
                             div()
@@ -1503,9 +1503,9 @@ impl Shell {
                 .child(
                     div()
                         .rounded(px(10.))
-                        .bg(theme.colors.window)
+                        .bg(theme.colors.surface_raised)
                         .border_1()
-                        .border_color(theme.colors.hairline)
+                        .border_color(theme.colors.border)
                         .overflow_hidden()
                         .child(system_list_body),
                 );
@@ -2439,7 +2439,9 @@ pub(super) fn settings_section(
             div()
                 .p(px(18.))
                 .rounded(px(ui::metrics::radius::WINDOW))
-                .bg(theme.colors.fill)
+                .bg(theme.colors.surface)
+                .border_1()
+                .border_color(theme.colors.hairline)
                 .child(content),
         )
         .into_any_element()

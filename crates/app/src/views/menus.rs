@@ -50,11 +50,11 @@ impl PickerColors {
     pub(crate) fn window(cx: &gpui_kit::App) -> Self {
         let colors = cx.theme().colors;
         Self {
-            surface: colors.window,
+            surface: colors.surface_raised,
             ink: colors.ink,
             muted: colors.ink_secondary,
             selected: colors.fill,
-            hairline: colors.hairline,
+            hairline: colors.border,
             focus_ring: window_focus_ring(cx),
         }
     }

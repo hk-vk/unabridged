@@ -221,6 +221,12 @@ pub struct Colors {
     pub window: Hsla,
     /// Sidebar material.
     pub sidebar: Hsla,
+    /// Card / grouped section surface.
+    pub surface: Hsla,
+    /// Elevated nested tiles, modal sheets, and menus.
+    pub surface_raised: Hsla,
+    /// Recessed text field & search bar background.
+    pub field: Hsla,
     /// Primary text.
     pub ink: Hsla,
     /// Secondary text and glyphs.
@@ -229,8 +235,10 @@ pub struct Colors {
     pub ink_top: Hsla,
     /// Text and glyphs drawn on an ink surface.
     pub on_ink: Hsla,
-    /// Separators and rings.
+    /// Quiet structural separators.
     pub hairline: Hsla,
+    /// Crisp borders for interactive controls, cards, and modals.
+    pub border: Hsla,
     /// Subtle control background.
     pub fill: Hsla,
     /// Secondary button gradient top.
@@ -252,11 +260,15 @@ impl Colors {
             Appearance::Light => Self {
                 window: hex(light::WINDOW),
                 sidebar: hex(light::WINDOW),
+                surface: hexa(light::FILL),
+                surface_raised: hex(light::WINDOW),
+                field: hex(light::WINDOW),
                 ink: hex(light::INK),
                 ink_secondary: hex(light::INK_SECONDARY),
                 ink_top: hex(light::INK_TOP),
                 on_ink: hex(light::WINDOW),
                 hairline: hexa(light::HAIRLINE),
+                border: hexa(light::HAIRLINE),
                 fill: hexa(light::FILL),
                 button_top: hex(light::BUTTON_TOP),
                 button_bottom: hex(light::BUTTON_BOTTOM),
@@ -267,11 +279,15 @@ impl Colors {
             Appearance::Dark => Self {
                 window: hex(dark::WINDOW),
                 sidebar: hex(dark::SIDEBAR),
+                surface: hex(dark::SURFACE),
+                surface_raised: hex(dark::SURFACE_RAISED),
+                field: hex(dark::FIELD),
                 ink: hex(dark::INK),
                 ink_secondary: hex(dark::INK_SECONDARY),
                 ink_top: hex(dark::INK_TOP),
                 on_ink: hex(dark::WINDOW),
                 hairline: hexa(dark::HAIRLINE),
+                border: hexa(dark::BORDER),
                 fill: hexa(dark::FILL),
                 button_top: hex(dark::BUTTON_TOP),
                 button_bottom: hex(dark::BUTTON_BOTTOM),
