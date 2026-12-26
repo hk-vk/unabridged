@@ -267,12 +267,46 @@ const FONT_FILES: [&[u8]; 9] = [
     include_bytes!("../../../assets/fonts/lexend/Lexend-Regular.ttf"),
 ];
 
+/// GPUI panics when it can't draw a font (an emoji or symbol font, say) and none
+/// of the fonts it falls back on is installed, as on a minimal Linux desktop.
+/// This is the first of those.
+#[cfg(target_os = "linux")]
+const FALLBACK_FONT: &[&[u8]] = &[include_bytes!(
+    "../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"
+)];
+#[cfg(not(target_os = "linux"))]
+const FALLBACK_FONT: &[&[u8]] = &[];
+
 /// Registers the bundled fonts with GPUI's text system.
 pub fn register_fonts(cx: &mut App) -> anyhow::Result<()> {
     cx.text_system().add_fonts(
         FONT_FILES
             .iter()
+            .chain(FALLBACK_FONT)
             .map(|bytes| Cow::Borrowed(*bytes))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_font_offered_is_in_the_app() {
+        for font in CURATED_READ_ALONG_FONTS {
+            let name: Vec<u8> = font
+                .family
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            assert!(
+                FONT_FILES
+                    .iter()
+                    .any(|file| file.windows(name.len()).any(|part| part == name)),
+                "{}",
+                font.family
+            );
+        }
+    }
 }

@@ -193,6 +193,13 @@ fn find_links(raw: &str) -> Vec<String> {
         let end = text[start..]
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '<' | '>'))
             .map_or(text.len(), |len| start + len);
+        // A text field drops line breaks, which runs links pasted on separate
+        // lines together. One inside another follows a `/` or `=` instead.
+        let end = lower[start + 4..end]
+            .match_indices("http")
+            .map(|(at, _)| start + 4 + at)
+            .find(|&at| is_http(&lower[at..]) && !lower[..at].ends_with(['/', '=', ':']))
+            .unwrap_or(end);
         links.push(text[start..end].to_owned());
         from = end;
     }
@@ -466,8 +473,10 @@ pub(crate) fn parse_sfnt_family(bytes: &[u8]) -> Option<String> {
     let string_off = u16::from_be_bytes([bytes[name_off + 4], bytes[name_off + 5]]) as usize;
     let storage_base = name_off + string_off;
 
-    let mut preferred: Option<String> = None; // nameID 16 (Typographic Family)
-    let mut fallback: Option<String> = None; // nameID 1 (Font Family)
+    // The best name so far and its rank, for nameID 16 (Typographic Family) and
+    // nameID 1 (Font Family). Systems list a font by its English name.
+    let mut preferred: Option<(u8, String)> = None;
+    let mut fallback: Option<(u8, String)> = None;
 
     for i in 0..count {
         let rec = name_off + 6 + i * 12;
@@ -475,6 +484,7 @@ pub(crate) fn parse_sfnt_family(bytes: &[u8]) -> Option<String> {
             break;
         }
         let platform_id = u16::from_be_bytes([bytes[rec], bytes[rec + 1]]);
+        let language = u16::from_be_bytes([bytes[rec + 4], bytes[rec + 5]]);
         let name_id = u16::from_be_bytes([bytes[rec + 6], bytes[rec + 7]]);
         if name_id != 1 && name_id != 16 {
             continue;
@@ -507,15 +517,21 @@ pub(crate) fn parse_sfnt_family(bytes: &[u8]) -> Option<String> {
         else {
             continue;
         };
-        if name_id == 16 {
-            if platform_id == 3 || preferred.is_none() {
-                preferred = Some(value);
-            }
-        } else if platform_id == 3 || fallback.is_none() {
-            fallback = Some(value);
+        let rank = match (platform_id, language) {
+            (3, 0x409) => 2,
+            (3, _) => 1,
+            _ => 0,
+        };
+        let best = if name_id == 16 {
+            &mut preferred
+        } else {
+            &mut fallback
+        };
+        if best.as_ref().is_none_or(|(held, _)| rank > *held) {
+            *best = Some((rank, value));
         }
     }
-    preferred.or(fallback)
+    preferred.or(fallback).map(|(_, name)| name)
 }
 
 fn sanitize_filename(family: &str, ext: &str) -> String {
@@ -1156,6 +1172,14 @@ mod tests {
             .unwrap(),
             FontRequest::GoogleFamilies(vec!["Lora".into(), "Cardo".into()])
         );
+        // As a text field leaves two lines.
+        assert_eq!(
+            parse_font_request(
+                "https://fonts.google.com/specimen/Lorahttps://fonts.google.com/specimen/Cardo"
+            )
+            .unwrap(),
+            FontRequest::GoogleFamilies(vec!["Lora".into(), "Cardo".into()])
+        );
         assert!(is_link("fonts.google.com/specimen/Lora"));
         assert!(!is_link("M PLUS 1p"));
         assert!(parse_font_request("ftp://example.com/font.ttf").is_err());
@@ -1301,5 +1325,31 @@ mod tests {
         assert!(!families.contains(&"Palatino"));
         // Unused curated fonts still follow in default order.
         assert_eq!(families[5], "Literata");
+    }
+
+    #[gpui::test]
+    fn an_added_font_is_there_next_launch_until_removed(cx: &mut gpui::TestAppContext) {
+        let folder =
+            std::env::temp_dir().join(format!("unabridged-font-import-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let lexend: &[u8] = include_bytes!("../../../assets/fonts/lexend/Lexend-Regular.ttf");
+        for weight in ["Bold", "Regular"] {
+            std::fs::write(folder.join(format!("Lexend-{weight}.ttf")), lexend).unwrap();
+        }
+        assert_eq!(import_local_paths(&[folder]).unwrap().len(), 1);
+        let kept = load_manifest();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].family, "Lexend");
+        let file = fonts_dir().unwrap().join(&kept[0].file);
+        assert_eq!(std::fs::read(&file).unwrap(), lexend);
+        remove_custom_font("Lexend").unwrap();
+        assert!(load_manifest().is_empty() && !file.exists());
+        cx.update(|cx| {
+            assert_eq!(resolve_available_font("Lexend", cx), "Lexend");
+            assert_eq!(
+                resolve_available_font("A Font Since Removed", cx),
+                "Literata"
+            );
+        });
     }
 }

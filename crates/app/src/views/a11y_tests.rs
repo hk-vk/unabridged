@@ -681,3 +681,55 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     press_key(cx, "escape");
     assert!(!shell.read_with(cx, |s, _| s.discord_sheet_open));
 }
+
+fn open_library(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    init_test_ui(cx);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let shell = cx.new(|cx| Shell::new(window, cx));
+        Root::new(shell, window, cx)
+    });
+    let shell = root.read_with(cx, |root, _| {
+        root.view().clone().downcast::<Shell>().unwrap()
+    });
+    activate_and_draw(cx);
+    cx.run_until_parked();
+    shell.update(cx, |shell, _| {
+        shell.account = Account::Ready(backend::Library {
+            account_key: "test-key".into(),
+            marketplace: "Your files".into(),
+            items: vec![sample_local_item("LOCALBOOK1", "Dune")],
+            offline: true,
+            listened: Default::default(),
+        });
+        shell.page = Page::AllBooks;
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    (shell, cx)
+}
+
+#[gpui::test]
+fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContext) {
+    let _disk = crate::discord::worker_tests::disk();
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, cx| {
+        shell.update_discord_prefs(
+            |p| {
+                p.enabled = true;
+                p.hidden_books.clear();
+            },
+            cx,
+        )
+    });
+    for _ in 0..20 {
+        press_key(cx, "tab");
+        press_key(cx, "ctrl-enter");
+        if shell.read_with(cx, |s, _| s.book_menu.is_some()) {
+            break;
+        }
+    }
+    press_key(cx, "end");
+    press_key(cx, "enter");
+    assert!(shell.read_with(cx, |s, _| s.prefs.discord.is_book_hidden("LOCALBOOK1")));
+    shell.update(cx, |shell, cx| shell.disconnect_discord_account(cx));
+    assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
+}

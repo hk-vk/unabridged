@@ -252,8 +252,17 @@ impl Shell {
             prompt: Some("Add".into()),
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(chosen))) = paths.await else {
-                return;
+            let chosen = match paths.await {
+                Ok(Ok(Some(chosen))) => chosen,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.font_import_notice =
+                            Some((true, format!("Couldn’t choose files: {error}")));
+                        cx.notify();
+                    });
+                    return;
+                }
+                _ => return,
             };
             if chosen.is_empty() {
                 return;

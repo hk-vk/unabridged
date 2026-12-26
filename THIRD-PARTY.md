@@ -16,6 +16,7 @@ includes or builds on the following, each under its own license.
 | [Source Sans 3](https://github.com/adobe-fonts/source-sans) by Adobe | SIL OFL 1.1 | `assets/fonts/source-sans-3` |
 | [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next-font) by Braille Institute | SIL OFL 1.1 | `assets/fonts/atkinson-hyperlegible-next` |
 | [Lexend](https://github.com/googlefonts/lexend) | SIL OFL 1.1 | `assets/fonts/lexend` |
+| [IBM Plex Sans](https://github.com/IBM/plex) by IBM, Linux only | SIL OFL 1.1 | `assets/fonts/ibm-plex-sans` |
 | [Hugeicons](https://hugeicons.com) free set | MIT | `assets/icons` |
 | Rust crates listed in `Cargo.lock` | Their own licenses, mostly MIT and/or Apache-2.0 | Compiled into the app |
 | [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Unlicense / MIT | Local speech inference |

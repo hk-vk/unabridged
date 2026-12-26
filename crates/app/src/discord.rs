@@ -32,6 +32,8 @@ pub(crate) const UNABRIDGED_URL: &str = "https://unabridged.hari.works?ref=disco
 /// Book preview landing page URL for Discord Rich Presence clicks.
 pub(crate) const LISTENING_BASE_URL: &str = "https://unabridged.hari.works/listening";
 
+const DISCORD_API: &str = "https://discord.com/api/v10";
+
 /// Localhost OAuth2 PKCE redirect URI registered on the Discord application.
 const OAUTH_PORT: u16 = 42891;
 const OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:42891/discord/callback";
@@ -890,6 +892,25 @@ enum WorkerCommand {
 
 static WORKER: OnceLock<mpsc::Sender<WorkerCommand>> = OnceLock::new();
 
+/// Where the worker reaches Discord, and how patient it is.
+struct Link {
+    api: String,
+    retry: Duration,
+    tick: Duration,
+    desktop: Box<dyn Fn() -> io::Result<IpcStream> + Send>,
+}
+
+impl Link {
+    fn discord() -> Self {
+        Self {
+            api: DISCORD_API.into(),
+            retry: CLOUD_RETRY_BACKOFF,
+            tick: Duration::from_secs(15),
+            desktop: Box::new(IpcStream::connect),
+        }
+    }
+}
+
 fn worker_tx() -> &'static mpsc::Sender<WorkerCommand> {
     WORKER.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
@@ -900,7 +921,7 @@ fn worker_tx() -> &'static mpsc::Sender<WorkerCommand> {
                     // Tests must not publish to the Discord on this computer.
                     rx.into_iter().for_each(drop);
                 } else {
-                    run_worker(rx);
+                    run_worker(rx, Link::discord());
                 }
             });
         tx
@@ -1070,6 +1091,18 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Reads what the browser was sent back with.
+fn read_callback(stream: &mut std::net::TcpStream) -> HashMap<String, String> {
+    // Outside Linux it is non-blocking like the listener, and reading before the
+    // browser has written would find nothing.
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut buf = [0u8; 4096];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let request = String::from_utf8_lossy(&buf[..n]);
+    parse_callback_query(request.lines().next().unwrap_or(""))
+}
+
 fn parse_callback_query(request_line: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(path) = request_line.split_whitespace().nth(1) else {
@@ -1132,12 +1165,7 @@ pub(crate) fn start_pkce_login()
                 }
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                        let mut buf = [0u8; 4096];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let req = String::from_utf8_lossy(&buf[..n]);
-                        let first_line = req.lines().next().unwrap_or("");
-                        let params = parse_callback_query(first_line);
+                        let params = read_callback(&mut stream);
 
                         // Any page can call this address, so nothing counts without the state.
                         if params.get("state").map(String::as_str) != Some(expected_state.as_str())
@@ -1235,7 +1263,7 @@ fn exchange_pkce_code(app_id: &str, code: &str, verifier: &str) -> Result<AuthTo
     rt.block_on(async {
         let client = discord_http_client().map_err(|e| e.to_string())?;
         let resp = client
-            .post("https://discord.com/api/v10/oauth2/token")
+            .post(format!("{DISCORD_API}/oauth2/token"))
             .form(&[
                 ("client_id", app_id),
                 ("grant_type", "authorization_code"),
@@ -1292,6 +1320,7 @@ enum RefreshError {
 
 async fn refresh_oauth_token(
     client: &reqwest::Client,
+    api: &str,
     app_id: &str,
     tokens: &AuthTokens,
 ) -> Result<AuthTokens, RefreshError> {
@@ -1299,7 +1328,7 @@ async fn refresh_oauth_token(
         return Err(RefreshError::Rejected("Missing refresh token".into()));
     }
     let resp = client
-        .post("https://discord.com/api/v10/oauth2/token")
+        .post(format!("{api}/oauth2/token"))
         .form(&[
             ("client_id", app_id),
             ("grant_type", "refresh_token"),
@@ -1333,13 +1362,12 @@ async fn refresh_oauth_token(
         expires_at: unix_now().saturating_add(expires_in),
         username: tokens.username.clone(),
     };
-    let _ = save_auth(&refreshed);
     Ok(refreshed)
 }
 
 async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<String> {
     let resp = client
-        .get("https://discord.com/api/v10/users/@me")
+        .get(format!("{DISCORD_API}/users/@me"))
         .bearer_auth(access_token)
         .send()
         .await
@@ -1507,6 +1535,7 @@ impl Shell {
 // ---------------------------------------------------------------------------
 
 struct CloudState {
+    api: String,
     rt: tokio::runtime::Runtime,
     http: reqwest::Client,
     tokens: Option<AuthTokens>,
@@ -1529,7 +1558,7 @@ enum PushOutcome {
 }
 
 impl CloudState {
-    fn new() -> Option<Self> {
+    fn new(api: String) -> Option<Self> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1540,6 +1569,7 @@ impl CloudState {
             set_connected_user(Some(t.username.clone()));
         }
         Some(Self {
+            api,
             rt,
             http,
             tokens,
@@ -1574,7 +1604,11 @@ impl CloudState {
         };
         let refreshed = self
             .rt
-            .block_on(refresh_oauth_token(&self.http, app_id, &tokens))?;
+            .block_on(refresh_oauth_token(&self.http, &self.api, app_id, &tokens))?;
+        // A login being signed out of must not come back at the next launch.
+        if !self.signing_out {
+            let _ = save_auth(&refreshed);
+        }
         let access = refreshed.access_token.clone();
         self.tokens = Some(refreshed);
         Ok(access)
@@ -1584,7 +1618,7 @@ impl CloudState {
         if self.app_assets_loaded {
             return;
         }
-        let url = format!("https://discord.com/api/v10/oauth2/applications/{app_id}/assets");
+        let url = format!("{}/oauth2/applications/{app_id}/assets", self.api);
         let fetched = self.rt.block_on(async {
             let resp = self.http.get(&url).send().await.ok()?;
             if !resp.status().is_success() {
@@ -1611,7 +1645,7 @@ impl CloudState {
         if let Some(cached) = self.external_assets.get(url) {
             return Some(cached.clone());
         }
-        let endpoint = format!("https://discord.com/api/v10/applications/{app_id}/external-assets");
+        let endpoint = format!("{}/applications/{app_id}/external-assets", self.api);
         let resolved = self.rt.block_on(async {
             let resp = self
                 .http
@@ -1713,7 +1747,7 @@ impl CloudState {
         self.rt.block_on(async {
             let resp = self
                 .http
-                .post("https://discord.com/api/v10/users/@me/headless-sessions")
+                .post(format!("{}/users/@me/headless-sessions", self.api))
                 .bearer_auth(access_token)
                 .json(payload)
                 .send()
@@ -1853,7 +1887,7 @@ impl CloudState {
             };
             let status = self.rt.block_on(async {
                 self.http
-                    .post("https://discord.com/api/v10/users/@me/headless-sessions/delete")
+                    .post(format!("{}/users/@me/headless-sessions/delete", self.api))
                     .timeout(timeout)
                     .bearer_auth(&access_token)
                     .json(&json!({ "token": token }))
@@ -1878,9 +1912,8 @@ impl CloudState {
     /// drops the login. Returns false if Discord has yet to hear of it.
     fn sign_out(&mut self, app_id: &str) -> bool {
         self.signing_out = true;
+        delete_auth();
         if !self.delete_session(app_id, CLEAR_TIMEOUT) || !self.revoke_login(app_id) {
-            // Clearing may have renewed the login, which saves it.
-            delete_auth();
             return false;
         }
         self.drop_login();
@@ -1900,7 +1933,7 @@ impl CloudState {
         };
         let status = self.rt.block_on(async {
             self.http
-                .post("https://discord.com/api/v10/oauth2/token/revoke")
+                .post(format!("{}/oauth2/token/revoke", self.api))
                 .timeout(CLEAR_TIMEOUT)
                 .form(&[
                     ("client_id", app_id),
@@ -1965,12 +1998,13 @@ fn send_json(stream: &mut IpcStream, opcode: u32, value: &Value) -> io::Result<(
 fn abandon_sign_out(cloud: &mut Option<CloudState>) {
     if let Some(cloud) = cloud.as_mut().filter(|cloud| cloud.signing_out) {
         cloud.drop_login();
+        set_last_error(None);
     }
 }
 
-fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
+fn run_worker(rx: mpsc::Receiver<WorkerCommand>, link: Link) {
     let mut ipc_conn: Option<IpcStream> = None;
-    let mut cloud = CloudState::new();
+    let mut cloud = CloudState::new(link.api.clone());
     let mut current: Option<Listening> = None;
     let mut dirty = false;
     let mut clear_pending = false;
@@ -1983,9 +2017,9 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
     loop {
         let using_cloud = cloud.as_ref().is_some_and(CloudState::has_auth);
         let timeout = if enabled && !using_cloud && ipc_conn.is_none() {
-            Duration::from_secs(2)
+            Duration::from_secs(2).min(link.tick)
         } else {
-            Duration::from_secs(15)
+            link.tick
         };
         match rx.recv_timeout(timeout) {
             Ok(cmd) => match cmd {
@@ -2023,7 +2057,7 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                         {
                             clear_pending = !c.sign_out(&app_id);
                             if clear_pending {
-                                cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                                cloud_retry_after = Some(Instant::now() + link.retry);
                                 set_last_error(Some(CLEAR_FAILED.into()));
                             }
                         }
@@ -2120,7 +2154,7 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                 cloud_retry_after = None;
                 set_last_error(None);
             } else {
-                cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                cloud_retry_after = Some(Instant::now() + link.retry);
                 set_last_error(Some(CLEAR_FAILED.into()));
             }
         }
@@ -2148,7 +2182,7 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                             cloud_retry_after = None;
                         }
                         PushOutcome::TransientError => {
-                            cloud_retry_after = Some(Instant::now() + CLOUD_RETRY_BACKOFF);
+                            cloud_retry_after = Some(Instant::now() + link.retry);
                         }
                         PushOutcome::AuthError => {
                             dirty = false;
@@ -2172,7 +2206,7 @@ fn run_worker(rx: mpsc::Receiver<WorkerCommand>) {
                 last_ipc_attempt.is_none_or(|prev| prev.elapsed() >= RECONNECT_BACKOFF || dirty);
             if due {
                 last_ipc_attempt = Some(Instant::now());
-                match connect_and_handshake(&app_id) {
+                match (link.desktop)().and_then(|stream| handshake(stream, &app_id)) {
                     Ok(stream) => {
                         ipc_conn = Some(stream);
                         set_state(ConnectionState::ConnectedIpc);
@@ -2239,8 +2273,7 @@ fn extract_itunes_cover(body: &Value, expected_title: &str) -> Option<String> {
     )
 }
 
-fn connect_and_handshake(app_id: &str) -> io::Result<IpcStream> {
-    let mut stream = IpcStream::connect()?;
+fn handshake(mut stream: IpcStream, app_id: &str) -> io::Result<IpcStream> {
     send_json(
         &mut stream,
         OP_HANDSHAKE,
@@ -2298,6 +2331,7 @@ impl IpcStream {
                 dirs.push(base.join("app/com.discordapp.DiscordCanary"));
                 dirs.push(base.join("app/com.discordapp.DiscordPTB"));
                 dirs.push(base.join("app/dev.vencord.Vesktop"));
+                dirs.push(base.join(".flatpak/dev.vencord.Vesktop/xdg-run"));
                 dirs.push(base.join("snap.discord"));
             }
         }
@@ -2343,11 +2377,9 @@ struct IpcStream(std::fs::File);
 #[cfg(windows)]
 impl IpcStream {
     fn connect() -> io::Result<Self> {
-        use std::fs::OpenOptions;
         for i in 0..10 {
-            let path = format!(r"\\.\pipe\discord-ipc-{i}");
-            if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) {
-                return Ok(Self(file));
+            if let Ok(stream) = Self::open(&format!(r"\\.\pipe\discord-ipc-{i}")) {
+                return Ok(stream);
             }
         }
         Err(io::Error::new(
@@ -2355,11 +2387,51 @@ impl IpcStream {
             "Discord IPC pipe not found",
         ))
     }
+
+    fn open(path: &str) -> io::Result<Self> {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map(Self)
+    }
+
+    /// Waits for an answer. Reading a pipe has no timeout of its own, so a
+    /// Discord that stops answering would hold up sharing for good.
+    fn wait_for_answer(&self) -> io::Result<()> {
+        use ::windows::Win32::{Foundation::HANDLE, System::Pipes::PeekNamedPipe};
+        use std::os::windows::io::AsRawHandle as _;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let mut waiting = 0;
+            // SAFETY: the handle is open for as long as `self.0`, and `waiting`
+            // outlives the call.
+            unsafe {
+                PeekNamedPipe(
+                    HANDLE(self.0.as_raw_handle()),
+                    None,
+                    0,
+                    None,
+                    Some(&mut waiting),
+                    None,
+                )
+            }
+            .map_err(io::Error::other)?;
+            if waiting > 0 {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[cfg(windows)]
 impl Read for IpcStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.wait_for_answer()?;
         self.0.read(buf)
     }
 }
@@ -2667,6 +2739,33 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_discord_that_never_answers_times_out() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        let path = format!(r"\\.\pipe\unabridged-test-{}", std::process::id());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let server = ServerOptions::new().create(&path).unwrap();
+        let mut stream = IpcStream::open(&path).unwrap();
+
+        let started = Instant::now();
+        let error = read_frame(&mut stream).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        rt.block_on(async {
+            server.connect().await.unwrap();
+            server.writable().await.unwrap();
+            server.try_write(&encode_frame(1, b"{}")).unwrap();
+        });
+        assert_eq!(read_frame(&mut stream).unwrap(), (1, b"{}".to_vec()));
+    }
+
     #[test]
     fn random_bytes_returns_distinct_non_zero_entropy() {
         let a = random_bytes(32);
@@ -2675,5 +2774,357 @@ mod tests {
         assert_eq!(b.len(), 32);
         assert!(a.iter().any(|&byte| byte != 0));
         assert_ne!(a, b);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod worker_tests {
+    use super::*;
+    use std::io::{BufRead as _, BufReader};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    /// The login and session files are shared by every test in this process.
+    static DISK: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn disk() -> std::sync::MutexGuard<'static, ()> {
+        assert!(
+            std::env::var_os("UNABRIDGED_TEST_REAL_DATA").is_none(),
+            "this would delete your own Discord login"
+        );
+        DISK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    struct Request {
+        path: String,
+        login: String,
+        body: Value,
+    }
+
+    struct Rig {
+        tx: Option<mpsc::Sender<WorkerCommand>>,
+        seen: mpsc::Receiver<Request>,
+        worker: Option<std::thread::JoinHandle<()>>,
+        _disk: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Rig {
+        fn send(&self, command: WorkerCommand) {
+            self.tx.as_ref().unwrap().send(command).unwrap();
+        }
+        /// The next request that isn't about pictures.
+        fn next(&self) -> Request {
+            loop {
+                let request = self
+                    .seen
+                    .recv_timeout(Duration::from_secs(3))
+                    .expect("nothing more was sent to Discord");
+                if !request.path.ends_with("assets") {
+                    return request;
+                }
+            }
+        }
+        /// Quits, and returns what was sent since.
+        fn quit(&mut self) -> Vec<Request> {
+            self.tx = None;
+            self.worker.take().unwrap().join().unwrap();
+            self.seen
+                .try_iter()
+                .filter(|r| !r.path.ends_with("assets"))
+                .collect()
+        }
+    }
+
+    fn login(access: &str) -> AuthTokens {
+        AuthTokens {
+            access_token: access.into(),
+            refresh_token: "refresh".into(),
+            expires_at: unix_now() + 9999,
+            username: "u".into(),
+        }
+    }
+
+    fn rig(
+        session: Option<&str>,
+        signed_in: bool,
+        desktop: Box<dyn Fn() -> io::Result<IpcStream> + Send>,
+        mut answer: impl FnMut(&Request) -> (u16, Value) + Send + 'static,
+    ) -> Rig {
+        let disk = disk();
+        delete_auth();
+        save_headless_token(session);
+        if signed_in {
+            save_auth(&login("old")).unwrap();
+        }
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", server.local_addr().unwrap());
+        let (saw, seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut login, mut length) = (String::new(), String::new(), 0);
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    let Some((name, value)) = line.trim().split_once(": ") else {
+                        break;
+                    };
+                    match name.to_ascii_lowercase().as_str() {
+                        "authorization" => login = value.trim_start_matches("Bearer ").to_owned(),
+                        "content-length" => length = value.parse().unwrap(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let request = Request {
+                    path: first.split(' ').nth(1).unwrap().to_owned(),
+                    login,
+                    body: serde_json::from_slice(&body)
+                        .unwrap_or_else(|_| json!(String::from_utf8_lossy(&body))),
+                };
+                let (code, reply) = if request.path.ends_with("assets") {
+                    (200, json!([]))
+                } else {
+                    answer(&request)
+                };
+                let _ = saw.send(request);
+                let reply = reply.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                );
+            }
+        });
+        let (tx, rx) = mpsc::channel();
+        let link = Link {
+            api,
+            retry: Duration::from_millis(100),
+            tick: Duration::from_millis(50),
+            desktop,
+        };
+        let worker = std::thread::spawn(move || run_worker(rx, link));
+        Rig {
+            tx: Some(tx),
+            seen,
+            worker: Some(worker),
+            _disk: disk,
+        }
+    }
+
+    fn no_desktop() -> Box<dyn Fn() -> io::Result<IpcStream> + Send> {
+        Box::new(|| Err(io::ErrorKind::NotFound.into()))
+    }
+
+    fn book() -> Snapshot {
+        Snapshot {
+            id: "B0LONGWINT".into(),
+            title: "Long Winter Light".into(),
+            author: "Mara Ellison".into(),
+            chapter: Some("One".into()),
+            cover_url: Some("https://x.test/c.jpg".into()),
+            audible_url: None,
+            chapter_elapsed: 600.,
+            chapter_duration: 1800.,
+            book_elapsed: 3600.,
+            book_duration: 10800.,
+            playing: true,
+            rate: 1.,
+        }
+    }
+
+    fn sharing() -> Prefs {
+        Prefs {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn listening(at_unix: u64) -> WorkerCommand {
+        WorkerCommand::SetActivity(Box::new(Listening {
+            snapshot: book(),
+            prefs: sharing(),
+            at_unix,
+        }))
+    }
+
+    /// Fails the first request to each path in `flaky`, then works.
+    fn answers(
+        flaky: &'static [&'static str],
+    ) -> impl FnMut(&Request) -> (u16, Value) + Send + 'static {
+        let mut failed = Vec::new();
+        move |request| {
+            let end = flaky.iter().find(|end| request.path.ends_with(**end));
+            if let Some(end) = end
+                && !failed.contains(end)
+            {
+                failed.push(*end);
+                return (500, json!({}));
+            }
+            (200, json!({ "token": "session" }))
+        }
+    }
+
+    const SHOW: &str = "/headless-sessions";
+    const CLEAR: &str = "/headless-sessions/delete";
+    const REVOKE: &str = "/token/revoke";
+
+    #[test]
+    fn a_status_that_would_not_clear_is_cleared_later() {
+        for off in [
+            WorkerCommand::ClearActivity,
+            WorkerCommand::Disconnect(None),
+        ] {
+            let mut rig = rig(None, true, no_desktop(), answers(&[CLEAR]));
+            rig.send(listening(unix_now()));
+            assert!(rig.next().path.ends_with(SHOW));
+            rig.send(off);
+            assert!(rig.next().path.ends_with(CLEAR));
+            let again = rig.next();
+            assert!(again.path.ends_with(CLEAR));
+            assert_eq!(again.body["token"], "session");
+            assert_eq!(rig.quit().len(), 0);
+            assert_eq!(load_headless_token(), None);
+        }
+    }
+
+    #[test]
+    fn disconnect_clears_revokes_and_shares_nothing_more() {
+        let asked = Arc::new(AtomicBool::new(false));
+        let desktop = {
+            let asked = asked.clone();
+            Box::new(move || {
+                asked.store(true, Ordering::SeqCst);
+                Err(io::ErrorKind::NotFound.into())
+            })
+        };
+        let mut rig = rig(None, true, desktop, answers(&[CLEAR, REVOKE]));
+        rig.send(listening(unix_now()));
+        rig.next();
+        rig.send(WorkerCommand::AuthUpdated(None));
+        let sent: Vec<String> = (0..4).map(|_| rig.next().path).collect();
+        std::thread::sleep(Duration::from_millis(200));
+        rig.send(WorkerCommand::Disconnect(None));
+        assert!(
+            sent[0].ends_with(CLEAR) && sent[1].ends_with(CLEAR),
+            "{sent:?}"
+        );
+        assert!(
+            sent[2].ends_with(REVOKE) && sent[3].ends_with(REVOKE),
+            "{sent:?}"
+        );
+        assert_eq!(rig.quit().len(), 0);
+        assert!(load_auth().is_none());
+        assert!(
+            !asked.load(Ordering::SeqCst),
+            "the book went to Discord Desktop instead"
+        );
+    }
+
+    #[test]
+    fn disconnect_before_discord_agrees_leaves_no_login_on_disk() {
+        let mut rig = rig(None, true, no_desktop(), |r: &Request| match r {
+            r if r.path.ends_with("oauth2/token") => (
+                200,
+                json!({"access_token": "new", "refresh_token": "r2", "expires_in": 9999}),
+            ),
+            r if r.path.ends_with(CLEAR) && r.login == "old" => (401, json!({})),
+            r if r.path.ends_with(CLEAR) => (500, json!({})),
+            _ => (200, json!({ "token": "session" })),
+        });
+        rig.send(listening(unix_now()));
+        rig.next();
+        delete_auth();
+        rig.send(WorkerCommand::AuthUpdated(None));
+        rig.next();
+        rig.next();
+        rig.next();
+        rig.quit();
+        assert!(load_auth().is_none());
+    }
+
+    #[test]
+    fn quitting_clears_the_status_first() {
+        let mut rig = rig(None, true, no_desktop(), answers(&[]));
+        rig.send(listening(unix_now()));
+        rig.next();
+        let (done, finished) = mpsc::channel();
+        rig.send(WorkerCommand::Disconnect(Some(done)));
+        finished.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(rig.seen.try_iter().any(|r| r.path.ends_with(CLEAR)));
+        rig.quit();
+    }
+
+    #[test]
+    fn a_late_send_still_shows_the_right_time_in_a_new_session() {
+        let mut rig = rig(Some("expired"), true, no_desktop(), |r: &Request| {
+            if r.body["token"] == "expired" {
+                (404, json!({}))
+            } else {
+                (200, json!({ "token": "session" }))
+            }
+        });
+        let at = unix_now() - 300;
+        rig.send(listening(at));
+        assert_eq!(rig.next().body["token"], "expired");
+        let again = rig.next();
+        assert!(again.body.get("token").is_none());
+        assert_eq!(
+            again.body["activities"][0]["timestamps"]["start"],
+            (at - 600) * 1000
+        );
+        rig.quit();
+    }
+
+    fn name(action: Action) -> &'static str {
+        match action {
+            Action::Noop => "nothing",
+            Action::Set(_) => "show",
+            Action::Clear => "clear",
+            Action::Disable => "off",
+        }
+    }
+
+    #[test]
+    fn nothing_is_shared_while_off_or_hidden_and_what_was_showing_goes() {
+        let now = SystemTime::now();
+        let off = Prefs::default();
+        let mut hidden = sharing();
+        hidden.toggle_book_hidden("B0LONGWINT");
+        for (prefs, expected) in [(&off, "off"), (&hidden, "clear")] {
+            let mut published = Published::default();
+            let mut decide = |prefs: &Prefs| name(published.decide(Some(&book()), prefs, now));
+            assert_eq!(decide(&sharing()), "show");
+            assert_eq!(decide(prefs), expected);
+            assert_eq!(decide(prefs), "nothing");
+            assert_eq!(decide(&sharing()), "show");
+        }
+    }
+
+    #[test]
+    fn a_browser_slow_to_write_still_signs_in() {
+        // Set up like the real one, whose connections may not wait either.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let browser = std::thread::spawn(move || {
+            let mut page = std::net::TcpStream::connect(address).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            page.write_all(b"GET /discord/callback?code=1&state=2 HTTP/1.1\r\n\r\n")
+                .unwrap();
+            page
+        });
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        let params = read_callback(&mut stream);
+        assert_eq!(params.get("code").map(String::as_str), Some("1"));
+        browser.join().unwrap();
     }
 }
