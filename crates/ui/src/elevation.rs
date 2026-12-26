@@ -135,8 +135,10 @@ impl Elevation {
             drops: Vec::new(),
         };
         let cover = |drops: Vec<BoxShadow>| Surface {
+            // Pure white 8% outline in dark mode, pure black 10% in light mode
+            // (never tinted, so cover edges stay clean against any artwork).
             ring: Some(if dark {
-                with_alpha(white, 0.09)
+                with_alpha(white, 0.08)
             } else {
                 with_alpha(black, 0.1)
             }),
@@ -146,20 +148,20 @@ impl Elevation {
 
         match self {
             Elevation::CoverThumb => {
-                cover(vec![drop(1.0, 3.0, black, if dark { 0.40 } else { 0.25 })])
+                cover(vec![drop(1.0, 3.0, black, if dark { 0.34 } else { 0.25 })])
             }
             Elevation::CoverShelf => cover(if dark {
-                vec![drop(2.0, 5.0, black, 0.36), drop(8.0, 18.0, black, 0.32)]
+                vec![drop(2.0, 5.0, black, 0.28), drop(6.0, 16.0, black, 0.24)]
             } else {
                 vec![drop(1.0, 3.0, black, 0.12), drop(3.0, 8.0, black, 0.10)]
             }),
             Elevation::Cover => cover(if dark {
-                vec![drop(2.0, 6.0, black, 0.38), drop(10.0, 22.0, black, 0.36)]
+                vec![drop(2.0, 5.0, black, 0.30), drop(8.0, 18.0, black, 0.26)]
             } else {
                 vec![drop(1.0, 3.0, black, 0.12), drop(4.0, 10.0, black, 0.12)]
             }),
             Elevation::CoverHero => cover(if dark {
-                vec![drop(2.0, 6.0, black, 0.42), drop(12.0, 26.0, black, 0.42)]
+                vec![drop(2.0, 6.0, black, 0.34), drop(10.0, 24.0, black, 0.32)]
             } else {
                 vec![drop(1.0, 3.0, black, 0.12), drop(5.0, 12.0, black, 0.14)]
             }),

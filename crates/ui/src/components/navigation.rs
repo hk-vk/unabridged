@@ -94,11 +94,35 @@ impl SidebarItem {
 impl RenderOnce for SidebarItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let dark = theme.appearance == crate::theme::Appearance::Dark;
         let ring = window_focus_ring(cx);
-        let (label_color, style) = if self.selected {
-            (theme.accent.on_tint, text::BODY_MEDIUM)
+        // In dark mode, keep inactive sidebar rows calm and neutral so only
+        // the active destination pulls focus (Apple macOS sidebar hierarchy).
+        let (row_bg, icon_color, label_color, style) = if self.selected {
+            if dark {
+                (
+                    Some(crate::color::with_alpha(theme.colors.highlight, 0.085)),
+                    theme.accent.text,
+                    theme.colors.ink,
+                    text::BODY_MEDIUM,
+                )
+            } else {
+                (
+                    Some(theme.accent.tint),
+                    theme.accent.text,
+                    theme.accent.on_tint,
+                    text::BODY_MEDIUM,
+                )
+            }
+        } else if dark {
+            (
+                None,
+                theme.colors.ink_secondary,
+                theme.colors.ink.opacity(0.84),
+                text::BODY,
+            )
         } else {
-            (theme.colors.ink, text::BODY)
+            (None, theme.accent.text, theme.colors.ink, text::BODY)
         };
         let a11y_label = self.aria_label.unwrap_or_else(|| self.label.clone());
         div()
@@ -109,12 +133,12 @@ impl RenderOnce for SidebarItem {
             .px(px(SIDEBAR_ROW_PADDING))
             .gap(px(SIDEBAR_ROW_GAP))
             .rounded(px(radius::ROW))
-            .when(self.selected, |el| el.bg(theme.accent.tint))
+            .when_some(row_bg, |el, bg| el.bg(bg))
             .child(
                 icon(self.icon)
                     .flex_none()
                     .size(px(icon_size::MEDIUM))
-                    .text_color(theme.accent.text),
+                    .text_color(icon_color),
             )
             .child(
                 div()
@@ -127,8 +151,8 @@ impl RenderOnce for SidebarItem {
             )
             .children(self.trailing)
             .when_some(self.on_click, |el, handler| {
-                // The selected row already has its tint; other rows show the
-                // window fill under the pointer so the hover is visible.
+                // The selected row already has its pill; other rows show a
+                // subtle neutral fill under the pointer.
                 let selected = self.selected;
                 let fill = theme.colors.fill;
                 el.accessible_control(
@@ -150,7 +174,7 @@ impl RenderOnce for SidebarItem {
                 .cursor_pointer()
                 .hover(move |style| {
                     if selected {
-                        style.opacity(0.86)
+                        style.opacity(0.92)
                     } else {
                         style.bg(fill)
                     }
@@ -173,7 +197,13 @@ impl SidebarHeader {
 
 impl RenderOnce for SidebarHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
         let label = self.0.clone();
+        let color = if theme.appearance == crate::theme::Appearance::Dark {
+            theme.colors.ink_secondary.opacity(0.75)
+        } else {
+            theme.colors.ink_secondary
+        };
         div()
             .id(SharedString::from(format!("sidebar-header-{}", self.0)))
             .role(Role::Heading)
@@ -181,7 +211,7 @@ impl RenderOnce for SidebarHeader {
             .aria_label(label)
             .px(px(SIDEBAR_ROW_PADDING))
             .pb(px(SIDEBAR_HEADER_BOTTOM))
-            .text_color(cx.theme().colors.ink_secondary)
+            .text_color(color)
             .type_style(text::FOOTNOTE_STRONG)
             .child(self.0)
     }

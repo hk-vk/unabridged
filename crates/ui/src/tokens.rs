@@ -26,37 +26,40 @@ pub mod light {
     pub const FLOATING: u32 = 0xF8F6FAC7;
 }
 
-/// Dark window palette: ergonomic, low-halation warm plum-charcoal ladder
-/// (well `#110F15` → ground `#16141B` → sidebar `#1B1821` → surface `#1F1C26` → raised `#26222E`).
+/// Dark window palette: Apple-aligned neutral obsidian-charcoal hierarchy.
+/// Structural chrome (sidebar `#141317`, input wells `#141317`) recedes behind
+/// the main reading canvas (`#1B1A1F`), while cards (`#222127`) and raised
+/// tiles/modals (`#28272F`) step smoothly upward.
 pub mod dark {
-    /// Window ground: deep charcoal-plum (avoids pitch-black halation).
-    pub const WINDOW: u32 = 0x16141B;
-    /// Sidebar: one quiet step above the ground.
-    pub const SIDEBAR: u32 = 0x1B1821;
-    /// Card / section surface above the ground.
-    pub const SURFACE: u32 = 0x1F1C26;
+    /// Main content ground: calm charcoal, slightly lighter than the sidebar
+    /// so books and lists sit forward as the primary reading surface.
+    pub const WINDOW: u32 = 0x1B1A1F;
+    /// Sidebar: darker, grounded structural rail (recedes behind content).
+    pub const SIDEBAR: u32 = 0x141317;
+    /// Card / section surface above the content ground.
+    pub const SURFACE: u32 = 0x222127;
     /// Raised nested tiles, modals, and popovers.
-    pub const SURFACE_RAISED: u32 = 0x26222E;
-    /// Recessed input / search well below the ground.
-    pub const FIELD: u32 = 0x110F15;
-    /// Primary text: soft off-white (~13.8:1 on ground, eliminates white bloom).
-    pub const INK: u32 = 0xE8E3EE;
-    /// Secondary text: calm muted lavender (~6.1:1 on ground).
-    pub const INK_SECONDARY: u32 = 0x9E96AA;
+    pub const SURFACE_RAISED: u32 = 0x28272F;
+    /// Recessed input / search well below the content ground.
+    pub const FIELD: u32 = 0x141317;
+    /// Primary text: neutral soft off-white (~13.8:1 on ground, zero bloom).
+    pub const INK: u32 = 0xECEBF0;
+    /// Secondary text: neutral muted slate (~5.6:1 on ground).
+    pub const INK_SECONDARY: u32 = 0x96949F;
     /// Top of the inverted (light) play button gradient.
-    pub const INK_TOP: u32 = 0xF5F1F8;
-    /// Quiet structural hairline (RGBA, ~6.5% white).
-    pub const HAIRLINE: u32 = 0xF0EAF711;
-    /// Interactive control & card border (RGBA, ~8.5% white).
-    pub const BORDER: u32 = 0xF0EAF716;
-    /// Subtle control hover/fill background (RGBA, ~6% white).
-    pub const FILL: u32 = 0xF0EAF70F;
-    /// Secondary button gradient top (calm matte-satin, no harsh bevel).
-    pub const BUTTON_TOP: u32 = 0x282431;
+    pub const INK_TOP: u32 = 0xF7F6FA;
+    /// Quiet structural hairline (RGBA, ~6.3% pure white).
+    pub const HAIRLINE: u32 = 0xFFFFFF10;
+    /// Interactive control & card border (RGBA, ~9.4% pure white).
+    pub const BORDER: u32 = 0xFFFFFF18;
+    /// Subtle control hover/fill background (RGBA, ~5.5% pure white).
+    pub const FILL: u32 = 0xFFFFFF0E;
+    /// Secondary button gradient top (calm neutral satin).
+    pub const BUTTON_TOP: u32 = 0x2D2C34;
     /// Secondary button gradient bottom.
-    pub const BUTTON_BOTTOM: u32 = 0x24202C;
+    pub const BUTTON_BOTTOM: u32 = 0x27262E;
     /// Floating player material (RGBA).
-    pub const FLOATING: u32 = 0x221E2BE6;
+    pub const FLOATING: u32 = 0x24232AE8;
 }
 
 /// Pure white and black, used for highlights and shadows.
