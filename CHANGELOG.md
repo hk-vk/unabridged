@@ -11,6 +11,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **Bigger read along text.** Three new sizes, up to 2.3×, for reading from further away.
 - **Read along options, one right-click away.** Right-click the lines to change the text size, font and how they look, without leaving the page.
 - **Find any setting quickly.** Settings are now in six sections with a bar to jump between them, and ⌘F (Ctrl+F) searches them all.
+- **A calmer dark mode.** Softer greys, quieter buttons and a darker sidebar let your covers stand out. Menus, windows and cards are easier to tell apart.
 - **Use the whole app from the keyboard or with a screen reader.** Buttons, books, sliders and menus now have proper names for VoiceOver and other screen readers, and a clear ring shows where you are. Move with Tab and the arrow keys, press Return or Space to choose, and open a book's menu with Control+Return or Shift+F10.
 - **Linux: skipping twice quickly goes where you asked.** The second skip could get lost, leaving you at the first one.
 
