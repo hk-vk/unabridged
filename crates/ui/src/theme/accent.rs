@@ -131,16 +131,35 @@ impl Accent {
                 text: readable_on(fill, deep, window),
                 on_fill,
             },
-            Appearance::Dark => Self {
-                fill,
-                top,
-                deep,
-                tint: over(with_alpha(fill, DARK_TINT_ALPHA), window),
-                on_tint: mix(glow, white, DARK_DEEP_LIFT),
-                glow,
-                text: readable_on(glow, fill, window),
-                on_fill,
-            },
+            Appearance::Dark => {
+                // Slightly calm primary button saturation/glare on dark canvas
+                // so buttons like "Resume" feel rich and matte rather than neon.
+                let dark_fill = if t.dark_text_on_accent {
+                    fill
+                } else {
+                    mix(fill, window, 0.14)
+                };
+                let dark_top = if t.dark_text_on_accent {
+                    mix(top, window, 0.04)
+                } else {
+                    mix(dark_fill, white, 0.06)
+                };
+                let dark_on_fill = if t.dark_text_on_accent {
+                    hex(tokens::light::INK)
+                } else {
+                    hex(tokens::dark::INK)
+                };
+                Self {
+                    fill: dark_fill,
+                    top: dark_top,
+                    deep,
+                    tint: over(with_alpha(fill, DARK_TINT_ALPHA), window),
+                    on_tint: mix(glow, hex(tokens::dark::INK), DARK_DEEP_LIFT),
+                    glow,
+                    text: readable_on(glow, fill, window),
+                    on_fill: dark_on_fill,
+                }
+            }
         }
     }
 }
