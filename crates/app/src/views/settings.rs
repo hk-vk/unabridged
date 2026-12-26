@@ -2440,8 +2440,9 @@ pub(super) fn settings_section(
                 .p(px(18.))
                 .rounded(px(ui::metrics::radius::WINDOW))
                 .bg(theme.colors.surface)
-                .border_1()
-                .border_color(theme.colors.hairline)
+                .when(theme.appearance == ui::theme::Appearance::Dark, |card| {
+                    card.border_1().border_color(theme.colors.hairline)
+                })
                 .child(content),
         )
         .into_any_element()

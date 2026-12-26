@@ -1170,9 +1170,9 @@ impl Shell {
                     .bg(colors
                         .shadow
                         .opacity(if theme.appearance == ui::theme::Appearance::Dark {
-                            0.60
+                            0.58
                         } else {
-                            0.36
+                            0.22
                         }))
                     .child(sheet),
             )

@@ -291,7 +291,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(colors.shadow.opacity(0.22))
+                    .bg(colors.shadow.opacity(
+                        if cx.theme().appearance == ui::theme::Appearance::Dark {
+                            0.58
+                        } else {
+                            0.22
+                        },
+                    ))
                     .child(sheet),
             )
             .with_priority(2)
