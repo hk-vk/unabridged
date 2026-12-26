@@ -200,7 +200,7 @@ impl RenderOnce for SidebarHeader {
         let theme = cx.theme();
         let label = self.0.clone();
         let color = if theme.appearance == crate::theme::Appearance::Dark {
-            theme.colors.ink_secondary.opacity(0.75)
+            theme.colors.ink_secondary.opacity(0.85)
         } else {
             theme.colors.ink_secondary
         };
