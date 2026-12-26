@@ -7,6 +7,7 @@ mod chip;
 mod controls;
 mod cover;
 mod cover_cache;
+mod focus;
 mod menu;
 mod navigation;
 mod progress;
@@ -15,6 +16,11 @@ pub use button::{BackLink, Button, ButtonShape, ButtonVariant, ClickHandler, Ico
 pub use chip::{Chip, ChipStyle, KeyHint};
 pub use controls::{GroupedList, ListRow, SearchField, Switch, TextField, ToggleHandler};
 pub use cover::{Cover, CoverSize};
+pub use focus::{
+    AccessibleControlExt, CONTROL_CONTEXT, HORIZONTAL_LIST_CONTEXT, NavDirection, SLIDER_CONTEXT,
+    apply_focus_ring, field_focus_ring, focus_ring_shadows, handle_nav_key, nav_handles,
+    window_focus_ring,
+};
 pub use menu::MenuTrigger;
 pub use navigation::{
     SIDEBAR_ROW_PADDING, SectionHeader, SidebarHeader, SidebarItem, TOOLBAR_PADDING, Toolbar,

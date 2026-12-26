@@ -1684,8 +1684,9 @@ mod tests {
                     read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
                     read_along_ahead: ui::theme::ReadAlongAhead::Blurred,
                     read_along_word_by_word: true,
+                    read_along_font: gpui_kit::SharedString::new_static("Newsreader"),
                 };
-                let bytes = serde_json::to_vec(&AppearanceRecord::from(settings)).unwrap();
+                let bytes = serde_json::to_vec(&AppearanceRecord::from(settings.clone())).unwrap();
                 let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(restored.settings(), settings);
             }
@@ -1700,6 +1701,7 @@ mod tests {
             read_along_hide_ahead: false,
             read_along_ahead: None,
             read_along_word_by_word: false,
+            read_along_font: Some("   ".into()),
         };
         assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
         assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
@@ -1711,6 +1713,10 @@ mod tests {
         assert_eq!(
             unknown.settings().read_along_anchor,
             ui::theme::ReadAlongAnchor::Middle
+        );
+        assert_eq!(
+            unknown.settings().read_along_font.as_ref(),
+            ui::typography::family::BOOK
         );
         // Files from before these settings: Middle, every line shown.
         let old: AppearanceRecord = serde_json::from_slice(
@@ -1959,6 +1965,9 @@ struct AppearanceRecord {
     /// Missing in files saved before read along could follow word by word.
     #[serde(default, alias = "read_along_lyrics")]
     read_along_word_by_word: bool,
+    /// Missing in files saved before read along had font choices.
+    #[serde(default)]
+    read_along_font: Option<String>,
 }
 
 impl From<ui::ThemeSettings> for AppearanceRecord {
@@ -1973,6 +1982,7 @@ impl From<ui::ThemeSettings> for AppearanceRecord {
             read_along_hide_ahead: settings.read_along_ahead != ui::theme::ReadAlongAhead::Show,
             read_along_ahead: Some(settings.read_along_ahead.label().into()),
             read_along_word_by_word: settings.read_along_word_by_word,
+            read_along_font: Some(settings.read_along_font_family().to_string()),
         }
     }
 }
@@ -1991,6 +2001,13 @@ impl AppearanceRecord {
             .into_iter()
             .find(|mode| Some(mode.label()) == self.app_icon.as_deref())
             .unwrap_or_default();
+        let read_along_font = self
+            .read_along_font
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| gpui_kit::SharedString::from(name.to_owned()))
+            .unwrap_or_else(|| gpui_kit::SharedString::new_static(ui::typography::family::BOOK));
         ui::ThemeSettings {
             mode,
             accent,
@@ -2010,6 +2027,7 @@ impl AppearanceRecord {
                     ui::theme::ReadAlongAhead::Show
                 }),
             read_along_word_by_word: self.read_along_word_by_word,
+            read_along_font,
         }
         .with_read_along_step(self.read_along_step.map_or(0, |step| {
             step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8
@@ -2043,6 +2061,9 @@ pub struct PlaybackPrefs {
     /// Chose to use only their own files, without an Audible account.
     #[serde(default)]
     pub own_files: bool,
+    /// Discord Rich Presence sharing and display preferences.
+    #[serde(default)]
+    pub discord: crate::discord::Prefs,
 }
 
 /// How good, and how big, new downloads are.

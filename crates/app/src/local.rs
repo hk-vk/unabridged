@@ -1239,7 +1239,7 @@ fn seed(title: &str) -> u64 {
 }
 
 /// The words of a title, without edition notes like "(Unabridged)".
-fn title_words(title: &str) -> Vec<String> {
+pub(crate) fn title_words(title: &str) -> Vec<String> {
     let mut plain = String::new();
     let mut depth = 0;
     for c in title.chars() {
@@ -1260,7 +1260,7 @@ fn title_words(title: &str) -> Vec<String> {
 
 /// Whether a search result's title is this book's: the same words, allowing
 /// for a subtitle on either side.
-fn same_title(ours: &[String], theirs: &str) -> bool {
+pub(crate) fn same_title(ours: &[String], theirs: &str) -> bool {
     let theirs = title_words(theirs);
     !ours.is_empty() && theirs.starts_with(ours)
 }

@@ -5,8 +5,10 @@ mod books;
 mod browser_tab;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
+mod discord;
 mod feedback;
 mod file_browser;
+mod fonts;
 mod library;
 mod local;
 mod malayalam;
@@ -245,6 +247,7 @@ struct RowLayout {
     text_scale: f32,
     rows: usize,
     ahead: ui::theme::ReadAlongAhead,
+    font_hash: u64,
 }
 
 impl Default for Follow {
@@ -343,6 +346,10 @@ struct Shell {
     connecting_after_sign_in: bool,
     search: Entity<InputState>,
     library_search: Entity<InputState>,
+    settings_search: Entity<InputState>,
+    settings_tab: views::settings::SettingsTab,
+    settings_tab_pinned: bool,
+    settings_scroll: gpui_kit::ScrollHandle,
     transcript_search: Entity<InputState>,
     transcript_search_scroll: gpui_kit::ScrollHandle,
     transcript_match_cursor: Option<usize>,
@@ -363,6 +370,16 @@ struct Shell {
     place_elsewhere: Option<(audible::Asin, u64)>,
     /// The right-click menu of a book, and where it opened in the window.
     book_menu: Option<(audible::Asin, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Focus to restore when the book menu closes.
+    book_menu_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the book menu should focus its first row on the next render.
+    book_menu_needs_focus: bool,
+    /// Focus to restore when the What's new sheet closes.
+    whats_new_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the What's new sheet should take focus on the next render.
+    whats_new_needs_focus: bool,
+    /// Focus to restore when the feedback sheet closes.
+    feedback_return_focus: Option<gpui_kit::FocusHandle>,
     /// A book playback just finished: Now Playing shows the book-complete
     /// screen, and other pages a popup leading to it.
     completed: Option<Completed>,
@@ -381,8 +398,40 @@ struct Shell {
     /// for the listener to confirm the download.
     confirm_speech_model: Option<crate::whisper::Model>,
     /// Which group of read along's Aa menu is open: 0 for where the spoken
-    /// line sits, 1 for lines ahead, 2 for the style.
+    /// line sits, 1 for lines ahead, 2 for the style, 3 for the font.
     read_along_menu_open: Option<u8>,
+    /// Right-click context menu on Read along lines, anchored at the click point.
+    read_along_context_menu: Option<gpui_kit::Point<gpui_kit::Pixels>>,
+    /// Focus to restore when the Read along context menu closes.
+    read_along_context_menu_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the Read along context menu should take focus on the next render.
+    read_along_context_menu_needs_focus: bool,
+    /// User-imported Read Along fonts saved under `<support>/fonts/`.
+    custom_fonts: Vec<fonts::CustomFont>,
+    /// Recently used Read Along font family names (most recent first).
+    recent_fonts: Vec<String>,
+    /// Installed device font names (cached and refreshed on custom font changes).
+    system_fonts: Vec<String>,
+    /// Filter input for installed device fonts in Settings → Read along.
+    font_system_search: Entity<InputState>,
+    /// Input for a Google Font name/URL or direct `.ttf`/`.otf` URL.
+    font_import_input: Entity<InputState>,
+    /// True while downloading or importing a custom font off the UI thread.
+    font_import_busy: bool,
+    /// Inline status or error notice under "Add any font" (`(is_error, message)`).
+    font_import_notice: Option<(bool, String)>,
+    /// Command-palette Font Picker modal is open (`⌘⇧F` / right-click on Read along).
+    font_picker_open: bool,
+    /// Focus the Font Picker search box on the next render.
+    font_picker_needs_focus: bool,
+    /// Focus to restore when the Font Picker modal closes.
+    font_picker_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Unified search/add input inside the Font Picker modal.
+    font_picker_input: Entity<InputState>,
+    /// Highlighted row index inside the Font Picker modal.
+    font_picker_cursor: usize,
+    /// Scroll state for the Font Picker's left font list.
+    font_picker_scroll: gpui_kit::ScrollHandle,
     read_along_open: bool,
     /// The sleep timer choice behind `sleep`, for the menu's checkmark.
     sleep_choice: &'static str,
@@ -419,6 +468,14 @@ struct Shell {
     palettes: std::collections::HashMap<audible::Asin, ui::theme::BookPalette>,
     /// What the system was last told is playing.
     media: media::Published,
+    /// What Discord Rich Presence was last sent.
+    discord: discord::Published,
+    /// The Discord Customize sheet is open.
+    discord_sheet_open: bool,
+    /// Focus to restore when the Discord Customize sheet closes.
+    discord_return_focus: Option<gpui_kit::FocusHandle>,
+    /// Whether the Discord Customize sheet should take focus on the next render.
+    discord_sheet_needs_focus: bool,
     /// The feedback sheet, when open.
     feedback: Option<views::feedback::FeedbackForm>,
     /// Counts openings of the feedback sheet.
@@ -477,6 +534,8 @@ gpui_kit::actions!(
     [
         /// Focuses the toolbar search field (⌘F).
         FocusSearch,
+        /// Opens the command-palette Read along font picker (⌘⇧F).
+        OpenFontPicker,
         /// Larger read along text (⌘+).
         ReadAlongLarger,
         /// Smaller read along text (⌘−).
@@ -524,10 +583,16 @@ fn pdf_scroll_key(
 ) -> bool {
     if event.action.is_some()
         || event.keystroke.modifiers.number_of_modifiers() != 0
-        || event
-            .context_stack
-            .iter()
-            .any(|context| context.contains("Input"))
+        || event.context_stack.iter().any(|context| {
+            context.contains("Input")
+                || context.contains(ui::components::CONTROL_CONTEXT)
+                || context.contains(ui::components::SLIDER_CONTEXT)
+                || context.contains(ui::components::HORIZONTAL_LIST_CONTEXT)
+                || context.contains("Popover")
+                || context.contains("Select")
+                || context.contains("BookMenu")
+                || context.contains("ModalSheet")
+        })
     {
         return false;
     }
@@ -733,6 +798,7 @@ fn main() {
         Root::register_plugin(cx, playback::PlaybackShortcutSurface::new);
         cx.bind_keys([
             gpui_kit::KeyBinding::new(shortcut!("f"), FocusSearch, None),
+            gpui_kit::KeyBinding::new(shortcut!("shift-f"), OpenFontPicker, None),
             gpui_kit::KeyBinding::new(shortcut!("="), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("+"), ReadAlongLarger, None),
             gpui_kit::KeyBinding::new(shortcut!("-"), ReadAlongSmaller, None),
@@ -751,15 +817,37 @@ fn main() {
             }
         })
         .detach();
-        let appearance = backend::load_appearance();
+        fonts::register_saved_fonts(cx);
+        let mut appearance = backend::load_appearance();
         transcript::set_word_by_word(appearance.read_along_word_by_word);
-        if let Err(error) = ui::init(appearance, cx) {
+        if let Err(error) = ui::init(appearance.clone(), cx) {
             eprintln!("Could not initialize the interface: {error:#}");
             cx.quit();
             return;
         }
+        let resolved_font = fonts::resolve_available_font(&appearance.read_along_font, cx);
+        if resolved_font != appearance.read_along_font {
+            appearance.read_along_font = resolved_font;
+            ui::Theme::apply_settings(appearance, cx);
+        }
         sync_app_icon(cx.window_appearance(), cx);
         cx.on_action(toggle_player_search);
+        cx.on_action(|_: &OpenFontPicker, cx| {
+            if let Some(shell) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+            {
+                // From the mini player, the picker would open out of sight.
+                let main = shell.read(cx).main_window;
+                let elsewhere = cx.active_window() != main;
+                shell.update(cx, |shell, cx| {
+                    if elsewhere {
+                        shell.show_main_window(cx);
+                    }
+                    shell.open_font_picker(cx);
+                });
+            }
+        });
         // The PDF's shortcuts, wherever focus is; other pages pass them on.
         cx.on_action(|_: &CopyPdfText, cx| on_pdf(cx, |shell, cx| shell.copy_pdf_text(cx)));
         cx.on_action(|_: &SelectAllPdf, cx| on_pdf(cx, |shell, cx| shell.select_all_pdf(cx)));

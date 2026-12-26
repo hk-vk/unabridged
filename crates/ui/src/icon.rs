@@ -140,6 +140,8 @@ icons! {
     Github => "github",
     /// Sponsor, filled (Octicons `heart`).
     Heart => "heart",
+    /// Discord's mark, filled.
+    Discord => "discord",
 }
 
 /// An SVG element drawing `icon`. Give it a size and a `text_color`.

@@ -33,6 +33,7 @@ impl Shell {
     pub(crate) fn own_library_view(
         &self,
         library: &backend::Library,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let idle = matches!(self.import, LocalImport::Idle);
@@ -58,7 +59,7 @@ impl Shell {
         if library.items.is_empty() {
             return import;
         }
-        let books = self.home_view(library, cx);
+        let books = self.home_view(library, window, cx);
         let (first, second) = if idle {
             (books, import)
         } else {

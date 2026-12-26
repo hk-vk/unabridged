@@ -1,11 +1,14 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
 //! (On this Mac, Finished, search results, an author or series).
 use crate::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
 
 impl Shell {
     pub(crate) fn bookmarks_view(
         &self,
         library: &backend::Library,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
@@ -20,6 +23,15 @@ impl Shell {
         if self.bookmarks.is_empty() {
             return base().child(heading("No bookmarks yet")).child(copy(device_copy("Save a moment from the player and find it here. Bookmarks are stored on this Mac."))).into_any_element();
         }
+        let entries: Vec<_> = self
+            .bookmarks
+            .iter()
+            .filter_map(|(asin, position)| {
+                let item = library.items.iter().find(|item| &item.asin == asin)?;
+                Some((asin, *position, item))
+            })
+            .collect();
+        let handles = nav_handles("bookmarks-nav", entries.len(), window, cx);
         div()
             .flex()
             .flex_col()
@@ -30,91 +42,113 @@ impl Shell {
                     .text_color(color)
                     .child(device_copy("Saved on this Mac")),
             )
-            .children(self.bookmarks.iter().filter_map(|(asin, position)| {
-                let item = library.items.iter().find(|item| &item.asin == asin)?;
-                let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                let time = model::format::clock(std::time::Duration::from_millis(*position));
-                let key = library.account_key.clone();
-                let play_asin = asin.clone();
-                let remove_asin = asin.clone();
-                let bookmark_position = *position;
-                let play_title = title.clone();
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(16.))
-                        .py(px(14.))
-                        .border_b_1()
-                        .border_color(hairline)
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.))
-                                .child(div().type_style(ui::text::BOOK_ROW).child(title))
-                                .child(
-                                    div()
-                                        .type_style(ui::text::CAPTION)
-                                        .text_color(color)
-                                        .child(time),
-                                ),
+            .children(
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (asin, position, item))| {
+                        let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+                        let time = model::format::clock(std::time::Duration::from_millis(position));
+                        let key = library.account_key.clone();
+                        let play_asin = asin.clone();
+                        let remove_asin = asin.clone();
+                        let bookmark_position = position;
+                        let play_title = title.clone();
+                        let play_label = format!("Play {title} from {time}");
+                        let remove_label = format!("Remove bookmark for {title} at {time}");
+                        let nav_row_handles = handles.clone();
+                        let mut play_btn = IconButton::new(
+                            format!("bookmark-play-{index}-{asin}-{position}"),
+                            Icon::Play,
+                            16.,
                         )
-                        .child(
-                            IconButton::new(
-                                format!("bookmark-play-{asin}-{position}"),
-                                Icon::Play,
-                                16.,
+                        .hit_area(30.)
+                        .color(theme_ink)
+                        .hover_fill(theme_fill)
+                        .tooltip("Play from here")
+                        .aria_label(play_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.start_player_at(
+                                key.clone(),
+                                play_asin.clone(),
+                                play_title.clone(),
+                                Some(bookmark_position),
+                                cx,
                             )
-                            .hit_area(30.)
-                            .color(theme_ink)
-                            .hover_fill(theme_fill)
-                            .tooltip("Play from here")
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.start_player_at(
-                                        key.clone(),
-                                        play_asin.clone(),
-                                        play_title.clone(),
-                                        Some(bookmark_position),
-                                        cx,
-                                    )
-                                },
-                            )),
-                        )
-                        .child(
-                            IconButton::new(
-                                format!("bookmark-remove-{asin}-{position}"),
-                                Icon::Delete,
-                                16.,
+                        }));
+                        if let Some(handle) = handles.get(index) {
+                            play_btn = play_btn.track_focus(handle);
+                        }
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .py(px(14.))
+                            .border_b_1()
+                            .border_color(hairline)
+                            .on_key_down(move |event, window, cx| {
+                                if ui::components::handle_nav_key(
+                                    event,
+                                    &nav_row_handles,
+                                    index,
+                                    NavDirection::Vertical,
+                                    false,
+                                    window,
+                                    cx,
+                                ) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(div().type_style(ui::text::BOOK_ROW).child(title))
+                                    .child(
+                                        div()
+                                            .type_style(ui::text::CAPTION)
+                                            .text_color(color)
+                                            .child(time),
+                                    ),
                             )
-                            .hit_area(30.)
-                            .hover_fill(theme_fill)
-                            .tooltip("Remove bookmark")
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.change_bookmark(
-                                        remove_asin.clone(),
-                                        bookmark_position,
-                                        false,
-                                        cx,
-                                    )
-                                },
-                            )),
-                        ),
-                )
-            }))
+                            .child(play_btn)
+                            .child(
+                                IconButton::new(
+                                    format!("bookmark-remove-{index}-{asin}-{position}"),
+                                    Icon::Delete,
+                                    16.,
+                                )
+                                .hit_area(30.)
+                                .hover_fill(theme_fill)
+                                .tooltip("Remove bookmark")
+                                .aria_label(remove_label)
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.change_bookmark(
+                                            remove_asin.clone(),
+                                            bookmark_position,
+                                            false,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                    }),
+            )
             .into_any_element()
     }
 
     pub(crate) fn groups_view(
         &self,
         library: &backend::Library,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
         let hover_fill = cx.theme().colors.fill;
+        let ring = window_focus_ring(cx);
         let copy = |text: String| copy(text, color);
         let base = page_base;
         let authors = self.page == Page::Authors;
@@ -148,6 +182,7 @@ impl Shell {
                 ))
                 .into_any_element();
         }
+        let handles = nav_handles(("groups-nav", self.page as usize), groups.len(), window, cx);
         div()
             .flex()
             .flex_col()
@@ -158,8 +193,18 @@ impl Shell {
                     .enumerate()
                     .map(|(index, (name, count))| {
                         let selected = name.clone();
+                        let count_label = model::format::plural(count as u64, "book");
+                        let row_label = format!("{name}, {count_label}");
                         div()
                             .id(("browse-group", index))
+                            .accessible_control(
+                                Role::Button,
+                                row_label,
+                                ring,
+                                None,
+                                handles.get(index),
+                            )
+                            .arrow_nav(handles.clone(), index, NavDirection::Vertical, false)
                             .cursor_pointer()
                             .px(px(12.))
                             .py(px(14.))
@@ -184,7 +229,7 @@ impl Shell {
                                 div()
                                     .type_style(ui::text::CAPTION)
                                     .text_color(color)
-                                    .child(model::format::plural(count as u64, "book")),
+                                    .child(count_label),
                             )
                     }),
             )
@@ -194,6 +239,7 @@ impl Shell {
     pub(crate) fn book_list_view(
         &self,
         library: &backend::Library,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
@@ -202,6 +248,7 @@ impl Shell {
         let hairline = cx.theme().colors.hairline;
         let accent = cx.theme().accent.text;
         let hover_fill = cx.theme().colors.fill;
+        let ring = window_focus_ring(cx);
         let copy = |text: String| copy(text, color);
         let base = page_base;
         let query = self.library_search.read(cx).value().trim().to_lowercase();
@@ -295,6 +342,12 @@ impl Shell {
                 }))
                 .into_any_element();
         }
+        let handles = nav_handles(
+            ("book-list-nav", self.page as usize),
+            items.len(),
+            window,
+            cx,
+        );
         div()
             .flex()
             .flex_col()
@@ -318,6 +371,10 @@ impl Shell {
                         ))
                         .child(
                             div()
+                                .id("browse-group-title")
+                                .role(Role::Heading)
+                                .aria_level(2)
+                                .aria_label(self.browse_name.clone().unwrap_or_default())
                                 .type_style(ui::text::BOOK_TITLE)
                                 .child(self.browse_name.clone().unwrap_or_default()),
                         )
@@ -365,6 +422,19 @@ impl Shell {
                 let open_id = format!("book-{asin}");
                 let finished = book_finished(item);
                 let finish_asin = asin.clone();
+                let progress_text = if finished {
+                    "Finished".to_string()
+                } else {
+                    book_progress(item)
+                        .map(|v| format!("{v:.0}% complete"))
+                        .unwrap_or_else(|| "Not started".into())
+                };
+                let mut row_a11y = vec![title.clone()];
+                if !author.is_empty() {
+                    row_a11y.push(author.clone());
+                }
+                row_a11y.push(progress_text.clone());
+                let row_a11y_label = row_a11y.join(", ");
                 // "Finished" reads like Home's "Almost done": the accent colour.
                 let progress = if finished {
                     div()
@@ -372,12 +442,15 @@ impl Shell {
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .child("Finished")
                 } else {
-                    div().text_color(color).child(
-                        book_progress(item)
-                            .map(|v| format!("{v:.0}% complete"))
-                            .unwrap_or_else(|| "Not started".into()),
-                    )
+                    div().text_color(color).child(progress_text)
                 };
+                let reveal_label = format!("{}, {title}", crate::file_browser::SHOW_LABEL);
+                let finish_label = if finished {
+                    format!("Mark {title} as unfinished")
+                } else {
+                    format!("Mark {title} as finished")
+                };
+                let play_label = format!("Play {title}");
                 let row = div()
                     .flex()
                     .items_center()
@@ -386,35 +459,50 @@ impl Shell {
                     .border_b_1()
                     .border_color(hairline)
                     .child(
-                        views::book_menu::on_right_click(div().id(open_id), asin.clone(), cx)
-                            .cursor_pointer()
-                            .rounded(px(8.))
-                            .hover(|style| style.bg(hover_fill))
-                            .active(|style| style.opacity(0.8))
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(20.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        views::book_menu::on_right_click(
+                            div()
+                                .id(open_id)
+                                .rounded(px(8.))
+                                .accessible_control(
+                                    Role::Button,
+                                    row_a11y_label,
+                                    ring,
+                                    None,
+                                    handles.get(index),
+                                )
+                                .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
+                            asin.clone(),
+                            cx,
+                        )
+                        .cursor_pointer()
+                        .hover(|style| style.bg(hover_fill))
+                        .active(|style| style.opacity(0.8))
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(20.))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.open_book(open_asin.clone(), cx)
-                            }))
-                            .child(image)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.))
-                                    .child(div().type_style(ui::text::BOOK_ROW).child(title))
-                                    .child(
-                                        div()
-                                            .type_style(ui::text::BODY)
-                                            .text_color(color)
-                                            .child(author),
-                                    ),
-                            ),
+                            }),
+                        )
+                        .child(image)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .child(div().type_style(ui::text::BOOK_ROW).child(title))
+                                .child(
+                                    div()
+                                        .type_style(ui::text::BODY)
+                                        .text_color(color)
+                                        .child(author),
+                                ),
+                        ),
                     )
                     .child(div().type_style(ui::text::BODY).child(progress))
                     .child(
@@ -428,6 +516,7 @@ impl Shell {
                                         .hit_area(30.)
                                         .hover_fill(theme_fill)
                                         .tooltip(crate::file_browser::SHOW_LABEL)
+                                        .aria_label(reveal_label)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(path) = &local_path
                                                 && let Err(error) =
@@ -459,6 +548,7 @@ impl Shell {
                                 } else {
                                     "Mark as finished"
                                 })
+                                .aria_label(finish_label)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         this.set_finished(finish_asin.clone(), !finished, cx)
@@ -471,6 +561,7 @@ impl Shell {
                                     .color(theme_ink)
                                     .hover_fill(theme_fill)
                                     .tooltip("Play")
+                                    .aria_label(play_label)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.start_player(
                                             key.clone(),

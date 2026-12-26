@@ -10,7 +10,7 @@ mod book;
 pub use accent::{Accent, AccentTheme};
 pub use book::{BookPalette, Glow};
 
-use gpui_kit::{App, Global, Hsla, WindowAppearance};
+use gpui_kit::{App, Global, Hsla, SharedString, WindowAppearance};
 
 use crate::color::{hex, hexa};
 use crate::tokens::{dark, light, mono};
@@ -70,7 +70,7 @@ impl From<WindowAppearance> for Appearance {
 }
 
 /// Persisted appearance preferences.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeSettings {
     /// Light, dark or automatic.
     pub mode: Mode,
@@ -89,6 +89,8 @@ pub struct ThemeSettings {
     /// Whether read along follows word by word: short lines, larger type and
     /// a glow through each word. Off, it shows whole sentences.
     pub read_along_word_by_word: bool,
+    /// Font family name used for Read along text (bundled, system, or imported).
+    pub read_along_font: SharedString,
 }
 
 /// Where read along holds the spoken line in its view.
@@ -165,7 +167,8 @@ impl ReadAlongAhead {
 }
 
 /// Read along text sizes, as multiples of the design size.
-pub const READ_ALONG_SCALES: [f32; 5] = [0.85, 1.0, 1.15, 1.3, 1.5];
+/// Indices `0..=4` preserve existing saved step values.
+pub const READ_ALONG_SCALES: [f32; 8] = [0.85, 1.0, 1.15, 1.3, 1.5, 1.75, 2.0, 2.3];
 
 /// The step [`READ_ALONG_SCALES`] starts on: the design size.
 pub const READ_ALONG_DEFAULT_STEP: u8 = 1;
@@ -177,11 +180,20 @@ impl ThemeSettings {
     }
 
     /// These settings with the read along text `delta` steps larger, clamped.
-    pub fn with_read_along_step(self, delta: i8) -> Self {
+    pub fn with_read_along_step(&self, delta: i8) -> Self {
         let last = (READ_ALONG_SCALES.len() - 1) as i8;
         Self {
             read_along_step: (self.read_along_step as i8 + delta).clamp(0, last) as u8,
-            ..self
+            ..self.clone()
+        }
+    }
+
+    /// The resolved font family for Read along, falling back to `Literata` if blank.
+    pub fn read_along_font_family(&self) -> SharedString {
+        if self.read_along_font.trim().is_empty() {
+            SharedString::new_static(crate::typography::family::BOOK)
+        } else {
+            self.read_along_font.clone()
         }
     }
 }
@@ -197,6 +209,7 @@ impl Default for ThemeSettings {
             read_along_anchor: ReadAlongAnchor::Middle,
             read_along_ahead: ReadAlongAhead::Show,
             read_along_word_by_word: false,
+            read_along_font: SharedString::new_static(crate::typography::family::BOOK),
         }
     }
 }
@@ -208,6 +221,12 @@ pub struct Colors {
     pub window: Hsla,
     /// Sidebar material.
     pub sidebar: Hsla,
+    /// Card / grouped section surface.
+    pub surface: Hsla,
+    /// Elevated nested tiles, modal sheets, and menus.
+    pub surface_raised: Hsla,
+    /// Recessed text field & search bar background.
+    pub field: Hsla,
     /// Primary text.
     pub ink: Hsla,
     /// Secondary text and glyphs.
@@ -216,8 +235,10 @@ pub struct Colors {
     pub ink_top: Hsla,
     /// Text and glyphs drawn on an ink surface.
     pub on_ink: Hsla,
-    /// Separators and rings.
+    /// Quiet structural separators.
     pub hairline: Hsla,
+    /// Crisp borders for interactive controls, cards, and modals.
+    pub border: Hsla,
     /// Subtle control background.
     pub fill: Hsla,
     /// Secondary button gradient top.
@@ -239,11 +260,15 @@ impl Colors {
             Appearance::Light => Self {
                 window: hex(light::WINDOW),
                 sidebar: hex(light::WINDOW),
+                surface: hexa(light::FILL),
+                surface_raised: hex(light::WINDOW),
+                field: hex(light::WINDOW),
                 ink: hex(light::INK),
                 ink_secondary: hex(light::INK_SECONDARY),
                 ink_top: hex(light::INK_TOP),
                 on_ink: hex(light::WINDOW),
                 hairline: hexa(light::HAIRLINE),
+                border: hexa(light::HAIRLINE),
                 fill: hexa(light::FILL),
                 button_top: hex(light::BUTTON_TOP),
                 button_bottom: hex(light::BUTTON_BOTTOM),
@@ -254,11 +279,15 @@ impl Colors {
             Appearance::Dark => Self {
                 window: hex(dark::WINDOW),
                 sidebar: hex(dark::SIDEBAR),
+                surface: hex(dark::SURFACE),
+                surface_raised: hex(dark::SURFACE_RAISED),
+                field: hex(dark::FIELD),
                 ink: hex(dark::INK),
                 ink_secondary: hex(dark::INK_SECONDARY),
                 ink_top: hex(dark::INK_TOP),
                 on_ink: hex(dark::WINDOW),
                 hairline: hexa(dark::HAIRLINE),
+                border: hexa(dark::BORDER),
                 fill: hexa(dark::FILL),
                 button_top: hex(dark::BUTTON_TOP),
                 button_bottom: hex(dark::BUTTON_BOTTOM),
@@ -293,10 +322,11 @@ impl Theme {
     pub fn resolve(settings: ThemeSettings, system: WindowAppearance) -> Self {
         let appearance = settings.mode.resolve(system);
         let colors = Colors::for_appearance(appearance);
+        let accent = Accent::resolve(settings.accent, appearance, colors.window);
         Self {
             settings,
             appearance,
-            accent: Accent::resolve(settings.accent, appearance, colors.window),
+            accent,
             colors,
             book: BookPalette::default(),
         }
@@ -331,7 +361,7 @@ impl Theme {
 
     /// Re-resolves after the system appearance changed (only matters in Automatic mode).
     pub fn sync_system_appearance(system: WindowAppearance, cx: &mut App) {
-        let settings = cx.theme().settings;
+        let settings = cx.theme().settings.clone();
         let theme = Self::resolve(settings, system);
         if &theme != cx.theme() {
             Self::sync_component_theme(theme.appearance, cx);
@@ -370,7 +400,7 @@ mod tests {
     fn automatic_follows_system() {
         let settings = ThemeSettings::default();
         assert_eq!(
-            Theme::resolve(settings, WindowAppearance::VibrantDark).appearance,
+            Theme::resolve(settings.clone(), WindowAppearance::VibrantDark).appearance,
             Appearance::Dark
         );
         assert_eq!(

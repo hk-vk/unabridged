@@ -135,25 +135,36 @@ impl Elevation {
             drops: Vec::new(),
         };
         let cover = |drops: Vec<BoxShadow>| Surface {
-            ring: Some(with_alpha(black, 0.1)),
+            // Pure white 8% outline in dark mode, pure black 10% in light mode
+            // (never tinted, so cover edges stay clean against any artwork).
+            ring: Some(if dark {
+                with_alpha(white, 0.08)
+            } else {
+                with_alpha(black, 0.1)
+            }),
             drops,
             ..none.clone()
         };
 
         match self {
-            Elevation::CoverThumb => cover(vec![drop(1.0, 3.0, black, 0.25)]),
-            Elevation::CoverShelf => cover(vec![
-                drop(1.0, 3.0, black, 0.12),
-                drop(3.0, 8.0, black, 0.10),
-            ]),
-            Elevation::Cover => cover(vec![
-                drop(1.0, 3.0, black, 0.12),
-                drop(4.0, 10.0, black, 0.12),
-            ]),
-            Elevation::CoverHero => cover(vec![
-                drop(1.0, 3.0, black, 0.12),
-                drop(5.0, 12.0, black, 0.14),
-            ]),
+            Elevation::CoverThumb => {
+                cover(vec![drop(1.0, 3.0, black, if dark { 0.34 } else { 0.25 })])
+            }
+            Elevation::CoverShelf => cover(if dark {
+                vec![drop(2.0, 5.0, black, 0.28), drop(6.0, 16.0, black, 0.24)]
+            } else {
+                vec![drop(1.0, 3.0, black, 0.12), drop(3.0, 8.0, black, 0.10)]
+            }),
+            Elevation::Cover => cover(if dark {
+                vec![drop(2.0, 5.0, black, 0.30), drop(8.0, 18.0, black, 0.26)]
+            } else {
+                vec![drop(1.0, 3.0, black, 0.12), drop(4.0, 10.0, black, 0.12)]
+            }),
+            Elevation::CoverHero => cover(if dark {
+                vec![drop(2.0, 6.0, black, 0.34), drop(10.0, 24.0, black, 0.32)]
+            } else {
+                vec![drop(1.0, 3.0, black, 0.12), drop(5.0, 12.0, black, 0.14)]
+            }),
             Elevation::CoverOnField => cover(vec![
                 drop(2.0, 4.0, black, 0.3),
                 drop(6.0, 14.0, black, 0.24),
@@ -164,21 +175,36 @@ impl Elevation {
             ]),
             Elevation::ButtonPrimary => Surface {
                 fill: vertical(a.top, a.fill),
-                ring: Some(with_alpha(a.deep, 0.9)),
-                highlight: Some(lit(0.4, 0.3)),
-                shade: Some(with_alpha(mix(a.deep, black, 0.25), 0.25)),
-                drops: vec![drop(1.0, 3.0, black, 0.16)],
+                // Single clean rim in dark mode; omitting the stacked inset top
+                // highlight prevents blurry double-arcs on rounded corners.
+                ring: Some(if dark {
+                    with_alpha(white, 0.10)
+                } else {
+                    with_alpha(a.deep, 0.9)
+                }),
+                highlight: (!dark).then(|| lit(0.4, 0.0)),
+                shade: (!dark).then(|| with_alpha(mix(a.deep, black, 0.25), 0.25)),
+                drops: if dark {
+                    vec![drop(1.0, 2.0, black, 0.34)]
+                } else {
+                    vec![drop(1.0, 3.0, black, 0.16)]
+                },
                 ..none
             },
             Elevation::ButtonSecondary | Elevation::Chip => Surface {
                 fill: vertical(c.button_top, c.button_bottom),
-                ring: Some(with_alpha(
-                    if dark { black } else { ink },
-                    if dark { 0.5 } else { 0.14 },
-                )),
-                highlight: Some(lit(1.0, 0.1)),
+                // Single crisp hairline border in dark mode (no stacked inner
+                // highlight band that causes corner shimmer).
+                ring: Some(if dark {
+                    c.border
+                } else {
+                    with_alpha(ink, 0.14)
+                }),
+                highlight: (!dark).then(|| lit(1.0, 0.0)),
                 drops: if self == Elevation::Chip {
-                    vec![drop(1.0, 2.0, ink, 0.08)]
+                    vec![drop(1.0, 2.0, ink, if dark { 0.24 } else { 0.08 })]
+                } else if dark {
+                    vec![drop(1.0, 2.0, black, 0.30)]
                 } else {
                     vec![drop(1.0, 2.0, ink, 0.08), drop(3.0, 8.0, ink, 0.06)]
                 },
@@ -209,40 +235,53 @@ impl Elevation {
                 ..none
             },
             Elevation::Field => Surface {
-                fill: Some(c.window.into()),
-                ring: Some(with_alpha(
-                    if dark { white } else { ink },
-                    if dark { 0.16 } else { 0.2 },
-                )),
+                fill: Some(c.field.into()),
+                ring: Some(if dark {
+                    with_alpha(white, 0.10)
+                } else {
+                    with_alpha(ink, 0.2)
+                }),
                 recess: Some(
                     BoxShadow::new(
                         px(0.0),
                         px(1.0),
-                        with_alpha(ink, if dark { 0.3 } else { 0.08 }),
+                        with_alpha(ink, if dark { 0.45 } else { 0.08 }),
                     )
                     .blur_radius(px(2.0))
                     .inset(),
                 ),
-                drops: vec![drop(1.0, 1.0, ink, 0.04)],
+                drops: if dark {
+                    vec![]
+                } else {
+                    vec![drop(1.0, 1.0, ink, 0.04)]
+                },
                 ..none
             },
             Elevation::SwitchOn => Surface {
                 fill: vertical(a.top, a.fill),
-                ring: Some(with_alpha(a.deep, 0.8)),
+                ring: Some(if dark {
+                    with_alpha(a.glow, 0.25)
+                } else {
+                    with_alpha(a.deep, 0.8)
+                }),
                 recess: Some(
-                    BoxShadow::new(px(0.0), px(1.0), with_alpha(a.deep, 0.4))
+                    BoxShadow::new(px(0.0), px(1.0), with_alpha(a.deep, 0.35))
                         .blur_radius(px(2.0))
                         .inset(),
                 ),
                 ..none
             },
             Elevation::SwitchOff => Surface {
-                fill: Some(c.fill.into()),
-                ring: Some(c.hairline),
+                fill: Some(if dark { c.surface_raised } else { c.fill }.into()),
+                ring: Some(if dark { c.border } else { c.hairline }),
                 recess: Some(
-                    BoxShadow::new(px(0.0), px(1.0), with_alpha(ink, 0.12))
-                        .blur_radius(px(2.0))
-                        .inset(),
+                    BoxShadow::new(
+                        px(0.0),
+                        px(1.0),
+                        with_alpha(ink, if dark { 0.35 } else { 0.12 }),
+                    )
+                    .blur_radius(px(2.0))
+                    .inset(),
                 ),
                 ..none
             },
@@ -254,12 +293,17 @@ impl Elevation {
             },
             Elevation::FloatingPlayer => Surface {
                 fill: Some(c.floating.into()),
-                ring: Some(with_alpha(
-                    if dark { black } else { ink },
-                    if dark { 0.6 } else { 0.12 },
-                )),
+                ring: Some(if dark {
+                    c.border
+                } else {
+                    with_alpha(ink, 0.12)
+                }),
                 inner_stroke: Some(lit(0.85, 0.08)),
-                drops: vec![drop(1.0, 2.0, ink, 0.06), drop(4.0, 12.0, black, 0.12)],
+                drops: if dark {
+                    vec![drop(2.0, 6.0, black, 0.42), drop(10.0, 28.0, black, 0.50)]
+                } else {
+                    vec![drop(1.0, 2.0, ink, 0.06), drop(4.0, 12.0, black, 0.12)]
+                },
                 ..none
             },
             Elevation::Banner(book) => Surface {

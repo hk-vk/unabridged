@@ -3,11 +3,13 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::button::{ClickHandler, PRESSED_OPACITY};
+use super::focus::{AccessibleControlExt as _, window_focus_ring};
 use crate::elevation::{Elevation, ElevationExt};
 use crate::icon::{Icon, icon};
 use crate::metrics::{icon as icon_size, radius, size};
@@ -62,6 +64,9 @@ pub enum ChipStyle {
 pub struct Chip {
     id: ElementId,
     label: Option<SharedString>,
+    aria_label: Option<SharedString>,
+    toggled: Option<bool>,
+    focus_handle: Option<FocusHandle>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     style: ChipStyle,
@@ -76,6 +81,9 @@ impl Chip {
         Self {
             id: id.into(),
             label: None,
+            aria_label: None,
+            toggled: None,
+            focus_handle: None,
             icon: None,
             icon_color: None,
             style: ChipStyle::Raised,
@@ -88,6 +96,24 @@ impl Chip {
     /// Sets the label.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Overrides the accessibility label announced by screen readers.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Marks the chip as a toggle button with the given pressed state.
+    pub fn toggled(mut self, pressed: bool) -> Self {
+        self.toggled = Some(pressed);
+        self
+    }
+
+    /// Uses a caller-owned focus handle instead of an internal element focus handle.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
         self
     }
 
@@ -137,7 +163,7 @@ impl RenderOnce for Chip {
             .h(px(self.height))
             .active(|style| style.opacity(PRESSED_OPACITY));
 
-        let (el, content, glyph, default_text) = match self.style {
+        let (el, content, glyph, default_text, ring) = match self.style {
             ChipStyle::Raised => (
                 base.rounded(px(radius::CHIP))
                     .px(px(if self.height <= size::CHIP {
@@ -150,6 +176,7 @@ impl RenderOnce for Chip {
                 theme.colors.ink,
                 icon_size::SMALL,
                 text::CAPTION_MEDIUM,
+                window_focus_ring(cx),
             ),
             ChipStyle::Filled => (
                 base.rounded(px(radius::POPUP))
@@ -159,6 +186,7 @@ impl RenderOnce for Chip {
                 theme.colors.ink,
                 icon_size::XSMALL,
                 text::CAPTION,
+                window_focus_ring(cx),
             ),
             ChipStyle::Tint { fill, content } => (
                 base.rounded(px(radius::POPUP))
@@ -168,6 +196,7 @@ impl RenderOnce for Chip {
                 content,
                 icon_size::MEDIUM,
                 text::CAPTION_MEDIUM,
+                content,
             ),
             ChipStyle::Outline { outline, content } => (
                 base.rounded_full()
@@ -178,6 +207,7 @@ impl RenderOnce for Chip {
                 content,
                 icon_size::SMALL,
                 text::BODY,
+                content,
             ),
             ChipStyle::OutlineSelected { fill, content } => (
                 base.rounded_full()
@@ -189,8 +219,14 @@ impl RenderOnce for Chip {
                 content,
                 icon_size::SMALL,
                 text::BODY,
+                content,
             ),
         };
+
+        let a11y_label = self
+            .aria_label
+            .or_else(|| self.label.clone())
+            .unwrap_or_default();
 
         el.text_color(content)
             .type_style(self.text.unwrap_or(default_text))
@@ -204,9 +240,23 @@ impl RenderOnce for Chip {
             })
             .when_some(self.label, |el, label| el.child(label))
             .when_some(self.on_click, |el, handler| {
-                el.cursor_pointer()
-                    .hover(|style| style.opacity(0.86))
-                    .on_click(move |e, w, cx| handler(e, w, cx))
+                el.accessible_control(
+                    Role::Button,
+                    a11y_label,
+                    ring,
+                    None,
+                    self.focus_handle.as_ref(),
+                )
+                .when_some(self.toggled, |el, pressed| {
+                    el.aria_toggled(if pressed {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                })
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.86))
+                .on_click(move |e, w, cx| handler(e, w, cx))
             })
     }
 }

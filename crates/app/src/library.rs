@@ -1171,6 +1171,10 @@ impl Shell {
         if self.completed.as_ref().is_some_and(|c| c.asin == asin) {
             self.completed = None;
         }
+        if self.page == Page::Book && self.selected_book.as_ref() == Some(&asin) {
+            self.selected_book = None;
+            self.back(cx);
+        }
         self.download_notice = Some(match crate::local::remove(&asin) {
             Ok(()) => {
                 if let LocalImport::Done(review) = &mut self.import {

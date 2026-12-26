@@ -6,6 +6,17 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.0
+
+- **Show what you're listening to on Discord.** Put your book, chapter and live progress on your Discord profile. Connect your account and it shows on the web, phone and desktop, or just keep Discord open on the same computer. Choose what appears, and hide any book you'd rather keep to yourself from its right-click menu. It's off until you turn it on in Settings.
+- **Read along in a font you love.** Pick from six reading fonts, including Atkinson Hyperlegible Next and Lexend, which are made to be easier to read. Or use any font on your computer, or add one from Google Fonts, a link or a file. Press ⌘⇧F (Ctrl+Shift+F) to search them all, with a live preview as you go.
+- **Bigger read along text.** Three new sizes, up to 2.3×, for reading from further away.
+- **Read along options, one right-click away.** Right-click the lines to change the text size, font and how they look, without leaving the page.
+- **Find any setting quickly.** Settings are now in six sections with a bar to jump between them, and ⌘F (Ctrl+F) searches them all.
+- **A calmer dark mode.** Softer greys, quieter buttons and a darker sidebar let your covers stand out. Menus, windows and cards are easier to tell apart.
+- **Use the whole app from the keyboard or with a screen reader.** Buttons, books, sliders and menus now have proper names for VoiceOver and other screen readers, and a clear ring shows where you are. Move with Tab and the arrow keys, press Return or Space to choose, and open a book's menu with Control+Return or Shift+F10.
+- **Linux: skipping twice quickly goes where you asked.** The second skip could get lost, leaving you at the first one.
+
 ## 0.4.1
 
 - **Listen to your own audiobook files on Windows and Linux.** Drop files or a folder anywhere in the window, or choose them in On this PC (Ctrl+O). MP3, M4B, M4A, AAC, WAV, FLAC and AIFF work, chapters come from the files, a Libby download or a cue sheet, and a book split into many files plays as one without gaps. Your files stay where they are.

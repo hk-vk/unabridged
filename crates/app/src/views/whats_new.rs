@@ -3,6 +3,8 @@
 //! opens it any time.
 use crate::whats_new::{Mark, RELEASES, Text};
 use crate::*;
+use gpui_kit::{Role, base::FocusTrapElement as _};
+use ui::components::{AccessibleControlExt as _, window_focus_ring};
 
 /// The changelog on the web, for everything in one place.
 const CHANGELOG_URL: &str = "https://unabridged.hari.works/changelog";
@@ -20,9 +22,20 @@ impl Shell {
         self.save_prefs(cx);
     }
 
-    pub(crate) fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.whats_new_return_focus = window.focused(cx);
         self.whats_new_open = true;
+        self.whats_new_needs_focus = true;
         self.whats_new_row = false;
+        cx.notify();
+    }
+
+    pub(crate) fn close_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.whats_new_open = false;
+        self.whats_new_needs_focus = false;
+        if let Some(previous) = self.whats_new_return_focus.take() {
+            previous.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -34,6 +47,7 @@ impl Shell {
         let theme = cx.theme().clone();
         Some(
             SidebarItem::new("whats-new", Icon::Sparkles, "What’s new")
+                .aria_label(format!("What’s new in {}", env!("CARGO_PKG_VERSION")))
                 .trailing(
                     div()
                         .flex()
@@ -44,14 +58,14 @@ impl Shell {
                         .child(env!("CARGO_PKG_VERSION"))
                         .child(div().size(px(6.)).rounded_full().bg(theme.accent.text)),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.open_whats_new(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.open_whats_new(window, cx))),
         )
     }
 
     /// The sheet, when open.
     pub(crate) fn whats_new_sheet(
-        &self,
-        window: &Window,
+        &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         if !self.whats_new_open {
@@ -59,6 +73,15 @@ impl Shell {
         }
         let theme = cx.theme().clone();
         let colors = theme.colors;
+        let ring = window_focus_ring(cx);
+        let sheet_focus = window
+            .use_keyed_state("whats-new-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        if self.whats_new_needs_focus {
+            self.whats_new_needs_focus = false;
+            sheet_focus.focus(window, cx);
+        }
         let mut body = div()
             .id("whats-new-body")
             .flex_shrink(1.)
@@ -123,17 +146,35 @@ impl Shell {
         let height = (window.viewport_size().height - px(80.)).min(px(600.));
         let sheet = div()
             .id("whats-new")
+            .role(Role::Dialog)
+            .aria_label(format!(
+                "What’s new in Unabridged {}",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .key_context("ModalSheet")
+            .track_focus(&sheet_focus)
+            .focus_trap("whats-new-trap", &sheet_focus)
             .occlude()
             .w(px(580.))
             .max_h(height)
             .flex()
             .flex_col()
             .rounded(px(14.))
-            .bg(colors.window)
+            .bg(colors.surface_raised)
             .border_1()
-            .border_color(colors.hairline)
+            .border_color(colors.border)
             .shadow_lg()
             .overflow_hidden()
+            .on_key_down(
+                cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers.number_of_modifiers() == 0
+                    {
+                        cx.stop_propagation();
+                        this.close_whats_new(window, cx);
+                    }
+                }),
+            )
             // Clicks inside stay inside; the backdrop closes the sheet.
             .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation()
@@ -154,6 +195,10 @@ impl Shell {
                             .gap(px(4.))
                             .child(
                                 div()
+                                    .id("whats-new-title")
+                                    .role(Role::Heading)
+                                    .aria_level(1)
+                                    .aria_label("What’s new")
                                     .type_style(ui::text::SECTION_TITLE)
                                     .child("What’s new"),
                             )
@@ -187,6 +232,14 @@ impl Shell {
                     .child(
                         div()
                             .id("whats-new-web")
+                            .rounded(px(ui::metrics::radius::POPUP))
+                            .accessible_control(
+                                Role::Link,
+                                "Full changelog on the website",
+                                ring,
+                                None,
+                                None,
+                            )
                             .cursor_pointer()
                             .type_style(ui::text::CAPTION)
                             .text_color(colors.ink_secondary)
@@ -203,8 +256,13 @@ impl Shell {
                                 Button::new("whats-new-feedback")
                                     .label("Send Feedback…")
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        let return_focus = this.whats_new_return_focus.take();
                                         this.whats_new_open = false;
+                                        this.whats_new_needs_focus = false;
                                         this.open_feedback(window, cx);
+                                        if return_focus.is_some() {
+                                            this.feedback_return_focus = return_focus;
+                                        }
                                     })),
                             )
                             .child(
@@ -222,9 +280,8 @@ impl Shell {
                     .occlude()
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.whats_new_open = false;
-                            cx.notify();
+                        cx.listener(|this, _, window, cx| {
+                            this.close_whats_new(window, cx);
                         }),
                     )
                     .absolute()
@@ -234,7 +291,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(colors.shadow.opacity(0.22))
+                    .bg(colors.shadow.opacity(
+                        if cx.theme().appearance == ui::theme::Appearance::Dark {
+                            0.58
+                        } else {
+                            0.22
+                        },
+                    ))
                     .child(sheet),
             )
             .with_priority(2)
@@ -246,11 +309,10 @@ impl Shell {
 fn close_sheet(
     this: &mut Shell,
     _: &gpui_kit::ClickEvent,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) {
-    this.whats_new_open = false;
-    cx.notify();
+    this.close_whats_new(window, cx);
 }
 
 /// `text` with its bold words in ink and its code on a soft fill.

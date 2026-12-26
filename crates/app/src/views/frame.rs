@@ -1,5 +1,7 @@
 //! The main window frame: sidebar, toolbar, notices, floating player bar.
 use crate::*;
+use gpui_kit::Role;
+use ui::components::{AccessibleControlExt as _, nav_handles, window_focus_ring};
 
 impl Shell {
     pub(crate) fn nav(
@@ -31,6 +33,7 @@ impl Shell {
         let theme = cx.theme().clone();
         Some(
             SidebarItem::new("update-ready", Icon::Refresh, "Update ready")
+                .aria_label(format!("Update ready, {version}"))
                 .trailing(
                     div()
                         .flex()
@@ -119,6 +122,9 @@ impl Shell {
         if matches!(self.account, Account::Ready(_)) {
             self.download_notice.as_ref().map(|message| {
                 div()
+                    .id("status-notice")
+                    .role(Role::Alert)
+                    .aria_label(message.clone())
                     .mx(px(36.))
                     .mt(px(12.))
                     .px(px(16.))
@@ -230,7 +236,7 @@ impl Shell {
 
     fn floating_bar(
         &self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
@@ -264,13 +270,19 @@ impl Shell {
                 "Sleep timer".into()
             };
             let weak = cx.entity().downgrade();
-            let scrubber = Scrubber::new("bar-seek", fraction, ScrubberColors::window(cx)).on_seek(
-                move |value, _, cx| {
+            let ring = window_focus_ring(cx);
+            let scrubber = Scrubber::new("bar-seek", fraction, ScrubberColors::window(cx))
+                .aria_label("Chapter progress")
+                .aria_value(format!("{elapsed} elapsed, {remaining} remaining"))
+                .on_seek(move |value, _, cx| {
                     let target = timeline.book_fraction(value);
                     let _ = weak.update(cx, |this, cx| this.seek_fraction(target, cx));
-                },
-            );
+                });
+            let open_label = format!("Open Now Playing, {title}, {subtitle}");
             div()
+                .id("floating-player")
+                .role(Role::Region)
+                .aria_label("Now Playing bar")
                 .mx(px(24.))
                 .mb(px(20.))
                 .h(px(76.))
@@ -284,6 +296,8 @@ impl Shell {
                 .child(
                     div()
                         .id("open-now-playing")
+                        .rounded(px(10.))
+                        .accessible_control(Role::Button, open_label, ring, None, None)
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.open_player(cx)))
                         .w(px(if compact_bar { 165. } else { 260. }))
@@ -346,6 +360,7 @@ impl Shell {
                                 )
                                 .child(
                                     Button::new("toggle-play")
+                                        .aria_label(if playing { "Pause" } else { "Play" })
                                         .icon(if playing { Icon::Pause } else { Icon::Play })
                                         .variant(ButtonVariant::Ink)
                                         .shape(ButtonShape::Circle {
@@ -397,6 +412,7 @@ impl Shell {
                             gpui_kit::Anchor::BottomRight,
                             menus::PickerColors::window(cx),
                             Chip::new("bar-speed").label(model::format::speed(speed)),
+                            window,
                             cx,
                         ))
                         .child(
@@ -413,6 +429,7 @@ impl Shell {
                                     })
                                     .hover_fill(theme.colors.fill)
                                     .tooltip(sleep_tip),
+                                window,
                                 cx,
                             ),
                         )
@@ -425,6 +442,7 @@ impl Shell {
                                     .hit_area(28.)
                                     .hover_fill(theme.colors.fill)
                                     .tooltip("Chapters"),
+                                window,
                                 cx,
                             ),
                         )
@@ -441,12 +459,48 @@ impl Shell {
         })
     }
 
-    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
         // Explore and downloads need Audible, and Library already lists the files.
         let own_files = self.own_files_only();
+        let whats_new = self.whats_new_row(cx);
+        let update = self.update_row(cx);
+        // Count the visible rows up front so every item gets a stable focus
+        // handle for Up/Down/Home/End navigation across the whole sidebar.
+        let count = usize::from(!own_files) // Explore
+            + 3 // Library, In progress, Bookmarks
+            + usize::from(!own_files) // On this Mac
+            + 3 // Authors, Series, Finished
+            + usize::from(whats_new.is_some())
+            + usize::from(update.is_some())
+            + 1; // Settings
+        let handles = nav_handles("sidebar-nav", count, window, cx);
+        let mut idx = 0usize;
+        let mut next_nav = |item: SidebarItem| {
+            let i = idx;
+            idx += 1;
+            item.nav(handles.clone(), i)
+        };
+        let explore_item =
+            (!own_files).then(|| next_nav(self.nav("Explore", Icon::Compass, Page::Explore, cx)));
+        let library_item = next_nav(self.nav("Library", Icon::Library, Page::Library, cx));
+        let progress_item = next_nav(self.nav("In progress", Icon::Clock, Page::Progress, cx));
+        let local_item = (!own_files)
+            .then(|| next_nav(self.nav(LOCAL_BOOKS_LABEL, Icon::HardDrive, Page::OnThisMac, cx)));
+        let bookmarks_item = next_nav(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx));
+        let authors_item = next_nav(self.nav("Authors", Icon::User, Page::Authors, cx));
+        let series_item = next_nav(self.nav("Series", Icon::Layers, Page::Series, cx));
+        let finished_item =
+            next_nav(self.nav("Finished", Icon::CheckmarkCircle, Page::Finished, cx));
+        let whats_new = whats_new.map(&mut next_nav);
+        let update = update.map(&mut next_nav);
+        let settings_item = next_nav(self.nav("Settings", Icon::Settings, Page::Settings, cx));
+
         div()
+            .id("sidebar")
+            .role(Role::Navigation)
+            .aria_label("Sidebar")
             .w(px(220.))
             .h_full()
             .flex_none()
@@ -473,27 +527,23 @@ impl Shell {
             .border_r_1()
             .border_color(theme.colors.hairline)
             .bg(theme.colors.sidebar)
-            .when(!own_files, |sidebar| {
-                sidebar
-                    .child(self.nav("Explore", Icon::Compass, Page::Explore, cx))
-                    .child(div().h(px(24.)))
+            .when_some(explore_item, |sidebar, item| {
+                sidebar.child(item).child(div().h(px(24.)))
             })
             .child(SidebarHeader::new("Your library"))
-            .child(self.nav("Library", Icon::Library, Page::Library, cx))
-            .child(self.nav("In progress", Icon::Clock, Page::Progress, cx))
-            .when(!own_files, |sidebar| {
-                sidebar.child(self.nav(LOCAL_BOOKS_LABEL, Icon::HardDrive, Page::OnThisMac, cx))
-            })
-            .child(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx))
+            .child(library_item)
+            .child(progress_item)
+            .children(local_item)
+            .child(bookmarks_item)
             .child(div().h(px(20.)))
             .child(SidebarHeader::new("Browse"))
-            .child(self.nav("Authors", Icon::User, Page::Authors, cx))
-            .child(self.nav("Series", Icon::Layers, Page::Series, cx))
-            .child(self.nav("Finished", Icon::CheckmarkCircle, Page::Finished, cx))
+            .child(authors_item)
+            .child(series_item)
+            .child(finished_item)
             .child(div().flex_1())
-            .children(self.whats_new_row(cx))
-            .children(self.update_row(cx))
-            .child(self.nav("Settings", Icon::Settings, Page::Settings, cx))
+            .children(whats_new)
+            .children(update)
+            .child(settings_item)
             .child(div().h(px(18.)))
             .into_any_element()
     }
@@ -541,7 +591,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         if self.page == Page::NowPlaying && self.player.is_some() {
-            return self.player_view(window, cx);
+            let player = self.player_view(window, cx);
+            return div()
+                .size_full()
+                .child(player)
+                .children(self.read_along_context_menu_view(window, cx))
+                .children(self.font_picker_sheet(window, cx))
+                .into_any_element();
         }
         let theme = cx.theme().clone();
         let title = match self.page {
@@ -556,12 +612,12 @@ impl Shell {
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
-        let book_menu = self.book_menu_view(cx);
+        let book_menu = self.book_menu_view(window, cx);
         let completed_popup = self.completed_popup(cx);
-        let pdf = self.page == Page::BookPdf;
+        let full_bleed = matches!(self.page, Page::BookPdf | Page::Settings);
         let content = div()
             .w_full()
-            .when(pdf, |content| content.h_full())
+            .when(full_bleed, |content| content.h_full())
             .child(self.content_view(window, cx));
         let content = if matches!(self.page, Page::Book | Page::CatalogBook) && !cx.reduce_motion()
         {
@@ -605,7 +661,9 @@ impl Shell {
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                let input = if matches!(this.page, Page::Explore | Page::CatalogBook) {
+                let input = if this.page == Page::Settings {
+                    &this.settings_search
+                } else if matches!(this.page, Page::Explore | Page::CatalogBook) {
                     &this.search
                 } else {
                     &this.library_search
@@ -625,27 +683,21 @@ impl Shell {
                     .flex_col()
                     .child({
                         let search_slot = {
-                            let slot = div().child(
-                                if matches!(self.page, Page::Explore | Page::CatalogBook) {
-                                    SearchField::new(
-                                        &self.search,
-                                        if cfg!(target_os = "macos") {
-                                            "⌘F"
-                                        } else {
-                                            "Ctrl+F"
-                                        },
-                                    )
-                                } else {
-                                    SearchField::new(
-                                        &self.library_search,
-                                        if cfg!(target_os = "macos") {
-                                            "⌘F"
-                                        } else {
-                                            "Ctrl+F"
-                                        },
-                                    )
-                                },
-                            );
+                            let shortcut = if cfg!(target_os = "macos") {
+                                "⌘F"
+                            } else {
+                                "Ctrl+F"
+                            };
+                            let slot = div().child(if self.page == Page::Settings {
+                                SearchField::new(&self.settings_search, shortcut)
+                                    .aria_label("Search settings")
+                            } else if matches!(self.page, Page::Explore | Page::CatalogBook) {
+                                SearchField::new(&self.search, shortcut)
+                                    .aria_label("Search the Audible catalog")
+                            } else {
+                                SearchField::new(&self.library_search, shortcut)
+                                    .aria_label("Search your library")
+                            });
                             #[cfg(any(target_os = "windows", target_os = "linux"))]
                             let slot = chrome::no_drag(slot);
                             slot
@@ -658,8 +710,9 @@ impl Shell {
                     .children(download_panel)
                     .children(place_question)
                     .children(notice)
-                    .child(if pdf {
-                        // The PDF scrolls its own pages, edge to edge.
+                    .child(if full_bleed {
+                        // PDF and Settings manage their own scroll container (Settings keeps
+                        // its section jump bar pinned above the scrollable sections).
                         div().id("content").flex_1().min_h_0().child(content)
                     } else {
                         div()
@@ -677,6 +730,9 @@ impl Shell {
             .children(book_menu)
             .children(self.whats_new_sheet(window, cx))
             .children(self.feedback_sheet(window, cx))
+            .children(self.discord_sheet(window, cx))
+            .children(self.read_along_context_menu_view(window, cx))
+            .children(self.font_picker_sheet(window, cx))
             .into_any_element()
     }
 }

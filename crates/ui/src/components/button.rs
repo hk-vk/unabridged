@@ -3,13 +3,14 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
-    relative,
+    App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use gpui_kit::component::tooltip::Tooltip;
 
+use super::focus::{AccessibleControlExt as _, field_focus_ring, window_focus_ring};
 use crate::elevation::{Elevation, ElevationExt};
 use crate::icon::{Icon, icon};
 use crate::metrics::{radius, size};
@@ -93,6 +94,9 @@ pub enum ButtonShape {
 pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
+    aria_label: Option<SharedString>,
+    toggled: Option<bool>,
+    focus_handle: Option<FocusHandle>,
     icon: Option<Icon>,
     icon_color: Option<Hsla>,
     image: Option<std::sync::Arc<gpui_kit::Image>>,
@@ -108,6 +112,9 @@ impl Button {
         Self {
             id: id.into(),
             label: None,
+            aria_label: None,
+            toggled: None,
+            focus_handle: None,
             icon: None,
             icon_color: None,
             image: None,
@@ -121,6 +128,26 @@ impl Button {
     /// Sets the label.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Overrides the accessibility label announced by screen readers.
+    ///
+    /// Required for icon-only buttons; labelled buttons default to [`Self::label`].
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Marks the button as a toggle button with the given pressed state.
+    pub fn toggled(mut self, pressed: bool) -> Self {
+        self.toggled = Some(pressed);
+        self
+    }
+
+    /// Uses a caller-owned focus handle instead of an internal element focus handle.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
         self
     }
 
@@ -173,14 +200,28 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let content = match self.variant {
-            ButtonVariant::Primary => theme.accent.on_fill,
-            ButtonVariant::Secondary => theme.colors.ink,
-            ButtonVariant::Ink => theme.colors.on_ink,
-            ButtonVariant::Light(book) | ButtonVariant::LightLarge(book) => book.field,
-            ButtonVariant::Glass(book) => book.on_field,
+        let (content, ring, inner_contrast) = match self.variant {
+            ButtonVariant::Primary => (
+                theme.accent.on_fill,
+                window_focus_ring(cx),
+                Some(theme.accent.on_fill),
+            ),
+            ButtonVariant::Secondary => (theme.colors.ink, window_focus_ring(cx), None),
+            ButtonVariant::Ink => (
+                theme.colors.on_ink,
+                window_focus_ring(cx),
+                Some(theme.colors.on_ink),
+            ),
+            ButtonVariant::Light(book) | ButtonVariant::LightLarge(book) => {
+                (book.field, field_focus_ring(&book), Some(book.field))
+            }
+            ButtonVariant::Glass(book) => (book.on_field, field_focus_ring(&book), None),
         };
         let glyph_color = self.icon_color.unwrap_or(content);
+        let a11y_label = self
+            .aria_label
+            .or_else(|| self.label.clone())
+            .unwrap_or_default();
 
         let base = div()
             .id(self.id)
@@ -249,9 +290,23 @@ impl RenderOnce for Button {
                 el.child(div().line_height(relative(1.0)).child(label))
             })
             .when_some(self.on_click, |el, handler| {
-                el.cursor_pointer()
-                    .hover(|style| style.opacity(0.86))
-                    .on_click(move |e, w, cx| handler(e, w, cx))
+                el.accessible_control(
+                    Role::Button,
+                    a11y_label,
+                    ring,
+                    inner_contrast,
+                    self.focus_handle.as_ref(),
+                )
+                .when_some(self.toggled, |el, pressed| {
+                    el.aria_toggled(if pressed {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                })
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.86))
+                .on_click(move |e, w, cx| handler(e, w, cx))
             })
     }
 }
@@ -268,7 +323,11 @@ pub struct IconButton {
     hit: Option<f32>,
     color: Option<Hsla>,
     hover_fill: Option<Hsla>,
+    ring_color: Option<Hsla>,
     tooltip: Option<SharedString>,
+    aria_label: Option<SharedString>,
+    toggled: Option<bool>,
+    focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -282,7 +341,11 @@ impl IconButton {
             hit: None,
             color: None,
             hover_fill: None,
+            ring_color: None,
             tooltip: None,
+            aria_label: None,
+            toggled: None,
+            focus_handle: None,
             on_click: None,
         }
     }
@@ -299,15 +362,39 @@ impl IconButton {
         self
     }
 
-    /// Names the action on hover.
+    /// Names the action on hover and to assistive technology.
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
+        self
+    }
+
+    /// Overrides the accessibility label (defaults to [`Self::tooltip`]).
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
+    /// Marks the icon button as a toggle button with the given pressed state.
+    pub fn toggled(mut self, pressed: bool) -> Self {
+        self.toggled = Some(pressed);
+        self
+    }
+
+    /// Uses a caller-owned focus handle instead of an internal element focus handle.
+    pub fn track_focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
         self
     }
 
     /// Glyph colour; defaults to secondary ink.
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Overrides the keyboard focus ring colour (e.g. on dark book fields).
+    pub fn focus_ring_color(mut self, color: Hsla) -> Self {
+        self.ring_color = Some(color);
         self
     }
 
@@ -325,6 +412,11 @@ impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().colors.ink_secondary);
         let hover_fill = self.hover_fill;
+        let a11y_label = self
+            .aria_label
+            .or_else(|| self.tooltip.clone())
+            .unwrap_or_default();
+        let ring = self.ring_color.unwrap_or_else(|| window_focus_ring(cx));
         div()
             .id(self.id)
             .flex()
@@ -339,12 +431,26 @@ impl RenderOnce for IconButton {
                 el.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
             })
             .when_some(self.on_click, |el, handler| {
-                el.cursor_pointer()
-                    .hover(move |style| match hover_fill {
-                        Some(fill) => style.bg(fill),
-                        None => style.opacity(0.86),
+                el.accessible_control(
+                    Role::Button,
+                    a11y_label,
+                    ring,
+                    None,
+                    self.focus_handle.as_ref(),
+                )
+                .when_some(self.toggled, |el, pressed| {
+                    el.aria_toggled(if pressed {
+                        Toggled::True
+                    } else {
+                        Toggled::False
                     })
-                    .on_click(move |e, w, cx| handler(e, w, cx))
+                })
+                .cursor_pointer()
+                .hover(move |style| match hover_fill {
+                    Some(fill) => style.bg(fill),
+                    None => style.opacity(0.86),
+                })
+                .on_click(move |e, w, cx| handler(e, w, cx))
             })
     }
 }
@@ -355,6 +461,7 @@ pub struct BackLink {
     id: ElementId,
     label: SharedString,
     color: Option<Hsla>,
+    ring_color: Option<Hsla>,
     on_click: Option<ClickHandler>,
 }
 
@@ -365,6 +472,7 @@ impl BackLink {
             id: id.into(),
             label: label.into(),
             color: None,
+            ring_color: None,
             on_click: None,
         }
     }
@@ -372,6 +480,12 @@ impl BackLink {
     /// Text and glyph colour; defaults to secondary ink.
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Overrides the keyboard focus ring colour (e.g. on dark book fields).
+    pub fn focus_ring_color(mut self, color: Hsla) -> Self {
+        self.ring_color = Some(color);
         self
     }
 
@@ -388,6 +502,8 @@ impl BackLink {
 impl RenderOnce for BackLink {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color.unwrap_or(cx.theme().colors.ink_secondary);
+        let ring = self.ring_color.unwrap_or_else(|| window_focus_ring(cx));
+        let a11y_label = format!("Back to {}", self.label);
         div()
             .id(self.id)
             .flex()
@@ -395,6 +511,9 @@ impl RenderOnce for BackLink {
             .items_center()
             .gap(px(2.))
             .h(px(size::POPUP))
+            .px(px(4.))
+            .ml(px(-4.))
+            .rounded(px(radius::POPUP))
             .text_color(color)
             .type_style(text::BODY)
             .active(|style| style.opacity(PRESSED_OPACITY))
@@ -406,7 +525,8 @@ impl RenderOnce for BackLink {
             )
             .child(self.label)
             .when_some(self.on_click, |el, handler| {
-                el.cursor_pointer()
+                el.accessible_control(Role::Button, a11y_label, ring, None, None)
+                    .cursor_pointer()
                     .hover(|style| style.opacity(0.72))
                     .on_click(move |e, w, cx| handler(e, w, cx))
             })

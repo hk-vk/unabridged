@@ -21,6 +21,11 @@ impl Shell {
         let library_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search titles, authors or narrators")
         });
+        let settings_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search settings")
+                .clean_on_escape()
+        });
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
         let transcript_search = cx.new(|cx| {
@@ -28,6 +33,39 @@ impl Shell {
                 .placeholder("Search this chapter and chapter names")
                 .clean_on_escape()
         });
+        let font_system_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter installed fonts")
+                .clean_on_escape()
+        });
+        let font_import_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Google Font name, link, or .ttf/.otf URL")
+                .clean_on_escape()
+        });
+        let font_picker_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search fonts or type any Google Font name…")
+        });
+        let custom_fonts = fonts::load_manifest();
+        let mut recent_fonts = fonts::load_recent_fonts();
+        if recent_fonts.is_empty() {
+            fonts::push_recent_font(
+                &mut recent_fonts,
+                cx.theme().settings.read_along_font_family().as_ref(),
+            );
+        }
+        // Listing every installed font is slow; don't hold up the first window.
+        let text_system = cx.text_system().clone();
+        cx.spawn(async move |this, cx| {
+            let names = cx
+                .background_spawn(async move { text_system.all_font_names() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.system_fonts = fonts::installed_fonts(names, &this.custom_fonts);
+                cx.notify();
+            });
+        })
+        .detach();
         let subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::Theme::sync_system_appearance(window.appearance(), cx);
@@ -52,6 +90,14 @@ impl Shell {
                         } else if empty && this.page == Page::Search {
                             this.page = Page::Library;
                         }
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &settings_search,
+                |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
                         cx.notify();
                     }
                 },
@@ -85,6 +131,37 @@ impl Shell {
                     if matches!(event, InputEvent::PressEnter { .. }) {
                         this.submit_sign_in_address(cx);
                     }
+                },
+            ),
+            cx.subscribe(
+                &font_system_search,
+                |_: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &font_import_input,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.import_font_from_input(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &font_picker_input,
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.font_picker_cursor = 0;
+                        this.font_picker_scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        this.activate_font_picker_selection(window, cx);
+                    }
+                    _ => {}
                 },
             ),
         ];
@@ -131,6 +208,10 @@ impl Shell {
             connecting_after_sign_in: false,
             search,
             library_search,
+            settings_search,
+            settings_tab: views::settings::SettingsTab::Appearance,
+            settings_tab_pinned: false,
+            settings_scroll: Default::default(),
             transcript_search,
             transcript_search_scroll: Default::default(),
             transcript_match_cursor: None,
@@ -147,6 +228,11 @@ impl Shell {
             place_problem: None,
             place_elsewhere: None,
             book_menu: None,
+            book_menu_return_focus: None,
+            book_menu_needs_focus: false,
+            whats_new_return_focus: None,
+            whats_new_needs_focus: false,
+            feedback_return_focus: None,
             completed: None,
             download: None,
             player: None,
@@ -157,6 +243,22 @@ impl Shell {
             confirm_clear_downloads: false,
             confirm_speech_model: None,
             read_along_menu_open: None,
+            read_along_context_menu: None,
+            read_along_context_menu_return_focus: None,
+            read_along_context_menu_needs_focus: false,
+            custom_fonts,
+            recent_fonts,
+            system_fonts: Vec::new(),
+            font_system_search,
+            font_import_input,
+            font_import_busy: false,
+            font_import_notice: None,
+            font_picker_open: false,
+            font_picker_needs_focus: false,
+            font_picker_return_focus: None,
+            font_picker_input,
+            font_picker_cursor: 0,
+            font_picker_scroll: Default::default(),
             read_along_open: false,
             sleep_choice: "Off",
             prefs: backend::load_playback(),
@@ -178,6 +280,10 @@ impl Shell {
             covers_pending: Default::default(),
             palettes: Default::default(),
             media: Default::default(),
+            discord: Default::default(),
+            discord_sheet_open: false,
+            discord_return_focus: None,
+            discord_sheet_needs_focus: false,
             feedback: None,
             feedback_generation: 0,
             feedback_email: String::new(),
@@ -185,7 +291,11 @@ impl Shell {
         shell.restore(cx);
         shell.offer_whats_new(cx);
         // Closing the last window lets go of this view before the app quits.
-        cx.on_release(|shell, _| shell.keep_own_place()).detach();
+        cx.on_release(|shell, _| {
+            shell.keep_own_place();
+            crate::discord::shutdown();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             let mut shown_second = None;
@@ -299,6 +409,7 @@ impl Shell {
                             ticks = 0;
                         }
                         this.sync_media(cx);
+                        this.sync_discord();
                     })
                     .is_err()
                 {

@@ -20,7 +20,25 @@ fn environment(name: &str) -> anyhow::Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("{name} directory not found"))
 }
 
+/// Tests draw the whole app, which saves settings: keep them off this
+/// computer's own. `UNABRIDGED_TEST_REAL_DATA=1` is for the manual tests that
+/// want an already downloaded model.
+#[cfg(test)]
+fn scratch(name: &str) -> Option<PathBuf> {
+    std::env::var_os("UNABRIDGED_TEST_REAL_DATA")
+        .is_none()
+        .then(|| {
+            std::env::temp_dir()
+                .join(format!("unabridged-tests-{}", std::process::id()))
+                .join(name)
+        })
+}
+
 pub fn support() -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(folder) = scratch("support") {
+        return Ok(folder);
+    }
     #[cfg(target_os = "macos")]
     let root = environment("HOME")?.join("Library/Application Support");
     #[cfg(target_os = "windows")]
@@ -32,6 +50,10 @@ pub fn support() -> anyhow::Result<PathBuf> {
 }
 
 pub fn cache() -> anyhow::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(folder) = scratch("cache") {
+        return Ok(folder);
+    }
     #[cfg(target_os = "macos")]
     let root = environment("HOME")?.join("Library/Caches").join(FOLDER);
     #[cfg(target_os = "windows")]

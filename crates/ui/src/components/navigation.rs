@@ -3,12 +3,13 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::button::ClickHandler;
+use super::focus::{AccessibleControlExt as _, NavDirection, window_focus_ring};
 use crate::icon::{Icon, icon};
 use crate::metrics::{icon as icon_size, radius, size};
 use crate::theme::ActiveTheme;
@@ -31,8 +32,11 @@ pub struct SidebarItem {
     id: ElementId,
     icon: Icon,
     label: SharedString,
+    aria_label: Option<SharedString>,
     selected: bool,
     trailing: Option<AnyElement>,
+    focus_handle: Option<FocusHandle>,
+    arrow_nav: Option<(Vec<FocusHandle>, usize)>,
     on_click: Option<ClickHandler>,
 }
 
@@ -43,10 +47,19 @@ impl SidebarItem {
             id: id.into(),
             icon,
             label: label.into(),
+            aria_label: None,
             selected: false,
             trailing: None,
+            focus_handle: None,
+            arrow_nav: None,
             on_click: None,
         }
+    }
+
+    /// Overrides the accessibility label announced by screen readers.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
     }
 
     /// Marks the row as the current destination.
@@ -58,6 +71,13 @@ impl SidebarItem {
     /// Puts a small accessory (a status dot, a count) at the row's end.
     pub fn trailing(mut self, element: impl IntoElement) -> Self {
         self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    /// Wires Up/Down/Home/End focus movement across the sidebar's `handles`.
+    pub fn nav(mut self, handles: Vec<FocusHandle>, index: usize) -> Self {
+        self.focus_handle = handles.get(index).cloned();
+        self.arrow_nav = Some((handles, index));
         self
     }
 
@@ -74,11 +94,37 @@ impl SidebarItem {
 impl RenderOnce for SidebarItem {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (label_color, style) = if self.selected {
-            (theme.accent.on_tint, text::BODY_MEDIUM)
+        let dark = theme.appearance == crate::theme::Appearance::Dark;
+        let ring = window_focus_ring(cx);
+        // In dark mode, keep inactive sidebar rows calm and neutral so only
+        // the active destination pulls focus (Apple macOS sidebar hierarchy).
+        let (row_bg, icon_color, label_color, style) = if self.selected {
+            if dark {
+                (
+                    Some(crate::color::with_alpha(theme.colors.highlight, 0.085)),
+                    theme.accent.text,
+                    theme.colors.ink,
+                    text::BODY_MEDIUM,
+                )
+            } else {
+                (
+                    Some(theme.accent.tint),
+                    theme.accent.text,
+                    theme.accent.on_tint,
+                    text::BODY_MEDIUM,
+                )
+            }
+        } else if dark {
+            (
+                None,
+                theme.colors.ink_secondary,
+                theme.colors.ink.opacity(0.84),
+                text::BODY,
+            )
         } else {
-            (theme.colors.ink, text::BODY)
+            (None, theme.accent.text, theme.colors.ink, text::BODY)
         };
+        let a11y_label = self.aria_label.unwrap_or_else(|| self.label.clone());
         div()
             .id(self.id)
             .flex()
@@ -87,12 +133,12 @@ impl RenderOnce for SidebarItem {
             .px(px(SIDEBAR_ROW_PADDING))
             .gap(px(SIDEBAR_ROW_GAP))
             .rounded(px(radius::ROW))
-            .when(self.selected, |el| el.bg(theme.accent.tint))
+            .when_some(row_bg, |el, bg| el.bg(bg))
             .child(
                 icon(self.icon)
                     .flex_none()
                     .size(px(icon_size::MEDIUM))
-                    .text_color(theme.accent.text),
+                    .text_color(icon_color),
             )
             .child(
                 div()
@@ -105,19 +151,35 @@ impl RenderOnce for SidebarItem {
             )
             .children(self.trailing)
             .when_some(self.on_click, |el, handler| {
-                // The selected row already has its tint; other rows show the
-                // window fill under the pointer so the hover is visible.
+                // The selected row already has its pill; other rows show a
+                // subtle neutral fill under the pointer.
                 let selected = self.selected;
                 let fill = theme.colors.fill;
-                el.cursor_pointer()
-                    .hover(move |style| {
-                        if selected {
-                            style.opacity(0.86)
-                        } else {
-                            style.bg(fill)
-                        }
-                    })
-                    .on_click(move |e, w, cx| handler(e, w, cx))
+                el.accessible_control(
+                    Role::Button,
+                    a11y_label,
+                    ring,
+                    None,
+                    self.focus_handle.as_ref(),
+                )
+                .aria_selected(selected)
+                .aria_toggled(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .when_some(self.arrow_nav, |el, (handles, index)| {
+                    el.arrow_nav(handles, index, NavDirection::Vertical, false)
+                })
+                .cursor_pointer()
+                .hover(move |style| {
+                    if selected {
+                        style.opacity(0.92)
+                    } else {
+                        style.bg(fill)
+                    }
+                })
+                .on_click(move |e, w, cx| handler(e, w, cx))
             })
     }
 }
@@ -135,10 +197,21 @@ impl SidebarHeader {
 
 impl RenderOnce for SidebarHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let label = self.0.clone();
+        let color = if theme.appearance == crate::theme::Appearance::Dark {
+            theme.colors.ink_secondary.opacity(0.85)
+        } else {
+            theme.colors.ink_secondary
+        };
         div()
+            .id(SharedString::from(format!("sidebar-header-{}", self.0)))
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(label)
             .px(px(SIDEBAR_ROW_PADDING))
             .pb(px(SIDEBAR_HEADER_BOTTOM))
-            .text_color(cx.theme().colors.ink_secondary)
+            .text_color(color)
             .type_style(text::FOOTNOTE_STRONG)
             .child(self.0)
     }
@@ -169,6 +242,7 @@ impl Toolbar {
 
 impl RenderOnce for Toolbar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let title_label = self.title.clone();
         div()
             .flex()
             .flex_none()
@@ -178,6 +252,10 @@ impl RenderOnce for Toolbar {
             .gap(px(TOOLBAR_GAP))
             .child(
                 div()
+                    .id("toolbar-page-title")
+                    .role(Role::Heading)
+                    .aria_level(1)
+                    .aria_label(title_label)
                     .text_color(cx.theme().colors.ink)
                     .type_style(text::PAGE_TITLE)
                     .child(self.title),
@@ -227,12 +305,23 @@ impl SectionHeader {
 impl RenderOnce for SectionHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let ring = window_focus_ring(cx);
+        let heading_label = match &self.detail {
+            Some(detail) => SharedString::from(format!("{}, {}", self.title, detail)),
+            None => self.title.clone(),
+        };
+        let heading_id = SharedString::from(format!("{:?}-heading", self.id));
+        let section_title = self.title.clone();
         div()
             .flex()
             .justify_between()
             .items_baseline()
             .child(
                 div()
+                    .id(heading_id)
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(heading_label)
                     .flex()
                     .items_baseline()
                     .gap(px(12.))
@@ -252,11 +341,19 @@ impl RenderOnce for SectionHeader {
                     }),
             )
             .when_some(self.action, |el, (label, handler)| {
+                let action_label = format!("{label}, {section_title}");
                 el.child(
                     div()
                         .id(self.id)
+                        .px(px(6.))
+                        .py(px(2.))
+                        .mr(px(-6.))
+                        .rounded(px(radius::POPUP))
                         .text_color(theme.accent.text)
                         .type_style(text::BODY)
+                        .accessible_control(Role::Button, action_label, ring, None, None)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.75))
                         .child(label)
                         .on_click(move |e, w, cx| handler(e, w, cx)),
                 )

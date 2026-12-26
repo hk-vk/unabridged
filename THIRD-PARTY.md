@@ -11,6 +11,12 @@ includes or builds on the following, each under its own license.
 | [gpui-pre-macos](https://crates.io/crates/gpui-pre-macos) 0.3.12, from [Zed](https://github.com/zed-industries/zed) | Apache-2.0 | `vendor/gpui-pre-macos`, with a three-line patch described in `vendor/README.md` |
 | [Allo](https://allo.joshpuckett.me) by Josh Puckett | SIL OFL 1.1 | `assets/fonts/allo` |
 | [Literata](https://github.com/googlefonts/literata) | SIL OFL 1.1 | `assets/fonts/literata` |
+| [Source Serif 4](https://github.com/adobe-fonts/source-serif) by Adobe | SIL OFL 1.1 | `assets/fonts/source-serif-4` |
+| [Newsreader](https://github.com/productiontype/Newsreader) by Production Type | SIL OFL 1.1 | `assets/fonts/newsreader` |
+| [Source Sans 3](https://github.com/adobe-fonts/source-sans) by Adobe | SIL OFL 1.1 | `assets/fonts/source-sans-3` |
+| [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next-font) by Braille Institute | SIL OFL 1.1 | `assets/fonts/atkinson-hyperlegible-next` |
+| [Lexend](https://github.com/googlefonts/lexend) | SIL OFL 1.1 | `assets/fonts/lexend` |
+| [IBM Plex Sans](https://github.com/IBM/plex) by IBM, Linux only | SIL OFL 1.1 | `assets/fonts/ibm-plex-sans` |
 | [Hugeicons](https://hugeicons.com) free set | MIT | `assets/icons` |
 | Rust crates listed in `Cargo.lock` | Their own licenses, mostly MIT and/or Apache-2.0 | Compiled into the app |
 | [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Unlicense / MIT | Local speech inference |
