@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.0
+
 - **Show what you're listening to on Discord.** Put your book, chapter and live progress on your Discord profile. Connect your account and it shows on the web, phone and desktop, or just keep Discord open on the same computer. Choose what appears, and hide any book you'd rather keep to yourself from its right-click menu. It's off until you turn it on in Settings.
 - **Read along in a font you love.** Pick from six reading fonts, including Atkinson Hyperlegible Next and Lexend, which are made to be easier to read. Or use any font on your computer, or add one from Google Fonts, a link or a file. Press ⌘⇧F (Ctrl+Shift+F) to search them all, with a live preview as you go.
 - **Bigger read along text.** Three new sizes, up to 2.3×, for reading from further away.
