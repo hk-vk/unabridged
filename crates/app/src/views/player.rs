@@ -1694,6 +1694,8 @@ pub(crate) fn read_along_list(
     let mut list = div()
         .id(id)
         .size_full()
+        .min_w_0()
+        .overflow_x_hidden()
         .overflow_y_scroll()
         .track_scroll(&follow.scroll)
         .when(!mini, |el| {
@@ -1729,19 +1731,23 @@ pub(crate) fn read_along_list(
     for (index, line) in job.lines.iter().enumerate() {
         let target = (line.start / duration).clamp(0., 1.) as f32;
         // The phrases of a sentence sit together; a new sentence stands off.
-        let slot = div().flex_none().mt(px(match (index, line.opens, mini) {
-            (0, ..) => 0.,
-            _ if !word_by_word => {
-                if mini {
-                    10.
-                } else {
-                    14.
+        let slot = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .mt(px(match (index, line.opens, mini) {
+                (0, ..) => 0.,
+                _ if !word_by_word => {
+                    if mini {
+                        10.
+                    } else {
+                        14.
+                    }
                 }
-            }
-            (_, true, true) => 12.,
-            (_, true, false) => 18.,
-            (_, false, _) => 2.,
-        }));
+                (_, true, true) => 12.,
+                (_, true, false) => 18.,
+                (_, false, _) => 2.,
+            }));
         if heights_known
             && !near_view(index)
             && let Some(item) = follow.scroll.bounds_for_item(index)
@@ -1771,6 +1777,8 @@ pub(crate) fn read_along_list(
         };
         let row = div()
             .id((id, index))
+            .w_full()
+            .min_w_0()
             .opacity(edge_fade(index))
             .when(visible, |el| {
                 el.accessible_control(
@@ -1784,7 +1792,8 @@ pub(crate) fn read_along_list(
                 .aria_selected(current == Some(index))
             })
             .cursor_pointer()
-            .px(px(8.))
+            .pl(px(8.))
+            .pr(px(12.))
             .py(px(if mini { 3. } else { 4. }))
             .rounded(px(8.))
             .hover(|style| style.bg(palette.on_field_track))
@@ -1853,7 +1862,11 @@ pub(crate) fn read_along_list(
                 palette.on_field,
             )
         } else {
-            div().child(line.text.clone()).into_any_element()
+            div()
+                .w_full()
+                .min_w_0()
+                .child(line.text.clone())
+                .into_any_element()
         };
         list = list.child(slot.child(match revealing {
             Some(t) => {
