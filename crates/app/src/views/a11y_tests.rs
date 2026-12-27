@@ -955,3 +955,111 @@ fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext)
     );
     assert_eq!(view(cx), (true, 96));
 }
+
+#[gpui::test]
+fn explore_switches_picks_and_pages_through_a_row(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let books = |name: &str, count: usize| -> Vec<audible::models::Product> {
+        (0..count)
+            .map(|n| {
+                serde_json::from_value(serde_json::json!({
+                    "asin": format!("{name}{n}"), "title": format!("{name} {n}"),
+                }))
+                .unwrap()
+            })
+            .collect()
+    };
+    let picks = books("PICK", 5)
+        .into_iter()
+        .map(|product| audible::api::home::Pick {
+            reason: "Based on your listening".into(),
+            product,
+        })
+        .collect();
+    shell.update(cx, |shell, cx| {
+        shell.explore_feed = Some(backend::ExploreFeed::new(
+            audible::api::home::HomeFeed {
+                picks,
+                new_releases: books("NEW", 20),
+                popular: books("POPULAR", 2),
+                best_sellers: Vec::new(),
+            },
+            Vec::new(),
+            "english",
+            None,
+        ));
+        shell.page = Page::Explore;
+        cx.notify();
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell.explore_pick().unwrap().product.asin.to_string()
+        })
+    };
+    assert_eq!(shown(cx), "PICK0");
+    // The last small cover, at the banner's bottom right.
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let last_pick = point(px(width - 36. - 28. - 26.), px(52. + 24. + 28. + 158.));
+    cx.simulate_click(last_pick, gpui_kit::Modifiers::none());
+    draw(cx);
+    assert_eq!(shown(cx), "PICK4");
+
+    let scrolled =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.explore_shelves[0].at());
+    assert_eq!(scrolled(cx), 0.);
+    let more = point(px(width - 36. - 14.), px(52. + 24. + 240. + 36. + 14.));
+    cx.simulate_click(more, gpui_kit::Modifiers::none());
+    draw(cx);
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    draw(cx);
+    let screenful = scrolled(cx);
+    assert!(screenful > 300., "More should bring in the next covers");
+    // The wheel goes on scrolling the page, not the row under the pointer.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: point(px(width / 2.), px(450.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..Default::default()
+    });
+    draw(cx);
+    assert_eq!(scrolled(cx), screenful);
+}
+
+#[gpui::test]
+fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let feed = |asin: &str, warning: Option<&str>| {
+        let book = serde_json::json!({"asin": asin, "title": asin});
+        backend::ExploreFeed::new(
+            audible::api::home::HomeFeed {
+                new_releases: vec![serde_json::from_value(book).unwrap()],
+                ..Default::default()
+            },
+            Vec::new(),
+            "english",
+            warning.map(str::to_owned),
+        )
+    };
+    let shown = |shell: &Shell| shell.explore_pick().unwrap().product.asin.to_string();
+    shell.update(cx, |shell, cx| {
+        shell.receive_explore(feed("SAVED", None), cx);
+        shell.receive_explore(feed("NEWER", None), cx);
+        assert_eq!(shown(shell), "NEWER");
+        // Part of a page doesn't replace a whole one.
+        shell.receive_explore(
+            feed("PARTIAL", Some("Genres are unavailable right now.")),
+            cx,
+        );
+        assert_eq!(shown(shell), "NEWER");
+        // Scrolled down: it stays as it is until Explore is opened again.
+        shell.scrolls[Page::Explore as usize].set_offset(point(px(0.), px(-200.)));
+        shell.receive_explore(feed("LATEST", None), cx);
+        assert_eq!(shown(shell), "NEWER");
+        shell.load_explore(cx);
+        assert_eq!(shown(shell), "LATEST");
+    });
+}

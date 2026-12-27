@@ -11,6 +11,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **A tidier list.** Every book takes one neat line with its time left or length, so more of them fit. The Continue listening card follows the view too: compact above a list, larger above covers.
 - **Sliders are easier to drag.** They keep following the pointer when it strays above or below them, in the player too.
 - **A New releases page.** Choose See all next to New releases in Explore to see what's popular from the last four weeks, or everything newest first. Pick a genre and a language, and see which books are already in your library.
+- **More to find in Explore.** The banner shows books Audible picked for you and why, and new rows show what's most popular and the bestsellers. Scroll a row sideways or use its arrows to see more. Where Audible doesn't offer these, Explore shows new releases as before. It opens straight away with what it showed last time, and gets the latest in the background.
 - **Explore shows books you can listen to now.** In some stores, New releases was full of books that weren't out yet.
 - **Going back keeps your place.** Open a book from a long list and come back to the same spot, not somewhere else on the page.
 - **The play button on covers is visible in light mode.** Its arrow was white on white.

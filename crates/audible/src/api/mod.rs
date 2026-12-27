@@ -9,6 +9,7 @@
 pub mod catalog;
 pub mod content;
 pub mod finished;
+pub mod home;
 pub mod library;
 pub mod position;
 pub mod releases;

@@ -2157,39 +2157,144 @@ pub fn save_appearance(settings: ui::ThemeSettings, version: u64) -> anyhow::Res
     write_json(&appearance_path()?, &AppearanceRecord::from(settings))
 }
 
+/// A row of books in Explore.
+pub struct Shelf {
+    pub title: &'static str,
+    pub books: Vec<audible::models::Product>,
+}
+
 pub struct ExploreFeed {
     pub genres: Vec<audible::models::Category>,
-    pub new_releases: Vec<audible::models::Product>,
+    /// The banner's books: Audible's picks for the listener, or the latest
+    /// release in stores without any.
+    pub picks: Vec<audible::api::home::Pick>,
+    /// New releases first, then the rest. None is empty.
+    pub shelves: Vec<Shelf>,
     /// The store's main language, as Audible names it on products.
     pub language: &'static str,
     pub warning: Option<String>,
 }
 
-pub fn explore() -> anyhow::Result<ExploreFeed> {
+impl ExploreFeed {
+    pub fn new(
+        mut home: audible::api::home::HomeFeed,
+        genres: Vec<audible::models::Category>,
+        language: &'static str,
+        warning: Option<String>,
+    ) -> Self {
+        // New releases from the store's list can repeat books in Audible's rows.
+        let mut seen: std::collections::HashSet<_> = (home.picks.iter())
+            .map(|pick| pick.product.asin.clone())
+            .collect();
+        for books in [
+            &mut home.new_releases,
+            &mut home.popular,
+            &mut home.best_sellers,
+        ] {
+            books.retain(|book| seen.insert(book.asin.clone()));
+        }
+        if home.picks.is_empty() && !home.new_releases.is_empty() {
+            home.picks.push(audible::api::home::Pick {
+                reason: "New release".into(),
+                product: home.new_releases.remove(0),
+            });
+        }
+        let shelves = [
+            (NEW_RELEASES, home.new_releases),
+            ("Most popular", home.popular),
+            ("Bestsellers", home.best_sellers),
+        ];
+        Self {
+            genres,
+            picks: home.picks,
+            shelves: shelves
+                .into_iter()
+                .filter(|(_, books)| !books.is_empty())
+                .map(|(title, books)| Shelf { title, books })
+                .collect(),
+            language,
+            warning,
+        }
+    }
+
+    pub fn books(&self) -> impl Iterator<Item = &audible::models::Product> {
+        let shelved = self.shelves.iter().flat_map(|shelf| &shelf.books);
+        self.picks.iter().map(|pick| &pick.product).chain(shelved)
+    }
+}
+
+/// Explore as it's kept between launches.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedExplore {
+    home: audible::api::home::HomeFeed,
+    genres: Vec<audible::models::Category>,
+}
+
+fn explore_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("explore.json"))
+}
+
+/// Explore as this account last saw it, read from disk only.
+pub fn cached_explore(key: &str) -> Option<ExploreFeed> {
+    let saved = std::fs::read(explore_path(key).ok()?).ok()?;
+    let saved: SavedExplore = serde_json::from_slice(&saved).ok()?;
+    let credentials = store().ok()?.load(PROFILE).ok()??;
+    let language = credentials.marketplace.language();
+    Some(ExploreFeed::new(saved.home, saved.genres, language, None))
+}
+
+/// Fetches Explore and keeps it for [`cached_explore`].
+pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = rt.enter();
     let client = Audible::from_store(store()?, PROFILE)?
         .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
-    let genres = rt.block_on(client.categories());
-    let releases = rt.block_on(client.newest_releases(None, today(), 20));
+    // Fetched while the rest is.
+    let genres = rt.spawn({
+        let client = client.clone();
+        async move { client.categories().await }
+    });
+    // Not every store has Audible's home page, and it can change without
+    // notice, so Explore does without it when it must.
+    let mut home = rt.block_on(client.home_feed()).unwrap_or_default();
     let language = client.marketplace().language();
-    let warning = match (&genres, &releases) {
-        (Err(_), Err(_)) => {
+    let mut no_releases = false;
+    if home.new_releases.is_empty() {
+        match rt.block_on(client.newest_releases(None, today(), 20)) {
+            Ok(releases) => home.new_releases = in_language(releases, language),
+            Err(_) => no_releases = true,
+        }
+    }
+    let genres = rt.block_on(genres)?;
+    let warning = match (&genres, no_releases) {
+        (Err(_), true) => {
             Some("Explore is unavailable right now. Search is still available.".into())
         }
-        (Err(_), _) => Some("Genres are unavailable right now.".into()),
-        (_, Err(_)) => Some("New releases are unavailable right now.".into()),
-        _ => None,
+        (Err(_), false) => Some("Genres are unavailable right now.".into()),
+        (Ok(_), true) => Some("New releases are unavailable right now.".into()),
+        (Ok(_), false) => None,
     };
-    Ok(ExploreFeed {
+    let saved = SavedExplore {
+        home,
         genres: genres.unwrap_or_default(),
-        new_releases: in_language(releases.unwrap_or_default(), language),
+    };
+    if warning.is_none()
+        && let Ok(path) = explore_path(key)
+    {
+        let _ = write_json(&path, &saved);
+    }
+    Ok(ExploreFeed::new(
+        saved.home,
+        saved.genres,
         language,
         warning,
-    })
+    ))
 }
+
+/// The shelf with a page of its own.
+pub const NEW_RELEASES: &str = "New releases";
 
 /// The books in `language`, or all of them when none are.
 fn in_language(

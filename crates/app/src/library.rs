@@ -20,6 +20,7 @@ impl Shell {
                     }
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
+                    this.load_explore(cx);
                     cx.notify();
                 });
             }
@@ -35,9 +36,7 @@ impl Shell {
                     Err(error) => Account::Error(error.to_string()),
                 };
                 this.index_covers(cx);
-                if this.page == Page::Explore {
-                    this.load_explore(cx);
-                }
+                this.load_explore(cx);
                 cx.notify();
             });
         })
@@ -244,6 +243,8 @@ impl Shell {
         self.close_player(cx);
         self.pending_purchase = None;
         self.explore_feed = None;
+        self.explore_waiting = None;
+        self.explore_fetched = None;
         self.releases = Default::default();
         self.search_results.clear();
         self.page = Page::Library;
@@ -448,9 +449,7 @@ impl Shell {
                     Err(error) => Account::Error(error.to_string()),
                 };
                 this.index_covers(cx);
-                if this.page == Page::Explore {
-                    this.load_explore(cx);
-                }
+                this.load_explore(cx);
                 cx.notify();
             });
         })
@@ -496,31 +495,104 @@ impl Shell {
         .detach();
     }
 
+    /// Gets Explore ready: what it showed last time at once, then what's new.
+    /// Called at launch, so it's there by the time it's opened, and on opening.
     pub(crate) fn load_explore(&mut self, cx: &mut Context<Self>) {
-        if self.explore_loading
-            || self.explore_feed.is_some()
-            || !matches!(self.account, Account::Ready(_))
-        {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+        if let Some(feed) = self.explore_waiting.take() {
+            self.show_explore(feed, cx);
+        }
+        let Account::Ready(library) = &self.account else {
+            return;
+        };
+        let fresh = self.explore_feed.is_some()
+            && self.explore_fetched.is_some_and(|at| at.elapsed() < FRESH);
+        if self.explore_loading || fresh || library.is_own_files() {
             return;
         }
+        let key = library.account_key.clone();
+        let first = self.explore_feed.is_none();
         self.explore_loading = true;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async { backend::explore() }).await;
+            if first {
+                let account = key.clone();
+                let cached = cx
+                    .background_spawn(async move { backend::cached_explore(&account) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(feed) = cached
+                        && this.is_account(&key)
+                    {
+                        this.show_explore(feed, cx);
+                    }
+                });
+            }
+            let account = key.clone();
+            let result = cx
+                .background_spawn(async move { backend::explore(&account) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.explore_loading = false;
-                match result {
-                    Ok(feed) => {
-                        this.explore_feed = Some(feed);
-                        this.index_covers(cx);
-                    }
-                    Err(error) => {
-                        this.search_message = Some(format!("Could not load Explore: {error}"))
-                    }
+                if !this.is_account(&key) {
+                    // Another account signed in meanwhile.
+                    this.load_explore(cx);
+                } else if let Ok(feed) = result {
+                    this.explore_fetched = Some(std::time::Instant::now());
+                    this.receive_explore(feed, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn is_account(&self, key: &str) -> bool {
+        matches!(&self.account, Account::Ready(library) if library.account_key == key)
+    }
+
+    /// Shows newly fetched books, unless that would move the page under
+    /// someone looking through it: then they wait until Explore is next opened.
+    pub(crate) fn receive_explore(&mut self, feed: backend::ExploreFeed, cx: &mut Context<Self>) {
+        let Some(shown) = &self.explore_feed else {
+            return self.show_explore(feed, cx);
+        };
+        // What's shown is better than part of what's new.
+        let same = shown
+            .books()
+            .map(|book| &book.asin)
+            .eq(feed.books().map(|b| &b.asin));
+        if feed.warning.is_some() || same {
+            return;
+        }
+        let browsing = self.explore_picked != 0
+            || self.explore_shelves.iter().any(|shelf| shelf.at() > 0.)
+            || self.scrolls[Page::Explore as usize].offset().y < px(0.);
+        if browsing {
+            self.explore_waiting = Some(feed);
+        } else {
+            self.show_explore(feed, cx);
+        }
+    }
+
+    fn show_explore(&mut self, feed: backend::ExploreFeed, cx: &mut Context<Self>) {
+        // The covers in view first, so they're there when the page opens.
+        let first: Vec<_> = (feed.picks.iter().take(1).map(|pick| &pick.product))
+            .chain(
+                feed.shelves
+                    .iter()
+                    .take(1)
+                    .flat_map(|shelf| shelf.books.iter().take(6)),
+            )
+            .map(|book| book.asin.clone())
+            .collect();
+        self.explore_feed = Some(feed);
+        self.explore_picked = 0;
+        self.explore_shelves = Default::default();
+        self.index_covers(cx);
+        for asin in &first {
+            self.request_cover(asin, cx);
+        }
+        cx.notify();
     }
 
     pub(crate) fn browse_genre(
@@ -586,12 +658,15 @@ impl Shell {
             })
             .detach();
         }
-        let releases = self.explore_feed.iter().flat_map(|feed| &feed.new_releases);
+        let explored = self
+            .explore_feed
+            .iter()
+            .flat_map(backend::ExploreFeed::books);
         let products = library
             .items
             .iter()
             .map(|item| &item.product)
-            .chain(releases)
+            .chain(explored)
             .chain(self.releases.products())
             .chain(&self.search_results);
         for item in products {
@@ -606,8 +681,8 @@ impl Shell {
 
     pub(crate) fn request_cover(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
         // Each completion redraws the viewport. Only books still visible
-        // compete for the free slot, even after a long scroll.
-        if self.covers_pending.len() >= 4 {
+        // compete for the free slots, even after a long scroll.
+        if self.covers_pending.len() >= 8 {
             return;
         }
         let Some(url) = self.cover_urls.remove(asin) else {
@@ -634,16 +709,13 @@ impl Shell {
                 let _ = this.update(cx, |this, cx| {
                     this.palettes
                         .insert(key.clone(), ui::theme::BookPalette::from_cover_color(color));
-                    let featured = this
-                        .explore_feed
-                        .as_ref()
-                        .and_then(|feed| feed.new_releases.first());
+                    let featured = this.explore_pick();
                     if this
                         .player
                         .as_ref()
                         .is_some_and(|player| player.asin == key)
                         || this.completed.as_ref().is_some_and(|done| done.asin == key)
-                        || featured.is_some_and(|item| item.asin == key)
+                        || featured.is_some_and(|pick| pick.product.asin == key)
                     {
                         cx.notify();
                     }

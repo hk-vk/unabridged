@@ -361,6 +361,12 @@ struct Shell {
     showing_search: bool,
     explore_feed: Option<backend::ExploreFeed>,
     explore_loading: bool,
+    /// Newer books for Explore, for when it's next opened.
+    explore_waiting: Option<backend::ExploreFeed>,
+    explore_fetched: Option<std::time::Instant>,
+    /// Which of the banner's books it shows.
+    explore_picked: usize,
+    explore_shelves: [views::explore::ShelfScroll; 3],
     releases: releases::Releases,
     /// Which books All books shows, until the app quits.
     library_filter: library_view::Filter,

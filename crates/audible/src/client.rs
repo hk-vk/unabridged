@@ -329,6 +329,12 @@ impl Audible {
         Ok(creds.access_token.clone())
     }
 
+    /// Audible's own home page for this listener: picks for them, new releases,
+    /// what's popular and best sellers.
+    pub async fn home_feed(&self) -> Result<crate::api::home::HomeFeed> {
+        crate::api::home::feed(&self.http).await
+    }
+
     /// Titles out in the last four weeks, best sellers first.
     pub async fn popular_releases(
         &self,
