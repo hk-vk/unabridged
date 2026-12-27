@@ -76,6 +76,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_library(cx);
+                    this.refresh_explore(cx);
                 }
             }),
             cx.subscribe(

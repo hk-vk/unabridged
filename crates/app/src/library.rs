@@ -498,10 +498,15 @@ impl Shell {
     /// Gets Explore ready: what it showed last time at once, then what's new.
     /// Called at launch, so it's there by the time it's opened, and on opening.
     pub(crate) fn load_explore(&mut self, cx: &mut Context<Self>) {
-        const FRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
         if let Some(feed) = self.explore_waiting.take() {
             self.show_explore(feed, cx);
         }
+        self.refresh_explore(cx);
+    }
+
+    /// Fetches Explore again when what it has is over an hour old.
+    pub(crate) fn refresh_explore(&mut self, cx: &mut Context<Self>) {
+        const FRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
         let Account::Ready(library) = &self.account else {
             return;
         };

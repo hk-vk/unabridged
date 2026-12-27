@@ -1059,6 +1059,9 @@ fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContex
         shell.scrolls[Page::Explore as usize].set_offset(point(px(0.), px(-200.)));
         shell.receive_explore(feed("LATEST", None), cx);
         assert_eq!(shown(shell), "NEWER");
+        // Coming back to the app leaves the page alone too.
+        shell.refresh_explore(cx);
+        assert_eq!(shown(shell), "NEWER");
         shell.load_explore(cx);
         assert_eq!(shown(shell), "LATEST");
     });
