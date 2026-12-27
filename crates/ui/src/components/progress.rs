@@ -179,6 +179,8 @@ impl RenderOnce for Scrubber {
         });
 
         let height = self.hit.max(self.knob);
+        let overhang = px(-self.knob / 2.0);
+        let grab_selector = format!("{}-grab", self.id);
         div()
             .id(self.id)
             .relative()
@@ -294,13 +296,24 @@ impl RenderOnce for Scrubber {
                             set_handler((*v as f32 / 100.0).clamp(0.0, 1.0), window, cx);
                         }
                     })
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        window.prevent_default();
-                        dragging.set(true);
-                        if let Some(b) = down_bounds.get() {
-                            down(fraction_at(b, event.position.x), window, cx);
-                        }
-                    })
+                    // As wide as the knob reaches: half of it hangs past each end.
+                    .child(
+                        div()
+                            .debug_selector(|| grab_selector)
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(overhang)
+                            .right(overhang)
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                window.prevent_default();
+                                dragging.set(true);
+                                if let Some(b) = down_bounds.get() {
+                                    down(fraction_at(b, event.position.x), window, cx);
+                                }
+                            }),
+                    )
             })
     }
 }

@@ -829,7 +829,8 @@ fn view_panel(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    // Clear of the knob, which hangs past the slider's ends.
+                    .gap(px(8.))
                     .child(size_button("smaller-covers", "Smaller covers", 9., false))
                     .child(
                         div().flex_1().child(

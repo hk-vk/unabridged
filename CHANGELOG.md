@@ -12,7 +12,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **Sort and filter your books.** Order them by recently added, recently listened, title, author or length. In All books, show just the ones you haven't finished, the ones you have, or your podcasts.
 - **A tidier list.** Each book now fits on one neat row with its narrator and the time you have left, so you can see more of your library at once.
 - **Pick up where you were browsing.** Open a book from a long list, go back, and you're in the same spot.
-- **Sliders are easier to drag.** They keep following your pointer when it drifts off the line, in the player too.
+- **Sliders are easier to drag.** Grab any part of the round handle, and it keeps following your pointer when it drifts off the line, in the player too.
 - **The play button on covers is easy to see in light mode.** Its arrow was white on white.
 - **Search fits in small windows.** It gets narrower when there's less room, so it no longer slides under the window's buttons on Windows and Linux.
 

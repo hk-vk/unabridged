@@ -979,6 +979,24 @@ fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext)
     });
     redraw(cx);
 
+    // The knob hangs past the slider's end, and can be grabbed there too.
+    for (from_right, size) in [(true, 96), (false, 240)] {
+        let slider = cx.debug_bounds("cover-size-grab").unwrap();
+        let (right, left) = (slider.right() - px(2.), slider.left() + px(2.));
+        let (from, to) = if from_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let y = slider.center().y;
+        let (button, none) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+        cx.simulate_mouse_down(point(from, y), button, none);
+        cx.simulate_mouse_move(point(to, y), button, none);
+        cx.simulate_mouse_up(point(to, y), button, none);
+        redraw(cx);
+        assert_eq!(view(cx).1, size, "dragged from {from:?} to {to:?}");
+    }
+
     // A drag goes on when the pointer leaves the slider.
     let menu_right = width - 28. - 320. - 12.;
     let slider_y = (90..230).step_by(4).find(|y| {
