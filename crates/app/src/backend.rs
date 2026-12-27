@@ -1414,6 +1414,19 @@ mod tests {
         assert_eq!(denying.reads.load(Ordering::SeqCst), 2);
     }
     #[test]
+    fn only_a_passing_failure_leaves_a_stores_home_page_in_doubt() {
+        let api = |status| audible::Error::Api {
+            status,
+            message: String::new(),
+        };
+        assert!(may_pass(&api(503)));
+        assert!(may_pass(&audible::Error::RateLimited { retry_after: None }));
+        assert!(!may_pass(&api(400)));
+        assert!(!may_pass(&audible::Error::NotFound {
+            message: String::new()
+        }));
+    }
+    #[test]
     fn position_cache_round_trips_and_account_paths_reject_traversal() {
         assert!(account_directory("../other-account").is_err());
         let dir =
@@ -2173,6 +2186,8 @@ pub struct ExploreFeed {
     /// The store's main language, as Audible names it on products.
     pub language: &'static str,
     pub warning: Option<String>,
+    /// Whether everything the store has was fetched.
+    pub complete: bool,
 }
 
 impl ExploreFeed {
@@ -2213,6 +2228,7 @@ impl ExploreFeed {
                 .map(|(title, books)| Shelf { title, books })
                 .collect(),
             language,
+            complete: warning.is_none(),
             warning,
         }
     }
@@ -2243,7 +2259,17 @@ pub fn cached_explore(key: &str) -> Option<ExploreFeed> {
     Some(ExploreFeed::new(saved.home, saved.genres, language, None))
 }
 
-/// Fetches Explore and keeps it for [`cached_explore`].
+/// Whether a request that failed this way may work in a moment, so its failure
+/// says nothing about what the store has.
+fn may_pass(error: &audible::Error) -> bool {
+    match error {
+        audible::Error::Network(_) | audible::Error::RateLimited { .. } => true,
+        audible::Error::Api { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// Fetches Explore, and keeps it for [`cached_explore`] when it's complete.
 pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -2258,7 +2284,9 @@ pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
     });
     // Not every store has Audible's home page, and it can change without
     // notice, so Explore does without it when it must.
-    let mut home = rt.block_on(client.home_feed()).unwrap_or_default();
+    let home = rt.block_on(client.home_feed());
+    let missed_home = home.as_ref().is_err_and(may_pass);
+    let mut home = home.unwrap_or_default();
     let language = client.marketplace().language();
     let mut no_releases = false;
     if home.new_releases.is_empty() {
@@ -2280,17 +2308,13 @@ pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
         home,
         genres: genres.unwrap_or_default(),
     };
-    if warning.is_none()
-        && let Ok(path) = explore_path(key)
-    {
+    let complete = warning.is_none() && !missed_home;
+    if complete && let Ok(path) = explore_path(key) {
         let _ = write_json(&path, &saved);
     }
-    Ok(ExploreFeed::new(
-        saved.home,
-        saved.genres,
-        language,
-        warning,
-    ))
+    let mut feed = ExploreFeed::new(saved.home, saved.genres, language, warning);
+    feed.complete = complete;
+    Ok(feed)
 }
 
 /// The shelf with a page of its own.

@@ -1032,6 +1032,35 @@ fn explore_switches_picks_and_pages_through_a_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn explore_is_fetched_again_after_part_of_it_was_missing(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let feed = |asin: &str, complete: bool| {
+        let book = serde_json::json!({"asin": asin, "title": asin});
+        let home = audible::api::home::HomeFeed {
+            new_releases: vec![serde_json::from_value(book).unwrap()],
+            ..Default::default()
+        };
+        let mut feed = backend::ExploreFeed::new(home, Vec::new(), "english", None);
+        feed.complete = complete;
+        feed
+    };
+    let shown = |shell: &Shell| shell.explore_pick().unwrap().product.asin.to_string();
+    shell.update(cx, |shell, cx| {
+        // Better than nothing, but not recent enough to leave for an hour.
+        shell.receive_explore(feed("PART", false), cx);
+        assert_eq!(shown(shell), "PART");
+        assert!(shell.explore_fetched.is_none());
+        shell.receive_explore(feed("WHOLE", true), cx);
+        assert_eq!(shown(shell), "WHOLE");
+        assert!(shell.explore_fetched.is_some());
+        shell.explore_fetched = None;
+        shell.receive_explore(feed("PART", false), cx);
+        assert_eq!(shown(shell), "WHOLE");
+        assert!(shell.explore_fetched.is_none());
+    });
+}
+
+#[gpui::test]
 fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
     let feed = |asin: &str, warning: Option<&str>| {

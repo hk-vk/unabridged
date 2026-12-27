@@ -2,6 +2,9 @@
 //! except playback.
 use crate::*;
 
+/// How long Explore and New releases go before they're fetched again.
+pub(crate) const STORE_FRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 impl Shell {
     pub(crate) fn restore(&mut self, cx: &mut Context<Self>) {
         self.account = Account::Loading;
@@ -11,6 +14,7 @@ impl Shell {
             self.load_own_files(cx);
             return;
         }
+        self.refreshing = true;
         cx.spawn(async move |this, cx| {
             // Reading positions for a large library can involve hundreds of files.
             if let Some(library) = cx.background_spawn(async { backend::cached() }).await {
@@ -20,12 +24,13 @@ impl Shell {
                     }
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
-                    this.load_explore(cx);
+                    this.show_saved_explore(cx);
                     cx.notify();
                 });
             }
             let result = cx.background_spawn(async { backend::restore() }).await;
             let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
                 if this.left_account() {
                     return;
                 }
@@ -36,7 +41,7 @@ impl Shell {
                     Err(error) => Account::Error(error.to_string()),
                 };
                 this.index_covers(cx);
-                this.load_explore(cx);
+                this.refresh_explore(cx);
                 cx.notify();
             });
         })
@@ -216,6 +221,7 @@ impl Shell {
                         this.download_notice = Some("Added to your library.".into());
                     }
                 }
+                this.refresh_explore(cx);
                 cx.notify();
             });
         })
@@ -495,23 +501,57 @@ impl Shell {
         .detach();
     }
 
-    /// Gets Explore ready: what it showed last time at once, then what's new.
-    /// Called at launch, so it's there by the time it's opened, and on opening.
+    /// Gets Explore ready as it opens: what it has at once, then what's new.
     pub(crate) fn load_explore(&mut self, cx: &mut Context<Self>) {
         if let Some(feed) = self.explore_waiting.take() {
             self.show_explore(feed, cx);
         }
-        self.refresh_explore(cx);
+        self.fetch_explore(cx);
     }
 
-    /// Fetches Explore again when what it has is over an hour old.
+    /// Brings the store's pages up to date in the background. The library goes
+    /// first: while it's being fetched this does nothing, and is called again
+    /// once that's done.
     pub(crate) fn refresh_explore(&mut self, cx: &mut Context<Self>) {
-        const FRESH: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+        if self.refreshing {
+            return;
+        }
+        self.fetch_explore(cx);
+        self.refresh_releases(cx);
+    }
+
+    /// Shows Explore as it was last time, so it's there before it's opened.
+    fn show_saved_explore(&mut self, cx: &mut Context<Self>) {
+        let Account::Ready(library) = &self.account else {
+            return;
+        };
+        let key = library.account_key.clone();
+        cx.spawn(async move |this, cx| {
+            let account = key.clone();
+            let saved = cx
+                .background_spawn(async move { backend::cached_explore(&account) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(feed) = saved
+                    && this.explore_feed.is_none()
+                    && this.is_account(&key)
+                {
+                    this.show_explore(feed, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Fetches Explore unless what it has is recent.
+    fn fetch_explore(&mut self, cx: &mut Context<Self>) {
         let Account::Ready(library) = &self.account else {
             return;
         };
         let fresh = self.explore_feed.is_some()
-            && self.explore_fetched.is_some_and(|at| at.elapsed() < FRESH);
+            && self
+                .explore_fetched
+                .is_some_and(|at| at.elapsed() < STORE_FRESH);
         if self.explore_loading || fresh || library.is_own_files() {
             return;
         }
@@ -542,7 +582,6 @@ impl Shell {
                     // Another account signed in meanwhile.
                     this.load_explore(cx);
                 } else if let Ok(feed) = result {
-                    this.explore_fetched = Some(std::time::Instant::now());
                     this.receive_explore(feed, cx);
                 }
                 cx.notify();
@@ -558,6 +597,10 @@ impl Shell {
     /// Shows newly fetched books, unless that would move the page under
     /// someone looking through it: then they wait until Explore is next opened.
     pub(crate) fn receive_explore(&mut self, feed: backend::ExploreFeed, cx: &mut Context<Self>) {
+        // One with something missing is fetched again at the next chance.
+        if feed.complete {
+            self.explore_fetched = Some(std::time::Instant::now());
+        }
         let Some(shown) = &self.explore_feed else {
             return self.show_explore(feed, cx);
         };
@@ -566,7 +609,7 @@ impl Shell {
             .books()
             .map(|book| &book.asin)
             .eq(feed.books().map(|b| &b.asin));
-        if feed.warning.is_some() || same {
+        if shown.complete && (!feed.complete || same) {
             return;
         }
         let browsing = self.explore_picked != 0
@@ -580,24 +623,46 @@ impl Shell {
     }
 
     fn show_explore(&mut self, feed: backend::ExploreFeed, cx: &mut Context<Self>) {
-        // The covers in view first, so they're there when the page opens.
-        let first: Vec<_> = (feed.picks.iter().take(1).map(|pick| &pick.product))
-            .chain(
-                feed.shelves
-                    .iter()
-                    .take(1)
-                    .flat_map(|shelf| shelf.books.iter().take(6)),
-            )
-            .map(|book| book.asin.clone())
-            .collect();
         self.explore_feed = Some(feed);
         self.explore_picked = 0;
         self.explore_shelves = Default::default();
         self.index_covers(cx);
-        for asin in &first {
-            self.request_cover(asin, cx);
-        }
+        self.preload_explore_covers(cx);
         cx.notify();
+    }
+
+    /// Loads the covers Explore opens with, once the library is up to date and
+    /// the covers on screen have loaded.
+    fn preload_explore_covers(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                let waiting = this.update(cx, |this, cx| {
+                    if this.refreshing || !this.covers_pending.is_empty() {
+                        return true;
+                    }
+                    let Some(feed) = &this.explore_feed else {
+                        return false;
+                    };
+                    let pick = feed.picks.iter().take(1).map(|pick| &pick.product);
+                    let row = feed.shelves.iter().take(1).flat_map(|shelf| &shelf.books);
+                    let first: Vec<_> = pick
+                        .chain(row.take(6))
+                        .map(|book| book.asin.clone())
+                        .collect();
+                    for asin in &first {
+                        this.request_cover(asin, cx);
+                    }
+                    false
+                });
+                if !matches!(waiting, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn browse_genre(
