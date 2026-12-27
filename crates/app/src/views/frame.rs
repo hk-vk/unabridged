@@ -711,21 +711,30 @@ impl Shell {
                                 SearchField::new(&self.library_search, shortcut)
                                     .aria_label("Search your library")
                             });
+                            // Narrower before it would reach the window's buttons.
+                            let slot = slot
+                                .debug_selector(|| "toolbar-search".into())
+                                .flex()
+                                .w(px(ui::metrics::size::SEARCH_WIDTH))
+                                .min_w(px(160.));
                             #[cfg(any(target_os = "windows", target_os = "linux"))]
                             let slot = chrome::no_drag(slot);
                             slot
                         };
-                        let trailing = div()
+                        let mut trailing = div()
                             .flex()
+                            .min_w(px(220.))
                             .items_center()
                             .gap(px(12.))
                             .children(self.view_menu(window, cx).map(|menu| {
-                                let menu = div().child(menu);
+                                let menu = div().flex_none().child(menu);
                                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                                 let menu = chrome::no_drag(menu);
                                 menu
                             }))
                             .child(search_slot);
+                        // Search gives way before the title is cut short.
+                        trailing.style().flex_shrink = Some(1000.);
                         let header = div().child(Toolbar::new(title).trailing(trailing));
                         #[cfg(any(target_os = "windows", target_os = "linux"))]
                         let header = chrome::drag_surface(header.pr(px(138.)));

@@ -874,6 +874,60 @@ fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppCo
     assert!(is_grid(cx));
 }
 
+/// Windows and Linux screens are often at 125% or 150%, where each cover's width
+/// is rounded to whole pixels by itself.
+#[gpui::test]
+fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..24)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+    });
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        cx.simulate_scale_factor_change(scale);
+        for width in (760..1500).step_by(37) {
+            cx.simulate_resize(gpui_kit::size(px(width as f32), px(800.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let columns = cx.update(|window, cx| shell.read(cx).grid_columns(window).0);
+            let top = |cx: &mut VisualTestContext, index: usize| {
+                let selector: &'static str = format!("grid-GRIDBOOK{index:03}").leak();
+                cx.debug_bounds(selector).unwrap().top()
+            };
+            let first = top(cx, 0);
+            assert_eq!(top(cx, columns - 1), first, "{width} wide at {scale}x");
+            assert!(top(cx, columns) > first, "{width} wide at {scale}x");
+        }
+    }
+}
+
+/// Half of a small Windows screen is under 800 wide.
+#[gpui::test]
+fn search_stays_clear_of_the_window_buttons_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let controls = if cfg!(target_os = "macos") { 0. } else { 138. };
+    for page in [Page::AllBooks, Page::OnThisMac, Page::NewReleases] {
+        shell.update(cx, |shell, _| shell.page = page);
+        for width in [630., 700., 800., 1062.] {
+            cx.simulate_resize(gpui_kit::size(px(width + controls), px(700.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let search = cx.debug_bounds("toolbar-search").unwrap();
+            assert!(search.right() <= px(width - 28.), "{width}: {search:?}");
+            assert!(search.size.width >= px(160.), "{width}: {search:?}");
+        }
+        assert_eq!(
+            cx.debug_bounds("toolbar-search").unwrap().size.width,
+            px(320.)
+        );
+    }
+}
+
 #[gpui::test]
 fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);

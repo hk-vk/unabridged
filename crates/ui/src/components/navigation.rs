@@ -256,6 +256,8 @@ impl RenderOnce for Toolbar {
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label(title_label)
+                    .min_w_0()
+                    .truncate()
                     .text_color(cx.theme().colors.ink)
                     .type_style(text::PAGE_TITLE)
                     .child(self.title),

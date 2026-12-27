@@ -14,6 +14,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **Pick up where you were browsing.** Open a book from a long list, go back, and you're in the same spot.
 - **Sliders are easier to drag.** They keep following your pointer when it drifts off the line, in the player too.
 - **The play button on covers is easy to see in light mode.** Its arrow was white on white.
+- **Search fits in small windows.** It gets narrower when there's less room, so it no longer slides under the window's buttons on Windows and Linux.
 
 ## 0.5.0
 

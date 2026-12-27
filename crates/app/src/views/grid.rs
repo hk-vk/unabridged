@@ -22,11 +22,12 @@ const ABOVE_ROWS: f32 = 84.;
 const CARD_TEXT: f32 = 42.;
 
 /// Covers in a row, and the side of each, filling a row `width` wide with covers
-/// at least `smallest` wide.
-fn columns(width: f32, smallest: f32) -> (usize, f32) {
+/// at least `smallest` wide. Each side is whole pixels at the display's `scale`,
+/// since layout rounds covers one by one and a row that rounds up would wrap.
+fn columns(width: f32, smallest: f32, scale: f32) -> (usize, f32) {
     let columns = ((width + GAP) / (smallest + GAP)).floor().max(1.);
     let side = ((width - GAP * (columns - 1.)) / columns).floor();
-    (columns as usize, side.max(1.))
+    (columns as usize, ((side * scale).floor() / scale).max(1.))
 }
 
 /// Where to scroll so the row at the top stays in view when covers go from one
@@ -130,12 +131,12 @@ pub(super) fn segments(
 impl Shell {
     /// Covers in a row and the side of each, in this window at the chosen size.
     pub(super) fn grid_columns(&self, window: &Window) -> (usize, f32) {
-        columns(content_width(window), self.prefs.library_view.side())
+        self.shelf_columns(self.prefs.library_view.side(), window)
     }
 
     /// The same for covers at least `smallest` wide, whatever size is chosen.
     pub(super) fn shelf_columns(&self, smallest: f32, window: &Window) -> (usize, f32) {
-        columns(content_width(window), smallest)
+        columns(content_width(window), smallest, window.scale_factor())
     }
 
     /// Covers at least `side` wide.
@@ -566,6 +567,7 @@ impl Shell {
                         .child(detail),
                 );
         div()
+            .debug_selector(|| format!("{id}-{}", item.asin))
             .relative()
             .group(group)
             .w(px(side))
@@ -887,7 +889,7 @@ mod tests {
     fn covers_fill_the_row_at_every_width() {
         for width in (300..2400).map(|w| w as f32) {
             for smallest in [96., 144., 180., 240.] {
-                let (columns, side) = columns(width, smallest);
+                let (columns, side) = columns(width, smallest, 2.);
                 let used = side * columns as f32 + GAP * (columns - 1) as f32;
                 assert!(side >= smallest, "{width} {smallest}: {side}");
                 assert!(
