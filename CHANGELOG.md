@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.1
+
 - **See your library as covers.** Switch any list of your books between a list and a grid from the new View button beside search. Drag the slider to make the covers as small or as large as you like, and the reset button brings back the usual size.
 - **Find new releases you'll like.** New releases has its own page: open Explore and choose See all. See what's popular from the last four weeks or the newest first, pick a genre and language, and spot the books you already own. Everything there is out now, with no pre-orders in the way.
 - **More to discover in Explore.** See books Audible picked for you and why, along with the most popular books and bestsellers. What you see depends on your Audible store.
