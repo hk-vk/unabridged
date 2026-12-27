@@ -1,4 +1,5 @@
 //! Explore: featured title, genres, new releases and catalog search results.
+use super::grid::CardNav;
 use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -227,82 +228,34 @@ impl Shell {
                         ),
                 );
             }
-            if !feed.new_releases.is_empty() {
-                let release_count = feed.new_releases.len().min(6);
-                let release_handles =
-                    nav_handles("explore-releases-nav", release_count, window, cx);
-                view =
-                    view.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.))
-                            .child(SectionHeader::new("releases-header", "New and noteworthy"))
-                            .child(div().flex().flex_wrap().gap(px(20.)).children(
-                                feed.new_releases.iter().take(6).enumerate().map(
-                                    |(index, item)| {
-                                        let product = item.clone();
-                                        let title =
-                                            item.title.clone().unwrap_or_else(|| "Untitled".into());
-                                        let authors = item.author_names();
-                                        let release_label = if authors.is_empty() {
-                                            title.clone()
-                                        } else {
-                                            format!("{title}, {authors}")
-                                        };
-                                        let image = self.listing_cover(
-                                            &item.asin,
-                                            160.,
-                                            ui::metrics::radius::COVER,
-                                            Elevation::CoverShelf,
-                                            cx,
-                                        );
-                                        div()
-                                            .id(format!("release-{}", item.asin))
-                                            .rounded(px(ui::metrics::radius::COVER))
-                                            .accessible_control(
-                                                Role::Button,
-                                                release_label,
-                                                ring,
-                                                None,
-                                                release_handles.get(index),
-                                            )
-                                            .arrow_nav(
-                                                release_handles.clone(),
-                                                index,
-                                                NavDirection::Horizontal,
-                                                false,
-                                            )
-                                            .w(px(160.))
-                                            .flex_none()
-                                            .cursor_pointer()
-                                            .hover(|style| style.opacity(0.86))
-                                            .active(|style| style.opacity(0.72))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.open_catalog_book(product.clone(), cx)
-                                            }))
-                                            .flex()
-                                            .flex_col()
-                                            .child(image)
-                                            .child(
-                                                div()
-                                                    .mt(px(10.))
-                                                    .truncate()
-                                                    .type_style(ui::text::CAPTION_MEDIUM)
-                                                    .child(title),
-                                            )
-                                            .child(
-                                                div()
-                                                    .mt(px(2.))
-                                                    .truncate()
-                                                    .type_style(ui::text::FOOTNOTE)
-                                                    .text_color(color)
-                                                    .child(authors),
-                                            )
-                                    },
-                                ),
-                            )),
-                    );
+            // The first is the banner above. One row; See all has the rest.
+            let (columns, side) = self.shelf_columns(160., window);
+            let shelf: Vec<_> = feed.new_releases.iter().skip(1).take(columns).collect();
+            if !shelf.is_empty() {
+                let handles = nav_handles("explore-releases-nav", shelf.len(), window, cx);
+                view = view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(14.))
+                        .child(
+                            SectionHeader::new("releases-header", "New releases").action(
+                                "See all",
+                                cx.listener(|this, _, _, cx| this.open_releases(cx)),
+                            ),
+                        )
+                        .child(super::grid::card_grid().children(
+                            shelf.into_iter().enumerate().map(|(index, product)| {
+                                let nav = CardNav {
+                                    handles: &handles,
+                                    index,
+                                    direction: NavDirection::Horizontal,
+                                };
+                                let owned = self.owns(&product.asin);
+                                self.release_card("release", product, side, owned, nav, cx)
+                            }),
+                        )),
+                );
             }
             if feed.warning.is_some() {
                 view = view.child(Button::new("retry-explore").label("Try again").on_click(

@@ -2064,6 +2064,9 @@ pub struct PlaybackPrefs {
     /// Discord Rich Presence sharing and display preferences.
     #[serde(default)]
     pub discord: crate::discord::Prefs,
+    /// How lists of books in the library look.
+    #[serde(default)]
+    pub library_view: crate::library_view::LibraryView,
 }
 
 /// How good, and how big, new downloads are.
@@ -2157,6 +2160,8 @@ pub fn save_appearance(settings: ui::ThemeSettings, version: u64) -> anyhow::Res
 pub struct ExploreFeed {
     pub genres: Vec<audible::models::Category>,
     pub new_releases: Vec<audible::models::Product>,
+    /// The store's main language, as Audible names it on products.
+    pub language: &'static str,
     pub warning: Option<String>,
 }
 
@@ -2168,11 +2173,8 @@ pub fn explore() -> anyhow::Result<ExploreFeed> {
     let client = Audible::from_store(store()?, PROFILE)?
         .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
     let genres = rt.block_on(client.categories());
-    let query = audible::api::catalog::CatalogQuery {
-        sort: audible::api::catalog::CatalogSort::NewestFirst,
-        ..Default::default()
-    };
-    let releases = rt.block_on(client.search_catalog(&query));
+    let releases = rt.block_on(client.newest_releases(None, today(), 20));
+    let language = client.marketplace().language();
     let warning = match (&genres, &releases) {
         (Err(_), Err(_)) => {
             Some("Explore is unavailable right now. Search is still available.".into())
@@ -2183,9 +2185,51 @@ pub fn explore() -> anyhow::Result<ExploreFeed> {
     };
     Ok(ExploreFeed {
         genres: genres.unwrap_or_default(),
-        new_releases: releases.map(|page| page.products).unwrap_or_default(),
+        new_releases: in_language(releases.unwrap_or_default(), language),
+        language,
         warning,
     })
+}
+
+/// The books in `language`, or all of them when none are.
+fn in_language(
+    mut books: Vec<audible::models::Product>,
+    language: &str,
+) -> Vec<audible::models::Product> {
+    let matches = |book: &audible::models::Product| book.language.as_deref() == Some(language);
+    if books.iter().any(matches) {
+        books.retain(matches);
+    }
+    books
+}
+
+/// Today where the listener is.
+pub fn today() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive()
+}
+
+/// How many books the New releases page asks for by date.
+const NEWEST_RELEASES: u32 = 150;
+
+/// The New releases page's books: all genres, or one.
+pub fn releases(
+    order: crate::releases::Order,
+    genre: Option<audible::models::CategoryId>,
+) -> anyhow::Result<Vec<audible::models::Product>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
+    Ok(match order {
+        crate::releases::Order::Popular => {
+            rt.block_on(client.popular_releases(genre.as_ref(), today()))
+        }
+        crate::releases::Order::Newest => {
+            rt.block_on(client.newest_releases(genre.as_ref(), today(), NEWEST_RELEASES))
+        }
+    }?)
 }
 
 pub fn browse_genre(

@@ -122,6 +122,24 @@ impl Marketplace {
         }
     }
 
+    /// The language most of the store's titles are in, as Audible names it on
+    /// products.
+    pub fn language(self) -> &'static str {
+        match self {
+            Self::UnitedStates
+            | Self::UnitedKingdom
+            | Self::Canada
+            | Self::Australia
+            | Self::India => "english",
+            Self::Germany => "german",
+            Self::France => "french",
+            Self::Italy => "italian",
+            Self::Japan => "japanese",
+            Self::Spain => "spanish",
+            Self::Brazil => "portuguese",
+        }
+    }
+
     /// The production hosts for this marketplace.
     pub fn endpoints(self) -> Endpoints {
         let tld = self.domain();

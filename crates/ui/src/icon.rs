@@ -142,6 +142,10 @@ icons! {
     Heart => "heart",
     /// Discord's mark, filled.
     Discord => "discord",
+    /// Covers in a grid (drawn for this app).
+    Grid => "grid",
+    /// Books in a list (drawn for this app).
+    List => "list",
 }
 
 /// An SVG element drawing `icon`. Give it a size and a `text_color`.

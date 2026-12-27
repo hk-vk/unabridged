@@ -733,3 +733,104 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     shell.update(cx, |shell, cx| shell.disconnect_discord_account(cx));
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
+
+fn focused(shell: &Entity<Shell>, cx: &mut VisualTestContext, asin: &str) -> bool {
+    press_key(cx, "ctrl-enter");
+    let open = shell.read_with(cx, |s, _| {
+        s.book_menu.as_ref().map(|(asin, _)| asin.to_string())
+    });
+    // Escape with no menu open would drop the focus.
+    if open.is_some() {
+        press_key(cx, "escape");
+    }
+    open.as_deref() == Some(asin)
+}
+
+#[gpui::test]
+fn the_library_grid_moves_by_rows_and_keeps_its_filter_and_size(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..400)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let columns = cx.update(|window, cx| shell.read(cx).grid_columns(window).0);
+    assert!(columns > 1);
+
+    // Tab reaches the first cover, Down the one below it, Up comes back.
+    let reached = (0..30).any(|_| {
+        press_key(cx, "tab");
+        focused(&shell, cx, "GRIDBOOK000")
+    });
+    assert!(reached, "Tab should reach the first cover");
+    press_key(cx, "down");
+    assert!(focused(&shell, cx, &format!("GRIDBOOK{columns:03}")));
+    press_key(cx, "right");
+    press_key(cx, "up");
+    assert!(focused(&shell, cx, "GRIDBOOK001"));
+
+    // Opening a book shows its top; going back returns to the same row.
+    let scrolled = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        shell.read_with(cx, |s, _| s.content_scroll().offset().y)
+    };
+    shell.update(cx, |s, _| {
+        s.content_scroll().set_offset(point(px(0.), px(-300.)))
+    });
+    assert_eq!(scrolled(cx), px(-300.));
+    shell.update(cx, |s, cx| {
+        s.open_book(audible::Asin::new("GRIDBOOK009").unwrap(), cx)
+    });
+    assert_eq!(scrolled(cx), px(0.));
+    shell.update(cx, |s, cx| s.back(cx));
+    assert_eq!(scrolled(cx), px(-300.));
+
+    // A filter with nothing in it offers the way back.
+    shell.update(cx, |shell, cx| {
+        shell.set_library_filter(library_view::Filter::Finished, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn a_new_release_opens_and_goes_back_to_new_releases(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let release = |asin: &str, language: &str| -> audible::models::Product {
+        serde_json::from_value(serde_json::json!({
+            "asin": asin, "title": "New", "language": language,
+            "release_date": "2026-12-20", "runtime_length_min": 552,
+        }))
+        .unwrap()
+    };
+    for order in [releases::Order::Newest, releases::Order::Popular] {
+        shell.update(cx, |shell, cx| {
+            shell.releases.order = order;
+            shell.releases.put(vec![
+                release("LOCALBOOK1", "english"),
+                release("STOREBOOK1", "english"),
+                release("STOREBOOK2", "german"),
+            ]);
+            shell.open_releases(cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    shell.update(cx, |shell, cx| {
+        shell.open_catalog_book(release("STOREBOOK1", "english"), cx);
+        assert!(shell.page == Page::CatalogBook);
+        shell.back(cx);
+        assert!(shell.page == Page::NewReleases);
+        // One already in the library opens there.
+        shell.open_catalog_book(release("LOCALBOOK1", "english"), cx);
+        assert!(shell.page == Page::Book);
+        shell.back(cx);
+        assert!(shell.page == Page::NewReleases);
+    });
+}

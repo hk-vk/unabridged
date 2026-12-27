@@ -6,6 +6,13 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **See your library as covers.** Switch any list of books to a grid, and drag the slider to make the covers smaller or larger. The app remembers your choice. Move around the grid with the arrow keys.
+- **Sort and filter your books.** Order them by recently added, recently listened, title, author or length, and show just the ones you haven't finished, the ones you have, or your podcasts. The list now shows each book's narrator and length too.
+- **A New releases page.** Choose See all next to New releases in Explore to see what's popular from the last four weeks, or everything newest first. Pick a genre and a language, and see which books are already in your library.
+- **Explore shows books you can listen to now.** In some stores, New releases was full of books that weren't out yet.
+- **Going back keeps your place.** Open a book from a long list and come back to the same spot, not somewhere else on the page.
+- **The play button on covers is visible in light mode.** Its arrow was white on white.
+
 ## 0.5.0
 
 - **Show what you're listening to on Discord.** Put your book, chapter and live progress on your Discord profile. Connect your account and it shows on the web, phone and desktop, or just keep Discord open on the same computer. Choose what appears, and hide any book you'd rather keep to yourself from its right-click menu. It's off until you turn it on in Settings.

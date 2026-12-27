@@ -244,6 +244,7 @@ impl Shell {
         self.close_player(cx);
         self.pending_purchase = None;
         self.explore_feed = None;
+        self.releases = Default::default();
         self.search_results.clear();
         self.page = Page::Library;
         self.account = Account::Loading;
@@ -461,6 +462,10 @@ impl Shell {
         if query.is_empty() || self.searching {
             return;
         }
+        // Results show on Explore.
+        if self.page == Page::NewReleases {
+            self.page = Page::Explore;
+        }
         self.searching = true;
         self.showing_search = true;
         self.search_results.clear();
@@ -559,7 +564,7 @@ impl Shell {
     }
 
     // A failed request stays out of the index until the next data refresh.
-    fn index_covers(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn index_covers(&mut self, cx: &mut Context<Self>) {
         self.cover_urls.clear();
         let Account::Ready(library) = &self.account else {
             return;
@@ -587,6 +592,7 @@ impl Shell {
             .iter()
             .map(|item| &item.product)
             .chain(releases)
+            .chain(self.releases.products())
             .chain(&self.search_results);
         for item in products {
             if !self.covers.contains_key(&item.asin)
@@ -963,8 +969,7 @@ impl Shell {
             return;
         }
         // The review shows there.
-        self.page = self.own_files_page();
-        self.imports_started += 1;
+        self.show_from_top(self.own_files_page());
         self.import = LocalImport::Reading;
         cx.notify();
         cx.spawn(async move |this, cx| {

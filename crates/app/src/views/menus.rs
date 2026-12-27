@@ -61,7 +61,7 @@ impl PickerColors {
 }
 
 /// What picking a row does to the shell.
-type Pick = Rc<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+pub(crate) type Pick = Rc<dyn Fn(&mut Shell, &mut Context<Shell>)>;
 
 /// One row of a picker.
 struct Choice {
@@ -516,7 +516,82 @@ fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
         .into_any_element()
 }
 
+/// One row of [`Shell::option_picker`]: its label, whether it's the choice
+/// now, and what choosing it does.
+pub(crate) struct PickerOption {
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+    pub(crate) pick: Pick,
+}
+
 impl Shell {
+    /// A button naming the current choice that opens a list of them.
+    /// `purpose` says what is being chosen, for screen readers.
+    pub(crate) fn option_picker(
+        &self,
+        id: &'static str,
+        purpose: &str,
+        anchor: gpui_kit::Anchor,
+        options: impl Fn(&Shell) -> Vec<PickerOption> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let current = options(self)
+            .into_iter()
+            .find(|option| option.selected)
+            .map(|option| option.label)
+            .unwrap_or_default();
+        let theme = cx.theme();
+        let trigger = div()
+            .h(px(ui::metrics::size::TOOLBAR_BUTTON))
+            .pl(px(11.))
+            .pr(px(9.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(ui::metrics::radius::CHIP))
+            .elevation(Elevation::Chip, theme, window)
+            .type_style(ui::text::CAPTION_MEDIUM)
+            .text_color(theme.colors.ink)
+            .whitespace_nowrap()
+            .child(current.clone())
+            .child(
+                ui::icon(Icon::ChevronDown)
+                    .size(px(13.))
+                    .text_color(theme.colors.ink_secondary),
+            );
+        let choices: Choices = Rc::new(move |shell: &Shell| {
+            options(shell)
+                .into_iter()
+                .map(|option| Choice {
+                    label: option.label,
+                    detail: None,
+                    selected: option.selected,
+                    pick: option.pick,
+                    stepper: None,
+                    style: RowStyle::Radio,
+                    indent: 0,
+                    expand: None,
+                    font_family: None,
+                })
+                .collect()
+        });
+        picker(
+            id,
+            anchor,
+            270.,
+            PickerColors::window(cx),
+            trigger,
+            format!("{purpose}, {current}"),
+            None,
+            choices,
+            None,
+            window,
+            cx,
+        )
+    }
+
     /// The chapter picker: every chapter, the playing one selected.
     pub(crate) fn chapter_picker(
         &self,

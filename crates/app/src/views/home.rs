@@ -1,4 +1,5 @@
 //! Library home and In progress: hero, shelves, progress rows, resume action.
+use super::grid::{CardNav, PlayButton};
 use crate::*;
 use gpui_kit::{FocusHandle, Role};
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -19,8 +20,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let theme = cx.theme().clone();
-        let ring = window_focus_ring(cx);
         let handles = nav_handles(
             gpui_kit::SharedString::from(format!("shelf-nav-{id}")),
             books.len(),
@@ -30,8 +29,7 @@ impl Shell {
         let mut header = SectionHeader::new(format!("{id}-all"), title).action(
             "See all",
             cx.listener(move |this, _, _, cx| {
-                this.page = target;
-                this.navigation_generation += 1;
+                this.show_from_top(target);
                 cx.notify();
             }),
         );
@@ -49,200 +47,13 @@ impl Shell {
                     .flex_wrap()
                     .gap(px(20.))
                     .children(books.iter().enumerate().map(|(index, item)| {
-                        let asin = item.asin.clone();
-                        let open_asin = asin.clone();
-                        let name = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                        let author = item.author_names();
-                        let cover = self.listing_cover(
-                            &asin,
-                            cover_side,
-                            ui::metrics::radius::COVER,
-                            Elevation::CoverShelf,
-                            cx,
-                        );
-                        let percent = book_progress(item).unwrap_or(0.);
-                        let in_progress = percent > 0. && !book_finished(item);
-                        let remaining = item
-                            .listening_status
-                            .as_ref()
-                            .and_then(|status| status.time_remaining_seconds)
-                            .filter(|_| in_progress)
-                            .map(|seconds| self.listening_left(seconds));
-                        let detail_text = match remaining {
-                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => {
-                                format!("Almost done, {}", model::format::time_left(left))
-                            }
-                            Some(left) => {
-                                format!("{percent:.0}%, {}", model::format::time_left(left))
-                            }
-                            None if book_finished(item) => "Finished".to_string(),
-                            None => author.clone(),
+                        let nav = CardNav {
+                            handles: &handles,
+                            index,
+                            direction: NavDirection::Horizontal,
                         };
-                        // "38% · 5 hr 10 min left"; the last quarter hour reads
-                        // "Almost done" in the accent colour.
-                        let detail = match remaining {
-                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => div()
-                                .flex()
-                                .gap(px(4.))
-                                .child(
-                                    div()
-                                        .text_color(theme.accent.text)
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .child("Almost done"),
-                                )
-                                .child(format!("· {}", model::format::time_left(left))),
-                            Some(left) => div().child(format!(
-                                "{percent:.0}% · {}",
-                                model::format::time_left(left)
-                            )),
-                            None if book_finished(item) => div()
-                                .text_color(theme.accent.text)
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child("Finished"),
-                            None => div().child(author),
-                        };
-                        let is_your_file = self.says_your_file(&asin);
-                        let mut a11y_parts = vec![name.clone()];
-                        if !detail_text.is_empty() {
-                            a11y_parts.push(detail_text);
-                        }
-                        let card_a11y_label = a11y_parts.join(", ");
-                        let group: gpui_kit::SharedString = format!("{id}-card-{asin}").into();
-                        let resume = resume_key.filter(|_| in_progress).map(|key| {
-                            let key = key.to_string();
-                            let asin = asin.clone();
-                            let title = name.clone();
-                            let play_label = format!("Play {name}");
-                            // Sibling of the open-book button so VoiceOver can
-                            // reach both controls without nested AXButton roles.
-                            div()
-                                .id(format!("{id}-play-{asin}"))
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(cover_side - 20. - 34.))
-                                .size(px(34.))
-                                .rounded_full()
-                                .bg(gpui_kit::white().opacity(0.94))
-                                .shadow_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(0.)
-                                .group_hover(group.clone(), |style| style.opacity(1.))
-                                .accessible_control(Role::Button, play_label, ring, None, None)
-                                .focus_visible(move |style| {
-                                    ui::components::apply_focus_ring(style.opacity(1.), ring, None)
-                                })
-                                .cursor_pointer()
-                                .child(
-                                    ui::icon(Icon::Play)
-                                        .size(px(14.))
-                                        .text_color(theme.colors.window),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
-                                }))
-                        });
-                        // Your own file, marked where a line of text would be cut
-                        // off. Sibling of the book button so VoiceOver reads the
-                        // folder badge directly as "Your file".
-                        let your_file = is_your_file.then(|| {
-                            div()
-                                .id(format!("{id}-your-file-{asin}"))
-                                .role(Role::Label)
-                                .aria_label(super::YOUR_FILE)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(cover_side - if in_progress { 20. } else { 8. } - 24.))
-                                .size(px(24.))
-                                .rounded_full()
-                                .bg(gpui_kit::black().opacity(0.55))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    ui::icon(Icon::Folder)
-                                        .size(px(13.))
-                                        .text_color(gpui_kit::white()),
-                                )
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(super::YOUR_FILE)
-                                        .build(window, cx)
-                                })
-                        });
-                        let card = div()
-                            .id(format!("{id}-{asin}"))
-                            .rounded(px(ui::metrics::radius::COVER))
-                            .accessible_control(
-                                Role::Button,
-                                card_a11y_label,
-                                ring,
-                                None,
-                                handles.get(index),
-                            )
-                            .arrow_nav(handles.clone(), index, NavDirection::Horizontal, false);
-                        let open_button = views::book_menu::on_right_click(card, asin.clone(), cx)
-                            .w(px(cover_side))
-                            .cursor_pointer()
-                            .hover(|style| style.opacity(0.86))
-                            .active(|style| style.opacity(0.72))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_book(open_asin.clone(), cx)
-                            }))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(cover)
-                                    // Progress on the cover itself: a white bar on
-                                    // a dark strip reads on any cover colour.
-                                    .when(in_progress, |el| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .left(px(8.))
-                                                .right(px(8.))
-                                                .bottom(px(8.))
-                                                .h(px(4.))
-                                                .rounded_full()
-                                                .bg(gpui_kit::black().opacity(0.45))
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(gpui_kit::relative(
-                                                            (percent / 100.).clamp(0., 1.) as f32,
-                                                        ))
-                                                        .rounded_full()
-                                                        .bg(gpui_kit::white()),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(10.))
-                                    .truncate()
-                                    .type_style(ui::text::CAPTION_MEDIUM)
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.))
-                                    .truncate()
-                                    .type_style(ui::text::FOOTNOTE.tabular())
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child(detail),
-                            );
-                        div()
-                            .relative()
-                            .group(group)
-                            .w(px(cover_side))
-                            .flex_none()
-                            .child(open_button)
-                            .children(your_file)
-                            .children(resume)
+                        let play = resume_key.map(PlayButton::InProgress);
+                        self.book_card(id, item, cover_side, play, nav, cx)
                     })),
             )
             .into_any_element()
@@ -250,7 +61,7 @@ impl Shell {
 
     /// Resumes a book from a shelf: toggles it when it is in the player,
     /// otherwise plays it (from this Mac, or streamed).
-    fn resume_book(
+    pub(super) fn resume_book(
         &mut self,
         key: String,
         asin: audible::Asin,

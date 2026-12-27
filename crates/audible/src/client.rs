@@ -329,6 +329,25 @@ impl Audible {
         Ok(creds.access_token.clone())
     }
 
+    /// Titles out in the last four weeks, best sellers first.
+    pub async fn popular_releases(
+        &self,
+        category: Option<&crate::models::CategoryId>,
+        today: chrono::NaiveDate,
+    ) -> Result<Vec<Product>> {
+        crate::api::releases::popular(&self.http, category, today).await
+    }
+
+    /// About `want` titles that are out, newest first, or as many as Audible lists.
+    pub async fn newest_releases(
+        &self,
+        category: Option<&crate::models::CategoryId>,
+        today: chrono::NaiveDate,
+        want: u32,
+    ) -> Result<Vec<Product>> {
+        crate::api::releases::newest(&self.http, category, today, want).await
+    }
+
     /// Every title's "finished" mark on Audible (titles never marked are
     /// missing).
     pub async fn finished_statuses(&self) -> Result<Vec<crate::models::FinishedStatus>> {

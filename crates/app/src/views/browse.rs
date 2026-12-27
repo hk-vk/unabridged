@@ -1,5 +1,6 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
 //! (On this Mac, Finished, search results, an author or series).
+use crate::library_view::Filter;
 use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -216,12 +217,11 @@ impl Shell {
                             .gap(px(20.))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.browse_name = Some(selected.clone());
-                                this.page = if authors {
+                                this.show_from_top(if authors {
                                     Page::AuthorBooks
                                 } else {
                                     Page::SeriesBooks
-                                };
-                                this.navigation_generation += 1;
+                                });
                                 cx.notify();
                             }))
                             .child(div().flex_1().type_style(ui::text::BOOK_ROW).child(name))
@@ -289,11 +289,14 @@ impl Shell {
                         .iter()
                         .any(|series| series.title.as_ref() == Some(name))
                 }),
+                Page::AllBooks => self.library_filter.keeps(item),
                 _ => true,
             })
             .collect();
         if self.page == Page::Progress {
             library.sort_by_listened(&mut items);
+        } else if self.page != Page::OnThisMac {
+            self.prefs.library_view.sort.arrange(library, &mut items);
         }
         // On this Mac lists the listener's own files, then downloads.
         let sections = self.page == Page::OnThisMac;
@@ -314,6 +317,32 @@ impl Shell {
                     .child(copy(
                         "Books you download from your Audible library show here too.".into(),
                     ))
+                    .into_any_element();
+            }
+            let filter = self.library_filter;
+            if self.page == Page::AllBooks && filter != Filter::All && !library.items.is_empty() {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(32.))
+                    .child(self.library_tools(titles(0), true, window, cx))
+                    .child(
+                        base()
+                            .child(heading(match filter {
+                                Filter::Finished => "No finished books",
+                                Filter::Podcasts => "No podcasts",
+                                _ => "You’ve finished every book",
+                            }))
+                            .child(
+                                div().flex().child(
+                                    Button::new("show-all-titles")
+                                        .label("Show all titles")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_library_filter(Filter::All, cx)
+                                        })),
+                                ),
+                            ),
+                    )
                     .into_any_element();
             }
             return base()
@@ -341,6 +370,14 @@ impl Shell {
                     "Your Audible library has synced.".into()
                 }))
                 .into_any_element();
+        }
+        let tools = (!sections)
+            .then(|| self.library_tools(titles(count), self.page == Page::AllBooks, window, cx));
+        let grid = (!sections && self.prefs.library_view.grid)
+            .then(|| self.book_grid(library, &items, window, cx));
+        // The grid takes the place of the rows.
+        if grid.is_some() {
+            items.clear();
         }
         let handles = nav_handles(
             ("book-list-nav", self.page as usize),
@@ -381,12 +418,8 @@ impl Shell {
                 }),
             )
             .children(add_local)
-            .children((!sections).then(|| {
-                div()
-                    .type_style(ui::text::BODY)
-                    .text_color(color)
-                    .child(titles(count))
-            }))
+            .children(tools)
+            .children(grid)
             .children(items.into_iter().enumerate().flat_map(|(index, item)| {
                 let section = |id: &'static str, title: &'static str, count| {
                     div()
@@ -405,6 +438,13 @@ impl Shell {
                 };
                 let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
                 let author = self.list_credit(item);
+                let mut about = vec![author];
+                if !item.narrators.is_empty() {
+                    about.push(format!("Read by {}", item.narrator_names()));
+                }
+                about.extend(item.runtime_length_min.map(super::length_label));
+                about.retain(|part| !part.is_empty());
+                let about = about.join(" · ");
                 let image = self.listing_cover(
                     &item.asin,
                     76.,
@@ -430,8 +470,8 @@ impl Shell {
                         .unwrap_or_else(|| "Not started".into())
                 };
                 let mut row_a11y = vec![title.clone()];
-                if !author.is_empty() {
-                    row_a11y.push(author.clone());
+                if !about.is_empty() {
+                    row_a11y.push(about.clone());
                 }
                 row_a11y.push(progress_text.clone());
                 let row_a11y_label = row_a11y.join(", ");
@@ -500,11 +540,12 @@ impl Shell {
                                     div()
                                         .type_style(ui::text::BODY)
                                         .text_color(color)
-                                        .child(author),
+                                        .truncate()
+                                        .child(about),
                                 ),
                         ),
                     )
-                    .child(div().type_style(ui::text::BODY).child(progress))
+                    .child(div().flex_none().type_style(ui::text::BODY).child(progress))
                     .child(
                         div()
                             .flex()

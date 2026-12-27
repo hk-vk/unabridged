@@ -12,9 +12,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> SidebarItem {
         SidebarItem::new(label, icon, label)
-            .selected(self.page == page || (page == Page::Explore && self.page == Page::Search))
+            .selected(
+                self.page == page
+                    || matches!(
+                        (page, self.page),
+                        (Page::Explore, Page::Search | Page::NewReleases)
+                            | (Page::Library, Page::AllBooks)
+                    ),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.page = page;
+                this.show_from_top(page);
                 if page == Page::Bookmarks {
                     this.load_bookmarks(cx);
                 }
@@ -663,7 +670,10 @@ impl Shell {
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let input = if this.page == Page::Settings {
                     &this.settings_search
-                } else if matches!(this.page, Page::Explore | Page::CatalogBook) {
+                } else if matches!(
+                    this.page,
+                    Page::Explore | Page::NewReleases | Page::CatalogBook
+                ) {
                     &this.search
                 } else {
                     &this.library_search
@@ -691,7 +701,10 @@ impl Shell {
                             let slot = div().child(if self.page == Page::Settings {
                                 SearchField::new(&self.settings_search, shortcut)
                                     .aria_label("Search settings")
-                            } else if matches!(self.page, Page::Explore | Page::CatalogBook) {
+                            } else if matches!(
+                                self.page,
+                                Page::Explore | Page::NewReleases | Page::CatalogBook
+                            ) {
                                 SearchField::new(&self.search, shortcut)
                                     .aria_label("Search the Audible catalog")
                             } else {
@@ -716,9 +729,10 @@ impl Shell {
                         div().id("content").flex_1().min_h_0().child(content)
                     } else {
                         div()
-                            .id(("content", self.imports_started))
+                            .id(("content", self.page as usize))
                             .flex_1()
                             .overflow_y_scroll()
+                            .track_scroll(self.content_scroll())
                             .px(px(36.))
                             .pt(px(32.))
                             .pb(px(36.))
