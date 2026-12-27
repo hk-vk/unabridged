@@ -13,6 +13,9 @@ pub(crate) const COVER_SIZES: [f32; 4] = [96., 144., 180., 232.];
 #[serde(default)]
 pub struct LibraryView {
     pub grid: bool,
+    /// Library, the page with shelves, starts as covers rather than a list, so
+    /// it has its own choice.
+    pub home_list: bool,
     /// An index into [`COVER_SIZES`].
     pub cover_size: u8,
     pub sort: Sort,
@@ -22,6 +25,7 @@ impl Default for LibraryView {
     fn default() -> Self {
         Self {
             grid: false,
+            home_list: false,
             cover_size: 1,
             sort: Sort::default(),
         }

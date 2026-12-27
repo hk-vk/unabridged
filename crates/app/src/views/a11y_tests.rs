@@ -834,3 +834,42 @@ fn a_new_release_opens_and_goes_back_to_new_releases(cx: &mut TestAppContext) {
         assert!(shell.page == Page::NewReleases);
     });
 }
+
+#[gpui::test]
+fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..12)
+                .map(|n| {
+                    let mut item = sample_local_item(&format!("LOCALBOOK{n}"), "Dune");
+                    item.percent_complete = Some(40.);
+                    item
+                })
+                .collect();
+        }
+        shell.prefs.library_view = Default::default();
+    });
+    let is_grid = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            shell.read(cx).shows_grid()
+        })
+    };
+    for page in [Page::AllBooks, Page::Progress, Page::OnThisMac] {
+        shell.update(cx, |shell, cx| {
+            shell.page = page;
+            shell.set_grid(false, cx);
+        });
+        assert!(!is_grid(cx));
+        shell.update(cx, |shell, cx| shell.set_grid(true, cx));
+        assert!(is_grid(cx));
+    }
+    // Library starts as covers and keeps its own choice.
+    shell.update(cx, |shell, _| shell.page = Page::Library);
+    assert!(is_grid(cx));
+    shell.update(cx, |shell, cx| shell.set_grid(false, cx));
+    assert!(!is_grid(cx));
+    shell.update(cx, |shell, _| shell.page = Page::AllBooks);
+    assert!(is_grid(cx));
+}

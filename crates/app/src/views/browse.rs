@@ -243,12 +243,6 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
-        let theme_ink = cx.theme().colors.ink;
-        let theme_fill = cx.theme().colors.fill;
-        let hairline = cx.theme().colors.hairline;
-        let accent = cx.theme().accent.text;
-        let hover_fill = cx.theme().colors.fill;
-        let ring = window_focus_ring(cx);
         let copy = |text: String| copy(text, color);
         let base = page_base;
         let query = self.library_search.read(cx).value().trim().to_lowercase();
@@ -325,7 +319,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap(px(32.))
-                    .child(self.library_tools(titles(0), true, window, cx))
+                    .child(self.library_tools(titles(0), window, cx))
                     .child(
                         base()
                             .child(heading(match filter {
@@ -371,13 +365,28 @@ impl Shell {
                 }))
                 .into_any_element();
         }
-        let tools = (!sections)
-            .then(|| self.library_tools(titles(count), self.page == Page::AllBooks, window, cx));
-        let grid = (!sections && self.prefs.library_view.grid)
-            .then(|| self.book_grid(library, &items, window, cx));
-        // The grid takes the place of the rows.
-        if grid.is_some() {
-            items.clear();
+        let tools = self.library_tools(titles(count), window, cx);
+        let section = |id: &'static str, title: &'static str, count| {
+            div()
+                .mt(px(16.))
+                .child(SectionHeader::new(id, title).detail(titles(count)))
+                .into_any_element()
+        };
+        let mut grids = Vec::new();
+        if self.shows_grid() {
+            // The grid takes the place of the rows.
+            let items = std::mem::take(&mut items);
+            let (own, others) = items.split_at(own_files);
+            if !own.is_empty() {
+                grids.push(section("your-files", "Your files", own.len()));
+                grids.push(self.book_grid("your-files-grid-nav", library, own, window, cx));
+            }
+            if !others.is_empty() {
+                if sections {
+                    grids.push(section("downloads", "Downloads", others.len()));
+                }
+                grids.push(self.book_grid("book-grid-nav", library, others, window, cx));
+            }
         }
         let handles = nav_handles(
             ("book-list-nav", self.page as usize),
@@ -418,15 +427,9 @@ impl Shell {
                 }),
             )
             .children(add_local)
-            .children(tools)
-            .children(grid)
+            .child(tools)
+            .children(grids)
             .children(items.into_iter().enumerate().flat_map(|(index, item)| {
-                let section = |id: &'static str, title: &'static str, count| {
-                    div()
-                        .mt(px(16.))
-                        .child(SectionHeader::new(id, title).detail(titles(count)))
-                        .into_any_element()
-                };
                 let header = if !sections {
                     None
                 } else if index == own_files {
@@ -436,186 +439,194 @@ impl Shell {
                 } else {
                     None
                 };
-                let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                let author = self.list_credit(item);
-                let mut about = vec![author];
-                if !item.narrators.is_empty() {
-                    about.push(format!("Read by {}", item.narrator_names()));
-                }
-                about.extend(item.runtime_length_min.map(super::length_label));
-                about.retain(|part| !part.is_empty());
-                let about = about.join(" · ");
-                let image = self.listing_cover(
-                    &item.asin,
-                    76.,
-                    ui::metrics::radius::COVER,
-                    Elevation::CoverThumb,
-                    cx,
-                );
-                let asin = item.asin.clone();
-                let key = library.account_key.clone();
-                let button_id = format!("download-{}", asin);
-                let local_path = backend::downloaded_path(&key, &asin);
-                let downloaded = local_path.is_some();
-                let download_title = title.clone();
-                let open_asin = asin.clone();
-                let open_id = format!("book-{asin}");
-                let finished = book_finished(item);
-                let finish_asin = asin.clone();
-                let progress_text = if finished {
-                    "Finished".to_string()
-                } else {
-                    book_progress(item)
-                        .map(|v| format!("{v:.0}% complete"))
-                        .unwrap_or_else(|| "Not started".into())
-                };
-                let mut row_a11y = vec![title.clone()];
-                if !about.is_empty() {
-                    row_a11y.push(about.clone());
-                }
-                row_a11y.push(progress_text.clone());
-                let row_a11y_label = row_a11y.join(", ");
-                // "Finished" reads like Home's "Almost done": the accent colour.
-                let progress = if finished {
+                let row = self.book_row(library, item, index, &handles, cx);
+                header.into_iter().chain([row])
+            }))
+            .into_any_element()
+    }
+
+    /// A library book as a row: cover, title and details, progress and actions.
+    pub(super) fn book_row(
+        &self,
+        library: &backend::Library,
+        item: &audible::models::LibraryItem,
+        index: usize,
+        handles: &[gpui_kit::FocusHandle],
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let color = cx.theme().colors.ink_secondary;
+        let theme_ink = cx.theme().colors.ink;
+        let theme_fill = cx.theme().colors.fill;
+        let hairline = cx.theme().colors.hairline;
+        let accent = cx.theme().accent.text;
+        let hover_fill = theme_fill;
+        let ring = window_focus_ring(cx);
+        let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+        let author = self.list_credit(item);
+        let mut about = vec![author];
+        if !item.narrators.is_empty() {
+            about.push(format!("Read by {}", item.narrator_names()));
+        }
+        about.extend(item.runtime_length_min.map(super::length_label));
+        about.retain(|part| !part.is_empty());
+        let about = about.join(" · ");
+        let image = self.listing_cover(
+            &item.asin,
+            76.,
+            ui::metrics::radius::COVER,
+            Elevation::CoverThumb,
+            cx,
+        );
+        let asin = item.asin.clone();
+        let key = library.account_key.clone();
+        let button_id = format!("download-{}", asin);
+        let local_path = backend::downloaded_path(&key, &asin);
+        let downloaded = local_path.is_some();
+        let download_title = title.clone();
+        let open_asin = asin.clone();
+        let open_id = format!("book-{asin}");
+        let finished = book_finished(item);
+        let finish_asin = asin.clone();
+        let progress_text = if finished {
+            "Finished".to_string()
+        } else {
+            book_progress(item)
+                .map(|v| format!("{v:.0}% complete"))
+                .unwrap_or_else(|| "Not started".into())
+        };
+        let mut row_a11y = vec![title.clone()];
+        if !about.is_empty() {
+            row_a11y.push(about.clone());
+        }
+        row_a11y.push(progress_text.clone());
+        let row_a11y_label = row_a11y.join(", ");
+        // "Finished" reads like Home's "Almost done": the accent colour.
+        let progress = if finished {
+            div()
+                .text_color(accent)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .child("Finished")
+        } else {
+            div().text_color(color).child(progress_text)
+        };
+        let reveal_label = format!("{}, {title}", crate::file_browser::SHOW_LABEL);
+        let finish_label = if finished {
+            format!("Mark {title} as unfinished")
+        } else {
+            format!("Mark {title} as finished")
+        };
+        let play_label = format!("Play {title}");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(20.))
+            .pb(px(16.))
+            .border_b_1()
+            .border_color(hairline)
+            .child(
+                views::book_menu::on_right_click(
                     div()
-                        .text_color(accent)
-                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .child("Finished")
-                } else {
-                    div().text_color(color).child(progress_text)
-                };
-                let reveal_label = format!("{}, {title}", crate::file_browser::SHOW_LABEL);
-                let finish_label = if finished {
-                    format!("Mark {title} as unfinished")
-                } else {
-                    format!("Mark {title} as finished")
-                };
-                let play_label = format!("Play {title}");
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(20.))
-                    .pb(px(16.))
-                    .border_b_1()
-                    .border_color(hairline)
-                    .child(
-                        views::book_menu::on_right_click(
-                            div()
-                                .id(open_id)
-                                .rounded(px(8.))
-                                .accessible_control(
-                                    Role::Button,
-                                    row_a11y_label,
-                                    ring,
-                                    None,
-                                    handles.get(index),
-                                )
-                                .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
-                            asin.clone(),
-                            cx,
+                        .id(open_id)
+                        .rounded(px(8.))
+                        .accessible_control(
+                            Role::Button,
+                            row_a11y_label,
+                            ring,
+                            None,
+                            handles.get(index),
                         )
-                        .cursor_pointer()
-                        .hover(|style| style.bg(hover_fill))
-                        .active(|style| style.opacity(0.8))
+                        .arrow_nav(handles.to_vec(), index, NavDirection::Vertical, false),
+                    asin.clone(),
+                    cx,
+                )
+                .cursor_pointer()
+                .hover(|style| style.bg(hover_fill))
+                .active(|style| style.opacity(0.8))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .child(image)
+                .child(
+                    div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap(px(20.))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.open_book(open_asin.clone(), cx)
-                            }),
-                        )
-                        .child(image)
+                        .flex_col()
+                        .gap(px(5.))
+                        .child(div().type_style(ui::text::BOOK_ROW).child(title))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(5.))
-                                .child(div().type_style(ui::text::BOOK_ROW).child(title))
-                                .child(
-                                    div()
-                                        .type_style(ui::text::BODY)
-                                        .text_color(color)
-                                        .truncate()
-                                        .child(about),
-                                ),
+                                .type_style(ui::text::BODY)
+                                .text_color(color)
+                                .truncate()
+                                .child(about),
                         ),
-                    )
-                    .child(div().flex_none().type_style(ui::text::BODY).child(progress))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .children(if downloaded {
-                                Some(
-                                    IconButton::new(format!("reveal-{asin}"), Icon::Folder, 16.)
-                                        .hit_area(30.)
-                                        .hover_fill(theme_fill)
-                                        .tooltip(crate::file_browser::SHOW_LABEL)
-                                        .aria_label(reveal_label)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(path) = &local_path
-                                                && let Err(error) =
-                                                    crate::file_browser::open(path, true)
-                                            {
-                                                this.download_notice = Some(format!(
-                                                    "Could not open {}: {error}",
-                                                    crate::file_browser::NAME
-                                                ));
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .into_any_element(),
-                                )
-                            } else {
-                                self.download_icon(&button_id, &key, &asin, &download_title, cx)
-                            })
-                            .child(
-                                IconButton::new(
-                                    format!("finished-{asin}"),
-                                    Icon::CheckmarkCircle,
-                                    16.,
-                                )
+                ),
+            )
+            .child(div().flex_none().type_style(ui::text::BODY).child(progress))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(if downloaded {
+                        Some(
+                            IconButton::new(format!("reveal-{asin}"), Icon::Folder, 16.)
                                 .hit_area(30.)
-                                .color(theme_ink)
                                 .hover_fill(theme_fill)
-                                .tooltip(if finished {
-                                    "Mark as unfinished"
-                                } else {
-                                    "Mark as finished"
-                                })
-                                .aria_label(finish_label)
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.set_finished(finish_asin.clone(), !finished, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                IconButton::new(format!("play-{asin}"), Icon::Play, 16.)
-                                    .hit_area(30.)
-                                    .color(theme_ink)
-                                    .hover_fill(theme_fill)
-                                    .tooltip("Play")
-                                    .aria_label(play_label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.start_player(
-                                            key.clone(),
-                                            asin.clone(),
-                                            download_title.clone(),
-                                            cx,
-                                        )
-                                    })),
-                            ),
+                                .tooltip(crate::file_browser::SHOW_LABEL)
+                                .aria_label(reveal_label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(path) = &local_path
+                                        && let Err(error) = crate::file_browser::open(path, true)
+                                    {
+                                        this.download_notice = Some(format!(
+                                            "Could not open {}: {error}",
+                                            crate::file_browser::NAME
+                                        ));
+                                        cx.notify();
+                                    }
+                                }))
+                                .into_any_element(),
+                        )
+                    } else {
+                        self.download_icon(&button_id, &key, &asin, &download_title, cx)
+                    })
+                    .child(
+                        IconButton::new(format!("finished-{asin}"), Icon::CheckmarkCircle, 16.)
+                            .hit_area(30.)
+                            .color(theme_ink)
+                            .hover_fill(theme_fill)
+                            .tooltip(if finished {
+                                "Mark as unfinished"
+                            } else {
+                                "Mark as finished"
+                            })
+                            .aria_label(finish_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_finished(finish_asin.clone(), !finished, cx)
+                            })),
                     )
-                    .into_any_element();
-                header.into_iter().chain([row])
-            }))
+                    .child(
+                        IconButton::new(format!("play-{asin}"), Icon::Play, 16.)
+                            .hit_area(30.)
+                            .color(theme_ink)
+                            .hover_fill(theme_fill)
+                            .tooltip("Play")
+                            .aria_label(play_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_player(
+                                    key.clone(),
+                                    asin.clone(),
+                                    download_title.clone(),
+                                    cx,
+                                )
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 }

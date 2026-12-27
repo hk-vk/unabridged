@@ -13,7 +13,8 @@ impl Shell {
         title: &'static str,
         id: &'static str,
         books: &[&audible::models::LibraryItem],
-        cover_side: f32,
+        library: &backend::Library,
+        tools: Option<gpui_kit::AnyElement>,
         target: Page,
         detail: Option<String>,
         resume_key: Option<&str>,
@@ -36,26 +37,38 @@ impl Shell {
         if let Some(detail) = detail {
             header = header.detail(detail);
         }
+        let shelf = if self.shows_grid() {
+            let side = self.grid_columns(window).1;
+            super::grid::card_grid().children(books.iter().enumerate().map(|(index, item)| {
+                let nav = CardNav {
+                    handles: &handles,
+                    index,
+                    direction: NavDirection::Horizontal,
+                };
+                let play = resume_key.map(PlayButton::InProgress);
+                self.book_card(id, item, side, play, nav, cx)
+            }))
+        } else {
+            div().flex().flex_col().gap(px(16.)).children(
+                books
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| self.book_row(library, item, index, &handles, cx)),
+            )
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(header)
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .items_center()
                     .gap(px(20.))
-                    .children(books.iter().enumerate().map(|(index, item)| {
-                        let nav = CardNav {
-                            handles: &handles,
-                            index,
-                            direction: NavDirection::Horizontal,
-                        };
-                        let play = resume_key.map(PlayButton::InProgress);
-                        self.book_card(id, item, cover_side, play, nav, cx)
-                    })),
+                    .child(div().flex_1().child(header))
+                    .children(tools),
             )
+            .child(shelf)
             .into_any_element()
     }
 
@@ -363,7 +376,12 @@ impl Shell {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
         let listening = library.in_progress();
-        let recent: Vec<_> = library.items.iter().take(8).collect();
+        // About this many books, in whole rows when they're covers.
+        let columns = self.shows_grid().then(|| self.grid_columns(window).0);
+        let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
+        let recent: Vec<_> = library.items.iter().take(shelf_len(8)).collect();
+        // They sit on the first shelf and apply to both.
+        let mut tools = Some(self.layout_tools(window, cx));
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();
@@ -536,24 +554,32 @@ impl Shell {
                     model::format::plural(others.len() as u64, "book"),
                     model::format::time_left(self.listening_left(seconds))
                 );
-                view = view.child(self.shelf(
-                    "Still listening",
-                    "listening",
-                    &others.iter().take(6).copied().collect::<Vec<_>>(),
-                    160.,
-                    Page::Progress,
-                    Some(summary),
-                    Some(&library.account_key),
-                    window,
-                    cx,
-                ));
+                view = view.child(
+                    self.shelf(
+                        "Still listening",
+                        "listening",
+                        &others
+                            .iter()
+                            .take(shelf_len(4))
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        library,
+                        tools.take(),
+                        Page::Progress,
+                        Some(summary),
+                        Some(&library.account_key),
+                        window,
+                        cx,
+                    ),
+                );
             }
         }
         view = view.child(self.shelf(
             "Added recently",
             "recent",
             &recent,
-            118.,
+            library,
+            tools.take(),
             Page::AllBooks,
             None,
             None,
@@ -569,7 +595,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let color = cx.theme().colors.ink_secondary;
         let hairline = cx.theme().colors.hairline;
         let items: Vec<_> = library
             .items
@@ -585,6 +610,18 @@ impl Shell {
                         .and_then(|status| status.time_remaining_seconds)
                 })
                 .sum();
+            let summary =
+                model::format::library_summary(items.len(), self.listening_left(remaining));
+            let tools = self.library_tools(summary, window, cx);
+            if self.shows_grid() {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(tools)
+                    .child(self.book_grid("progress-grid-nav", library, &items, window, cx))
+                    .into_any_element();
+            }
             let key = library.account_key.clone();
             let handles = nav_handles("progress-list-nav", items.len(), window, cx);
             return div()
@@ -595,12 +632,7 @@ impl Shell {
                         .pb(px(12.))
                         .border_b_1()
                         .border_color(hairline)
-                        .type_style(ui::text::BODY)
-                        .text_color(color)
-                        .child(model::format::library_summary(
-                            items.len(),
-                            self.listening_left(remaining),
-                        )),
+                        .child(tools),
                 )
                 .children(
                     items.iter().enumerate().map(|(index, item)| {

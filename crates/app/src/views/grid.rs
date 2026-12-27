@@ -154,9 +154,12 @@ impl Shell {
         let before = self.grid_columns(window);
         self.prefs.library_view.cover_size = step as u8;
         let after = self.grid_columns(window);
-        let scrolled = -f32::from(self.content_scroll().offset().y);
-        self.content_scroll()
-            .set_offset(point(px(0.), px(-keep_place(scrolled, before, after))));
+        // Pages with more than one grid have no single row to hold on to.
+        if !matches!(self.page, Page::Library | Page::OnThisMac) {
+            let scrolled = -f32::from(self.content_scroll().offset().y);
+            self.content_scroll()
+                .set_offset(point(px(0.), px(-keep_place(scrolled, before, after))));
+        }
         self.save_prefs(cx);
         cx.notify();
     }
@@ -202,23 +205,80 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Whether this page shows its books as covers.
+    pub(super) fn shows_grid(&self) -> bool {
+        let view = self.prefs.library_view;
+        if self.page == Page::Library {
+            !view.home_list
+        } else {
+            view.grid
+        }
+    }
+
+    /// Switches this page between list and grid, with the cover size beside it
+    /// in a grid.
+    pub(super) fn layout_tools(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let grid = self.shows_grid();
+        let set_grid = |grid: bool| -> super::menus::Pick {
+            Rc::new(move |shell, cx| shell.set_grid(grid, cx))
+        };
+        let layout = segments(
+            "library-layout",
+            vec![
+                Segment {
+                    id: "library-list",
+                    label: "List",
+                    icon: Some(Icon::List),
+                    selected: !grid,
+                    pick: set_grid(false),
+                },
+                Segment {
+                    id: "library-grid",
+                    label: "Grid",
+                    icon: Some(Icon::Grid),
+                    selected: grid,
+                    pick: set_grid(true),
+                },
+            ],
+            window,
+            cx,
+        );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(16.))
+            .when(grid, |el| el.child(self.cover_size_slider(cx)))
+            .child(layout)
+            .into_any_element()
+    }
+
+    pub(super) fn set_grid(&mut self, grid: bool, cx: &mut Context<Self>) {
+        // Library's switch sits below its hero, so it stays put there.
+        if self.page == Page::Library {
+            self.prefs.library_view.home_list = !grid;
+        } else {
+            self.prefs.library_view.grid = grid;
+            self.scroll_to_top();
+        }
+        self.save_prefs(cx);
+        cx.notify();
+    }
+
     /// The line above a list of library books: how many, then its controls.
     pub(super) fn library_tools(
         &self,
         count: String,
-        filter: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let view = self.prefs.library_view;
-        let set_grid = |grid: bool| -> super::menus::Pick {
-            Rc::new(move |shell, cx| {
-                shell.prefs.library_view.grid = grid;
-                shell.scroll_to_top();
-                shell.save_prefs(cx);
-                cx.notify();
-            })
-        };
+        // These two pages keep their own order.
+        let sorts = !matches!(self.page, Page::Progress | Page::OnThisMac);
+        let filter = self.page == Page::AllBooks;
         let filters = filter.then(|| {
             self.option_picker(
                 "library-filter",
@@ -242,8 +302,8 @@ impl Shell {
             )
             .into_any_element()
         });
-        let sort = self
-            .option_picker(
+        let sort = sorts.then(|| {
+            self.option_picker(
                 "library-sort",
                 "Sort by",
                 gpui_kit::Anchor::TopRight,
@@ -265,28 +325,8 @@ impl Shell {
                 window,
                 cx,
             )
-            .into_any_element();
-        let layout = segments(
-            "library-layout",
-            vec![
-                Segment {
-                    id: "library-list",
-                    label: "List",
-                    icon: Some(Icon::List),
-                    selected: !view.grid,
-                    pick: set_grid(false),
-                },
-                Segment {
-                    id: "library-grid",
-                    label: "Grid",
-                    icon: Some(Icon::Grid),
-                    selected: view.grid,
-                    pick: set_grid(true),
-                },
-            ],
-            window,
-            cx,
-        );
+            .into_any_element()
+        });
         div()
             .flex()
             .flex_wrap()
@@ -300,12 +340,9 @@ impl Shell {
                     .text_color(cx.theme().colors.ink_secondary)
                     .child(count),
             )
-            .when(view.grid, |el| {
-                el.child(div().mr(px(4.)).child(self.cover_size_slider(cx)))
-            })
             .children(filters)
-            .child(sort)
-            .child(layout)
+            .children(sort)
+            .child(self.layout_tools(window, cx))
             .into_any_element()
     }
 
@@ -318,18 +355,14 @@ impl Shell {
     /// Library books as covers.
     pub(super) fn book_grid(
         &self,
+        id: &'static str,
         library: &backend::Library,
         items: &[&audible::models::LibraryItem],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let (columns, side) = self.grid_columns(window);
-        let handles = nav_handles(
-            ("book-grid-nav", self.page as usize),
-            items.len(),
-            window,
-            cx,
-        );
+        let handles = nav_handles((id, self.page as usize), items.len(), window, cx);
         card_grid()
             .children(items.iter().enumerate().map(|(index, item)| {
                 let nav = CardNav {
