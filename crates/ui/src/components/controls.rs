@@ -158,7 +158,7 @@ impl RenderOnce for SearchField {
             .when_some(self.aria_label, |input, label| input.aria_label(label));
         div()
             .flex()
-            .flex_none()
+            .min_w_0()
             .items_center()
             .w(px(size::SEARCH_WIDTH))
             .h(px(size::SEARCH_HEIGHT))

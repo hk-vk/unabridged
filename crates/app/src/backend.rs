@@ -1414,6 +1414,19 @@ mod tests {
         assert_eq!(denying.reads.load(Ordering::SeqCst), 2);
     }
     #[test]
+    fn only_a_passing_failure_leaves_a_stores_home_page_in_doubt() {
+        let api = |status| audible::Error::Api {
+            status,
+            message: String::new(),
+        };
+        assert!(may_pass(&api(503)));
+        assert!(may_pass(&audible::Error::RateLimited { retry_after: None }));
+        assert!(!may_pass(&api(400)));
+        assert!(!may_pass(&audible::Error::NotFound {
+            message: String::new()
+        }));
+    }
+    #[test]
     fn position_cache_round_trips_and_account_paths_reject_traversal() {
         assert!(account_directory("../other-account").is_err());
         let dir =
@@ -2064,6 +2077,9 @@ pub struct PlaybackPrefs {
     /// Discord Rich Presence sharing and display preferences.
     #[serde(default)]
     pub discord: crate::discord::Prefs,
+    /// How lists of books in the library look.
+    #[serde(default)]
+    pub library_view: crate::library_view::LibraryView,
 }
 
 /// How good, and how big, new downloads are.
@@ -2154,38 +2170,195 @@ pub fn save_appearance(settings: ui::ThemeSettings, version: u64) -> anyhow::Res
     write_json(&appearance_path()?, &AppearanceRecord::from(settings))
 }
 
-pub struct ExploreFeed {
-    pub genres: Vec<audible::models::Category>,
-    pub new_releases: Vec<audible::models::Product>,
-    pub warning: Option<String>,
+/// A row of books in Explore.
+pub struct Shelf {
+    pub title: &'static str,
+    pub books: Vec<audible::models::Product>,
 }
 
-pub fn explore() -> anyhow::Result<ExploreFeed> {
+pub struct ExploreFeed {
+    pub genres: Vec<audible::models::Category>,
+    /// The banner's books: Audible's picks for the listener, or the latest
+    /// release in stores without any.
+    pub picks: Vec<audible::api::home::Pick>,
+    /// New releases first, then the rest. None is empty.
+    pub shelves: Vec<Shelf>,
+    /// The store's main language, as Audible names it on products.
+    pub language: &'static str,
+    pub warning: Option<String>,
+    /// Whether everything the store has was fetched.
+    pub complete: bool,
+}
+
+impl ExploreFeed {
+    pub fn new(
+        mut home: audible::api::home::HomeFeed,
+        genres: Vec<audible::models::Category>,
+        language: &'static str,
+        warning: Option<String>,
+    ) -> Self {
+        // New releases from the store's list can repeat books in Audible's rows.
+        let mut seen: std::collections::HashSet<_> = (home.picks.iter())
+            .map(|pick| pick.product.asin.clone())
+            .collect();
+        for books in [
+            &mut home.new_releases,
+            &mut home.popular,
+            &mut home.best_sellers,
+        ] {
+            books.retain(|book| seen.insert(book.asin.clone()));
+        }
+        if home.picks.is_empty() && !home.new_releases.is_empty() {
+            home.picks.push(audible::api::home::Pick {
+                reason: "New release".into(),
+                product: home.new_releases.remove(0),
+            });
+        }
+        let shelves = [
+            (NEW_RELEASES, home.new_releases),
+            ("Most popular", home.popular),
+            ("Bestsellers", home.best_sellers),
+        ];
+        Self {
+            genres,
+            picks: home.picks,
+            shelves: shelves
+                .into_iter()
+                .filter(|(_, books)| !books.is_empty())
+                .map(|(title, books)| Shelf { title, books })
+                .collect(),
+            language,
+            complete: warning.is_none(),
+            warning,
+        }
+    }
+
+    pub fn books(&self) -> impl Iterator<Item = &audible::models::Product> {
+        let shelved = self.shelves.iter().flat_map(|shelf| &shelf.books);
+        self.picks.iter().map(|pick| &pick.product).chain(shelved)
+    }
+}
+
+/// Explore as it's kept between launches.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedExplore {
+    home: audible::api::home::HomeFeed,
+    genres: Vec<audible::models::Category>,
+}
+
+fn explore_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("explore.json"))
+}
+
+/// Explore as this account last saw it, read from disk only.
+pub fn cached_explore(key: &str) -> Option<ExploreFeed> {
+    let saved = std::fs::read(explore_path(key).ok()?).ok()?;
+    let saved: SavedExplore = serde_json::from_slice(&saved).ok()?;
+    let credentials = store().ok()?.load(PROFILE).ok()??;
+    let language = credentials.marketplace.language();
+    Some(ExploreFeed::new(saved.home, saved.genres, language, None))
+}
+
+/// Whether a request that failed this way may work in a moment, so its failure
+/// says nothing about what the store has.
+fn may_pass(error: &audible::Error) -> bool {
+    match error {
+        audible::Error::Network(_) | audible::Error::RateLimited { .. } => true,
+        audible::Error::Api { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// Fetches Explore, and keeps it for [`cached_explore`] when it's complete.
+pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = rt.enter();
     let client = Audible::from_store(store()?, PROFILE)?
         .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
-    let genres = rt.block_on(client.categories());
-    let query = audible::api::catalog::CatalogQuery {
-        sort: audible::api::catalog::CatalogSort::NewestFirst,
-        ..Default::default()
-    };
-    let releases = rt.block_on(client.search_catalog(&query));
-    let warning = match (&genres, &releases) {
-        (Err(_), Err(_)) => {
+    // Fetched while the rest is.
+    let genres = rt.spawn({
+        let client = client.clone();
+        async move { client.categories().await }
+    });
+    // Not every store has Audible's home page, and it can change without
+    // notice, so Explore does without it when it must.
+    let home = rt.block_on(client.home_feed());
+    let missed_home = home.as_ref().is_err_and(may_pass);
+    let mut home = home.unwrap_or_default();
+    let language = client.marketplace().language();
+    let mut no_releases = false;
+    if home.new_releases.is_empty() {
+        match rt.block_on(client.newest_releases(None, today(), 20)) {
+            Ok(releases) => home.new_releases = in_language(releases, language),
+            Err(_) => no_releases = true,
+        }
+    }
+    let genres = rt.block_on(genres)?;
+    let warning = match (&genres, no_releases) {
+        (Err(_), true) => {
             Some("Explore is unavailable right now. Search is still available.".into())
         }
-        (Err(_), _) => Some("Genres are unavailable right now.".into()),
-        (_, Err(_)) => Some("New releases are unavailable right now.".into()),
-        _ => None,
+        (Err(_), false) => Some("Genres are unavailable right now.".into()),
+        (Ok(_), true) => Some("New releases are unavailable right now.".into()),
+        (Ok(_), false) => None,
     };
-    Ok(ExploreFeed {
+    let saved = SavedExplore {
+        home,
         genres: genres.unwrap_or_default(),
-        new_releases: releases.map(|page| page.products).unwrap_or_default(),
-        warning,
-    })
+    };
+    let complete = warning.is_none() && !missed_home;
+    if complete && let Ok(path) = explore_path(key) {
+        let _ = write_json(&path, &saved);
+    }
+    let mut feed = ExploreFeed::new(saved.home, saved.genres, language, warning);
+    feed.complete = complete;
+    Ok(feed)
+}
+
+/// The shelf with a page of its own.
+pub const NEW_RELEASES: &str = "New releases";
+
+/// The books in `language`, or all of them when none are.
+fn in_language(
+    mut books: Vec<audible::models::Product>,
+    language: &str,
+) -> Vec<audible::models::Product> {
+    let matches = |book: &audible::models::Product| book.language.as_deref() == Some(language);
+    if books.iter().any(matches) {
+        books.retain(matches);
+    }
+    books
+}
+
+/// Today where the listener is.
+pub fn today() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive()
+}
+
+/// How many books the New releases page asks for by date.
+const NEWEST_RELEASES: u32 = 150;
+
+/// The New releases page's books: all genres, or one.
+pub fn releases(
+    order: crate::releases::Order,
+    genre: Option<audible::models::CategoryId>,
+) -> anyhow::Result<Vec<audible::models::Product>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
+    Ok(match order {
+        crate::releases::Order::Popular => {
+            rt.block_on(client.popular_releases(genre.as_ref(), today()))
+        }
+        crate::releases::Order::Newest => {
+            rt.block_on(client.newest_releases(genre.as_ref(), today(), NEWEST_RELEASES))
+        }
+    }?)
 }
 
 pub fn browse_genre(

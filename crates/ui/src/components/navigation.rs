@@ -256,6 +256,8 @@ impl RenderOnce for Toolbar {
                     .role(Role::Heading)
                     .aria_level(1)
                     .aria_label(title_label)
+                    .min_w_0()
+                    .truncate()
                     .text_color(cx.theme().colors.ink)
                     .type_style(text::PAGE_TITLE)
                     .child(self.title),
@@ -272,6 +274,7 @@ pub struct SectionHeader {
     title: SharedString,
     detail: Option<SharedString>,
     action: Option<(SharedString, ClickHandler)>,
+    trailing: Option<AnyElement>,
 }
 
 impl SectionHeader {
@@ -282,6 +285,7 @@ impl SectionHeader {
             title: title.into(),
             detail: None,
             action: None,
+            trailing: None,
         }
     }
 
@@ -300,6 +304,12 @@ impl SectionHeader {
         self.action = Some((label.into(), Rc::new(handler)));
         self
     }
+
+    /// Adds controls at the far end, after any link.
+    pub fn trailing(mut self, controls: impl IntoElement) -> Self {
+        self.trailing = Some(controls.into_any_element());
+        self
+    }
 }
 
 impl RenderOnce for SectionHeader {
@@ -312,13 +322,38 @@ impl RenderOnce for SectionHeader {
         };
         let heading_id = SharedString::from(format!("{:?}-heading", self.id));
         let section_title = self.title.clone();
+        let centred = self.trailing.is_some();
+        let id = self.id;
+        let link = self.action.map(|(label, handler)| {
+            let action_label = format!("{label}, {section_title}");
+            div()
+                .id(id)
+                .px(px(6.))
+                .py(px(2.))
+                .mr(px(-6.))
+                .rounded(px(radius::POPUP))
+                .text_color(theme.accent.text)
+                .type_style(text::BODY)
+                .accessible_control(Role::Button, action_label, ring, None, None)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.75))
+                .child(label)
+                .on_click(move |e, w, cx| handler(e, w, cx))
+        });
         div()
             .flex()
-            .justify_between()
-            .items_baseline()
+            .map(|el| {
+                if centred {
+                    el.items_center().gap(px(12.))
+                } else {
+                    el.items_baseline()
+                }
+            })
             .child(
                 div()
                     .id(heading_id)
+                    .flex_1()
+                    .min_w_0()
                     .role(Role::Heading)
                     .aria_level(2)
                     .aria_label(heading_label)
@@ -340,23 +375,10 @@ impl RenderOnce for SectionHeader {
                         )
                     }),
             )
-            .when_some(self.action, |el, (label, handler)| {
-                let action_label = format!("{label}, {section_title}");
-                el.child(
-                    div()
-                        .id(self.id)
-                        .px(px(6.))
-                        .py(px(2.))
-                        .mr(px(-6.))
-                        .rounded(px(radius::POPUP))
-                        .text_color(theme.accent.text)
-                        .type_style(text::BODY)
-                        .accessible_control(Role::Button, action_label, ring, None, None)
-                        .cursor_pointer()
-                        .hover(|style| style.opacity(0.75))
-                        .child(label)
-                        .on_click(move |e, w, cx| handler(e, w, cx)),
-                )
-            })
+            .children(link)
+            .children(
+                self.trailing
+                    .map(|controls| div().flex_none().child(controls)),
+            )
     }
 }

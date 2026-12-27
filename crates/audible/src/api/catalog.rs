@@ -165,6 +165,25 @@ pub async fn product(http: &HttpClient, asin: &Asin) -> Result<Product> {
     Ok(body.product)
 }
 
+/// Full catalog details for many products. Ones the store doesn't sell are
+/// missing, and the order is the store's.
+pub async fn products(http: &HttpClient, asins: &[Asin]) -> Result<Vec<Product>> {
+    let pages = asins
+        .chunks(MAX_PAGE_SIZE as usize)
+        .map(|asins| async move {
+            let query = [
+                ("asins", join_groups(asins)),
+                ("num_results", MAX_PAGE_SIZE.to_string()),
+                ("response_groups", join_groups(DEFAULT_RESPONSE_GROUPS)),
+                ("image_sizes", join_sizes(DEFAULT_IMAGE_SIZES)),
+            ];
+            http.get_json::<CatalogPage>("/1.0/catalog/products", &query)
+                .await
+        });
+    let pages = futures_util::future::try_join_all(pages).await?;
+    Ok(pages.into_iter().flat_map(|page| page.products).collect())
+}
+
 /// The genre tree under `root` (usually `"Genres"`), `levels` deep.
 pub async fn categories(http: &HttpClient, root: &str, levels: u8) -> Result<Vec<Category>> {
     #[derive(Deserialize)]

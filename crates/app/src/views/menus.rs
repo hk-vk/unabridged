@@ -28,11 +28,11 @@ const SPEED_STEP: f32 = 0.05;
 #[derive(Clone, Copy)]
 pub(crate) struct PickerColors {
     surface: gpui_kit::Hsla,
-    ink: gpui_kit::Hsla,
-    muted: gpui_kit::Hsla,
-    selected: gpui_kit::Hsla,
-    hairline: gpui_kit::Hsla,
-    focus_ring: gpui_kit::Hsla,
+    pub(super) ink: gpui_kit::Hsla,
+    pub(super) muted: gpui_kit::Hsla,
+    pub(super) selected: gpui_kit::Hsla,
+    pub(super) hairline: gpui_kit::Hsla,
+    pub(super) focus_ring: gpui_kit::Hsla,
 }
 
 impl PickerColors {
@@ -61,7 +61,7 @@ impl PickerColors {
 }
 
 /// What picking a row does to the shell.
-type Pick = Rc<dyn Fn(&mut Shell, &mut Context<Shell>)>;
+pub(crate) type Pick = Rc<dyn Fn(&mut Shell, &mut Context<Shell>)>;
 
 /// One row of a picker.
 struct Choice {
@@ -498,6 +498,60 @@ fn picker(
         })
 }
 
+/// A popover with its own contents, opened from `trigger`, that stays open while
+/// they are used. `content` gets the handle to focus when it opens.
+pub(super) fn panel(
+    id: &'static str,
+    width: f32,
+    trigger: impl IntoElement,
+    trigger_label: impl Into<SharedString>,
+    content: impl Fn(
+        &gpui_kit::Entity<Shell>,
+        PickerColors,
+        &mut Window,
+        &mut gpui_kit::App,
+    ) -> gpui_kit::Div
+    + 'static,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let colors = PickerColors::window(cx);
+    let shell = cx.entity().downgrade();
+    let focus = window
+        .use_keyed_state(
+            SharedString::from(format!("panel-focus-{id}")),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone();
+    Popover::new(id)
+        .anchor(gpui_kit::Anchor::TopRight)
+        .track_focus(&focus)
+        .trigger(
+            MenuTrigger::new(format!("{id}-trigger"), trigger)
+                .rounded(ui::metrics::radius::FIELD)
+                .aria_label(trigger_label)
+                .focus_ring_color(colors.focus_ring),
+        )
+        .w(px(width))
+        .p(px(6.))
+        .rounded(px(12.))
+        // Its shadow already draws the edge.
+        .border_0()
+        .bg(colors.surface)
+        .content(move |_, window, cx| {
+            let Some(shell) = shell.upgrade() else {
+                return div().into_any_element();
+            };
+            content(&shell, colors, window, cx)
+                .id(SharedString::from(format!("panel-{id}")))
+                .track_focus(&focus)
+                .focus_trap(SharedString::from(format!("panel-trap-{id}")), &focus)
+                .into_any_element()
+        })
+}
+
 /// The local time `after` from now, like "11:45 PM".
 fn wall_clock_in(after: std::time::Duration) -> String {
     let at = chrono::Local::now() + chrono::Duration::from_std(after).unwrap_or_default();
@@ -516,7 +570,82 @@ fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
         .into_any_element()
 }
 
+/// One row of [`Shell::option_picker`]: its label, whether it's the choice
+/// now, and what choosing it does.
+pub(crate) struct PickerOption {
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+    pub(crate) pick: Pick,
+}
+
 impl Shell {
+    /// A button naming the current choice that opens a list of them.
+    /// `purpose` says what is being chosen, for screen readers.
+    pub(crate) fn option_picker(
+        &self,
+        id: &'static str,
+        purpose: &str,
+        anchor: gpui_kit::Anchor,
+        options: impl Fn(&Shell) -> Vec<PickerOption> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let current = options(self)
+            .into_iter()
+            .find(|option| option.selected)
+            .map(|option| option.label)
+            .unwrap_or_default();
+        let theme = cx.theme();
+        let trigger = div()
+            .h(px(ui::metrics::size::TOOLBAR_BUTTON))
+            .pl(px(11.))
+            .pr(px(9.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(ui::metrics::radius::CHIP))
+            .elevation(Elevation::Chip, theme, window)
+            .type_style(ui::text::CAPTION_MEDIUM)
+            .text_color(theme.colors.ink)
+            .whitespace_nowrap()
+            .child(current.clone())
+            .child(
+                ui::icon(Icon::ChevronDown)
+                    .size(px(13.))
+                    .text_color(theme.colors.ink_secondary),
+            );
+        let choices: Choices = Rc::new(move |shell: &Shell| {
+            options(shell)
+                .into_iter()
+                .map(|option| Choice {
+                    label: option.label,
+                    detail: None,
+                    selected: option.selected,
+                    pick: option.pick,
+                    stepper: None,
+                    style: RowStyle::Radio,
+                    indent: 0,
+                    expand: None,
+                    font_family: None,
+                })
+                .collect()
+        });
+        picker(
+            id,
+            anchor,
+            270.,
+            PickerColors::window(cx),
+            trigger,
+            format!("{purpose}, {current}"),
+            None,
+            choices,
+            None,
+            window,
+            cx,
+        )
+    }
+
     /// The chapter picker: every chapter, the playing one selected.
     pub(crate) fn chapter_picker(
         &self,

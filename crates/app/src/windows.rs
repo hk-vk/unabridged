@@ -195,6 +195,7 @@ impl Shell {
     /// it was closed (for example after a click on the Dock icon).
     pub(crate) fn show_main_window(&mut self, cx: &mut Context<Self>) {
         self.refresh_library(cx);
+        self.refresh_explore(cx);
         if self.main_opening {
             return;
         }

@@ -199,6 +199,8 @@ pub mod text {
     pub const BOOK_DISPLAY: TypeStyle = TypeStyle::book(44.0, 1.05);
     /// Explore banner title (Literata 38 / 1.05).
     pub const BOOK_BANNER: TypeStyle = TypeStyle::book(38.0, 1.05);
+    /// A long title, or one beside a smaller cover, on the Library page.
+    pub const BOOK_HEADLINE: TypeStyle = TypeStyle::book(30.0, 1.15);
     /// Now Playing title (Literata 24 / 1.2).
     pub const BOOK_TITLE: TypeStyle = TypeStyle::book(24.0, 1.2);
     /// In progress row title (Literata 20 / 1.15).

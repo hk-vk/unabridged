@@ -10,6 +10,7 @@ mod feedback;
 mod file_browser;
 mod fonts;
 mod library;
+mod library_view;
 mod local;
 mod malayalam;
 mod media;
@@ -19,6 +20,7 @@ mod phrases;
 mod playback;
 mod player;
 mod region;
+mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
 mod self_update;
 mod shell;
@@ -64,6 +66,7 @@ enum Page {
     AllBooks,
     Progress,
     Explore,
+    NewReleases,
     /// Downloads, books added from files, and the row that adds more.
     OnThisMac,
     Bookmarks,
@@ -100,6 +103,7 @@ fn page_name(page: Page) -> &'static str {
     match page {
         Page::Progress => "In progress",
         Page::Explore | Page::Search => "Explore",
+        Page::NewReleases => "New releases",
         Page::OnThisMac => LOCAL_BOOKS_LABEL,
         Page::Bookmarks => "Bookmarks",
         Page::Finished => "Finished",
@@ -324,8 +328,6 @@ struct Shell {
     book_pdf: Option<BookPdf>,
     seek_generation: u64,
     navigation_generation: u64,
-    /// Counts imports, so each one shows its page from the top.
-    imports_started: usize,
     bookmarks: Vec<(audible::Asin, u64)>,
     bookmarks_loading: bool,
     sleep: SleepTimer,
@@ -359,6 +361,18 @@ struct Shell {
     showing_search: bool,
     explore_feed: Option<backend::ExploreFeed>,
     explore_loading: bool,
+    /// Newer books for Explore, for when it's next opened.
+    explore_waiting: Option<backend::ExploreFeed>,
+    explore_fetched: Option<std::time::Instant>,
+    /// Which of the banner's books it shows.
+    explore_picked: usize,
+    explore_shelves: [views::explore::ShelfScroll; 3],
+    releases: releases::Releases,
+    /// Which books All books shows, until the app quits.
+    library_filter: library_view::Filter,
+    /// Where each page is scrolled to, by [`Page`], so going back returns to
+    /// the same place.
+    scrolls: [gpui_kit::ScrollHandle; Page::Settings as usize + 1],
     searching: bool,
     search_message: Option<String>,
     import: library::LocalImport,

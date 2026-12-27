@@ -68,6 +68,11 @@ pub enum NavDirection {
     Vertical,
     /// Left and Right arrows (shelves, genre rows).
     Horizontal,
+    /// All four arrows, with Up and Down moving by a row (cover grids).
+    Grid {
+        /// Items in a row.
+        columns: usize,
+    },
 }
 
 /// Returns `count` stable [`FocusHandle`]s keyed by `id`, persisted across
@@ -104,11 +109,18 @@ pub fn handle_nav_key(
         return false;
     }
     let len = handles.len();
+    let key = event.keystroke.key.as_str();
+    if let NavDirection::Grid { columns } = direction
+        && matches!(key, "up" | "down")
+    {
+        handles[grid_row_target(index, len, columns, key == "down")].focus(window, cx);
+        return true;
+    }
     let (prev_key, next_key) = match direction {
         NavDirection::Vertical => ("up", "down"),
-        NavDirection::Horizontal => ("left", "right"),
+        NavDirection::Horizontal | NavDirection::Grid { .. } => ("left", "right"),
     };
-    let target = match event.keystroke.key.as_str() {
+    let target = match key {
         key if key == prev_key => {
             if index > 0 {
                 index - 1
@@ -133,6 +145,19 @@ pub fn handle_nav_key(
     };
     handles[target].focus(window, cx);
     true
+}
+
+/// The item a row above or below `index`, which stays put past either edge. Down
+/// into a short last row lands on its last item.
+fn grid_row_target(index: usize, len: usize, columns: usize, down: bool) -> usize {
+    let columns = columns.max(1);
+    if !down {
+        index.checked_sub(columns).unwrap_or(index)
+    } else if index / columns < (len - 1) / columns {
+        (index + columns).min(len - 1)
+    } else {
+        index
+    }
 }
 
 /// Shared keyboard-focus and accessibility wiring for interactive elements.
@@ -170,7 +195,7 @@ pub trait AccessibleControlExt: StatefulInteractiveElement + Sized {
         direction: NavDirection,
         wrap: bool,
     ) -> Self {
-        let el = if direction == NavDirection::Horizontal {
+        let el = if direction != NavDirection::Vertical {
             let mut context = KeyContext::default();
             context.add(CONTROL_CONTEXT);
             context.add(HORIZONTAL_LIST_CONTEXT);
@@ -187,3 +212,18 @@ pub trait AccessibleControlExt: StatefulInteractiveElement + Sized {
 }
 
 impl<E: StatefulInteractiveElement + Sized> AccessibleControlExt for E {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_rows_move_by_a_row_and_stop_at_the_edges() {
+        // Eight items in rows of three: 0 1 2 / 3 4 5 / 6 7.
+        let down = |index| grid_row_target(index, 8, 3, true);
+        let up = |index| grid_row_target(index, 8, 3, false);
+        assert_eq!((down(1), down(4), down(5)), (4, 7, 7));
+        assert_eq!((down(6), down(7)), (6, 7));
+        assert_eq!((up(7), up(4), up(1)), (4, 1, 1));
+    }
+}

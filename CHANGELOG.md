@@ -6,6 +6,18 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.1
+
+- **See your library as covers.** Switch any list of your books between a list and a grid from the new View button beside search. Drag the slider to make the covers as small or as large as you like, and the reset button brings back the usual size.
+- **Find new releases you'll like.** New releases has its own page: open Explore and choose See all. See what's popular from the last four weeks or the newest first, pick a genre and language, and spot the books you already own. Everything there is out now, with no pre-orders in the way.
+- **More to discover in Explore.** See books Audible picked for you and why, along with the most popular books and bestsellers. What you see depends on your Audible store.
+- **Sort and filter your books.** Order them by recently added, recently listened, title, author or length. In All books, show just the ones you haven't finished, the ones you have, or your podcasts.
+- **A tidier list.** Each book now fits on one neat row with its narrator and the time you have left, so you can see more of your library at once.
+- **Pick up where you were browsing.** Open a book from a long list, go back, and you're in the same spot.
+- **Sliders are easier to drag.** Grab any part of the round handle, and it keeps following your pointer when it drifts off the line, in the player too.
+- **The play button on covers is easy to see in light mode.** Its arrow was white on white.
+- **Search fits in small windows.** It gets narrower when there's less room, so it no longer slides under the window's buttons on Windows and Linux.
+
 ## 0.5.0
 
 - **Show what you're listening to on Discord.** Put your book, chapter and live progress on your Discord profile. Connect your account and it shows on the web, phone and desktop, or just keep Discord open on the same computer. Choose what appears, and hide any book you'd rather keep to yourself from its right-click menu. It's off until you turn it on in Settings.

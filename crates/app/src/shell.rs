@@ -76,6 +76,7 @@ impl Shell {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_library(cx);
+                    this.refresh_explore(cx);
                 }
             }),
             cx.subscribe(
@@ -193,7 +194,6 @@ impl Shell {
             book_pdf: None,
             seek_generation: 0,
             navigation_generation: 0,
-            imports_started: 0,
             bookmarks: Vec::new(),
             bookmarks_loading: false,
             sleep: SleepTimer::Off,
@@ -221,6 +221,13 @@ impl Shell {
             showing_search: false,
             explore_feed: None,
             explore_loading: false,
+            explore_waiting: None,
+            explore_fetched: None,
+            explore_picked: 0,
+            explore_shelves: Default::default(),
+            releases: Default::default(),
+            library_filter: Default::default(),
+            scrolls: Default::default(),
             searching: false,
             search_message: None,
             import: library::LocalImport::Idle,
@@ -421,13 +428,28 @@ impl Shell {
         shell
     }
 
+    pub(crate) fn content_scroll(&self) -> &gpui_kit::ScrollHandle {
+        &self.scrolls[self.page as usize]
+    }
+
+    pub(crate) fn scroll_to_top(&self) {
+        self.content_scroll().set_offset(point(px(0.), px(0.)));
+    }
+
+    /// Opens a page at its top. Going back sets `page` instead, which keeps
+    /// the place the listener left.
+    pub(crate) fn show_from_top(&mut self, page: Page) {
+        self.page = page;
+        self.navigation_generation += 1;
+        self.scroll_to_top();
+    }
+
     pub(crate) fn open_book(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
         self.selected_book = Some(asin);
         if self.page != Page::Book {
             self.previous_page = self.page;
         }
-        self.page = Page::Book;
-        self.navigation_generation += 1;
+        self.show_from_top(Page::Book);
         cx.notify();
     }
 
@@ -848,21 +870,28 @@ impl Shell {
         }
     }
 
+    /// Whether a store book is already in the library.
+    pub(crate) fn owns(&self, asin: &audible::Asin) -> bool {
+        matches!(&self.account, Account::Ready(library)
+            if library.items.iter().any(|item| &item.asin == asin))
+    }
+
     pub(crate) fn open_catalog_book(
         &mut self,
         product: audible::models::Product,
         cx: &mut Context<Self>,
     ) {
-        if let Account::Ready(library) = &self.account
-            && library.items.iter().any(|item| item.asin == product.asin)
-        {
+        if self.owns(&product.asin) {
             self.open_book(product.asin, cx);
             return;
         }
         self.selected_catalog_book = Some(product);
-        self.previous_page = Page::Explore;
-        self.page = Page::CatalogBook;
-        self.navigation_generation += 1;
+        self.previous_page = if self.page == Page::NewReleases {
+            Page::NewReleases
+        } else {
+            Page::Explore
+        };
+        self.show_from_top(Page::CatalogBook);
         cx.notify();
     }
 

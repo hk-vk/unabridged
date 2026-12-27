@@ -733,3 +733,439 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     shell.update(cx, |shell, cx| shell.disconnect_discord_account(cx));
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
+
+fn focused(shell: &Entity<Shell>, cx: &mut VisualTestContext, asin: &str) -> bool {
+    press_key(cx, "ctrl-enter");
+    let open = shell.read_with(cx, |s, _| {
+        s.book_menu.as_ref().map(|(asin, _)| asin.to_string())
+    });
+    // Escape with no menu open would drop the focus.
+    if open.is_some() {
+        press_key(cx, "escape");
+    }
+    open.as_deref() == Some(asin)
+}
+
+#[gpui::test]
+fn the_library_grid_moves_by_rows_and_keeps_its_filter_and_size(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..400)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let columns = cx.update(|window, cx| shell.read(cx).grid_columns(window).0);
+    assert!(columns > 1);
+
+    // Tab reaches the first cover, Down the one below it, Up comes back.
+    let reached = (0..30).any(|_| {
+        press_key(cx, "tab");
+        focused(&shell, cx, "GRIDBOOK000")
+    });
+    assert!(reached, "Tab should reach the first cover");
+    press_key(cx, "down");
+    assert!(focused(&shell, cx, &format!("GRIDBOOK{columns:03}")));
+    press_key(cx, "right");
+    press_key(cx, "up");
+    assert!(focused(&shell, cx, "GRIDBOOK001"));
+
+    // Opening a book shows its top; going back returns to the same row.
+    let scrolled = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        shell.read_with(cx, |s, _| s.content_scroll().offset().y)
+    };
+    shell.update(cx, |s, _| {
+        s.content_scroll().set_offset(point(px(0.), px(-300.)))
+    });
+    assert_eq!(scrolled(cx), px(-300.));
+    shell.update(cx, |s, cx| {
+        s.open_book(audible::Asin::new("GRIDBOOK009").unwrap(), cx)
+    });
+    assert_eq!(scrolled(cx), px(0.));
+    shell.update(cx, |s, cx| s.back(cx));
+    assert_eq!(scrolled(cx), px(-300.));
+
+    // A filter with nothing in it offers the way back.
+    shell.update(cx, |shell, cx| {
+        shell.set_library_filter(library_view::Filter::Finished, cx)
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn a_new_release_opens_and_goes_back_to_new_releases(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let release = |asin: &str, language: &str| -> audible::models::Product {
+        serde_json::from_value(serde_json::json!({
+            "asin": asin, "title": "New", "language": language,
+            "release_date": "2026-12-20", "runtime_length_min": 552,
+        }))
+        .unwrap()
+    };
+    for order in [releases::Order::Newest, releases::Order::Popular] {
+        shell.update(cx, |shell, cx| {
+            shell.releases.order = order;
+            shell.releases.put(vec![
+                release("LOCALBOOK1", "english"),
+                release("STOREBOOK1", "english"),
+                release("STOREBOOK2", "german"),
+            ]);
+            shell.open_releases(cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+    shell.update(cx, |shell, cx| {
+        shell.open_catalog_book(release("STOREBOOK1", "english"), cx);
+        assert!(shell.page == Page::CatalogBook);
+        shell.back(cx);
+        assert!(shell.page == Page::NewReleases);
+        // One already in the library opens there.
+        shell.open_catalog_book(release("LOCALBOOK1", "english"), cx);
+        assert!(shell.page == Page::Book);
+        shell.back(cx);
+        assert!(shell.page == Page::NewReleases);
+    });
+}
+
+#[gpui::test]
+fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..12)
+                .map(|n| {
+                    let mut item = sample_local_item(&format!("LOCALBOOK{n}"), "Dune");
+                    item.percent_complete = Some(40.);
+                    item
+                })
+                .collect();
+        }
+        shell.prefs.library_view = Default::default();
+    });
+    let is_grid = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            shell.read(cx).shows_grid()
+        })
+    };
+    for page in [Page::AllBooks, Page::Progress, Page::OnThisMac] {
+        shell.update(cx, |shell, cx| {
+            shell.page = page;
+            shell.set_grid(false, cx);
+        });
+        assert!(!is_grid(cx));
+        shell.update(cx, |shell, cx| shell.set_grid(true, cx));
+        assert!(is_grid(cx));
+    }
+    // Library starts as covers and keeps its own choice.
+    shell.update(cx, |shell, _| shell.page = Page::Library);
+    assert!(is_grid(cx));
+    shell.update(cx, |shell, cx| shell.set_grid(false, cx));
+    assert!(!is_grid(cx));
+    shell.update(cx, |shell, _| shell.page = Page::AllBooks);
+    assert!(is_grid(cx));
+}
+
+/// Windows and Linux screens are often at 125% or 150%, where each cover's width
+/// is rounded to whole pixels by itself.
+#[gpui::test]
+fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..24)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+    });
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        cx.simulate_scale_factor_change(scale);
+        for width in (760..1500).step_by(37) {
+            cx.simulate_resize(gpui_kit::size(px(width as f32), px(800.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let columns = cx.update(|window, cx| shell.read(cx).grid_columns(window).0);
+            let top = |cx: &mut VisualTestContext, index: usize| {
+                let selector: &'static str = format!("grid-GRIDBOOK{index:03}").leak();
+                cx.debug_bounds(selector).unwrap().top()
+            };
+            let first = top(cx, 0);
+            assert_eq!(top(cx, columns - 1), first, "{width} wide at {scale}x");
+            assert!(top(cx, columns) > first, "{width} wide at {scale}x");
+        }
+    }
+}
+
+/// Half of a small Windows screen is under 800 wide.
+#[gpui::test]
+fn search_stays_clear_of_the_window_buttons_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let controls = if cfg!(target_os = "macos") { 0. } else { 138. };
+    for page in [Page::AllBooks, Page::OnThisMac, Page::NewReleases] {
+        shell.update(cx, |shell, _| shell.page = page);
+        for width in [630., 700., 800., 1062.] {
+            cx.simulate_resize(gpui_kit::size(px(width + controls), px(700.)));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let search = cx.debug_bounds("toolbar-search").unwrap();
+            assert!(search.right() <= px(width - 28.), "{width}: {search:?}");
+            assert!(search.size.width >= px(160.), "{width}: {search:?}");
+        }
+        assert_eq!(
+            cx.debug_bounds("toolbar-search").unwrap().size.width,
+            px(320.)
+        );
+    }
+}
+
+#[gpui::test]
+fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, cx| {
+        shell.prefs.library_view = Default::default();
+        cx.notify();
+    });
+    let redraw = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    redraw(cx);
+    // Just left of the search field, which leaves room for the window's own
+    // buttons where the app draws them.
+    let controls = if cfg!(target_os = "macos") { 0. } else { 138. };
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width)) - controls;
+    let button = point(px(width - 28. - 320. - 12. - 20.), px(26.));
+    cx.simulate_click(button, gpui_kit::Modifiers::none());
+    redraw(cx);
+    let view = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            (s.prefs.library_view.grid, s.prefs.library_view.cover_side)
+        })
+    };
+    assert_eq!(view(cx), (false, 144));
+    for key in ["down", "enter"] {
+        press_key(cx, key);
+    }
+    assert_eq!(view(cx), (true, 144));
+    // Still open: Tab goes on to the slider.
+    let resized = (0..4).any(|_| {
+        press_key(cx, "tab");
+        press_key(cx, "end");
+        view(cx).1 == 240
+    });
+    assert!(resized, "Tab should reach the cover size slider");
+
+    // Reset puts the usual size back.
+    let reset = (0..6).any(|_| {
+        press_key(cx, "tab");
+        press_key(cx, "enter");
+        view(cx).1 == 144
+    });
+    assert!(reset, "Tab should reach Reset");
+    shell.update(cx, |shell, cx| {
+        shell.prefs.library_view.cover_side = 240;
+        cx.notify();
+    });
+    redraw(cx);
+
+    // The knob hangs past the slider's end, and can be grabbed there too.
+    for (from_right, size) in [(true, 96), (false, 240)] {
+        let slider = cx.debug_bounds("cover-size-grab").unwrap();
+        let (right, left) = (slider.right() - px(2.), slider.left() + px(2.));
+        let (from, to) = if from_right {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let y = slider.center().y;
+        let (button, none) = (gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+        cx.simulate_mouse_down(point(from, y), button, none);
+        cx.simulate_mouse_move(point(to, y), button, none);
+        cx.simulate_mouse_up(point(to, y), button, none);
+        redraw(cx);
+        assert_eq!(view(cx).1, size, "dragged from {from:?} to {to:?}");
+    }
+
+    // A drag goes on when the pointer leaves the slider.
+    let menu_right = width - 28. - 320. - 12.;
+    let slider_y = (90..230).step_by(4).find(|y| {
+        let at = point(px(menu_right - 110.), px(*y as f32));
+        cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+        redraw(cx);
+        view(cx).1 != 240
+    });
+    assert!(
+        slider_y.is_some(),
+        "the slider should be under List and Grid"
+    );
+    let far = point(px(menu_right - 400.), px(500.));
+    cx.simulate_mouse_move(
+        far,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    redraw(cx);
+    assert_eq!(view(cx), (true, 96));
+    cx.simulate_mouse_up(
+        far,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(px(menu_right - 60.), px(500.)),
+        None,
+        gpui_kit::Modifiers::none(),
+    );
+    assert_eq!(view(cx), (true, 96));
+}
+
+#[gpui::test]
+fn explore_switches_picks_and_pages_through_a_row(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let books = |name: &str, count: usize| -> Vec<audible::models::Product> {
+        (0..count)
+            .map(|n| {
+                serde_json::from_value(serde_json::json!({
+                    "asin": format!("{name}{n}"), "title": format!("{name} {n}"),
+                }))
+                .unwrap()
+            })
+            .collect()
+    };
+    let picks = books("PICK", 5)
+        .into_iter()
+        .map(|product| audible::api::home::Pick {
+            reason: "Based on your listening".into(),
+            product,
+        })
+        .collect();
+    shell.update(cx, |shell, cx| {
+        shell.explore_feed = Some(backend::ExploreFeed::new(
+            audible::api::home::HomeFeed {
+                picks,
+                new_releases: books("NEW", 20),
+                popular: books("POPULAR", 2),
+                best_sellers: Vec::new(),
+            },
+            Vec::new(),
+            "english",
+            None,
+        ));
+        shell.page = Page::Explore;
+        cx.notify();
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let shown = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            shell.explore_pick().unwrap().product.asin.to_string()
+        })
+    };
+    assert_eq!(shown(cx), "PICK0");
+    // The last small cover, at the banner's bottom right.
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let last_pick = point(px(width - 36. - 28. - 26.), px(52. + 24. + 28. + 158.));
+    cx.simulate_click(last_pick, gpui_kit::Modifiers::none());
+    draw(cx);
+    assert_eq!(shown(cx), "PICK4");
+
+    let scrolled =
+        |cx: &mut VisualTestContext| shell.read_with(cx, |shell, _| shell.explore_shelves[0].at());
+    assert_eq!(scrolled(cx), 0.);
+    let more = point(px(width - 36. - 14.), px(52. + 24. + 240. + 36. + 14.));
+    cx.simulate_click(more, gpui_kit::Modifiers::none());
+    draw(cx);
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    draw(cx);
+    let screenful = scrolled(cx);
+    assert!(screenful > 300., "More should bring in the next covers");
+    // The wheel goes on scrolling the page, not the row under the pointer.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: point(px(width / 2.), px(450.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..Default::default()
+    });
+    draw(cx);
+    assert_eq!(scrolled(cx), screenful);
+}
+
+#[gpui::test]
+fn explore_is_fetched_again_after_part_of_it_was_missing(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let feed = |asin: &str, complete: bool| {
+        let book = serde_json::json!({"asin": asin, "title": asin});
+        let home = audible::api::home::HomeFeed {
+            new_releases: vec![serde_json::from_value(book).unwrap()],
+            ..Default::default()
+        };
+        let mut feed = backend::ExploreFeed::new(home, Vec::new(), "english", None);
+        feed.complete = complete;
+        feed
+    };
+    let shown = |shell: &Shell| shell.explore_pick().unwrap().product.asin.to_string();
+    shell.update(cx, |shell, cx| {
+        // Better than nothing, but not recent enough to leave for an hour.
+        shell.receive_explore(feed("PART", false), cx);
+        assert_eq!(shown(shell), "PART");
+        assert!(shell.explore_fetched.is_none());
+        shell.receive_explore(feed("WHOLE", true), cx);
+        assert_eq!(shown(shell), "WHOLE");
+        assert!(shell.explore_fetched.is_some());
+        shell.explore_fetched = None;
+        shell.receive_explore(feed("PART", false), cx);
+        assert_eq!(shown(shell), "WHOLE");
+        assert!(shell.explore_fetched.is_none());
+    });
+}
+
+#[gpui::test]
+fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let feed = |asin: &str, warning: Option<&str>| {
+        let book = serde_json::json!({"asin": asin, "title": asin});
+        backend::ExploreFeed::new(
+            audible::api::home::HomeFeed {
+                new_releases: vec![serde_json::from_value(book).unwrap()],
+                ..Default::default()
+            },
+            Vec::new(),
+            "english",
+            warning.map(str::to_owned),
+        )
+    };
+    let shown = |shell: &Shell| shell.explore_pick().unwrap().product.asin.to_string();
+    shell.update(cx, |shell, cx| {
+        shell.receive_explore(feed("SAVED", None), cx);
+        shell.receive_explore(feed("NEWER", None), cx);
+        assert_eq!(shown(shell), "NEWER");
+        // Part of a page doesn't replace a whole one.
+        shell.receive_explore(
+            feed("PARTIAL", Some("Genres are unavailable right now.")),
+            cx,
+        );
+        assert_eq!(shown(shell), "NEWER");
+        // Scrolled down: it stays as it is until Explore is opened again.
+        shell.scrolls[Page::Explore as usize].set_offset(point(px(0.), px(-200.)));
+        shell.receive_explore(feed("LATEST", None), cx);
+        assert_eq!(shown(shell), "NEWER");
+        // Coming back to the app leaves the page alone too.
+        shell.refresh_explore(cx);
+        assert_eq!(shown(shell), "NEWER");
+        shell.load_explore(cx);
+        assert_eq!(shown(shell), "LATEST");
+    });
+}

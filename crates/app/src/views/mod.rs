@@ -8,19 +8,26 @@ pub(crate) mod book_menu;
 mod browse;
 mod completed;
 pub(crate) mod discord;
-mod explore;
+pub(crate) mod explore;
 pub(crate) mod feedback;
 pub(crate) mod font_picker;
 mod frame;
+mod grid;
 mod home;
 mod import;
 pub(crate) mod menus;
 pub(crate) mod mini_player;
 pub(crate) mod player;
+mod releases;
 pub(crate) mod settings;
 mod whats_new;
 
 use crate::*;
+
+/// A runtime as "9 hr 12 min".
+pub(crate) fn length_label(minutes: u32) -> String {
+    model::format::hours_minutes(std::time::Duration::from_secs(u64::from(minutes) * 60))
+}
 
 /// "By Cate Hall and Sasha Chapin   Read by Cate Hall": grey labels, names in
 /// `names`. A sole author reading their own book is "the author". Wraps onto
@@ -95,6 +102,8 @@ pub(crate) enum LoadingLayout {
     Shelves,
     Search,
     Bookmarks,
+    /// Covers in a row, and the side of each.
+    Grid((usize, f32)),
 }
 
 fn placeholder(width: f32, height: f32, cx: &Context<Shell>) -> gpui_kit::Div {
@@ -172,6 +181,18 @@ pub(crate) fn loading_placeholders(
                             .child(placeholder(82., 10., cx))
                     })),
             );
+    } else if let LoadingLayout::Grid((columns, side)) = layout {
+        content = content.child(grid::card_grid().children((0..columns * 3).map(|i| {
+            div()
+                .flex_none()
+                .w(px(side))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(placeholder(side, side, cx))
+                .child(placeholder(side * [0.8, 0.6, 0.9][i % 3], 11., cx))
+                .child(placeholder(side * 0.5, 9., cx))
+        })));
     } else {
         let search = matches!(layout, LoadingLayout::Search);
         for width in [192., 148., 218., 172., 206.] {
@@ -297,6 +318,7 @@ impl Shell {
             Page::Book => self.book_view(library, cx),
             Page::BookPdf => self.book_pdf_view(cx),
             Page::Explore => self.explore_view(window, cx),
+            Page::NewReleases => self.releases_view(library, window, cx),
             Page::Authors | Page::Series => self.groups_view(library, window, cx),
             _ => self.book_list_view(library, window, cx),
         }

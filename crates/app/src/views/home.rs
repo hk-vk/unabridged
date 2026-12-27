@@ -1,4 +1,5 @@
 //! Library home and In progress: hero, shelves, progress rows, resume action.
+use super::grid::{CardNav, PlayButton};
 use crate::*;
 use gpui_kit::{FocusHandle, Role};
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -12,15 +13,13 @@ impl Shell {
         title: &'static str,
         id: &'static str,
         books: &[&audible::models::LibraryItem],
-        cover_side: f32,
+        library: &backend::Library,
         target: Page,
         detail: Option<String>,
         resume_key: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let theme = cx.theme().clone();
-        let ring = window_focus_ring(cx);
         let handles = nav_handles(
             gpui_kit::SharedString::from(format!("shelf-nav-{id}")),
             books.len(),
@@ -30,227 +29,44 @@ impl Shell {
         let mut header = SectionHeader::new(format!("{id}-all"), title).action(
             "See all",
             cx.listener(move |this, _, _, cx| {
-                this.page = target;
-                this.navigation_generation += 1;
+                this.show_from_top(target);
                 cx.notify();
             }),
         );
         if let Some(detail) = detail {
             header = header.detail(detail);
         }
+        let shelf = if self.shows_grid() {
+            let side = self.grid_columns(window).1;
+            super::grid::card_grid().children(books.iter().enumerate().map(|(index, item)| {
+                let nav = CardNav {
+                    handles: &handles,
+                    index,
+                    direction: NavDirection::Horizontal,
+                };
+                let play = resume_key.map(PlayButton::InProgress);
+                self.book_card(id, item, side, play, nav, cx)
+            }))
+        } else {
+            div().flex().flex_col().children(
+                books
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| self.book_row(library, item, index, &handles, cx)),
+            )
+        };
         div()
             .flex()
             .flex_col()
             .gap(px(14.))
             .child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(20.))
-                    .children(books.iter().enumerate().map(|(index, item)| {
-                        let asin = item.asin.clone();
-                        let open_asin = asin.clone();
-                        let name = item.title.clone().unwrap_or_else(|| "Untitled".into());
-                        let author = item.author_names();
-                        let cover = self.listing_cover(
-                            &asin,
-                            cover_side,
-                            ui::metrics::radius::COVER,
-                            Elevation::CoverShelf,
-                            cx,
-                        );
-                        let percent = book_progress(item).unwrap_or(0.);
-                        let in_progress = percent > 0. && !book_finished(item);
-                        let remaining = item
-                            .listening_status
-                            .as_ref()
-                            .and_then(|status| status.time_remaining_seconds)
-                            .filter(|_| in_progress)
-                            .map(|seconds| self.listening_left(seconds));
-                        let detail_text = match remaining {
-                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => {
-                                format!("Almost done, {}", model::format::time_left(left))
-                            }
-                            Some(left) => {
-                                format!("{percent:.0}%, {}", model::format::time_left(left))
-                            }
-                            None if book_finished(item) => "Finished".to_string(),
-                            None => author.clone(),
-                        };
-                        // "38% · 5 hr 10 min left"; the last quarter hour reads
-                        // "Almost done" in the accent colour.
-                        let detail = match remaining {
-                            Some(left) if left < std::time::Duration::from_secs(15 * 60) => div()
-                                .flex()
-                                .gap(px(4.))
-                                .child(
-                                    div()
-                                        .text_color(theme.accent.text)
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .child("Almost done"),
-                                )
-                                .child(format!("· {}", model::format::time_left(left))),
-                            Some(left) => div().child(format!(
-                                "{percent:.0}% · {}",
-                                model::format::time_left(left)
-                            )),
-                            None if book_finished(item) => div()
-                                .text_color(theme.accent.text)
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child("Finished"),
-                            None => div().child(author),
-                        };
-                        let is_your_file = self.says_your_file(&asin);
-                        let mut a11y_parts = vec![name.clone()];
-                        if !detail_text.is_empty() {
-                            a11y_parts.push(detail_text);
-                        }
-                        let card_a11y_label = a11y_parts.join(", ");
-                        let group: gpui_kit::SharedString = format!("{id}-card-{asin}").into();
-                        let resume = resume_key.filter(|_| in_progress).map(|key| {
-                            let key = key.to_string();
-                            let asin = asin.clone();
-                            let title = name.clone();
-                            let play_label = format!("Play {name}");
-                            // Sibling of the open-book button so VoiceOver can
-                            // reach both controls without nested AXButton roles.
-                            div()
-                                .id(format!("{id}-play-{asin}"))
-                                .absolute()
-                                .right(px(8.))
-                                .top(px(cover_side - 20. - 34.))
-                                .size(px(34.))
-                                .rounded_full()
-                                .bg(gpui_kit::white().opacity(0.94))
-                                .shadow_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(0.)
-                                .group_hover(group.clone(), |style| style.opacity(1.))
-                                .accessible_control(Role::Button, play_label, ring, None, None)
-                                .focus_visible(move |style| {
-                                    ui::components::apply_focus_ring(style.opacity(1.), ring, None)
-                                })
-                                .cursor_pointer()
-                                .child(
-                                    ui::icon(Icon::Play)
-                                        .size(px(14.))
-                                        .text_color(theme.colors.window),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
-                                }))
-                        });
-                        // Your own file, marked where a line of text would be cut
-                        // off. Sibling of the book button so VoiceOver reads the
-                        // folder badge directly as "Your file".
-                        let your_file = is_your_file.then(|| {
-                            div()
-                                .id(format!("{id}-your-file-{asin}"))
-                                .role(Role::Label)
-                                .aria_label(super::YOUR_FILE)
-                                .absolute()
-                                .left(px(8.))
-                                .top(px(cover_side - if in_progress { 20. } else { 8. } - 24.))
-                                .size(px(24.))
-                                .rounded_full()
-                                .bg(gpui_kit::black().opacity(0.55))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    ui::icon(Icon::Folder)
-                                        .size(px(13.))
-                                        .text_color(gpui_kit::white()),
-                                )
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(super::YOUR_FILE)
-                                        .build(window, cx)
-                                })
-                        });
-                        let card = div()
-                            .id(format!("{id}-{asin}"))
-                            .rounded(px(ui::metrics::radius::COVER))
-                            .accessible_control(
-                                Role::Button,
-                                card_a11y_label,
-                                ring,
-                                None,
-                                handles.get(index),
-                            )
-                            .arrow_nav(handles.clone(), index, NavDirection::Horizontal, false);
-                        let open_button = views::book_menu::on_right_click(card, asin.clone(), cx)
-                            .w(px(cover_side))
-                            .cursor_pointer()
-                            .hover(|style| style.opacity(0.86))
-                            .active(|style| style.opacity(0.72))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_book(open_asin.clone(), cx)
-                            }))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(cover)
-                                    // Progress on the cover itself: a white bar on
-                                    // a dark strip reads on any cover colour.
-                                    .when(in_progress, |el| {
-                                        el.child(
-                                            div()
-                                                .absolute()
-                                                .left(px(8.))
-                                                .right(px(8.))
-                                                .bottom(px(8.))
-                                                .h(px(4.))
-                                                .rounded_full()
-                                                .bg(gpui_kit::black().opacity(0.45))
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(gpui_kit::relative(
-                                                            (percent / 100.).clamp(0., 1.) as f32,
-                                                        ))
-                                                        .rounded_full()
-                                                        .bg(gpui_kit::white()),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(10.))
-                                    .truncate()
-                                    .type_style(ui::text::CAPTION_MEDIUM)
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.))
-                                    .truncate()
-                                    .type_style(ui::text::FOOTNOTE.tabular())
-                                    .text_color(theme.colors.ink_secondary)
-                                    .child(detail),
-                            );
-                        div()
-                            .relative()
-                            .group(group)
-                            .w(px(cover_side))
-                            .flex_none()
-                            .child(open_button)
-                            .children(your_file)
-                            .children(resume)
-                    })),
-            )
+            .child(shelf)
             .into_any_element()
     }
 
     /// Resumes a book from a shelf: toggles it when it is in the player,
     /// otherwise plays it (from this Mac, or streamed).
-    fn resume_book(
+    pub(super) fn resume_book(
         &mut self,
         key: String,
         asin: audible::Asin,
@@ -482,7 +298,13 @@ impl Shell {
                         .max_w(px(420.))
                         .flex()
                         .flex_col()
-                        .child(div().truncate().type_style(ui::text::BOOK_ROW).child(title))
+                        .child(
+                            div()
+                                .pb(px(4.))
+                                .truncate()
+                                .type_style(ui::text::BOOK_ROW)
+                                .child(title),
+                        )
                         .child(
                             super::credits(
                                 item,
@@ -497,7 +319,7 @@ impl Shell {
                                         .child(super::YOUR_FILE),
                                 )
                             })
-                            .mt(px(3.)),
+                            .mt(px(-1.)),
                         )
                         .child(div().mt(px(14.)).child(SegmentedProgress::new(
                             0.,
@@ -552,15 +374,33 @@ impl Shell {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
         let listening = library.in_progress();
-        let recent: Vec<_> = library.items.iter().take(8).collect();
+        // About this many books, in whole rows when they're covers.
+        let columns = self.shows_grid().then(|| self.grid_columns(window).0);
+        let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
+        let recent: Vec<_> = library.items.iter().take(shelf_len(8)).collect();
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();
             let chapters_asin = item.asin.clone();
             let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+            // Follows the page's layout: a compact card above rows, and a cover
+            // as large as the grid's size asks for above covers.
+            let compact = !self.shows_grid();
+            let side = if compact {
+                104.
+            } else {
+                self.prefs.library_view.side() + 76.
+            };
+            let title_style = if compact {
+                ui::text::BOOK_TITLE
+            } else if side < 200. || title.chars().count() > 48 {
+                ui::text::BOOK_HEADLINE
+            } else {
+                ui::text::BOOK_DISPLAY
+            };
             let cover = self.listing_cover(
                 &item.asin,
-                220.,
+                side,
                 ui::metrics::radius::COVER_LARGE,
                 Elevation::CoverHero,
                 cx,
@@ -612,7 +452,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(36.))
+                    .gap(px(if compact { 24. } else { 36. }))
                     .child(
                         views::book_menu::on_right_click(
                             div()
@@ -657,25 +497,36 @@ impl Shell {
                             )
                             .child(
                                 div()
-                                    .mt(px(8.))
-                                    .type_style(ui::text::BOOK_DISPLAY)
+                                    .mt(px(if compact { 2. } else { 8. }))
+                                    .type_style(title_style)
+                                    .pb(px(6.))
+                                    .line_clamp(if compact { 1 } else { 3 })
+                                    .text_ellipsis()
                                     .child(title),
                             )
                             .child(
                                 super::credits(
                                     item,
-                                    ui::text::CALLOUT,
+                                    if compact {
+                                        ui::text::BODY
+                                    } else {
+                                        ui::text::CALLOUT
+                                    },
                                     color,
                                     cx.theme().colors.ink,
                                 )
                                 .when(self.says_your_file(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child(super::YOUR_FILE))
                                 })
-                                .mt(px(8.)),
+                                .mt(px(if compact {
+                                    2.
+                                } else {
+                                    8.
+                                })),
                             )
                             .child(
                                 div()
-                                    .mt(px(18.))
+                                    .mt(px(if compact { 12. } else { 18. }))
                                     .w(px(440.))
                                     .max_w_full()
                                     .flex()
@@ -689,7 +540,7 @@ impl Shell {
                                             .child(caption),
                                     ),
                             )
-                            .child(
+                            .children((!compact).then(|| {
                                 div()
                                     .mt(px(20.))
                                     .flex()
@@ -706,9 +557,19 @@ impl Shell {
                                         cx.listener(move |this, _, _, cx| {
                                             this.open_book(chapters_asin.clone(), cx)
                                         }),
-                                    )),
-                            ),
-                    ),
+                                    ))
+                            })),
+                    )
+                    // The cover opens its details here.
+                    .children(compact.then(|| {
+                        div().flex_none().child(self.resume_action(
+                            "hero",
+                            &library.account_key,
+                            item,
+                            true,
+                            cx,
+                        ))
+                    })),
             );
             let others = &listening[1..];
             if !others.is_empty() {
@@ -725,24 +586,30 @@ impl Shell {
                     model::format::plural(others.len() as u64, "book"),
                     model::format::time_left(self.listening_left(seconds))
                 );
-                view = view.child(self.shelf(
-                    "Still listening",
-                    "listening",
-                    &others.iter().take(6).copied().collect::<Vec<_>>(),
-                    160.,
-                    Page::Progress,
-                    Some(summary),
-                    Some(&library.account_key),
-                    window,
-                    cx,
-                ));
+                view = view.child(
+                    self.shelf(
+                        "Still listening",
+                        "listening",
+                        &others
+                            .iter()
+                            .take(shelf_len(4))
+                            .copied()
+                            .collect::<Vec<_>>(),
+                        library,
+                        Page::Progress,
+                        Some(summary),
+                        Some(&library.account_key),
+                        window,
+                        cx,
+                    ),
+                );
             }
         }
         view = view.child(self.shelf(
             "Added recently",
             "recent",
             &recent,
-            118.,
+            library,
             Page::AllBooks,
             None,
             None,
@@ -758,7 +625,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let color = cx.theme().colors.ink_secondary;
         let hairline = cx.theme().colors.hairline;
         let items: Vec<_> = library
             .items
@@ -774,6 +640,18 @@ impl Shell {
                         .and_then(|status| status.time_remaining_seconds)
                 })
                 .sum();
+            let summary =
+                model::format::library_summary(items.len(), self.listening_left(remaining));
+            let tools = self.library_tools(summary, window, cx);
+            if self.shows_grid() {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .child(tools)
+                    .child(self.book_grid("progress-grid-nav", library, &items, window, cx))
+                    .into_any_element();
+            }
             let key = library.account_key.clone();
             let handles = nav_handles("progress-list-nav", items.len(), window, cx);
             return div()
@@ -784,12 +662,7 @@ impl Shell {
                         .pb(px(12.))
                         .border_b_1()
                         .border_color(hairline)
-                        .type_style(ui::text::BODY)
-                        .text_color(color)
-                        .child(model::format::library_summary(
-                            items.len(),
-                            self.listening_left(remaining),
-                        )),
+                        .child(tools),
                 )
                 .children(
                     items.iter().enumerate().map(|(index, item)| {
