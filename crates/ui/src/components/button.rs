@@ -327,6 +327,7 @@ pub struct IconButton {
     tooltip: Option<SharedString>,
     aria_label: Option<SharedString>,
     toggled: Option<bool>,
+    shown_in: Option<SharedString>,
     focus_handle: Option<FocusHandle>,
     on_click: Option<ClickHandler>,
 }
@@ -345,9 +346,17 @@ impl IconButton {
             tooltip: None,
             aria_label: None,
             toggled: None,
+            shown_in: None,
             focus_handle: None,
             on_click: None,
         }
+    }
+
+    /// Shows the button only while the group is hovered or the button has
+    /// keyboard focus. It keeps its room, so nothing moves.
+    pub fn shown_in(mut self, group: impl Into<SharedString>) -> Self {
+        self.shown_in = Some(group.into());
+        self
     }
 
     /// Square hit target around the glyph, in points (defaults to the glyph size).
@@ -451,6 +460,13 @@ impl RenderOnce for IconButton {
                     None => style.opacity(0.86),
                 })
                 .on_click(move |e, w, cx| handler(e, w, cx))
+            })
+            .when_some(self.shown_in, |el, group| {
+                el.opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .focus_visible(move |style| {
+                        super::focus::apply_focus_ring(style.opacity(1.), ring, None)
+                    })
             })
     }
 }

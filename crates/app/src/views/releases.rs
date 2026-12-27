@@ -136,12 +136,11 @@ impl Shell {
         .into_any_element()
     }
 
-    /// Order, genre and language, then the cover size.
+    /// Order, genre and language.
     fn release_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let order = |id, label, order: Order| Segment {
             id,
             label,
-            icon: None,
             selected: self.releases.order == order,
             pick: Rc::new(move |shell, cx| shell.change_releases(|it| it.order = order, cx)),
         };
@@ -219,8 +218,6 @@ impl Shell {
             .child(orders)
             .child(genre)
             .child(language)
-            .child(div().flex_1())
-            .child(self.cover_size_slider(cx))
             .into_any_element()
     }
 

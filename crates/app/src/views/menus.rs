@@ -28,11 +28,11 @@ const SPEED_STEP: f32 = 0.05;
 #[derive(Clone, Copy)]
 pub(crate) struct PickerColors {
     surface: gpui_kit::Hsla,
-    ink: gpui_kit::Hsla,
-    muted: gpui_kit::Hsla,
-    selected: gpui_kit::Hsla,
-    hairline: gpui_kit::Hsla,
-    focus_ring: gpui_kit::Hsla,
+    pub(super) ink: gpui_kit::Hsla,
+    pub(super) muted: gpui_kit::Hsla,
+    pub(super) selected: gpui_kit::Hsla,
+    pub(super) hairline: gpui_kit::Hsla,
+    pub(super) focus_ring: gpui_kit::Hsla,
 }
 
 impl PickerColors {
@@ -495,6 +495,60 @@ fn picker(
                 window,
                 cx,
             )
+        })
+}
+
+/// A popover with its own contents, opened from `trigger`, that stays open while
+/// they are used. `content` gets the handle to focus when it opens.
+pub(super) fn panel(
+    id: &'static str,
+    width: f32,
+    trigger: impl IntoElement,
+    trigger_label: impl Into<SharedString>,
+    content: impl Fn(
+        &gpui_kit::Entity<Shell>,
+        PickerColors,
+        &mut Window,
+        &mut gpui_kit::App,
+    ) -> gpui_kit::Div
+    + 'static,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let colors = PickerColors::window(cx);
+    let shell = cx.entity().downgrade();
+    let focus = window
+        .use_keyed_state(
+            SharedString::from(format!("panel-focus-{id}")),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone();
+    Popover::new(id)
+        .anchor(gpui_kit::Anchor::TopRight)
+        .track_focus(&focus)
+        .trigger(
+            MenuTrigger::new(format!("{id}-trigger"), trigger)
+                .rounded(ui::metrics::radius::FIELD)
+                .aria_label(trigger_label)
+                .focus_ring_color(colors.focus_ring),
+        )
+        .w(px(width))
+        .p(px(6.))
+        .rounded(px(12.))
+        // Its shadow already draws the edge.
+        .border_0()
+        .bg(colors.surface)
+        .content(move |_, window, cx| {
+            let Some(shell) = shell.upgrade() else {
+                return div().into_any_element();
+            };
+            content(&shell, colors, window, cx)
+                .id(SharedString::from(format!("panel-{id}")))
+                .track_focus(&focus)
+                .focus_trap(SharedString::from(format!("panel-trap-{id}")), &focus)
+                .into_any_element()
         })
 }
 

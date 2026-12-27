@@ -715,7 +715,18 @@ impl Shell {
                             let slot = chrome::no_drag(slot);
                             slot
                         };
-                        let header = div().child(Toolbar::new(title).trailing(search_slot));
+                        let trailing = div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .children(self.view_menu(window, cx).map(|menu| {
+                                let menu = div().child(menu);
+                                #[cfg(any(target_os = "windows", target_os = "linux"))]
+                                let menu = chrome::no_drag(menu);
+                                menu
+                            }))
+                            .child(search_slot);
+                        let header = div().child(Toolbar::new(title).trailing(trailing));
                         #[cfg(any(target_os = "windows", target_os = "linux"))]
                         let header = chrome::drag_surface(header.pr(px(138.)));
                         header

@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AccessibleAction, App, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement,
-    MouseButton, Orientation, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder as _, px,
-    relative,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, RenderOnce,
+    Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use super::focus::{SLIDER_CONTEXT, apply_focus_ring, field_focus_ring, window_focus_ring};
@@ -145,9 +145,18 @@ fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
 }
 
 impl RenderOnce for Scrubber {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = self.colors;
         let bounds: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();
+        // Kept between frames: a drag redraws the bar as it goes.
+        let dragging = window
+            .use_keyed_state(
+                SharedString::from(format!("scrubber-drag-{:?}", self.id)),
+                cx,
+                |_, _| Rc::new(Cell::new(false)),
+            )
+            .read(cx)
+            .clone();
         let knob_shadow = c.knob_shadow.then(|| {
             vec![
                 BoxShadow::new(
@@ -180,9 +189,30 @@ impl RenderOnce for Scrubber {
             .items_center()
             .child({
                 let bounds = bounds.clone();
-                canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {})
-                    .absolute()
-                    .size_full()
+                let dragging = dragging.clone();
+                let handler = self.on_seek.clone();
+                canvas(
+                    move |b, _, _| bounds.set(Some(b)),
+                    // A drag that began on the bar follows the pointer anywhere in
+                    // the window, so it needn't stay on the thin strip.
+                    move |b, _, window, _| {
+                        let Some(handler) = handler else { return };
+                        let released = dragging.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                            if !phase.bubble() || !dragging.get() {
+                                return;
+                            }
+                            if event.pressed_button == Some(MouseButton::Left) {
+                                handler(fraction_at(b, event.position.x), window, cx);
+                            } else {
+                                dragging.set(false);
+                            }
+                        });
+                        window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| released.set(false));
+                    },
+                )
+                .absolute()
+                .size_full()
             })
             .child(
                 div()
@@ -266,15 +296,9 @@ impl RenderOnce for Scrubber {
                     })
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         window.prevent_default();
+                        dragging.set(true);
                         if let Some(b) = down_bounds.get() {
                             down(fraction_at(b, event.position.x), window, cx);
-                        }
-                    })
-                    .on_mouse_move(move |event, window, cx| {
-                        if event.pressed_button == Some(MouseButton::Left)
-                            && let Some(b) = bounds.get()
-                        {
-                            handler(fraction_at(b, event.position.x), window, cx);
                         }
                     })
             })

@@ -14,7 +14,6 @@ impl Shell {
         id: &'static str,
         books: &[&audible::models::LibraryItem],
         library: &backend::Library,
-        tools: Option<gpui_kit::AnyElement>,
         target: Page,
         detail: Option<String>,
         resume_key: Option<&str>,
@@ -49,7 +48,7 @@ impl Shell {
                 self.book_card(id, item, side, play, nav, cx)
             }))
         } else {
-            div().flex().flex_col().gap(px(16.)).children(
+            div().flex().flex_col().children(
                 books
                     .iter()
                     .enumerate()
@@ -60,14 +59,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(20.))
-                    .child(div().flex_1().child(header))
-                    .children(tools),
-            )
+            .child(header)
             .child(shelf)
             .into_any_element()
     }
@@ -306,7 +298,13 @@ impl Shell {
                         .max_w(px(420.))
                         .flex()
                         .flex_col()
-                        .child(div().truncate().type_style(ui::text::BOOK_ROW).child(title))
+                        .child(
+                            div()
+                                .pb(px(4.))
+                                .truncate()
+                                .type_style(ui::text::BOOK_ROW)
+                                .child(title),
+                        )
                         .child(
                             super::credits(
                                 item,
@@ -321,7 +319,7 @@ impl Shell {
                                         .child(super::YOUR_FILE),
                                 )
                             })
-                            .mt(px(3.)),
+                            .mt(px(-1.)),
                         )
                         .child(div().mt(px(14.)).child(SegmentedProgress::new(
                             0.,
@@ -380,16 +378,29 @@ impl Shell {
         let columns = self.shows_grid().then(|| self.grid_columns(window).0);
         let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
         let recent: Vec<_> = library.items.iter().take(shelf_len(8)).collect();
-        // They sit on the first shelf and apply to both.
-        let mut tools = Some(self.layout_tools(window, cx));
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();
             let chapters_asin = item.asin.clone();
             let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+            // Follows the page's layout: a compact card above rows, and a cover
+            // as large as the grid's size asks for above covers.
+            let compact = !self.shows_grid();
+            let side = if compact {
+                104.
+            } else {
+                self.prefs.library_view.side() + 76.
+            };
+            let title_style = if compact {
+                ui::text::BOOK_TITLE
+            } else if side < 200. || title.chars().count() > 48 {
+                ui::text::BOOK_HEADLINE
+            } else {
+                ui::text::BOOK_DISPLAY
+            };
             let cover = self.listing_cover(
                 &item.asin,
-                220.,
+                side,
                 ui::metrics::radius::COVER_LARGE,
                 Elevation::CoverHero,
                 cx,
@@ -441,7 +452,7 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(36.))
+                    .gap(px(if compact { 24. } else { 36. }))
                     .child(
                         views::book_menu::on_right_click(
                             div()
@@ -486,25 +497,36 @@ impl Shell {
                             )
                             .child(
                                 div()
-                                    .mt(px(8.))
-                                    .type_style(ui::text::BOOK_DISPLAY)
+                                    .mt(px(if compact { 2. } else { 8. }))
+                                    .type_style(title_style)
+                                    .pb(px(6.))
+                                    .line_clamp(if compact { 1 } else { 3 })
+                                    .text_ellipsis()
                                     .child(title),
                             )
                             .child(
                                 super::credits(
                                     item,
-                                    ui::text::CALLOUT,
+                                    if compact {
+                                        ui::text::BODY
+                                    } else {
+                                        ui::text::CALLOUT
+                                    },
                                     color,
                                     cx.theme().colors.ink,
                                 )
                                 .when(self.says_your_file(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child(super::YOUR_FILE))
                                 })
-                                .mt(px(8.)),
+                                .mt(px(if compact {
+                                    2.
+                                } else {
+                                    8.
+                                })),
                             )
                             .child(
                                 div()
-                                    .mt(px(18.))
+                                    .mt(px(if compact { 12. } else { 18. }))
                                     .w(px(440.))
                                     .max_w_full()
                                     .flex()
@@ -518,7 +540,7 @@ impl Shell {
                                             .child(caption),
                                     ),
                             )
-                            .child(
+                            .children((!compact).then(|| {
                                 div()
                                     .mt(px(20.))
                                     .flex()
@@ -535,9 +557,19 @@ impl Shell {
                                         cx.listener(move |this, _, _, cx| {
                                             this.open_book(chapters_asin.clone(), cx)
                                         }),
-                                    )),
-                            ),
-                    ),
+                                    ))
+                            })),
+                    )
+                    // The cover opens its details here.
+                    .children(compact.then(|| {
+                        div().flex_none().child(self.resume_action(
+                            "hero",
+                            &library.account_key,
+                            item,
+                            true,
+                            cx,
+                        ))
+                    })),
             );
             let others = &listening[1..];
             if !others.is_empty() {
@@ -564,7 +596,6 @@ impl Shell {
                             .copied()
                             .collect::<Vec<_>>(),
                         library,
-                        tools.take(),
                         Page::Progress,
                         Some(summary),
                         Some(&library.account_key),
@@ -579,7 +610,6 @@ impl Shell {
             "recent",
             &recent,
             library,
-            tools.take(),
             Page::AllBooks,
             None,
             None,

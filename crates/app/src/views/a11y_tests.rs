@@ -873,3 +873,85 @@ fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppCo
     shell.update(cx, |shell, _| shell.page = Page::AllBooks);
     assert!(is_grid(cx));
 }
+
+#[gpui::test]
+fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    shell.update(cx, |shell, cx| {
+        shell.prefs.library_view = Default::default();
+        cx.notify();
+    });
+    let redraw = |cx: &mut VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    };
+    redraw(cx);
+    // Just left of the search field.
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let button = point(px(width - 28. - 320. - 12. - 20.), px(26.));
+    cx.simulate_click(button, gpui_kit::Modifiers::none());
+    redraw(cx);
+    let view = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            (s.prefs.library_view.grid, s.prefs.library_view.cover_side)
+        })
+    };
+    assert_eq!(view(cx), (false, 144));
+    for key in ["down", "enter"] {
+        press_key(cx, key);
+    }
+    assert_eq!(view(cx), (true, 144));
+    // Still open: Tab goes on to the slider.
+    let resized = (0..4).any(|_| {
+        press_key(cx, "tab");
+        press_key(cx, "end");
+        view(cx).1 == 240
+    });
+    assert!(resized, "Tab should reach the cover size slider");
+
+    // Reset puts the usual size back.
+    let reset = (0..6).any(|_| {
+        press_key(cx, "tab");
+        press_key(cx, "enter");
+        view(cx).1 == 144
+    });
+    assert!(reset, "Tab should reach Reset");
+    shell.update(cx, |shell, cx| {
+        shell.prefs.library_view.cover_side = 240;
+        cx.notify();
+    });
+    redraw(cx);
+
+    // A drag goes on when the pointer leaves the slider.
+    let menu_right = width - 28. - 320. - 12.;
+    let slider_y = (90..230).step_by(4).find(|y| {
+        let at = point(px(menu_right - 110.), px(*y as f32));
+        cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+        redraw(cx);
+        view(cx).1 != 240
+    });
+    assert!(
+        slider_y.is_some(),
+        "the slider should be under List and Grid"
+    );
+    let far = point(px(menu_right - 400.), px(500.));
+    cx.simulate_mouse_move(
+        far,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    redraw(cx);
+    assert_eq!(view(cx), (true, 96));
+    cx.simulate_mouse_up(
+        far,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        point(px(menu_right - 60.), px(500.)),
+        None,
+        gpui_kit::Modifiers::none(),
+    );
+    assert_eq!(view(cx), (true, 96));
+}

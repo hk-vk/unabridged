@@ -4,9 +4,9 @@ use crate::backend::Library;
 use audible::models::LibraryItem;
 use std::cmp::Reverse;
 
-/// The smallest a grid cover gets at each size, in points. Covers grow from
-/// there to fill the row.
-pub(crate) const COVER_SIZES: [f32; 4] = [96., 144., 180., 232.];
+/// The smallest a grid cover gets, in points, from the smallest choice to the
+/// largest. Covers grow from there to fill the row.
+pub(crate) const COVER_SIDES: std::ops::RangeInclusive<u16> = 96..=240;
 
 /// The saved look of the library's lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -16,8 +16,8 @@ pub struct LibraryView {
     /// Library, the page with shelves, starts as covers rather than a list, so
     /// it has its own choice.
     pub home_list: bool,
-    /// An index into [`COVER_SIZES`].
-    pub cover_size: u8,
+    /// Within [`COVER_SIDES`]; read it with [`Self::side`].
+    pub cover_side: u16,
     pub sort: Sort,
 }
 
@@ -26,16 +26,19 @@ impl Default for LibraryView {
         Self {
             grid: false,
             home_list: false,
-            cover_size: 1,
+            cover_side: 144,
             sort: Sort::default(),
         }
     }
 }
 
 impl LibraryView {
-    /// The cover size step, within range whatever the saved file says.
-    pub(crate) fn step(&self) -> usize {
-        usize::from(self.cover_size).min(COVER_SIZES.len() - 1)
+    /// The cover size, within range whatever the saved file says.
+    pub(crate) fn side(&self) -> f32 {
+        f32::from(
+            self.cover_side
+                .clamp(*COVER_SIDES.start(), *COVER_SIDES.end()),
+        )
     }
 }
 
@@ -206,7 +209,7 @@ mod tests {
             serde_json::from_str(r#"{"speed":1.2,"volume":0.8}"#).unwrap();
         assert_eq!(prefs.speed, Some(1.2));
         assert_eq!(prefs.library_view, LibraryView::default());
-        let odd: LibraryView = serde_json::from_str(r#"{"cover_size":200}"#).unwrap();
-        assert_eq!(odd.step(), COVER_SIZES.len() - 1);
+        let odd: LibraryView = serde_json::from_str(r#"{"cover_side":9000}"#).unwrap();
+        assert_eq!(odd.side(), 240.);
     }
 }

@@ -1,11 +1,14 @@
 //! Covers in a grid, and the controls above a list of books: view, cover size,
 //! order and filter.
 use super::menus::PickerOption;
-use crate::library_view::{COVER_SIZES, Filter, Sort};
+use crate::library_view::{COVER_SIDES, Filter, Sort};
 use crate::*;
 use gpui_kit::{FocusHandle, Role, Toggled};
 use std::rc::Rc;
-use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
+use ui::components::{
+    AccessibleControlExt as _, NavDirection, Scrubber, ScrubberColors, nav_handles,
+    window_focus_ring,
+};
 
 /// Between covers in a row.
 pub(super) const GAP: f32 = 20.;
@@ -60,7 +63,7 @@ pub(super) fn card_grid() -> gpui_kit::Div {
 
 /// Title and detail styles under a cover `side` wide.
 fn card_text(side: f32) -> (ui::TypeStyle, ui::TypeStyle) {
-    if side >= COVER_SIZES[2] {
+    if side >= 180. {
         (ui::text::BODY_MEDIUM, ui::text::CAPTION)
     } else {
         (ui::text::CAPTION_MEDIUM, ui::text::FOOTNOTE)
@@ -71,8 +74,6 @@ fn card_text(side: f32) -> (ui::TypeStyle, ui::TypeStyle) {
 pub(super) struct Segment {
     pub(super) id: &'static str,
     pub(super) label: &'static str,
-    /// Shown instead of the label.
-    pub(super) icon: Option<Icon>,
     pub(super) selected: bool,
     pub(super) pick: super::menus::Pick,
 }
@@ -110,8 +111,8 @@ pub(super) fn segments(
                     Toggled::False
                 })
                 .cursor_pointer()
-                .h(px(26.))
-                .px(px(if item.icon.is_some() { 8. } else { 11. }))
+                .h(px(ui::metrics::size::TOOLBAR_BUTTON - 4.))
+                .px(px(11.))
                 .flex()
                 .items_center()
                 .rounded(px(ui::metrics::concentric(ui::metrics::radius::CHIP, 2.)))
@@ -120,14 +121,7 @@ pub(super) fn segments(
                 .when(item.selected, |el| {
                     el.elevation(Elevation::Chip, &theme, window)
                 })
-                .map(|el| match item.icon {
-                    Some(icon) => el
-                        .child(ui::icon(icon).size(px(16.)).text_color(ink))
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(item.label).build(window, cx)
-                        }),
-                    None => el.child(item.label),
-                })
+                .child(item.label)
                 .on_click(cx.listener(move |this, _, _, cx| pick(this, cx)))
         }))
         .into_any_element()
@@ -136,10 +130,7 @@ pub(super) fn segments(
 impl Shell {
     /// Covers in a row and the side of each, in this window at the chosen size.
     pub(super) fn grid_columns(&self, window: &Window) -> (usize, f32) {
-        columns(
-            content_width(window),
-            COVER_SIZES[self.prefs.library_view.step()],
-        )
+        columns(content_width(window), self.prefs.library_view.side())
     }
 
     /// The same for covers at least `smallest` wide, whatever size is chosen.
@@ -147,137 +138,134 @@ impl Shell {
         columns(content_width(window), smallest)
     }
 
-    fn set_cover_size(&mut self, step: usize, window: &Window, cx: &mut Context<Self>) {
-        if step == self.prefs.library_view.step() {
+    /// Covers at least `side` wide.
+    pub(super) fn set_cover_side(&mut self, side: f32, window: &Window, cx: &mut Context<Self>) {
+        let side = (side.round() as u16).clamp(*COVER_SIDES.start(), *COVER_SIDES.end());
+        if side == self.prefs.library_view.cover_side {
             return;
         }
         let before = self.grid_columns(window);
-        self.prefs.library_view.cover_size = step as u8;
+        self.prefs.library_view.cover_side = side;
         let after = self.grid_columns(window);
         // Pages with more than one grid have no single row to hold on to.
-        if !matches!(self.page, Page::Library | Page::OnThisMac) {
+        if before.0 != after.0 && !matches!(self.page, Page::Library | Page::OnThisMac) {
             let scrolled = -f32::from(self.content_scroll().offset().y);
             self.content_scroll()
                 .set_offset(point(px(0.), px(-keep_place(scrolled, before, after))));
         }
-        self.save_prefs(cx);
         cx.notify();
+        // Saved once a drag settles.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.prefs.library_view.cover_side == side {
+                    this.save_prefs(cx);
+                }
+            });
+        })
+        .detach();
     }
 
-    /// The cover size slider, between a small and a large cover.
-    pub(super) fn cover_size_slider(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let muted = cx.theme().colors.ink_secondary;
-        let last = COVER_SIZES.len() - 1;
-        let step = self.prefs.library_view.step();
-        let shell = cx.weak_entity();
-        let cover = |side: f32| {
-            div()
-                .flex_none()
-                .size(px(side))
-                .rounded(px(side / 5.))
-                .border_1()
-                .border_color(muted)
+    /// One cover fewer in each row, or one more.
+    fn step_cover_side(&mut self, larger: bool, window: &Window, cx: &mut Context<Self>) {
+        let columns = self.grid_columns(window).0;
+        let columns = if larger {
+            columns.saturating_sub(1).max(1)
+        } else {
+            columns + 1
         };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(9.))
-            .child(cover(9.))
-            .child(
-                div().w(px(92.)).child(
-                    Scrubber::new(
-                        "cover-size",
-                        step as f32 / last as f32,
-                        ScrubberColors::window(cx),
-                    )
-                    .hit_area(24.)
-                    .step(1. / last as f32)
-                    .aria_label("Cover size")
-                    .aria_value(["Small", "Medium", "Large", "Largest"][step])
-                    .on_seek(move |fraction, window, cx| {
-                        let step = (fraction * last as f32).round() as usize;
-                        let _ = shell.update(cx, |this, cx| this.set_cover_size(step, window, cx));
-                    }),
-                ),
-            )
-            .child(cover(15.))
-            .into_any_element()
+        let side = (content_width(window) + GAP) / columns as f32 - GAP;
+        self.set_cover_side(side.floor(), window, cx);
     }
 
     /// Whether this page shows its books as covers.
     pub(super) fn shows_grid(&self) -> bool {
         let view = self.prefs.library_view;
-        if self.page == Page::Library {
-            !view.home_list
-        } else {
-            view.grid
+        match self.page {
+            Page::NewReleases => true,
+            Page::Library => !view.home_list,
+            _ => view.grid,
         }
     }
 
-    /// Switches this page between list and grid, with the cover size beside it
-    /// in a grid.
-    pub(super) fn layout_tools(
+    /// The window bar's View menu, in the same place on every page of books: list
+    /// or grid, and how large the covers are. New releases is always a grid.
+    pub(super) fn view_menu(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    ) -> Option<gpui_kit::AnyElement> {
+        if !matches!(&self.account, Account::Ready(library) if !library.items.is_empty())
+            || !matches!(
+                self.page,
+                Page::NewReleases
+                    | Page::Library
+                    | Page::AllBooks
+                    | Page::Progress
+                    | Page::OnThisMac
+                    | Page::Finished
+                    | Page::Search
+                    | Page::AuthorBooks
+                    | Page::SeriesBooks
+            )
+        {
+            return None;
+        }
+        let theme = cx.theme().clone();
         let grid = self.shows_grid();
-        let set_grid = |grid: bool| -> super::menus::Pick {
-            Rc::new(move |shell, cx| shell.set_grid(grid, cx))
-        };
-        let layout = segments(
-            "library-layout",
-            vec![
-                Segment {
-                    id: "library-list",
-                    label: "List",
-                    icon: Some(Icon::List),
-                    selected: !grid,
-                    pick: set_grid(false),
-                },
-                Segment {
-                    id: "library-grid",
-                    label: "Grid",
-                    icon: Some(Icon::Grid),
-                    selected: grid,
-                    pick: set_grid(true),
-                },
-            ],
-            window,
-            cx,
-        );
-        div()
+        let label = if grid { "View, grid" } else { "View, list" };
+        let hover = theme.colors.fill;
+        let glyph = |icon, side: f32, ink| ui::icon(icon).size(px(side)).text_color(ink);
+        // Outlined like the search field beside it.
+        let trigger = div()
+            .id("view-menu-button")
+            .h(px(ui::metrics::size::SEARCH_HEIGHT))
+            .pl(px(8.))
+            .pr(px(5.))
             .flex()
-            .flex_none()
             .items_center()
-            .gap(px(16.))
-            .when(grid, |el| el.child(self.cover_size_slider(cx)))
-            .child(layout)
-            .into_any_element()
+            .gap(px(1.))
+            .rounded(px(ui::metrics::radius::FIELD))
+            .elevation(Elevation::Field, &theme, window)
+            .hover(move |style| style.bg(hover))
+            .child(glyph(
+                if grid { Icon::Grid } else { Icon::List },
+                16.,
+                theme.colors.ink,
+            ))
+            .child(glyph(Icon::ChevronDown, 10., theme.colors.ink_secondary))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("View and cover size").build(window, cx)
+            });
+        Some(
+            super::menus::panel("view-menu", 220., trigger, label, view_panel, window, cx)
+                .into_any_element(),
+        )
     }
 
     pub(super) fn set_grid(&mut self, grid: bool, cx: &mut Context<Self>) {
-        // Library's switch sits below its hero, so it stays put there.
         if self.page == Page::Library {
             self.prefs.library_view.home_list = !grid;
         } else {
             self.prefs.library_view.grid = grid;
-            self.scroll_to_top();
         }
+        self.scroll_to_top();
         self.save_prefs(cx);
         cx.notify();
     }
 
-    /// The line above a list of library books: how many, then its controls.
+    /// The line above a list of library books: how many, then its filter
+    /// and order.
     pub(super) fn library_tools(
         &self,
         count: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        // These two pages keep their own order.
-        let sorts = !matches!(self.page, Page::Progress | Page::OnThisMac);
+        // In progress keeps its own order.
+        let sorts = self.page != Page::Progress;
         let filter = self.page == Page::AllBooks;
         let filters = filter.then(|| {
             self.option_picker(
@@ -342,7 +330,6 @@ impl Shell {
             )
             .children(filters)
             .children(sort)
-            .child(self.layout_tools(window, cx))
             .into_any_element()
     }
 
@@ -667,6 +654,224 @@ impl Shell {
     }
 }
 
+/// What the View menu shows: List and Grid, then the cover sizes. Choices apply
+/// at once and leave it open, so sizes can be compared.
+fn view_panel(
+    entity: &gpui_kit::Entity<Shell>,
+    colors: super::menus::PickerColors,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> gpui_kit::Div {
+    let shell = entity.read(cx);
+    let grid = shell.shows_grid();
+    let layouts = shell.page != Page::NewReleases;
+    let side = shell.prefs.library_view.side();
+    let across = shell.grid_columns(window).0;
+    let accent = cx.theme().accent.text;
+    let layout_handles = nav_handles("view-layouts", 2, window, cx);
+    let slider_colors = ScrubberColors {
+        track: colors.hairline,
+        fill: cx.theme().accent.fill,
+        knob: gpui_kit::white(),
+        knob_shadow: true,
+        ..ScrubberColors::window(cx)
+    };
+    let choice = |id: (&'static str, usize), label, selected, handle: &FocusHandle| {
+        div()
+            .id(id)
+            .accessible_control(
+                Role::MenuItemRadio,
+                label,
+                colors.focus_ring,
+                None,
+                Some(handle),
+            )
+            .aria_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.selected))
+    };
+    let layout_rows = layouts.then(|| {
+        let rows = [("List", Icon::List), ("Grid", Icon::Grid)];
+        div()
+            .flex()
+            .flex_col()
+            .children(rows.into_iter().enumerate().map(|(index, (label, icon))| {
+                let as_grid = index == 1;
+                let selected = as_grid == grid;
+                let entity = entity.clone();
+                choice(
+                    ("view-layout", index),
+                    label,
+                    selected,
+                    &layout_handles[index],
+                )
+                .h(px(32.))
+                .px(px(8.))
+                .gap(px(10.))
+                .child(ui::icon(icon).size(px(16.)).text_color(colors.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .type_style(ui::text::BODY)
+                        .text_color(colors.ink)
+                        .child(label),
+                )
+                .when(selected, |el| {
+                    el.child(ui::icon(Icon::Tick).size(px(15.)).text_color(accent))
+                })
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |shell, cx| shell.set_grid(as_grid, cx))
+                })
+            }))
+    });
+    let smallest = f32::from(*COVER_SIDES.start());
+    let range = f32::from(*COVER_SIDES.end()) - smallest;
+    let slid = entity.clone();
+    let reset = entity.clone();
+    let usual = crate::library_view::LibraryView::default().side();
+    // A small and a large cover at the slider's ends, to click instead.
+    let size_button = |id: &'static str, label: &'static str, cover: f32, larger: bool| {
+        let entity = entity.clone();
+        div()
+            .id(id)
+            .accessible_control(Role::Button, label, colors.focus_ring, None, None)
+            .size(px(28.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.selected))
+            .child(
+                div()
+                    .size(px(cover))
+                    .rounded(px(cover / 5.))
+                    .bg(colors.muted),
+            )
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                entity.update(cx, |shell, cx| shell.step_cover_side(larger, window, cx))
+            })
+    };
+    let sizes = grid.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .when(layouts, |el| {
+                el.child(div().h(px(1.)).mx(px(8.)).my(px(6.)).bg(colors.hairline))
+            })
+            .child(
+                div()
+                    .pl(px(8.))
+                    .pr(px(2.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .type_style(ui::text::FOOTNOTE)
+                    .text_color(colors.muted)
+                    .child("Cover size")
+                    .child(
+                        div()
+                            .id("reset-cover-size")
+                            .accessible_control(
+                                Role::Button,
+                                "Reset cover size",
+                                colors.focus_ring,
+                                None,
+                                None,
+                            )
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            // Dimmed rather than gone at the usual size, so
+                            // keyboard focus stays in the menu.
+                            .map(|el| {
+                                if side == usual {
+                                    el.opacity(0.45)
+                                } else {
+                                    el.cursor_pointer()
+                                        .hover(move |style| style.bg(colors.selected))
+                                }
+                            })
+                            .child(ui::icon(Icon::Reset).size(px(14.)).text_color(
+                                if side == usual {
+                                    colors.muted
+                                } else {
+                                    colors.ink
+                                },
+                            ))
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("Reset cover size")
+                                    .build(window, cx)
+                            })
+                            .on_click(move |_, window, cx| {
+                                reset
+                                    .update(cx, |shell, cx| shell.set_cover_side(usual, window, cx))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(size_button("smaller-covers", "Smaller covers", 9., false))
+                    .child(
+                        div().flex_1().child(
+                            Scrubber::new("cover-size", (side - smallest) / range, slider_colors)
+                                .thickness(4., 16.)
+                                .hit_area(36.)
+                                .step(0.1)
+                                .aria_label("Cover size")
+                                .aria_value(format!("{across} in a row"))
+                                .on_seek(move |fraction, window, cx| {
+                                    slid.update(cx, |shell, cx| {
+                                        shell.set_cover_side(
+                                            smallest + fraction * range,
+                                            window,
+                                            cx,
+                                        )
+                                    })
+                                }),
+                        ),
+                    )
+                    .child(size_button("larger-covers", "Larger covers", 16., true)),
+            )
+    });
+    // Up and Down choose between List and Grid. Tab goes
+    // on to the slider.
+    div()
+        .flex()
+        .flex_col()
+        .on_key_down(move |event, window, cx| {
+            let target = match event.keystroke.key.as_str() {
+                "down" => 1,
+                "up" => 0,
+                _ => return,
+            };
+            if !layouts || event.keystroke.modifiers.number_of_modifiers() != 0 {
+                return;
+            }
+            cx.stop_propagation();
+            layout_handles[target].focus(window, cx);
+        })
+        .children(layout_rows)
+        .children(sizes)
+}
+
 /// The width a page's content has beside the sidebar.
 fn content_width(window: &Window) -> f32 {
     // Linux windows draw their own shadow inside the window's bounds.
@@ -681,7 +886,7 @@ mod tests {
     #[test]
     fn covers_fill_the_row_at_every_width() {
         for width in (300..2400).map(|w| w as f32) {
-            for smallest in COVER_SIZES {
+            for smallest in [96., 144., 180., 240.] {
                 let (columns, side) = columns(width, smallest);
                 let used = side * columns as f32 + GAP * (columns - 1) as f32;
                 assert!(side >= smallest, "{width} {smallest}: {side}");

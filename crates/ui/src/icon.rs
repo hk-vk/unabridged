@@ -146,6 +146,8 @@ icons! {
     Grid => "grid",
     /// Books in a list (drawn for this app).
     List => "list",
+    /// Back to the usual setting (drawn for this app).
+    Reset => "reset",
 }
 
 /// An SVG element drawing `icon`. Give it a size and a `text_color`.

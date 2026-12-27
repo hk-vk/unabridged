@@ -365,7 +365,8 @@ impl Shell {
                 }))
                 .into_any_element();
         }
-        let tools = self.library_tools(titles(count), window, cx);
+        // On this Mac counts its books in its section headings.
+        let tools = (!sections).then(|| self.library_tools(titles(count), window, cx));
         let section = |id: &'static str, title: &'static str, count| {
             div()
                 .mt(px(16.))
@@ -427,25 +428,34 @@ impl Shell {
                 }),
             )
             .children(add_local)
-            .child(tools)
+            .children(tools)
             .children(grids)
-            .children(items.into_iter().enumerate().flat_map(|(index, item)| {
-                let header = if !sections {
-                    None
-                } else if index == own_files {
-                    Some(section("downloads", "Downloads", count - own_files))
-                } else if index == 0 {
-                    Some(section("your-files", "Your files", own_files))
-                } else {
-                    None
-                };
-                let row = self.book_row(library, item, index, &handles, cx);
-                header.into_iter().chain([row])
-            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(items.into_iter().enumerate().flat_map(|(index, item)| {
+                        let header = if !sections {
+                            None
+                        } else if index == own_files {
+                            Some(section("downloads", "Downloads", count - own_files))
+                        } else if index == 0 {
+                            Some(section("your-files", "Your files", own_files))
+                        } else {
+                            None
+                        };
+                        let row = self.book_row(library, item, index, &handles, cx);
+                        let header =
+                            header.map(|header| div().pb(px(6.)).child(header).into_any_element());
+                        header.into_iter().chain([row])
+                    })),
+            )
             .into_any_element()
     }
 
-    /// A library book as a row: cover, title and details, progress and actions.
+    /// A library book as a compact row: cover, title and credits, how far along it
+    /// is, then its actions. Every row is the same height, and the less common
+    /// actions wait for the pointer.
     pub(super) fn book_row(
         &self,
         library: &backend::Library,
@@ -459,7 +469,8 @@ impl Shell {
         let theme_fill = cx.theme().colors.fill;
         let hairline = cx.theme().colors.hairline;
         let accent = cx.theme().accent.text;
-        let hover_fill = theme_fill;
+        let bar = cx.theme().accent.fill;
+        let row_hover = theme_fill.opacity(0.6);
         let ring = window_focus_ring(cx);
         let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
         let author = self.list_credit(item);
@@ -467,16 +478,10 @@ impl Shell {
         if !item.narrators.is_empty() {
             about.push(format!("Read by {}", item.narrator_names()));
         }
-        about.extend(item.runtime_length_min.map(super::length_label));
         about.retain(|part| !part.is_empty());
         let about = about.join(" · ");
-        let image = self.listing_cover(
-            &item.asin,
-            76.,
-            ui::metrics::radius::COVER,
-            Elevation::CoverThumb,
-            cx,
-        );
+        let length = item.runtime_length_min.map(super::length_label);
+        let image = self.listing_cover(&item.asin, 48., 6., Elevation::CoverThumb, cx);
         let asin = item.asin.clone();
         let key = library.account_key.clone();
         let button_id = format!("download-{}", asin);
@@ -487,6 +492,12 @@ impl Shell {
         let open_id = format!("book-{asin}");
         let finished = book_finished(item);
         let finish_asin = asin.clone();
+        let percent = book_progress(item).unwrap_or(0.);
+        let left = item
+            .listening_status
+            .as_ref()
+            .and_then(|status| status.time_remaining_seconds)
+            .map(|seconds| model::format::time_left(self.listening_left(seconds)));
         let progress_text = if finished {
             "Finished".to_string()
         } else {
@@ -498,17 +509,47 @@ impl Shell {
         if !about.is_empty() {
             row_a11y.push(about.clone());
         }
-        row_a11y.push(progress_text.clone());
+        row_a11y.extend(length.clone());
+        row_a11y.push(progress_text);
         let row_a11y_label = row_a11y.join(", ");
-        // "Finished" reads like Home's "Almost done": the accent colour.
-        let progress = if finished {
-            div()
-                .text_color(accent)
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .child("Finished")
-        } else {
-            div().text_color(color).child(progress_text)
-        };
+        // One quiet column: time left over a bar once started, "Finished" in the
+        // accent colour, and the length until then.
+        let status = div()
+            .flex_none()
+            .w(px(128.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(6.))
+            .type_style(ui::text::CAPTION.tabular())
+            .text_color(color)
+            .whitespace_nowrap()
+            .map(|el| {
+                if finished {
+                    el.text_color(accent)
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child("Finished")
+                } else if percent > 0. {
+                    el.child(left.unwrap_or_else(|| format!("{percent:.0}%")))
+                        .child(
+                            div()
+                                .w(px(88.))
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(hairline)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui_kit::relative((percent / 100.) as f32))
+                                        .rounded_full()
+                                        .bg(bar),
+                                ),
+                        )
+                } else {
+                    el.children(length)
+                }
+            });
+        let group: gpui_kit::SharedString = format!("book-row-{asin}").into();
         let reveal_label = format!("{}, {title}", crate::file_browser::SHOW_LABEL);
         let finish_label = if finished {
             format!("Mark {title} as unfinished")
@@ -519,10 +560,24 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .gap(px(20.))
-            .pb(px(16.))
-            .border_b_1()
-            .border_color(hairline)
+            .group(group.clone())
+            .relative()
+            .gap(px(12.))
+            .mx(px(-10.))
+            .px(px(10.))
+            .h(px(64.))
+            .rounded(px(10.))
+            .hover(move |style| style.bg(row_hover))
+            // Between the titles, clear of the covers.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(74.))
+                    .right(px(10.))
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(hairline),
+            )
             .child(
                 views::book_menu::on_right_click(
                     div()
@@ -540,13 +595,12 @@ impl Shell {
                     cx,
                 )
                 .cursor_pointer()
-                .hover(|style| style.bg(hover_fill))
                 .active(|style| style.opacity(0.8))
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(20.))
+                .gap(px(16.))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
                 .child(image)
                 .child(
@@ -555,27 +609,52 @@ impl Shell {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(5.))
-                        .child(div().type_style(ui::text::BOOK_ROW).child(title))
                         .child(
                             div()
-                                .type_style(ui::text::BODY)
+                                // Room for descenders, which the cut-off clips.
+                                .pb(px(3.))
+                                .truncate()
+                                .type_style(ui::text::BOOK_SMALL)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::CAPTION)
                                 .text_color(color)
                                 .truncate()
                                 .child(about),
                         ),
                 ),
             )
-            .child(div().flex_none().type_style(ui::text::BODY).child(progress))
+            .child(status)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .justify_end()
+                    .min_w(px(94.))
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new(format!("finished-{asin}"), Icon::CheckmarkCircle, 16.)
+                            .hit_area(30.)
+                            .shown_in(group.clone())
+                            .color(if finished { accent } else { color })
+                            .hover_fill(theme_fill)
+                            .tooltip(if finished {
+                                "Mark as unfinished"
+                            } else {
+                                "Mark as finished"
+                            })
+                            .aria_label(finish_label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_finished(finish_asin.clone(), !finished, cx)
+                            })),
+                    )
                     .children(if downloaded {
                         Some(
                             IconButton::new(format!("reveal-{asin}"), Icon::Folder, 16.)
                                 .hit_area(30.)
+                                .shown_in(group.clone())
                                 .hover_fill(theme_fill)
                                 .tooltip(crate::file_browser::SHOW_LABEL)
                                 .aria_label(reveal_label)
@@ -593,23 +672,15 @@ impl Shell {
                                 .into_any_element(),
                         )
                     } else {
-                        self.download_icon(&button_id, &key, &asin, &download_title, cx)
+                        self.download_icon_in(
+                            &button_id,
+                            &key,
+                            &asin,
+                            &download_title,
+                            (color, color, theme_fill),
+                            cx,
+                        )
                     })
-                    .child(
-                        IconButton::new(format!("finished-{asin}"), Icon::CheckmarkCircle, 16.)
-                            .hit_area(30.)
-                            .color(theme_ink)
-                            .hover_fill(theme_fill)
-                            .tooltip(if finished {
-                                "Mark as unfinished"
-                            } else {
-                                "Mark as finished"
-                            })
-                            .aria_label(finish_label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_finished(finish_asin.clone(), !finished, cx)
-                            })),
-                    )
                     .child(
                         IconButton::new(format!("play-{asin}"), Icon::Play, 16.)
                             .hit_area(30.)
