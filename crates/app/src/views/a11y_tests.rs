@@ -887,8 +887,10 @@ fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext)
         }
     };
     redraw(cx);
-    // Just left of the search field.
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    // Just left of the search field, which leaves room for the window's own
+    // buttons where the app draws them.
+    let controls = if cfg!(target_os = "macos") { 0. } else { 138. };
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width)) - controls;
     let button = point(px(width - 28. - 320. - 12. - 20.), px(26.));
     cx.simulate_click(button, gpui_kit::Modifiers::none());
     redraw(cx);
