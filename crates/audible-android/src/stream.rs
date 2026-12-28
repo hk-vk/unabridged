@@ -51,6 +51,8 @@ pub struct BookStream {
     /// it goes to the listener's place, which is no sign of where that is.
     opening_ends: u64,
     ahead: Mutex<Option<Ahead>>,
+    /// One new licence at a time when the address runs out.
+    renewing: tokio::sync::Mutex<()>,
     license_ms: u64,
     tables_ms: u64,
 }
@@ -98,23 +100,21 @@ impl BookStream {
     pub async fn read(self: Arc<Self>, offset: u64, length: u32) -> Result<Vec<u8>, BridgeError> {
         run(async move {
             self.stop_fetching_elsewhere(offset);
-            let bytes = match self.source.read_some(offset, length as usize).await {
-                Err(Error::UrlExpired { .. }) => {
-                    let license = self.client.license(&self.asin, Quality::High).await?;
-                    self.source.set_url(license.download_url);
-                    self.source.read_some(offset, length as usize).await?
-                }
-                Err(error @ Error::InvalidMedia(_)) => {
-                    // Audible has another file now, so the next try starts over.
-                    remove(&self.kept);
-                    return Err(error.into());
-                }
-                read => read?,
-            };
+            let bytes = self.next_bytes(offset, length as usize).await?;
             self.fetch_ahead(offset + bytes.len() as u64);
             Ok(bytes)
         })
         .await
+    }
+
+    /// Like [`read`](Self::read), for a reader beside the player. It leaves
+    /// alone what is being fetched for the player.
+    pub async fn read_beside(
+        self: Arc<Self>,
+        offset: u64,
+        length: u32,
+    ) -> Result<Vec<u8>, BridgeError> {
+        run(async move { Ok(self.next_bytes(offset, length as usize).await?) }).await
     }
 
     /// Gets the sound at `place_ms` before the player asks for it.
@@ -129,6 +129,26 @@ impl BookStream {
 }
 
 impl BookStream {
+    /// Reads, with a new licence if the address has run out.
+    async fn next_bytes(&self, offset: u64, length: usize) -> Result<Vec<u8>, Error> {
+        let mut read = self.source.read_some(offset, length).await;
+        if matches!(read, Err(Error::UrlExpired { .. })) {
+            let _one = self.renewing.lock().await;
+            // Another reader may have renewed it by now.
+            read = self.source.read_some(offset, length).await;
+            if matches!(read, Err(Error::UrlExpired { .. })) {
+                let license = self.client.license(&self.asin, Quality::High).await?;
+                self.source.set_url(license.download_url);
+                read = self.source.read_some(offset, length).await;
+            }
+        }
+        if matches!(read, Err(Error::InvalidMedia(_))) {
+            // Audible has another file now, so the next try starts over.
+            remove(&self.kept);
+        }
+        read
+    }
+
     fn stop_fetching_elsewhere(&self, offset: u64) {
         let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(other) = ahead.take_if(|ahead| offset < ahead.start || offset > ahead.end) {
@@ -158,6 +178,26 @@ impl BookStream {
             end,
             fetch,
         });
+    }
+}
+
+#[cfg(test)]
+impl BookStream {
+    /// The stretch being fetched, or last fetched, ahead of the player.
+    pub(crate) fn ahead_now(&self) -> Option<(u64, u64)> {
+        let ahead = self.ahead.lock().unwrap();
+        ahead.as_ref().map(|ahead| (ahead.start, ahead.end))
+    }
+
+    pub(crate) fn is_fetching_ahead(&self) -> bool {
+        let ahead = self.ahead.lock().unwrap();
+        ahead
+            .as_ref()
+            .is_some_and(|ahead| !ahead.fetch.is_finished())
+    }
+
+    pub(crate) fn is_kept(&self, start: u64, end: u64) -> bool {
+        self.source.cached_until(start) >= end
     }
 }
 
@@ -203,6 +243,7 @@ pub(crate) async fn open(
         asin,
         kept,
         ahead: Mutex::new(None),
+        renewing: Default::default(),
         license_ms,
         tables_ms: opened.elapsed().as_millis() as u64,
     }))

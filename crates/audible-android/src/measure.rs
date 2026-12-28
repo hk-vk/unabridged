@@ -3,8 +3,8 @@
 //!
 //! `cargo test --release -p audible-android measure -- --ignored --nocapture`
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -130,6 +130,7 @@ impl Book {
 struct Cdn {
     book: Book,
     requests: AtomicU64,
+    asked: Mutex<Vec<(u64, u64)>>,
     sent: AtomicU64,
     line: tokio::sync::Mutex<()>,
 }
@@ -141,6 +142,7 @@ impl Cdn {
         let cdn = Arc::new(Self {
             book,
             requests: AtomicU64::new(0),
+            asked: Mutex::default(),
             sent: AtomicU64::new(0),
             line: Default::default(),
         });
@@ -177,6 +179,7 @@ impl Cdn {
             }
             let (start, end) = range.unwrap();
             self.requests.fetch_add(1, SeqCst);
+            self.asked.lock().unwrap().push((start, end));
             tokio::time::sleep(ROUND_TRIP).await;
             let head = format!(
                 "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{}/{}\r\n\r\n",
@@ -339,4 +342,37 @@ async fn a_player_is_not_told_where_the_chapter_names_are() {
     let kind = cdn.book.names_track as u64 + 4;
     assert_eq!(&cdn.book.bytes(kind, kind + 4), b"trak");
     assert_eq!(stream.read(kind, 4).await.unwrap(), b"free");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reading_for_text_leaves_the_players_fetching_alone() {
+    const PIECE: u64 = 100_000;
+    let (cdn, address) = Cdn::start(Book::new(1, 5)).await;
+    let (account, _server) = account_at(&address).await;
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap().to_owned();
+    let stream = account.stream(ASIN.into(), folder).await.unwrap();
+    let place = cdn.book.len / 2;
+    stream.clone().read(place, READ).await.unwrap();
+    let ahead = stream.ahead_now().expect("the player's read-ahead");
+
+    // The same stretches the player is getting, twice at a time, and beyond.
+    let readers = (0..45).flat_map(|n| [n, n]).map(|n| {
+        let stream = stream.clone();
+        tokio::spawn(async move { stream.read_beside(place + n * PIECE, READ).await.unwrap() })
+    });
+    for reader in readers.collect::<Vec<_>>() {
+        assert!(!reader.await.unwrap().is_empty());
+        assert_eq!(stream.ahead_now(), Some(ahead));
+    }
+    while stream.is_fetching_ahead() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(stream.is_kept(place, ahead.1), "the read-ahead was stopped");
+
+    let mut asked = cdn.asked.lock().unwrap().clone();
+    asked.sort_unstable();
+    for pair in asked.windows(2) {
+        assert!(pair[0].1 <= pair[1].0, "fetched twice: {pair:?}");
+    }
 }

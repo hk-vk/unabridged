@@ -1198,6 +1198,11 @@ async fn read_layout(head: &mut HeadReader<'_>) -> Result<Layout> {
         let h = mp4::top_header(&bytes, pos, len)?;
         pos = h.end();
         top.push(h);
+        if &h.kind == b"moov" {
+            // Fetched now, it brings the next header along.
+            let moov = mp4::find_moov(&top)?;
+            head.read(moov.start, moov.size).await?;
+        }
     }
     let moov = mp4::find_moov(&top)?;
     let moov_buf = head.read(moov.start, moov.size).await?;

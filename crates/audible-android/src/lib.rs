@@ -38,5 +38,5 @@ pub use listening::{HeardPlace, MarkSent};
 pub use mock_server::{http_status, use_mock_server};
 pub use sign_in::SignIn;
 pub use store::{Store, stores};
-pub use stream::BookStream;
+pub use stream::{BookStream, StreamCost};
 pub use vault::{Vault, VaultError};

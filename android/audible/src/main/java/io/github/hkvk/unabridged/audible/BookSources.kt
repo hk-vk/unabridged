@@ -21,13 +21,14 @@ private const val READ_BYTES = 256 * 1024
 /** Shorter waits for Audible aren't worth a line in the log. */
 private const val LOG_WAIT_MS = 50
 
-/** Opens Audible books from [file] or else from [stream], and everything else as [others] does. */
+/** Opens Audible books from [file] or else from [stream] with [read], and everything else as [others] does. */
 @UnstableApi
 internal fun bookSources(
     others: DataSource.Factory,
     file: (asin: String) -> File?,
     stream: suspend (asin: String) -> BookStream,
-) = DataSource.Factory { BookSource(others.createDataSource(), file, StreamSource(stream)) }
+    read: suspend BookStream.(offset: ULong, length: UInt) -> ByteArray,
+) = DataSource.Factory { BookSource(others.createDataSource(), file, StreamSource(stream, read)) }
 
 @UnstableApi
 private class BookSource(
@@ -57,7 +58,10 @@ private class BookSource(
 
 /** Reads a book from Audible. An [AudibleException] is the cause of what it throws. */
 @UnstableApi
-private class StreamSource(private val stream: suspend (asin: String) -> BookStream) : BaseDataSource(true) {
+private class StreamSource(
+    private val stream: suspend (asin: String) -> BookStream,
+    private val read: suspend BookStream.(offset: ULong, length: UInt) -> ByteArray,
+) : BaseDataSource(true) {
     private var opened: DataSpec? = null
     private var book: BookStream? = null
     private var position = 0L
@@ -99,7 +103,7 @@ private class StreamSource(private val stream: suspend (asin: String) -> BookStr
 
     private fun fetch(book: BookStream): ByteArray {
         val asked = SystemClock.elapsedRealtime()
-        val bytes = waitFor { bridged { book.read(position.toULong(), minOf(left, READ_BYTES.toLong()).toUInt()) } }
+        val bytes = waitFor { bridged { read(book, position.toULong(), minOf(left, READ_BYTES.toLong()).toUInt()) } }
         val waited = SystemClock.elapsedRealtime() - asked
         if (waited >= LOG_WAIT_MS) logStream("read: $waited ms for ${bytes.size / 1000} KB, ${book.cost().traffic()}")
         return bytes

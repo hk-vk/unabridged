@@ -195,7 +195,13 @@ class Audible internal constructor(
      * error has an [AudibleException] among its causes.
      */
     @UnstableApi
-    fun dataSources(others: DataSource.Factory): DataSource.Factory = bookSources(others, downloads::file, ::streamOf)
+    fun dataSources(others: DataSource.Factory): DataSource.Factory =
+        bookSources(others, downloads::file, ::streamOf) { offset, length -> read(offset, length) }
+
+    /** Like [dataSources], for reading a book beside the player without disturbing what is fetched for it. */
+    @UnstableApi
+    fun quietDataSources(others: DataSource.Factory): DataSource.Factory =
+        bookSources(others, downloads::file, ::streamOf) { offset, length -> readBeside(offset, length) }
 
     private suspend fun streamOf(asin: String): BookStream =
         (signedIn ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")).streams.of(asin)
