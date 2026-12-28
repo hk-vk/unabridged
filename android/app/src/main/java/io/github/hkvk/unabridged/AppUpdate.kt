@@ -69,7 +69,8 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
         scope.launch(Dispatchers.IO) {
             folder.deleteRecursively()
             val lastCheck = prefs.getLong("checkedAt", 0L)
-            if (System.currentTimeMillis() - lastCheck >= CHECK_EVERY_MS) {
+            val isLocalFeed = BuildConfig.ALLOW_LOCAL_UPDATE_FEED && BuildConfig.UPDATE_FEED.startsWith("http://")
+            if (isLocalFeed || System.currentTimeMillis() - lastCheck >= CHECK_EVERY_MS) {
                 runCheck(quiet = true)
             }
         }

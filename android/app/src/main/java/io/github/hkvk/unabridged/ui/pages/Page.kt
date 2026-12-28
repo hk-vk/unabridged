@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -96,7 +97,14 @@ fun PageHeader(
             Modifier.glassBar(glassBehind, colors),
             size = 44.dp, iconSize = 21.dp,
         )
-        if (showDot) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).background(colors.accent, CircleShape))
+        if (showDot) {
+            val dotColor = if (hasUpdate) Color(0xFFE5484D) else colors.accent
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(1.dp).size(11.dp)
+                    .background(dotColor, CircleShape)
+                    .border(1.5.dp, colors.page, CircleShape),
+            )
+        }
     }
 }
 
