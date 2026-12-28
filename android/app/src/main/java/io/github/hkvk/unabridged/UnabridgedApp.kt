@@ -11,6 +11,7 @@ import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.TimedTextSource
+import io.github.hkvk.unabridged.sleepalert.LiveUpdateAccess
 import io.github.hkvk.unabridged.sleepalert.SleepAlert
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ class UnabridgedApp : Application() {
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val playback by lazy { Playback(this, covers, library, places, settings, scope) }
+    val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings) }
 
     /** Files on the phone come without text. A source that has some, such as Audible, goes here. */

@@ -1,0 +1,54 @@
+package io.github.hkvk.unabridged.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.kit.rememberBookColors
+import io.github.hkvk.unabridged.ui.player.DOCKED
+import io.github.hkvk.unabridged.ui.player.PlayHead
+import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
+import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
+import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
+import io.github.hkvk.unabridged.ui.sheet.MoreSheet
+import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SleepSheet
+import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
+import io.github.hkvk.unabridged.ui.sheet.forSheet
+
+/** The sheet that is up, if any. */
+@Composable
+fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, actions: BookActions) {
+    val state = stage.sheet
+    val onTimerStarted = rememberTimerAlertAccess(app, state)
+    if (!state.visible) return
+    if (state.sheet == Sheet.AddBooks) {
+        return AddBooksSheet(state, LocalPageColors.current.forSheet(), actions.chooseFiles, actions.chooseFolder)
+    }
+    val playing = now ?: return
+    val colors = rememberBookColors(playing.book).forSheet()
+    val playback = app.playback
+    when (state.sheet) {
+        Sheet.Chapters -> {
+            val speed by app.settings.speed.collectAsStateWithLifecycle()
+            ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
+        }
+        Sheet.Speed -> SpeedSheet(state, playback, colors)
+        Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
+        Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
+        Sheet.More -> MoreSheet(
+            state, playing.book, colors,
+            onFinished = {
+                playback.markFinished()
+                stage.player.go(DOCKED)
+            },
+            onRemoved = {
+                stage.player.go(DOCKED)
+                app.remove(playing.book.id)
+            },
+        )
+        else -> Unit
+    }
+}

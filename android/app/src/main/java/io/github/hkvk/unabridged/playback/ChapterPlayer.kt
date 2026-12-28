@@ -52,22 +52,22 @@ class ChapterPlayer(
                 playback.jumpTo(chapter.startMs + if (positionMs == C.TIME_UNSET) 0 else positionMs)
             }
         }
-        return Futures.immediateVoidFuture<Unit>()
+        return Futures.immediateVoidFuture()
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (playWhenReady) playback.play() else playback.pause()
-        return Futures.immediateVoidFuture<Unit>()
+        return Futures.immediateVoidFuture()
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
         playback.setSpeed(playbackParameters.speed)
-        return Futures.immediateVoidFuture<Unit>()
+        return Futures.immediateVoidFuture()
     }
 
     /** Resuming hands back the book that [Playback] has already opened, so there is nothing to load. */
     override fun handleSetMediaItems(items: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> =
-        Futures.immediateVoidFuture<Unit>()
+        Futures.immediateVoidFuture()
 
     private fun chapterItems(book: Book): List<MediaItemData> {
         listed?.let { (of, items) -> if (of == book) return items }

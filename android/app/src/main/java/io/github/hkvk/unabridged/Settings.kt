@@ -26,6 +26,11 @@ class Settings(private val context: Context) {
         get() = saved.getString("lastBook", null)
         set(id) = saved.edit { putString("lastBook", id) }
 
+    /** Whether the listener has been told that live updates are switched off. */
+    var liveUpdatesExplained: Boolean
+        get() = saved.getBoolean("liveUpdatesExplained", false)
+        set(done) = saved.edit { putBoolean("liveUpdatesExplained", done) }
+
     fun setAppearance(appearance: Appearance) {
         _appearance.value = appearance
         saved.edit { putString("appearance", appearance.name) }

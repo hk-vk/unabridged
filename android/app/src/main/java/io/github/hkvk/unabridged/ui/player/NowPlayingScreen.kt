@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -31,7 +32,8 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
-import io.github.hkvk.unabridged.ui.dock.dockedPlayerSurface
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.kit.frosted
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 
 /**
@@ -59,7 +61,12 @@ fun NowPlayingScreen(
     val showsMini by remember { derivedStateOf { motion.open < 0.25f } }
 
     Box(Modifier.fillMaxSize()) {
-        if (showsMini) Box(Modifier.dockedPlayerSurface(docked, { 1 - motion.open * 4 }, behind))
+        if (showsMini) {
+            Box(
+                Modifier.placeAt(docked).graphicsLayer { alpha = (1 - motion.open * 4).coerceAtLeast(0f) }
+                    .frosted(behind, LocalPageColors.current, CircleShape),
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()

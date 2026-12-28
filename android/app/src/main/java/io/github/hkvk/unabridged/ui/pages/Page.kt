@@ -1,0 +1,61 @@
+package io.github.hkvk.unabridged.ui.pages
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.Backdrop
+import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.IconButton
+import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.glass
+
+/** What every page needs to place itself between the status bar and the dock. In dp. */
+data class PageEdges(val top: Float, val bottom: Float)
+
+/** The first row of a page: its name, and the account button at the end. */
+@Composable
+fun PageHeader(title: String, glassBehind: Backdrop, onAccount: () -> Unit, onAdd: (() -> Unit)? = null) = Row(
+    Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 46.dp),
+    Arrangement.spacedBy(4.dp),
+    Alignment.CenterVertically,
+) {
+    val colors = LocalPageColors.current
+    Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
+    if (onAdd != null) IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 48.dp, iconSize = 22.dp)
+    IconButton(
+        R.drawable.ic_account, "Settings", colors.ink, onAccount,
+        Modifier.glass(glassBehind, colors, RoundedCornerShape(22.dp), edge = 17.dp, blur = 2.dp),
+        size = 44.dp, iconSize = 21.dp,
+    )
+}
+
+/** Fades a page out as it scrolls under the status bar. */
+fun Modifier.fadeUnderStatusBar(topInset: Float) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            Brush.verticalGradient(
+                listOf(Color.Transparent, Color.Black),
+                startY = (topInset - 14).coerceAtLeast(0f) * density,
+                endY = (topInset + 12) * density,
+            ),
+            blendMode = BlendMode.DstIn,
+        )
+    }

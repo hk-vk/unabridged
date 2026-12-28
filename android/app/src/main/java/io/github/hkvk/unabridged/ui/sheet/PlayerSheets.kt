@@ -75,6 +75,15 @@ fun MoreSheet(state: SheetState, book: Book, colors: SheetColors, onFinished: ()
     }
 
 @Composable
+fun LiveUpdatesOffSheet(state: SheetState, colors: SheetColors, onOpenSettings: () -> Unit) =
+    SheetHost(state, "Sleep timer is on", colors) {
+        ActionRow(R.drawable.ic_moon, "Turn on live updates", "They are off, so the time left won't show in the status bar", colors) {
+            state.hide()
+            onOpenSettings()
+        }
+    }
+
+@Composable
 fun AddBooksSheet(state: SheetState, colors: SheetColors, onFiles: () -> Unit, onFolder: () -> Unit) =
     SheetHost(state, "Add books", colors) {
         ActionRow(R.drawable.ic_headphones, "Choose files", "M4B, M4A, MP3 and other audio", colors) {

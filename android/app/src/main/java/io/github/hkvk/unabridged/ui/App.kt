@@ -1,0 +1,132 @@
+package io.github.hkvk.unabridged.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.hkvk.unabridged.Appearance
+import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.theme.DarkPage
+import io.github.hkvk.unabridged.theme.LightPage
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.dock.Dock
+import io.github.hkvk.unabridged.ui.dock.dockLayout
+import io.github.hkvk.unabridged.ui.kit.rememberBookColors
+import io.github.hkvk.unabridged.ui.pages.PageEdges
+import io.github.hkvk.unabridged.ui.pages.Pages
+import io.github.hkvk.unabridged.ui.pages.rememberPagesState
+import io.github.hkvk.unabridged.ui.player.DOCKED
+import io.github.hkvk.unabridged.ui.player.NowPlayingScreen
+import io.github.hkvk.unabridged.ui.player.PLAYER
+import io.github.hkvk.unabridged.ui.player.PlayerTravel
+import io.github.hkvk.unabridged.ui.player.READING
+import io.github.hkvk.unabridged.ui.player.playerLayout
+import io.github.hkvk.unabridged.ui.player.rememberPlayHead
+import io.github.hkvk.unabridged.ui.settings.SettingsPage
+import kotlinx.coroutines.flow.StateFlow
+
+/** [playerRequests] goes up each time something outside the app asks for the full player. */
+@Composable
+fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
+    val appearance by app.settings.appearance.collectAsStateWithLifecycle()
+    val dark = when (appearance) {
+        Appearance.Auto -> isSystemInDarkTheme()
+        Appearance.Light -> false
+        Appearance.Dark -> true
+    }
+    val scope = rememberCoroutineScope()
+    val stage = remember { Stage(scope) }
+    val requests by playerRequests.collectAsStateWithLifecycle()
+    LaunchedEffect(requests) {
+        if (requests > 0) stage.showPlayer()
+    }
+    CompositionLocalProvider(LocalPageColors provides if (dark) DarkPage else LightPage) {
+        Screen(app, stage)
+        SystemBars(dark, stage)
+    }
+}
+
+@Composable
+private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val playback = app.playback
+    val now by playback.now.collectAsStateWithLifecycle()
+    val head = rememberPlayHead(playback)
+    val query = rememberTextFieldState()
+    val pages = rememberPagesState()
+    val actions = rememberBookActions(app, stage)
+
+    val density = LocalDensity.current
+    val top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) / density.density
+    val bottom = WindowInsets.navigationBars.getBottom(density) / density.density
+    val keyboard = WindowInsets.ime.getBottom(density) / density.density
+    val width = maxWidth.value
+    val height = maxHeight.value
+    val dock = remember(width, height, bottom, keyboard) { dockLayout(width, height, maxOf(bottom, keyboard)) }
+
+    val page = LocalPageColors.current.page
+    val backdrop = rememberLayerBackdrop {
+        drawRect(page)
+        drawContent()
+    }
+    Box(Modifier.fillMaxSize().silentWhen(stage.covered)) {
+        Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop)) {
+            Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
+        }
+        Dock(stage.dock, dock, query, backdrop, pages::scrollToTop)
+        Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = (dock.player(0f).top - height - 10).dp))
+    }
+
+    now?.let { playing ->
+        val text by produceState<TimedText?>(null, playing.book) { value = app.timedText.textFor(playing.book) }
+        val layout = remember(width, height, top, bottom, density, text != null) {
+            playerLayout(width, height, top, bottom, density.fontScale, text != null)
+        }
+        remember(layout, dock) {
+            stage.player.travel = PlayerTravel(dock.player(0f).top * density.density, layout.readTravel.coerceAtLeast(1f) * density.density)
+            stage.player.last = if (text == null || layout.sideBySide) PLAYER else READING
+        }
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color(0xFF120E18), alpha = stage.player.open * 0.5f) })
+        Box(Modifier.silentWhen(stage.sheet.isUp || stage.settings.isOpen)) {
+            NowPlayingScreen(
+                playing, text, playback, head, stage.player, layout, rememberBookColors(playing.book),
+                docked = { dock.player(stage.dock.shrunk) },
+                shrunk = { stage.dock.shrunk },
+                backdrop, stage.sheet,
+            )
+        }
+    } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
+
+    SettingsPage(app, stage.settings, PageEdges(top, bottom))
+    Sheets(app, stage, now, head, actions)
+    BackSteps(stage)
+}
+
+/** Keeps a screen reader out of what is hidden behind something else. */
+private fun Modifier.silentWhen(covered: Boolean) = if (covered) clearAndSetSemantics {} else this

@@ -6,7 +6,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
-import androidx.media3.common.TrackGroupArray
+import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.extractor.metadata.Chapter
 import androidx.media3.inspector.MetadataRetriever
 import io.github.hkvk.unabridged.playback.audioSources
