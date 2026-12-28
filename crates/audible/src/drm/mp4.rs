@@ -186,6 +186,8 @@ pub(crate) struct Layout {
     /// Timing and samples of the first sound track (encrypted or plain),
     /// when its tables could be read. Only the streaming engine uses it.
     pub sound: Option<SoundTrack>,
+    /// The `trak` boxes without sound, such as the chapter names.
+    pub silent: Vec<BoxHeader>,
 }
 
 impl Layout {
@@ -291,6 +293,7 @@ pub(crate) fn parse_moov(
 
     let mut tracks = Vec::new();
     let mut sound = None;
+    let mut silent = Vec::new();
     for trak in children(moov_buf, base, moov.payload_start(), moov.end())?
         .into_iter()
         .filter(|b| &b.kind == b"trak")
@@ -331,6 +334,9 @@ pub(crate) fn parse_moov(
                 chunks,
             });
         }
+        if !is_sound {
+            silent.push(trak);
+        }
         if is_sound && sound.is_none() {
             // Timing is optional extra information: a track whose tables we
             // cannot read is simply left without it.
@@ -342,6 +348,7 @@ pub(crate) fn parse_moov(
         ftyp_payload,
         tracks,
         sound,
+        silent,
     })
 }
 

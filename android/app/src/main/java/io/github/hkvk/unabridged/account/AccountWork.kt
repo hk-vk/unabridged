@@ -53,10 +53,10 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     }
 
     /** [then] gets the book when it is ready to play, or null when it can't be. */
-    fun stream(books: AccountBooks, book: AudibleBook, then: (Book?) -> Unit) = run {
+    fun stream(books: AccountBooks, book: AudibleBook, atMs: Long? = null, then: (Book?) -> Unit) = run {
         var ready: Book? = null
         try {
-            ready = books.stream(book)
+            ready = books.stream(book, atMs)
         } finally {
             then(ready)
         }

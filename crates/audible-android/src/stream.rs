@@ -4,12 +4,13 @@
 //! for the last few books, so going back doesn't fetch it again.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use audible::models::Quality;
-use audible::stream::StreamSource;
+use audible::stream::{StreamOptions, StreamSource};
 use audible::{Asin, Audible, AudibleClient, Error};
+use tokio::task::JoinHandle;
 
 use crate::error::BridgeError;
 use crate::runtime::run;
@@ -17,12 +18,61 @@ use crate::runtime::run;
 /// How many books' audio is kept.
 const KEEP_BOOKS: usize = 3;
 
+/// How far past the player to fetch: three minutes at the highest quality.
+const AHEAD: u64 = 3 * 1024 * 1024;
+
+/// How much sound to have ready where the player is about to start, in seconds.
+const READY: f64 = 8.;
+
+fn options() -> StreamOptions {
+    StreamOptions {
+        // Eight seconds of sound, so little is waited for after a jump.
+        min_fetch: 128 * 1024,
+        past_tables: 64 * 1024,
+        prefetch_chunk: 256 * 1024,
+        prefetch_parallel: 2,
+        // A connection a phone lost never answers. The player has more than
+        // this in hand by the time it is tried again.
+        request_timeout: Duration::from_secs(20),
+        trust_cache: true,
+        sound_only: true,
+        ..StreamOptions::default()
+    }
+}
+
 /// A book that can be read from any place, as the file a player would open.
 #[derive(uniffi::Object)]
 pub struct BookStream {
-    source: StreamSource,
+    source: Arc<StreamSource>,
     client: Audible,
     asin: Asin,
+    kept: PathBuf,
+    /// What came with the tables ends here. A player reads on into it before
+    /// it goes to the listener's place, which is no sign of where that is.
+    opening_ends: u64,
+    ahead: Mutex<Option<Ahead>>,
+    license_ms: u64,
+    tables_ms: u64,
+}
+
+/// What is being fetched before the player asks for it.
+struct Ahead {
+    start: u64,
+    end: u64,
+    fetch: JoinHandle<()>,
+}
+
+/// How opening a book went, and what it has cost since.
+#[derive(uniffi::Record)]
+pub struct StreamCost {
+    /// Waiting for Audible to allow it.
+    pub license_ms: u64,
+    /// Getting the start of the file, which says where everything else is.
+    pub tables_ms: u64,
+    /// Requests for the file.
+    pub requests: u64,
+    /// Bytes of the file they brought.
+    pub bytes: u64,
 }
 
 #[uniffi::export]
@@ -32,20 +82,91 @@ impl BookStream {
         self.source.len()
     }
 
-    /// Up to `length` bytes from `offset`, fetching those that aren't here
-    /// yet. Empty at the end.
+    /// How opening went, and the traffic so far.
+    pub fn cost(&self) -> StreamCost {
+        let (requests, bytes) = self.source.traffic();
+        StreamCost {
+            license_ms: self.license_ms,
+            tables_ms: self.tables_ms,
+            requests,
+            bytes,
+        }
+    }
+
+    /// Up to `length` bytes from `offset`: those that are here, or else the
+    /// next to arrive. Empty at the end.
     pub async fn read(self: Arc<Self>, offset: u64, length: u32) -> Result<Vec<u8>, BridgeError> {
         run(async move {
-            match self.source.read(offset, length as usize).await {
+            self.stop_fetching_elsewhere(offset);
+            let bytes = match self.source.read_some(offset, length as usize).await {
                 Err(Error::UrlExpired { .. }) => {
                     let license = self.client.license(&self.asin, Quality::High).await?;
                     self.source.set_url(license.download_url);
-                    Ok(self.source.read(offset, length as usize).await?)
+                    self.source.read_some(offset, length as usize).await?
                 }
-                read => Ok(read?),
-            }
+                Err(error @ Error::InvalidMedia(_)) => {
+                    // Audible has another file now, so the next try starts over.
+                    remove(&self.kept);
+                    return Err(error.into());
+                }
+                read => read?,
+            };
+            self.fetch_ahead(offset + bytes.len() as u64);
+            Ok(bytes)
         })
         .await
+    }
+
+    /// Gets the sound at `place_ms` before the player asks for it.
+    pub async fn make_ready(self: Arc<Self>, place_ms: u64) -> Result<(), BridgeError> {
+        run(async move {
+            let place = place_ms as f64 / 1000.;
+            let ready = self.source.prefetch_time(place, place + READY, &|_| ());
+            Ok(ready.await?)
+        })
+        .await
+    }
+}
+
+impl BookStream {
+    fn stop_fetching_elsewhere(&self, offset: u64) {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(other) = ahead.take_if(|ahead| offset < ahead.start || offset > ahead.end) {
+            other.fetch.abort();
+        }
+    }
+
+    /// Keeps [`AHEAD`] bytes from `offset` coming. A failure is left for the
+    /// read that needs those bytes, which tries again and can say so.
+    fn fetch_ahead(&self, offset: u64) {
+        let mut ahead = self.ahead.lock().unwrap_or_else(PoisonError::into_inner);
+        let busy = ahead
+            .as_ref()
+            .is_some_and(|ahead| !ahead.fetch.is_finished());
+        let end = (offset + AHEAD).min(self.source.len());
+        let start = self.source.cached_until(offset);
+        let enough = start == self.source.len() || start - offset > AHEAD / 2;
+        if offset <= self.opening_ends || busy || enough {
+            return;
+        }
+        let source = self.source.clone();
+        let fetch = tokio::spawn(async move {
+            source.prefetch(start, end).await.ok();
+        });
+        *ahead = Some(Ahead {
+            start: offset,
+            end,
+            fetch,
+        });
+    }
+}
+
+impl Drop for BookStream {
+    fn drop(&mut self) {
+        let ahead = self.ahead.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ahead) = ahead {
+            ahead.fetch.abort();
+        }
     }
 }
 
@@ -57,24 +178,33 @@ pub(crate) async fn open(
 ) -> Result<Arc<BookStream>, BridgeError> {
     let kept = directory.join(format!("{asin}.m4b"));
     let had_some = kept.exists();
+    let asked = Instant::now();
     let license = client.license(&asin, Quality::High).await?;
+    let license_ms = asked.elapsed().as_millis() as u64;
+    let opened = Instant::now();
+    let open = |http| StreamSource::open_with(http, &license, kept.clone(), options());
     let http = client.http().reqwest().clone();
-    let source = match StreamSource::open(http.clone(), &license, kept.clone()).await {
+    let source = match open(http.clone()).await {
         // Damaged audio would fail the same way every time, so start it over.
         Err(Error::InvalidMedia(_) | Error::Crypto(_)) if had_some => {
             remove(&kept);
-            StreamSource::open(http, &license, kept.clone()).await?
+            open(http).await?
         }
-        opened => opened?,
+        source => source?,
     };
     if let Ok(file) = std::fs::File::options().write(true).open(&kept) {
         file.set_modified(SystemTime::now()).ok();
     }
     prune(&directory);
     Ok(Arc::new(BookStream {
-        source,
+        opening_ends: source.cached_until(0),
+        source: Arc::new(source),
         client,
         asin,
+        kept,
+        ahead: Mutex::new(None),
+        license_ms,
+        tables_ms: opened.elapsed().as_millis() as u64,
     }))
 }
 
@@ -147,7 +277,11 @@ mod tests {
         let stream = account.stream(ASIN.into(), folder).await.unwrap();
 
         assert_eq!(stream.size(), encrypted().len() as u64);
-        let whole = stream.clone().read(0, u32::MAX).await.unwrap();
+        let mut whole = Vec::new();
+        while (whole.len() as u64) < stream.size() {
+            let next = stream.clone().read(whole.len() as u64, u32::MAX).await;
+            whole.extend(next.unwrap());
+        }
         assert_eq!(whole.len() as u64, stream.size());
         assert_eq!(&whole[8..12], b"M4B ");
         let middle = stream.clone().read(5_000, 100).await.unwrap();

@@ -86,7 +86,10 @@ impl Book {
                 table(b"stco", &[chunks], (0..chunks).map(at)),
             ];
             let text = [
-                boxed(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1], &boxed(b"text", &[0; 51])[..]].concat()),
+                boxed(
+                    b"stsd",
+                    &[&[0, 0, 0, 0, 0, 0, 0, 1], &boxed(b"text", &[0; 51])[..]].concat(),
+                ),
                 table(b"stts", &[1, chapters, 1024], std::iter::empty()),
                 table(b"stsc", &[1, 1, 1, 1], std::iter::empty()),
                 table(b"stsz", &[40, chapters], std::iter::empty()),
@@ -227,11 +230,14 @@ impl Player<'_> {
             }
         }
         let first = self.read(head, FIRST_SOUND);
-        tokio::time::timeout(Duration::from_millis(5), first).await.ok();
+        tokio::time::timeout(Duration::from_millis(5), first)
+            .await
+            .ok();
     }
 
     async fn sound_at(&self, share: f64) {
-        self.read((self.book.len as f64 * share) as u64, FIRST_SOUND).await;
+        self.read((self.book.len as f64 * share) as u64, FIRST_SOUND)
+            .await;
     }
 }
 
@@ -262,11 +268,11 @@ impl<'a> Stage<'a> {
     }
 }
 
-async fn measure(name: &str, hours: u32, chapters: u32) {
-    let (cdn, address) = Cdn::start(Book::new(hours, chapters)).await;
+/// An account whose books come from `cdn`, and the server that says so.
+async fn account_at(cdn: &str) -> (Arc<Account>, MockServer) {
     let server = MockServer::start().await;
-    let account: Arc<Account> = sign_in(&server, Arc::new(MemoryVault::default())).await;
-    let license = fixture("license_aaxc.json").replace("https://dcdn.audible.example", &address);
+    let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+    let license = fixture("license_aaxc.json").replace("https://dcdn.audible.example", cdn);
     Mock::given(path(format!("/1.0/content/{ASIN}/licenserequest")))
         .respond_with(
             ResponseTemplate::new(200)
@@ -275,6 +281,12 @@ async fn measure(name: &str, hours: u32, chapters: u32) {
         )
         .mount(&server)
         .await;
+    (account, server)
+}
+
+async fn measure(name: &str, hours: u32, chapters: u32) {
+    let (cdn, address) = Cdn::start(Book::new(hours, chapters)).await;
+    let (account, _server) = account_at(&address).await;
     let folder = tempfile::tempdir().unwrap();
     let folder = folder.path().to_str().unwrap().to_owned();
     println!(
@@ -314,4 +326,17 @@ async fn measure(name: &str, hours: u32, chapters: u32) {
 async fn time_to_first_sound() {
     measure("6 hours, 10 chapters", 6, 10).await;
     measure("20 hours, 60 chapters", 20, 60).await;
+}
+
+/// Media3 fetches every chapter's name before it starts if it knows of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_is_not_told_where_the_chapter_names_are() {
+    let (cdn, address) = Cdn::start(Book::new(1, 5)).await;
+    let (account, _server) = account_at(&address).await;
+    let folder = tempfile::tempdir().unwrap();
+    let folder = folder.path().to_str().unwrap().to_owned();
+    let stream = account.stream(ASIN.into(), folder).await.unwrap();
+    let kind = cdn.book.names_track as u64 + 4;
+    assert_eq!(&cdn.book.bytes(kind, kind + 4), b"trak");
+    assert_eq!(stream.read(kind, 4).await.unwrap(), b"free");
 }

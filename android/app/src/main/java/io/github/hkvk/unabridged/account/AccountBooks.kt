@@ -1,11 +1,13 @@
 package io.github.hkvk.unabridged.account
 
+import android.os.SystemClock
 import io.github.hkvk.unabridged.Settings
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audible.logStream
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.Listing
@@ -13,7 +15,7 @@ import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 
 /** The account's books, for the pages, and those the player can open. */
 class AccountBooks(
@@ -29,7 +32,7 @@ class AccountBooks(
     private val covers: Covers,
     private val places: Places,
     private val settings: Settings,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
 ) {
     private val onPhone = MutableStateFlow<List<Book>>(emptyList())
 
@@ -59,17 +62,23 @@ class AccountBooks(
         }
     }
 
-    /** Gets a book that isn't on this phone ready to play as it arrives. */
-    suspend fun stream(book: AudibleBook): Book {
-        coroutineScope {
-            if (startsFromAccount(book)) launch { audible.listening.look(book.asin) }
-            audible.openStream(book)
+    /** Gets a book that isn't on this phone ready to play as it arrives, from [atMs] or else where it was left. */
+    suspend fun stream(book: AudibleBook, atMs: Long?): Book = supervisorScope {
+        val asked = SystemClock.elapsedRealtime()
+        val about = async {
+            if (startsFromAccount(book)) audible.listening.look(book.asin)
+            opened(book)
         }
-        return try {
-            opened(book).also(::keepStreamed)
+        // Only this says why Audible won't let a book be played, so it is waited for first.
+        audible.openStream(book)
+        val ready = try {
+            about.await()
         } catch (error: IOException) {
             throw AudibleException(Problem.NoSpace, error.message.orEmpty())
         }
+        logStream("ready for the player: ${SystemClock.elapsedRealtime() - asked} ms after the tap")
+        scope.launch { audible.makeStreamReady(book, atMs ?: places.startOf(ready)) }
+        ready.also(::keepStreamed)
     }
 
     /** Whether the book was only heard on other devices, and exactly where isn't known yet. */
@@ -79,7 +88,10 @@ class AccountBooks(
     /** The player had this book when the app closed. Its chapters are on the phone, so it needs no connection to show. */
     private suspend fun reopenLast() {
         val last = audible.library.books.value?.find { it.id == settings.lastBookId } ?: return
-        if (audible.downloads.all.value[last.asin] !is Download.Done) open(last)?.let(::keepStreamed)
+        if (audible.downloads.all.value[last.asin] is Download.Done) return
+        val book = open(last)?.also(::keepStreamed) ?: return
+        // The likeliest book to be played next, so most of the wait for it can be over by then.
+        if (!audible.onMeteredNetwork) audible.makeStreamReady(last, places.startOf(book))
     }
 
     private fun keepStreamed(book: Book) = streamed.update { all -> all.filterNot { it.id == book.id } + book }

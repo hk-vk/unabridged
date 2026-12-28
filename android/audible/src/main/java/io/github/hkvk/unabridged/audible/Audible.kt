@@ -174,6 +174,22 @@ class Audible internal constructor(
     }
 
     /**
+     * Gets the sound at [placeMs] from Audible before the player asks for it.
+     * When it can't, the player finds out for itself.
+     */
+    suspend fun makeStreamReady(book: AudibleBook, placeMs: Long) {
+        try {
+            val stream = streamOf(book.asin)
+            bridged { stream.makeReady(placeMs.toULong()) }
+        } catch (_: AudibleException) {
+        }
+    }
+
+    /** Whether fetching something the listener hasn't asked for could cost them. */
+    val onMeteredNetwork: Boolean
+        get() = phone.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
+    /**
      * Plays [Playable.uri], from the phone or else as it arrives, and leaves
      * every other address to [others]. When Audible can't deliver, the player's
      * error has an [AudibleException] among its causes.

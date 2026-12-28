@@ -1,6 +1,7 @@
 package io.github.hkvk.unabridged.audible
 
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -16,6 +17,9 @@ import java.io.InterruptedIOException
 import kotlinx.coroutines.runBlocking
 
 private const val READ_BYTES = 256 * 1024
+
+/** Shorter waits for Audible aren't worth a line in the log. */
+private const val LOG_WAIT_MS = 50
 
 /** Opens Audible books from [file] or else from [stream], and everything else as [others] does. */
 @UnstableApi
@@ -80,7 +84,7 @@ private class StreamSource(private val stream: suspend (asin: String) -> BookStr
         if (left == 0L) return C.RESULT_END_OF_INPUT
         if (used == fetched.size) {
             val book = book ?: return C.RESULT_END_OF_INPUT
-            fetched = waitFor { bridged { book.read(position.toULong(), minOf(left, READ_BYTES.toLong()).toUInt()) } }
+            fetched = fetch(book)
             used = 0
             if (fetched.isEmpty()) throw IOException("the book ended early")
         }
@@ -91,6 +95,14 @@ private class StreamSource(private val stream: suspend (asin: String) -> BookStr
         left -= count
         bytesTransferred(count)
         return count
+    }
+
+    private fun fetch(book: BookStream): ByteArray {
+        val asked = SystemClock.elapsedRealtime()
+        val bytes = waitFor { bridged { book.read(position.toULong(), minOf(left, READ_BYTES.toLong()).toUInt()) } }
+        val waited = SystemClock.elapsedRealtime() - asked
+        if (waited >= LOG_WAIT_MS) logStream("read: $waited ms for ${bytes.size / 1000} KB, ${book.cost().traffic()}")
+        return bytes
     }
 
     override fun getUri(): Uri? = opened?.uri

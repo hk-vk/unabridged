@@ -113,6 +113,7 @@ class Playback(
 
     init {
         exo.addListener(ExoEvents())
+        exo.addListener(SoundWaits())
         exo.setPlaybackSpeed(settings.speed.value)
         scope.launch { books.collect(::follow) }
     }

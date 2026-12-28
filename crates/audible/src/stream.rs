@@ -22,6 +22,7 @@ use std::os::unix::fs::FileExt;
 #[cfg(windows)]
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -145,6 +146,15 @@ pub struct StreamOptions {
     pub retry: RetryPolicy,
     /// Timeout for a single request, body included.
     pub request_timeout: Duration,
+    /// Bytes fetched along with the sample tables, past their end: a typical
+    /// file's sound starts there.
+    pub past_tables: u64,
+    /// Open a cached book without asking the CDN whether it is still the same
+    /// file, which a later fetch notices.
+    pub trust_cache: bool,
+    /// Hide the tracks without sound. Some players read every chapter name
+    /// before they start, and those are spread over the whole file.
+    pub sound_only: bool,
 }
 
 impl Default for StreamOptions {
@@ -162,6 +172,9 @@ impl Default for StreamOptions {
                 max_delay: Duration::from_secs(5),
             },
             request_timeout: Duration::from_secs(60),
+            past_tables: 16,
+            trust_cache: false,
+            sound_only: false,
         }
     }
 }
@@ -272,6 +285,8 @@ impl StreamSource {
         let fetcher = Fetcher {
             client,
             url: RwLock::new(license.download_url.clone()),
+            requests: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
         };
         // With a cache to fall back on, do not spend seconds retrying.
         let attempts = if prior.is_some() {
@@ -279,18 +294,23 @@ impl StreamSource {
         } else {
             options.retry.max_attempts
         };
-        let (len, first, offline) = match fetcher
-            .get(0, options.probe_len, None, &options, attempts)
-            .await
-        {
-            Ok((bytes, len)) => (len, Some(bytes), None),
-            Err(e) => match &prior {
-                Some(p) => {
-                    warn!(error = %e, "stream URL unusable; opening from the cache");
-                    (p.len, None, Some(e))
-                }
-                None => return Err(e),
-            },
+        let trusted = prior.as_ref().filter(|_| options.trust_cache);
+        let (len, first, offline) = if let Some(p) = trusted {
+            (p.len, None, None)
+        } else {
+            match fetcher
+                .get(0, options.probe_len, None, &options, attempts)
+                .await
+            {
+                Ok((bytes, len)) => (len, Some(bytes), None),
+                Err(e) => match &prior {
+                    Some(p) => {
+                        warn!(error = %e, "stream URL unusable; opening from the cache");
+                        (p.len, None, Some(e))
+                    }
+                    None => return Err(e),
+                },
+            }
         };
         if len == 0 {
             return Err(Error::InvalidMedia("the remote file is empty".into()));
@@ -349,7 +369,8 @@ impl StreamSource {
         } else {
             let layout = read_layout(&mut head).await?;
             let duration = layout.sound.as_ref().and_then(sound_duration);
-            (Format::Mp4, Codec::new(layout, key, len)?, duration)
+            let codec = Codec::new(layout, key, len, options.sound_only)?;
+            (Format::Mp4, codec, duration)
         };
         let bufs = std::mem::take(&mut head.bufs);
         drop(head);
@@ -376,6 +397,7 @@ impl StreamSource {
         for (start, bytes) in bufs {
             source.ingest(start, bytes)?;
         }
+        source.patch_cache()?;
         source.persist(&source.lock());
         info!(
             len,
@@ -438,6 +460,21 @@ impl StreamSource {
         self.lock().ranges.covers(0, self.len)
     }
 
+    /// Where the cached bytes from `offset` on end; `offset` itself when it
+    /// isn't cached.
+    pub fn cached_until(&self, offset: u64) -> u64 {
+        let gap = self.lock().ranges.first_gap(offset, self.len);
+        gap.map_or(self.len.max(offset), |gap| gap.0)
+    }
+
+    /// Requests made for the file so far, and the bytes they brought.
+    pub fn traffic(&self) -> (u64, u64) {
+        let Fetcher {
+            requests, bytes, ..
+        } = &self.fetcher;
+        (requests.load(Relaxed), bytes.load(Relaxed))
+    }
+
     /// Decrypted bytes `[offset, offset + len)`, clamped to the end of the
     /// file (empty past the end). Fetches, decrypts and caches whatever is
     /// missing; correct for any offset and length.
@@ -454,6 +491,28 @@ impl StreamSource {
         let mut buf = vec![0u8; usize_of(end - offset)?];
         read_exact_at(&self.file, &mut buf, offset)?;
         Ok(buf)
+    }
+
+    /// Like [`read`](Self::read), but returns as soon as there is something
+    /// at `offset`, with up to `len` of the bytes that are cached by then.
+    pub async fn read_some(&self, offset: u64, len: usize) -> Result<Vec<u8>> {
+        if offset >= self.len || len == 0 {
+            return Ok(Vec::new());
+        }
+        self.ensure(offset, offset + 1).await?;
+        let end = self
+            .cached_until(offset)
+            .min(offset.saturating_add(len as u64));
+        let mut buf = vec![0u8; usize_of(end - offset)?];
+        read_exact_at(&self.file, &mut buf, offset)?;
+        Ok(buf)
+    }
+
+    /// Fetches what is missing of `[start, end)` into the cache, several
+    /// pieces at a time.
+    pub async fn prefetch(&self, start: u64, end: u64) -> Result<()> {
+        self.prefetch_spans(vec![(start, end.min(self.len))], &|_| ())
+            .await
     }
 
     /// Make sure the audio for book time `[start_s, end_s)` (plus
@@ -474,7 +533,15 @@ impl StreamSource {
                 "bad prefetch window {start_s}..{end_s}"
             )));
         }
-        let spans = self.time_spans(start_s, end_s);
+        self.prefetch_spans(self.time_spans(start_s, end_s), progress)
+            .await
+    }
+
+    async fn prefetch_spans(
+        &self,
+        spans: Vec<(u64, u64)>,
+        progress: &(dyn Fn(f32) + Send + Sync),
+    ) -> Result<()> {
         let total: u64 = {
             let st = self.lock();
             spans.iter().map(|&(a, b)| st.ranges.missing(a, b)).sum()
@@ -615,6 +682,18 @@ impl StreamSource {
         Ok((lo, hi))
     }
 
+    /// Applies the patches to what an earlier open cached, as it may have
+    /// used other options.
+    fn patch_cache(&self) -> Result<()> {
+        let st = self.lock();
+        for (at, bytes) in &self.codec.patches {
+            if st.ranges.covers(*at, at + 4) {
+                write_all_at(&self.file, bytes, *at)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Write the sidecar atomically. Failures only cost the cache on the next
     /// open, so they are logged rather than returned.
     fn persist(&self, st: &State) {
@@ -725,6 +804,7 @@ impl Codec {
                 ftyp_payload: Vec::new(),
                 tracks: Vec::new(),
                 sound: None,
+                silent: Vec::new(),
             },
             enc: Vec::new(),
             keys: Vec::new(),
@@ -733,7 +813,12 @@ impl Codec {
         }
     }
 
-    fn new(layout: Layout, key: Option<&DecryptionKey>, file_len: u64) -> Result<Self> {
+    fn new(
+        layout: Layout,
+        key: Option<&DecryptionKey>,
+        file_len: u64,
+        sound_only: bool,
+    ) -> Result<Self> {
         let keys = match (key, layout.tracks.is_empty()) {
             (_, true) => {
                 if key.is_some() {
@@ -775,7 +860,13 @@ impl Codec {
                 "encrypted samples overlap or run past the end of the file".into(),
             ));
         }
-        let (patches, originals) = patches(&layout);
+        let (mut patches, mut originals) = patches(&layout);
+        if sound_only {
+            for track in &layout.silent {
+                patches.push((track.start + 4, *b"free"));
+                originals.push((track.start + 4, track.kind));
+            }
+        }
         Ok(Self {
             layout,
             enc,
@@ -1059,24 +1150,38 @@ impl HeadReader<'_> {
             return Ok(Vec::new());
         }
         // Small reads (box headers) fetch a probe-sized window; box payloads
-        // fetch 16 bytes more, which usually holds the next box header.
+        // fetch a little more, which usually holds the next box header.
         let fetch_end = end
             .max(start.saturating_add(self.options.probe_len))
-            .saturating_add(16)
+            .saturating_add(self.options.past_tables.max(16))
             .min(self.len);
+        let begun = self
+            .bufs
+            .iter()
+            .position(|(s, b)| *s <= start && s + b.len() as u64 > start);
+        let fetch_start = begun.map_or(start, |i| self.bufs[i].0 + self.bufs[i].1.len() as u64);
         let (bytes, _) = self
             .fetcher
             .get(
-                start,
+                fetch_start,
                 fetch_end,
                 Some(self.len),
                 self.options,
                 self.options.retry.max_attempts,
             )
             .await?;
-        let out = bytes[..usize_of(end - start)?].to_vec();
-        self.bufs.push((start, bytes));
-        Ok(out)
+        let i = match begun {
+            Some(i) => {
+                self.bufs[i].1.extend(bytes);
+                i
+            }
+            None => {
+                self.bufs.push((start, bytes));
+                self.bufs.len() - 1
+            }
+        };
+        let (s, b) = &self.bufs[i];
+        Ok(b[usize_of(start - s)?..usize_of(end - s)?].to_vec())
     }
 }
 
@@ -1112,6 +1217,8 @@ struct Fetcher {
     client: reqwest::Client,
     /// Pre-signed URL; never logged.
     url: RwLock<Secret>,
+    requests: AtomicU64,
+    bytes: AtomicU64,
 }
 
 impl Fetcher {
@@ -1162,6 +1269,7 @@ impl Fetcher {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        self.requests.fetch_add(1, Relaxed);
         let resp = self
             .client
             .get(url.expose())
@@ -1190,6 +1298,7 @@ impl Fetcher {
                 }
                 let want = end.min(got_total).saturating_sub(start);
                 let mut body = Vec::from(resp.bytes().await?);
+                self.bytes.fetch_add(body.len() as u64, Relaxed);
                 if (body.len() as u64) < want {
                     return Err(Error::Incomplete {
                         downloaded: body.len() as u64,
@@ -1214,6 +1323,7 @@ impl Fetcher {
                 }
                 let body = Vec::from(resp.bytes().await?);
                 let len = body.len() as u64;
+                self.bytes.fetch_add(len, Relaxed);
                 if total.is_some_and(|t| t != len) {
                     return Err(Error::InvalidMedia(
                         "the remote file changed size while streaming".into(),
@@ -1581,6 +1691,7 @@ mod tests {
                 max_delay: Duration::from_millis(5),
             },
             request_timeout: Duration::from_secs(10),
+            ..StreamOptions::default()
         }
     }
 
@@ -1775,6 +1886,30 @@ mod tests {
         assert_eq!(src.len(), book.plain.len() as u64 + 8);
         assert!(!src.is_complete());
         assert!(src.cached_fraction() < 0.5);
+    }
+
+    #[tokio::test]
+    async fn a_trusted_cache_opens_without_a_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = aaxc_book(dir.path());
+        let cdn = Cdn::serving(book.encrypted.clone()).await;
+        let cache = dir.path().join("book.m4b");
+        let options = StreamOptions {
+            trust_cache: true,
+            ..small()
+        };
+        let src = open(cdn.url(), aaxc(), &cache, options).await;
+        src.prefetch(0, 3000).await.unwrap();
+        assert!(src.cached_until(0) >= 3000);
+        drop(src);
+
+        let before = cdn.hits();
+        let src = open(cdn.url(), aaxc(), &cache, options).await;
+        let some = src.read_some(1000, 5000).await.unwrap();
+        assert!(some.len() >= 2000);
+        assert_eq!(some, book.plain[1000..1000 + some.len()]);
+        assert_eq!((cdn.hits(), src.traffic()), (before, (0, 0)));
+        assert_eq!(read_all(&src, 4096).await, book.plain);
     }
 
     #[tokio::test]
