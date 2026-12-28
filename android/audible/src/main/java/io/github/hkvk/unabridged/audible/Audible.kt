@@ -61,7 +61,9 @@ class Audible internal constructor(
     val account: StateFlow<Account> = _account.asStateFlow()
     val signIn: StateFlow<SignIn> = _signIn.asStateFlow()
     val listening = Listening(scope)
-    val library = AudibleLibrary(files, listening, scope)
+    private val covers = Covers(File(files, "covers"))
+    val library = AudibleLibrary(covers, listening, scope)
+    val catalogue = Catalogue(library, covers)
     val downloads = Downloads(DownloadJobs(phone), scope)
 
     val stores: List<Store> by lazy { bridgeStores().map { it.toStore() } }
@@ -125,6 +127,7 @@ class Audible internal constructor(
             val before = _account.value
             _account.value = Account.Loading
             library.close()
+            catalogue.close()
             listening.close()
             downloads.close()
             try {
@@ -206,6 +209,7 @@ class Audible internal constructor(
         signedIn = shelf
         downloads.open(shelf)
         listening.open(shelf)
+        catalogue.open(shelf)
         library.open(shelf)
     }
 

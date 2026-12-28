@@ -107,13 +107,26 @@ kind of queue.
 
 Bookmarks aren't Audible's: the desktop app keeps its own on the computer.
 
+## The store
+
+`audible.catalogue` has Explore, New releases, a genre's books, search and the
+details of any book. Apart from `search`, each is a flow that gives what was kept
+from last time and then, if that is over an hour old, what is new. So a page
+opens at once and offline, and the flow throws only when there is nothing to
+show. New releases come in every language: start with `Explore.language`, and
+offer `languagesOf(books, chosen)`.
+
+Books in lists already have their details. `details(asin)` is for the listener's
+own books, and the only way to know that one `hasPdf`. `companionPdf` fetches it.
+
 ## What is kept, and where
 
 - The sign-in is one file in `noBackupFilesDir`, encrypted with an AES key from
   the Android Keystore. An attempt still in the browser is kept the same way for
   an hour at most. Signing out deletes both and takes the phone off the
   account's devices.
-- The library, downloads, chapters, places and marks are in `filesDir/audible/<account>/`, and
+- The library, downloads, chapters, places, marks, PDFs and what the store said
+  are in `filesDir/audible/<account>/`, and
   covers in `filesDir/audible/covers/`. They stay after signing out, and
   downloads and
   unsent places are back when the same account signs in.

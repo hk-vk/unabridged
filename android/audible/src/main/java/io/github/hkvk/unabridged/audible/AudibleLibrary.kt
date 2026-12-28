@@ -16,10 +16,13 @@ import kotlinx.coroutines.withContext
 private const val REFRESH_EVERY_MS = 60_000L
 
 /** The signed-in listener's books. The last list Audible sent is kept, so it opens offline. */
-class AudibleLibrary internal constructor(files: File, private val listening: Listening, private val scope: CoroutineScope) {
+class AudibleLibrary internal constructor(
+    private val covers: Covers,
+    private val listening: Listening,
+    private val scope: CoroutineScope,
+) {
     private val _books = MutableStateFlow<List<AudibleBook>?>(null)
     private val _refreshing = MutableStateFlow(false)
-    private val covers = Covers(File(files, "covers"))
     private val oneRefresh = Mutex()
 
     @Volatile
@@ -84,8 +87,8 @@ class AudibleLibrary internal constructor(files: File, private val listening: Li
     }
 
     /** The cover, about 500 pixels wide, or null when it can't be had now. */
-    suspend fun cover(book: AudibleBook): File? = covers.file(book)
+    suspend fun cover(book: AudibleBook): File? = covers.file(book.asin, book.coverUrl)
 
     /** The cover for the player and the lock screen, over 1000 pixels wide when Audible has one. */
-    suspend fun largeCover(book: AudibleBook): File? = covers.large(book)
+    suspend fun largeCover(book: AudibleBook): File? = covers.large(book.asin, book.largeCoverUrl)
 }

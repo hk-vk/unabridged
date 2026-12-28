@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How a download's notification looks. The app puts its own mark and colour in place of these. -->
+<resources>
+    <drawable name="audible_notice">@drawable/audible_download</drawable>
+    <color name="audible_notice">#9E2A14</color>
+</resources>

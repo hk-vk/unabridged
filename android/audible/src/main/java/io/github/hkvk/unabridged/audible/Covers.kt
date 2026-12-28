@@ -16,11 +16,11 @@ internal class Covers(private val directory: File) {
     private val loading = Dispatchers.IO.limitedParallelism(4)
 
     /** Null when there is none, or it can't be fetched now. */
-    suspend fun file(book: AudibleBook): File? = file(book.coverUrl, "${book.asin}.jpg")
+    suspend fun file(asin: String, address: String?): File? = fetched(address, "$asin.jpg")
 
-    suspend fun large(book: AudibleBook): File? = file(book.largeCoverUrl, "${book.asin}.large.jpg")
+    suspend fun large(asin: String, address: String?): File? = fetched(address, "$asin.large.jpg")
 
-    private suspend fun file(address: String?, name: String): File? {
+    private suspend fun fetched(address: String?, name: String): File? {
         val file = File(directory, name)
         val url = address?.takeIf { it.startsWith("https://") } ?: return null
         return runInterruptible(loading) {

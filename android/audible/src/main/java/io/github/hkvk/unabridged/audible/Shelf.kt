@@ -4,6 +4,7 @@ import android.media.MediaMetadataRetriever
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -49,6 +50,12 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
             contents.lengthMs.toLong(),
             contents.chapters.map { AudibleChapter(it.title, it.startMs.toLong(), it.lengthMs.toLong()) },
         ).also(savedContents(asin)::write)
+
+    /** What the store said, kept to open offline. */
+    fun <T> answer(name: String, serializer: KSerializer<T>) =
+        SavedJson(File(folder, "store/$name.json"), Dated.serializer(serializer))
+
+    fun pdf(asin: String) = File(folder, "pdfs/$asin.pdf").also { it.parentFile?.mkdirs() }
 
     private fun savedContents(asin: String) =
         SavedJson(File(folder, "contents/$asin.json"), Contents.serializer())

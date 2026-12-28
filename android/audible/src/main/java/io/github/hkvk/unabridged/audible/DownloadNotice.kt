@@ -26,7 +26,8 @@ internal class DownloadNotice(private val context: Context, private val asin: St
             else -> R.string.audible_waiting to null
         }
         return Notification.Builder(context, CHANNEL)
-            .setSmallIcon(R.drawable.audible_download)
+            .setSmallIcon(R.drawable.audible_notice)
+            .setColor(context.getColor(R.color.audible_notice))
             .setContentTitle(title)
             .setContentText(context.getString(text))
             .setProgress(100, ((fraction ?: 0f) * 100).toInt(), fraction == null)

@@ -6,8 +6,8 @@ use audible::Asin;
 use audible::models::{Contributor, LibraryItem, SeriesRef};
 
 /// Cover widths, in pixels: for lists, and for the player.
-const COVER_PX: u32 = 500;
-const LARGE_COVER_PX: u32 = 1000;
+pub(crate) const COVER_PX: u32 = 500;
+pub(crate) const LARGE_COVER_PX: u32 = 1000;
 
 /// A book the listener owns or may listen to.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -82,11 +82,11 @@ impl LibraryBook {
     }
 }
 
-fn names(people: Vec<Contributor>) -> Vec<String> {
+pub(crate) fn names(people: Vec<Contributor>) -> Vec<String> {
     people.into_iter().map(|person| person.name).collect()
 }
 
-fn series(series: SeriesRef) -> Option<Series> {
+pub(crate) fn series(series: SeriesRef) -> Option<Series> {
     Some(Series {
         title: series.title?,
         number: series.sequence.filter(|number| !number.is_empty()),
