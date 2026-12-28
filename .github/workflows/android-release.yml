@@ -1,0 +1,153 @@
+name: Android Release
+
+# Pushing a tag like android-v0.1.0 builds the signed Android release APK and
+# publishes a separate GitHub release with --latest=false, so desktop's v*
+# releases, releases/latest, appcast.xml, Homebrew and winget are never touched.
+#
+# Release notes come from android/app/src/main/assets/whats_new.md, completely
+# separate from desktop's CHANGELOG.md. Running this workflow by hand with a
+# tag name is a dry run that uploads the APK and notes as an artifact without
+# publishing a release.
+
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Android version tag such as android-v0.1.0 (dry run, nothing is published)
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  INPUT_TAG: ${{ inputs.tag }}
+  PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+
+jobs:
+  android:
+    name: Build & release Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Name the version
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="${TAG#android-v}"
+          if [ "$VERSION" = "$TAG" ] || [ -z "$VERSION" ]; then
+            echo "::error::Android release tags must look like android-v0.1.0 (got $TAG)"
+            exit 1
+          fi
+          VERSION_CODE="$(git rev-list --count HEAD)"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+
+      - name: Make the tag for a dry run
+        if: env.PUBLISH != 'true'
+        run: git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git tag "$TAG"
+
+      - name: Check release notes exist
+        run: tools/android-release-notes.sh "$TAG" > /dev/null
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: >
+            platforms;android-37
+            build-tools;36.0.0
+            ndk;27.3.13750724
+            cmake;3.22.1
+
+      - name: Install Rust & cargo-ndk
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: audible-android-release-v1
+          workspaces: ". -> target/audible-android"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run Android unit tests
+        working-directory: android
+        run: ./gradlew :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            if [ "$PUBLISH" = "true" ]; then
+              echo "::error::Missing ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets."
+              exit 1
+            fi
+            echo "Dry run without release keystore secrets; will build preview APK instead."
+            echo "HAS_KEYSTORE=false" >> "$GITHUB_ENV"
+          else
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "HAS_KEYSTORE=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            ./gradlew :app:assembleRelease -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+            APK="app/build/outputs/apk/release/app-release.apk"
+          else
+            ./gradlew :app:assemblePreview -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+            APK="app/build/outputs/apk/preview/app-preview.apk"
+          fi
+          mkdir -p ../upload
+          OUT="../upload/Unabridged-$VERSION-android-arm64.apk"
+          cp "$APK" "$OUT"
+          ../tools/android-release-notes.sh "$TAG" "$OUT" > ../upload/notes.md
+          cat ../upload/notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ env.VERSION }}
+          path: upload/
+          retention-days: 14
+
+      - name: Publish Android release
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Unabridged for Android $VERSION" \
+            --notes-file upload/notes.md \
+            --latest=false \
+            --verify-tag \
+            "upload/Unabridged-$VERSION-android-arm64.apk"

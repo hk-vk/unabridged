@@ -1,6 +1,12 @@
 package io.github.hkvk.unabridged.ui.settings
 
 import android.content.res.AssetManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -42,11 +48,13 @@ import io.github.hkvk.unabridged.BuildConfig
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.UpdateState
+import io.github.hkvk.unabridged.isUpdatePromoted
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.IconButton
+import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.glassBar
 import io.github.hkvk.unabridged.ui.kit.pageOver
@@ -117,8 +125,27 @@ fun SettingsTitle(text: String, glassBehind: Backdrop?, onBack: () -> Unit) = Ro
 @Composable
 private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, inside: PaddingValues) {
     val context = LocalContext.current
+    val update by app.updates.state.collectAsStateWithLifecycle()
+    val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
+    val triggerUpdate = {
+        when (update) {
+            is UpdateState.Available -> app.updates.download()
+            is UpdateState.Ready -> app.updates.install(context)
+            else -> app.updates.checkNow()
+        }
+        Unit
+    }
     LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
         item { SettingsTitle("Settings", motion::back) }
+        item {
+            AnimatedVisibility(
+                visible = isUpdatePromoted(update, dismissedUpdate),
+                enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = SoftOut)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(200, easing = SoftOut)),
+            ) {
+                UpdateBanner(update, onClick = triggerUpdate, onDismiss = app.updates::dismiss)
+            }
+        }
         item {
             val account by app.audible.account.collectAsStateWithLifecycle()
             val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
@@ -148,7 +175,6 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item { DiscordSettings(app.discord) { sheet.show(Sheet.Discord) } }
         item {
             val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
-            val update by app.updates.state.collectAsStateWithLifecycle()
             AboutGroup(
                 BuildConfig.VERSION_NAME,
                 hasNews,
@@ -160,13 +186,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 onSupport = { sheet.show(Sheet.Support) },
                 onLicences = { motion.open(SettingsScreen.Licences) },
                 update = update,
-                onUpdate = {
-                    when (update) {
-                        is UpdateState.Available -> app.updates.download()
-                        is UpdateState.Ready -> app.updates.install(context)
-                        else -> app.updates.checkNow()
-                    }
-                },
+                onUpdate = triggerUpdate,
             )
         }
         item { Colophon(BuildConfig.VERSION_NAME) }

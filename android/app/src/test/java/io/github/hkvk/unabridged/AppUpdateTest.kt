@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,45 +20,111 @@ class AppUpdateTest {
     }
 
     @Test
-    fun `parses matching android release asset and sha256 digest`() {
-        val sha = "a".repeat(64)
-        val json = """
-            {
-              "tag_name": "v0.6.0",
-              "body": "Faster read along.",
-              "assets": [
-                {
-                  "name": "Unabridged-0.6.0-windows-x64-setup.exe",
-                  "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/v0.6.0/Unabridged-0.6.0-windows-x64-setup.exe"
-                },
-                {
-                  "name": "Unabridged-0.6.0-android-arm64.apk",
-                  "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/v0.6.0/Unabridged-0.6.0-android-arm64.apk",
-                  "digest": "sha256:$sha"
-                }
-              ]
-            }
-        """.trimIndent()
-        val info = parseRelease(json, currentVersion = "0.5.2", allowLocalHttp = false)
-        assertNotNull(info)
-        assertEquals("0.6.0", info!!.version)
-        assertEquals(androidAssetName("0.6.0"), info.assetName)
-        assertEquals(sha, info.sha256)
-        assertEquals("Faster read along.", info.notes)
+    fun `android tags are kept separate from desktop tags`() {
+        assertEquals("0.1.1", androidTagVersion("android-v0.1.1"))
+        assertEquals("1.2.0", androidTagVersion("ANDROID-V1.2.0"))
+        assertNull(androidTagVersion("v0.5.3"))
+        assertNull(androidTagVersion("0.5.3"))
+        assertNull(androidTagVersion("android-v"))
     }
 
     @Test
-    fun `ignores releases without an android apk or older than current`() {
-        val noApk = """{"tag_name":"v0.6.0","assets":[{"name":"Unabridged-0.6.0.zip","browser_download_url":"https://example.com/a.zip"}]}"""
-        assertNull(parseRelease(noApk, "0.5.0", allowLocalHttp = false))
+    fun `picks newest published android release from mixed desktop and android list`() {
+        val sha = "a".repeat(64)
+        val json = """
+            [
+              {
+                "tag_name": "v0.6.0",
+                "body": "Desktop release.",
+                "assets": [
+                  {
+                    "name": "Unabridged-0.6.0-windows-x64-setup.exe",
+                    "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/v0.6.0/Unabridged-0.6.0-windows-x64-setup.exe"
+                  }
+                ]
+              },
+              {
+                "tag_name": "android-v0.2.0",
+                "prerelease": true,
+                "assets": [
+                  {
+                    "name": "Unabridged-0.2.0-android-arm64.apk",
+                    "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/android-v0.2.0/Unabridged-0.2.0-android-arm64.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "android-v0.1.1",
+                "body": "Faster read along.",
+                "assets": [
+                  {
+                    "name": "Unabridged-0.1.1-android-arm64.apk",
+                    "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/android-v0.1.1/Unabridged-0.1.1-android-arm64.apk",
+                    "digest": "sha256:$sha"
+                  }
+                ]
+              },
+              {
+                "tag_name": "android-v0.1.2",
+                "body": "Even newer.",
+                "assets": [
+                  {
+                    "name": "Unabridged-0.1.2-android-arm64.apk",
+                    "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/android-v0.1.2/Unabridged-0.1.2-android-arm64.apk",
+                    "digest": "sha256:$sha"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val info = parseRelease(json, currentVersion = "0.1.0", allowLocalHttp = false)
+        assertNotNull(info)
+        assertEquals("0.1.2", info!!.version)
+        assertEquals(androidAssetName("0.1.2"), info.assetName)
+        assertEquals(sha, info.sha256)
+        assertEquals("Even newer.", info.notes)
+    }
 
-        val same = """{"tag_name":"v0.5.0","assets":[{"name":"Unabridged-0.5.0-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
-        assertNull(parseRelease(same, "0.5.0", allowLocalHttp = false))
+    @Test
+    fun `ignores desktop releases, drafts, missing apks, and same or older versions`() {
+        val desktopWithApk = """{"tag_name":"v0.6.0","assets":[{"name":"Unabridged-0.6.0-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        assertNull(parseRelease(desktopWithApk, "0.1.0", allowLocalHttp = false))
+
+        val draft = """{"tag_name":"android-v0.1.2","draft":true,"assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        assertNull(parseRelease(draft, "0.1.0", allowLocalHttp = false))
+
+        val noApk = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2.zip","browser_download_url":"https://example.com/a.zip"}]}"""
+        assertNull(parseRelease(noApk, "0.1.0", allowLocalHttp = false))
+
+        val same = """{"tag_name":"android-v0.1.0","assets":[{"name":"Unabridged-0.1.0-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        assertNull(parseRelease(same, "0.1.0", allowLocalHttp = false))
+    }
+
+    @Test
+    fun `dismissing a version hides its badge and top banner until a newer version arrives`() {
+        val available = UpdateState.Available(UpdateInfo("0.1.1", androidAssetName("0.1.1"), "https://example.com/a.apk"))
+        assertTrue(hasUpdateBadge(available, dismissedVersion = null))
+        assertTrue(isUpdatePromoted(available, dismissedVersion = null))
+
+        assertFalse(hasUpdateBadge(available, dismissedVersion = "0.1.1"))
+        assertFalse(isUpdatePromoted(available, dismissedVersion = "0.1.1"))
+
+        val newer = UpdateState.Available(UpdateInfo("0.1.2", androidAssetName("0.1.2"), "https://example.com/b.apk"))
+        assertTrue(hasUpdateBadge(newer, dismissedVersion = "0.1.1"))
+        assertTrue(isUpdatePromoted(newer, dismissedVersion = "0.1.1"))
+
+        val downloading = UpdateState.Downloading("0.1.1", 0.4f)
+        assertFalse(hasUpdateBadge(downloading, dismissedVersion = "0.1.1"))
+        assertTrue(isUpdatePromoted(downloading, dismissedVersion = "0.1.1"))
+
+        val ready = UpdateState.Ready("0.1.1", File("a.apk"))
+        assertTrue(hasUpdateBadge(ready, dismissedVersion = null))
+        assertFalse(hasUpdateBadge(ready, dismissedVersion = "0.1.1"))
     }
 
     @Test
     fun `rejects cleartext http except localhost when local rehearsal is allowed`() {
-        assertTrue(isAllowedUpdateUrl("https://api.github.com/repos/hk-vk/unabridged/releases/latest", allowLocalHttp = false))
+        assertTrue(isAllowedUpdateUrl("https://api.github.com/repos/hk-vk/unabridged/releases?per_page=20", allowLocalHttp = false))
         assertFalse(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = false))
         assertTrue(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = true))
         assertFalse(isAllowedUpdateUrl("http://example.com/app.apk", allowLocalHttp = true))

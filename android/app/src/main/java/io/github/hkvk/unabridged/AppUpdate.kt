@@ -62,8 +62,11 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
+    private val _dismissedVersion = MutableStateFlow(prefs.getString("dismissedVersion", null))
+    val dismissedVersion: StateFlow<String?> = _dismissedVersion.asStateFlow()
+
     val hasUpdate: Boolean
-        get() = _state.value is UpdateState.Available || _state.value is UpdateState.Ready
+        get() = hasUpdateBadge(_state.value, _dismissedVersion.value)
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -83,9 +86,24 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
         scope.launch { runCheck(quiet = false) }
     }
 
+    /** Dismisses the top-of-Settings banner and Home badge for the currently offered version. */
+    fun dismiss() {
+        val version = when (val current = _state.value) {
+            is UpdateState.Available -> current.info.version
+            is UpdateState.Ready -> current.version
+            else -> return
+        }
+        prefs.edit { putString("dismissedVersion", version) }
+        _dismissedVersion.value = version
+    }
+
     /** Downloads and verifies the discovered update APK. */
     fun download() {
         val info = (_state.value as? UpdateState.Available)?.info ?: return
+        if (_dismissedVersion.value == info.version) {
+            prefs.edit { remove("dismissedVersion") }
+            _dismissedVersion.value = null
+        }
         _state.value = UpdateState.Downloading(info.version, 0f)
         scope.launch {
             _state.value = withContext(Dispatchers.IO) { downloadAndVerify(info) }
@@ -289,10 +307,13 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
 }
 
 private val releaseJson = Json { ignoreUnknownKeys = true }
+private const val ANDROID_TAG_PREFIX = "android-v"
 
 @Serializable
 private data class GitHubRelease(
     @SerialName("tag_name") val tagName: String,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
     val body: String? = null,
     val assets: List<GitHubAsset> = emptyList(),
 )
@@ -306,6 +327,27 @@ private data class GitHubAsset(
 
 /** Matches desktop's `Unabridged-<version>-<platform>` release asset naming. */
 fun androidAssetName(version: String): String = "Unabridged-$version-android-arm64.apk"
+
+/** Whether the red badge on the Home/Library Account icon should appear for [state]. */
+fun hasUpdateBadge(state: UpdateState, dismissedVersion: String?): Boolean = when (state) {
+    is UpdateState.Available -> state.info.version != dismissedVersion
+    is UpdateState.Ready -> state.version != dismissedVersion
+    else -> false
+}
+
+/** Whether the dismissible update banner at the top of Settings should be shown for [state]. */
+fun isUpdatePromoted(state: UpdateState, dismissedVersion: String?): Boolean = when (state) {
+    is UpdateState.Downloading -> true
+    else -> hasUpdateBadge(state, dismissedVersion)
+}
+
+/** Extracts the Android semver from an `android-v<version>` tag, ignoring desktop `v<version>` tags. */
+fun androidTagVersion(tagName: String): String? {
+    val trimmed = tagName.trim()
+    if (!trimmed.startsWith(ANDROID_TAG_PREFIX, ignoreCase = true)) return null
+    val version = trimmed.substring(ANDROID_TAG_PREFIX.length)
+    return version.takeIf { parseSemver(it) != null }
+}
 
 /** Whether [candidate] is a strictly newer major.minor.patch version than [current]. */
 fun isNewerVersion(candidate: String, current: String): Boolean {
@@ -340,19 +382,39 @@ fun isAllowedUpdateUrl(raw: String, allowLocalHttp: Boolean): Boolean = try {
     false
 }
 
-/** Parses a GitHub Releases payload and returns an [UpdateInfo] if a newer Android APK is attached. */
+/**
+ * Parses either a GitHub Releases list (`/releases?per_page=20`) or a single release JSON object and returns the
+ * newest published `android-v*` release with a matching Android APK. Desktop `v*` releases are ignored.
+ */
 fun parseRelease(body: String, currentVersion: String, allowLocalHttp: Boolean): UpdateInfo? {
-    val release = try {
-        releaseJson.decodeFromString<GitHubRelease>(body)
+    val trimmed = body.trimStart()
+    val releases = try {
+        if (trimmed.startsWith('[')) {
+            releaseJson.decodeFromString<List<GitHubRelease>>(trimmed)
+        } else {
+            listOf(releaseJson.decodeFromString<GitHubRelease>(trimmed))
+        }
     } catch (_: SerializationException) {
         return null
     }
-    val version = release.tagName.trim().removePrefix("v").removePrefix("V")
+    var best: UpdateInfo? = null
+    for (release in releases) {
+        val candidate = release.toUpdateInfo(currentVersion, allowLocalHttp) ?: continue
+        if (best == null || isNewerVersion(candidate.version, best.version)) {
+            best = candidate
+        }
+    }
+    return best
+}
+
+private fun GitHubRelease.toUpdateInfo(currentVersion: String, allowLocalHttp: Boolean): UpdateInfo? {
+    if (draft || prerelease) return null
+    val version = androidTagVersion(tagName) ?: return null
     if (!isNewerVersion(version, currentVersion)) return null
     val expected = androidAssetName(version)
-    val asset = release.assets.firstOrNull { it.name == expected }
-        ?: release.assets.firstOrNull { it.name.endsWith("-android-arm64.apk", ignoreCase = true) }
-        ?: release.assets.singleOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+    val asset = assets.firstOrNull { it.name == expected }
+        ?: assets.firstOrNull { it.name.endsWith("-android-arm64.apk", ignoreCase = true) }
+        ?: assets.singleOrNull { it.name.endsWith(".apk", ignoreCase = true) }
         ?: return null
     if (!isAllowedUpdateUrl(asset.downloadUrl, allowLocalHttp)) return null
     val sha256 = asset.digest?.trim()?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
@@ -363,6 +425,6 @@ fun parseRelease(body: String, currentVersion: String, allowLocalHttp: Boolean):
         assetName = asset.name,
         downloadUrl = asset.downloadUrl,
         sha256 = sha256,
-        notes = release.body?.trim()?.takeIf { it.isNotEmpty() },
+        notes = body?.trim()?.takeIf { it.isNotEmpty() },
     )
 }

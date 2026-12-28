@@ -35,8 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
-import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.hasUpdateBadge
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
@@ -82,7 +82,8 @@ fun PageHeader(
     val app = LocalContext.current.app
     val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
     val update by app.updates.state.collectAsStateWithLifecycle()
-    val hasUpdate = update is UpdateState.Available || update is UpdateState.Ready
+    val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
+    val hasUpdate = hasUpdateBadge(update, dismissedUpdate)
     val showDot = hasNews || hasUpdate
     Box {
         IconButton(

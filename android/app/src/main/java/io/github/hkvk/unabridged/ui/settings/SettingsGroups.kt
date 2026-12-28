@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -41,6 +44,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.theme.wearing
 import io.github.hkvk.unabridged.ui.kit.ChoiceButton
 import io.github.hkvk.unabridged.ui.kit.Icon
+import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.LetterButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
@@ -206,3 +210,68 @@ private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) 
     is UpdateState.Ready -> SettingsRow(R.drawable.ic_download, "Install update", state.version, "Verified · tap to install", onClick = onClick)
     is UpdateState.Failed -> SettingsRow(R.drawable.ic_download, "Check for updates", note = state.message, onClick = onClick)
 }
+
+/** Promoted at the top of Settings when an update is pending, with an × button to dismiss until a newer version ships. */
+@Composable
+fun UpdateBanner(state: UpdateState, onClick: () -> Unit, onDismiss: () -> Unit) {
+    val colors = LocalPageColors.current
+    val haptics = LocalHapticFeedback.current
+    val (title, subtitle, trailingText, canDismiss, clickable) = when (state) {
+        is UpdateState.Available -> UpdateBannerText("Update available · ${state.info.version}", "Tap to download", null, canDismiss = true, clickable = true)
+        is UpdateState.Downloading -> UpdateBannerText("Downloading ${state.version}", "Verifying once finished", "${(state.progress * 100).toInt()}%", canDismiss = false, clickable = false)
+        is UpdateState.Ready -> UpdateBannerText("Ready to install · ${state.version}", "Verified · tap to install", null, canDismiss = true, clickable = true)
+        else -> return
+    }
+    Row(
+        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(colors.fill)
+            .border(1.dp, colors.hairline, RoundedCornerShape(24.dp))
+            .then(if (clickable) Modifier.pressable(pressedScale = 0.98f, onClick = onClick) else Modifier)
+            .heightIn(min = 64.dp)
+            .padding(start = 16.dp, end = if (canDismiss) 8.dp else 16.dp, top = 10.dp, bottom = 10.dp),
+        Arrangement.spacedBy(12.dp),
+        Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(28.dp), Alignment.Center) {
+            Icon(R.drawable.ic_download, colors.accent, 22.dp)
+            if (canDismiss) {
+                Box(
+                    Modifier.align(Alignment.TopEnd)
+                        .size(9.dp)
+                        .background(Color(0xFFE5484D), CircleShape)
+                        .border(1.5.dp, colors.fill, CircleShape),
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(title, Type.button)
+            Text(subtitle, Type.caption, color = colors.soft)
+        }
+        if (trailingText != null) {
+            Text(trailingText, Type.body, color = colors.soft)
+        }
+        if (canDismiss) {
+            IconButton(
+                R.drawable.ic_cancel,
+                "Dismiss update",
+                colors.soft,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onDismiss()
+                },
+                size = 40.dp,
+                iconSize = 16.dp,
+            )
+        }
+    }
+}
+
+private data class UpdateBannerText(
+    val title: String,
+    val subtitle: String,
+    val trailingText: String?,
+    val canDismiss: Boolean,
+    val clickable: Boolean,
+)

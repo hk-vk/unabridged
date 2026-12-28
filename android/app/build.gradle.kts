@@ -25,7 +25,7 @@ val appVersionCode: Int =
         ?: providers.environmentVariable("UNABRIDGED_VERSION_CODE").orNull)?.toIntOrNull()
         ?: 1
 
-val defaultUpdateFeed = "https://api.github.com/repos/hk-vk/unabridged/releases/latest"
+val defaultUpdateFeed = "https://api.github.com/repos/hk-vk/unabridged/releases?per_page=20"
 val localUpdateFeed = providers.gradleProperty("updateFeed").orNull?.takeIf { it.isNotBlank() } ?: defaultUpdateFeed
 
 fun String.asBuildConfigString() = "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
