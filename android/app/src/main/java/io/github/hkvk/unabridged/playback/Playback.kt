@@ -15,9 +15,11 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.hkvk.unabridged.Settings
 import io.github.hkvk.unabridged.account.AccountPlaces
+import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
+import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 const val SKIP_MS = 30_000L
@@ -81,7 +85,7 @@ class Playback(
             true,
         )
         .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
 
     /** What the system sees: the same playback, one chapter at a time. */
@@ -123,6 +127,12 @@ class Playback(
         exo.addListener(SoundWaits())
         exo.setPlaybackSpeed(settings.speed.value)
         scope.launch { books.collect(::follow) }
+        scope.launch {
+            // Only a book that comes over the network needs Wi-Fi awake.
+            combine(now, audible.downloads.all) { now, downloads -> now?.let { asinOf(it.book.id) }?.let { downloads[it] !is Download.Done } == true }
+                .distinctUntilChanged()
+                .collect { streams -> exo.setWakeMode(if (streams) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL) }
+        }
     }
 
     /** Loads a book at its saved place. A different book carries on playing if one already was. */

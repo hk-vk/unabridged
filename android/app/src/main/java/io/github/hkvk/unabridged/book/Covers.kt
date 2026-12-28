@@ -30,7 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val COVER_PX = 1080
-private const val CACHE_BYTES = 48 * 1024 * 1024
+private const val CACHE_BYTES = 24 * 1024 * 1024
 
 /** Cover pictures, kept as square JPEGs beside the library. */
 class Covers(
@@ -53,7 +53,7 @@ class Covers(
         val cover = artwork?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let(::squared)
             ?: titleCover(id, title, author)
         file(id).outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        cache.evictAll()
+        letGo(id)
         return colorOf(cover)
     }
 
@@ -79,6 +79,15 @@ class Covers(
 
     fun delete(id: String) {
         file(id).delete()
+        letGo(id)
+    }
+
+    /** Frees the pictures that aren't on the screen. */
+    fun freeMemory() = cache.evictAll()
+
+    private fun letGo(id: String) {
+        colors.remove(id)
+        cache.snapshot().keys.filter { it.startsWith("$id/") }.forEach(cache::remove)
     }
 
     /** The cover at about [px] wide, or null when its file is gone. */

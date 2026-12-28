@@ -39,6 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val FIND_BOOK_MS = 5_000L
+private const val KEEP_SHELF_MS = 5_000L
 
 /** Builds the parts of the app once and hands them out. */
 class UnabridgedApp : Application() {
@@ -59,11 +60,14 @@ class UnabridgedApp : Application() {
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
 
-    /** Everything the pages show. Null for the blink it takes to read the library. */
+    /**
+     * Everything the pages show. Null for the blink it takes to read the library. The place in the book being played
+     * changes every few seconds, so it is only kept up to date while a page is there to show it.
+     */
     val shelf: StateFlow<Shelf?> by lazy {
         combine(library.books, places.all, accountBooks.listings) { onPhone, places, account ->
-            onPhone?.let { shelf(it, places, account) }
-        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, null)
+            onPhone?.let { shelf(it, places, account(places)) }
+        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 
     /** Everything that can be played. */
@@ -81,6 +85,11 @@ class UnabridgedApp : Application() {
         downloadChoices
         sleepAlert.start(scope)
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) covers.freeMemory()
     }
 
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */

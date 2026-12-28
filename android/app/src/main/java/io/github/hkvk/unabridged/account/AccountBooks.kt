@@ -43,10 +43,11 @@ class AccountBooks(
         onPhone + streamed.filterNot { book -> onPhone.any { it.id == book.id } }
     }
 
-    val listings: Flow<List<Listing>> =
-        combine(audible.library.books, audible.downloads.all, places.all, audible.listening.elsewhere, onPhone) { books, downloads, places, elsewhere, onPhone ->
-            val playable = onPhone.associateBy { it.id }
-            books.orEmpty().map { it.listed(playable[it.id], places[it.id], elsewhere[it.asin], downloads[it.asin]) }
+    /** Lists the books at the places it is given, so a new place makes for one new list and not two. */
+    val listings: Flow<(Map<String, Place>) -> List<Listing>> =
+        combine(audible.library.books, audible.downloads.all, audible.listening.elsewhere, onPhone) { books, downloads, elsewhere, onPhone ->
+            val playable = onPhone.associateBy { it.id };
+            { places -> books.orEmpty().map { it.listed(playable[it.id], places[it.id], elsewhere[it.asin], downloads[it.asin]) } }
         }
 
     init {
