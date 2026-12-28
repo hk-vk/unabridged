@@ -989,6 +989,49 @@ fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
     }
 }
 
+/// A page lays out every cover, but only those near the screen are loaded.
+#[gpui::test]
+fn a_long_library_only_loads_the_covers_near_the_screen(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let covers = std::env::temp_dir().join(format!("better-audible-covers-{}", std::process::id()));
+    std::fs::create_dir_all(&covers).unwrap();
+    shell.update(cx, |shell, _| {
+        let ids = (0..200).map(|n| format!("GRIDBOOK{n:03}"));
+        let books = ids.clone().map(|id| sample_local_item(&id, &id));
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = books.collect();
+        }
+        for id in ids {
+            let path = covers.join(format!("{id}.png"));
+            image::RgbImage::new(4, 4).save(&path).unwrap();
+            shell.covers.insert(audible::Asin::new(id).unwrap(), path);
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+    });
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let on_opening = cx.update(|_, cx| ui::components::covers_in_memory(cx));
+    assert!((10..80).contains(&on_opening), "{on_opening} covers loaded");
+
+    // The ones scrolled to are loaded as they come near.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+        ..Default::default()
+    });
+    draw(cx);
+    let after = cx.update(|_, cx| ui::components::covers_in_memory(cx));
+    assert!(after > on_opening && after < 160, "{after} covers loaded");
+    std::fs::remove_dir_all(covers).unwrap();
+}
+
 /// Half of a small Windows screen is under 800 wide.
 #[gpui::test]
 fn search_stays_clear_of_the_window_buttons_in_a_narrow_window(cx: &mut TestAppContext) {
