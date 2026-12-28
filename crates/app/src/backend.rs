@@ -1256,528 +1256,6 @@ pub fn search_catalog(query: String) -> anyhow::Result<Vec<audible::models::Prod
         .products)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn book(asin: &str, percent: f64) -> LibraryItem {
-        serde_json::from_value(serde_json::json!({
-            "asin": asin,
-            "percent_complete": percent,
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn books_in_progress_follow_the_last_listen() {
-        let mut library = Library {
-            // Newest purchase first, as Audible returns them.
-            items: vec![
-                book("B000000001", 40.),
-                book("B000000002", 10.),
-                book("B000000003", 0.),
-                book("B000000004", 20.),
-                book("B000000005", 30.),
-            ],
-            marketplace: String::new(),
-            account_key: String::new(),
-            offline: false,
-            listened: [("B000000004".into(), 100), ("B000000002".into(), 50)].into(),
-        };
-        let order = |library: &Library| {
-            library
-                .in_progress()
-                .iter()
-                .map(|item| item.asin.to_string())
-                .collect::<Vec<_>>()
-        };
-        // Listened-to books first, the rest keep their order, unstarted left out.
-        assert_eq!(
-            order(&library),
-            ["B000000004", "B000000002", "B000000001", "B000000005"]
-        );
-        library.mark_listened(&audible::Asin::new("B000000005").unwrap());
-        assert_eq!(order(&library)[0], "B000000005");
-    }
-
-    #[test]
-    fn audible_times_parse_in_both_forms() {
-        assert_eq!(
-            parse_audible_time("2026-11-01T20:14:51.357Z"),
-            Some(1_793_564_091)
-        );
-        assert_eq!(
-            parse_audible_time("2026-11-01 20:14:51.357"),
-            Some(1_793_564_091)
-        );
-        assert_eq!(parse_audible_time("soon"), None);
-    }
-
-    #[test]
-    fn playable_path_excludes_encrypted_and_partial_downloads() {
-        let directory = std::env::temp_dir().join(format!(
-            "better-audible-playable-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let asin = audible::Asin::new("B002V5D7RU").unwrap();
-        assert!(playable_path(&directory, &asin).is_none());
-        for extension in ["aax", "aaxc", "aaxc.part", "partial.m4b"] {
-            std::fs::write(directory.join(format!("{asin}.{extension}")), []).unwrap();
-        }
-        assert!(playable_path(&directory, &asin).is_none());
-        let audio = directory.join(format!("{asin}.m4b"));
-        std::fs::write(&audio, []).unwrap();
-        assert_eq!(playable_path(&directory, &asin), Some(audio.clone()));
-        std::fs::remove_file(audio).unwrap();
-        let audio = directory.join(format!("{asin}.m4a"));
-        std::fs::write(&audio, []).unwrap();
-        assert_eq!(playable_path(&directory, &asin), Some(audio));
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn session_store_reuses_reads_and_tracks_writes_and_deletes() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        #[derive(Default)]
-        struct CountingStore {
-            inner: audible::credentials::MemoryStore,
-            reads: AtomicUsize,
-            writes: AtomicUsize,
-            deny: std::sync::atomic::AtomicBool,
-        }
-        impl CredentialStore for CountingStore {
-            fn load(
-                &self,
-                profile: &str,
-            ) -> audible::Result<Option<audible::credentials::Credentials>> {
-                self.reads.fetch_add(1, Ordering::SeqCst);
-                if self.deny.load(Ordering::SeqCst) {
-                    return Err(audible::Error::CredentialStore("User canceled".into()));
-                }
-                self.inner.load(profile)
-            }
-            fn save(
-                &self,
-                profile: &str,
-                credentials: &audible::credentials::Credentials,
-            ) -> audible::Result<()> {
-                self.writes.fetch_add(1, Ordering::SeqCst);
-                self.inner.save(profile, credentials)
-            }
-            fn delete(&self, profile: &str) -> audible::Result<()> {
-                self.inner.delete(profile)
-            }
-        }
-        let persistent = Arc::new(CountingStore::default());
-        let store = SessionStore::new(persistent.clone());
-        assert!(store.load("default").unwrap().is_none());
-        assert!(store.load("default").unwrap().is_none());
-        assert_eq!(persistent.reads.load(Ordering::SeqCst), 1);
-        let credentials: audible::credentials::Credentials =
-            serde_json::from_value(serde_json::json!({
-                "marketplace": "united_states",
-                "device_serial": "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f",
-                "device_type": "test", "customer_id": "test", "adp_token": "test",
-                "device_private_key": "test", "access_token": "test",
-                "access_token_expires": "2030-01-01T00:00:00Z", "refresh_token": "test"
-            }))
-            .unwrap();
-        store.save("default", &credentials).unwrap();
-        assert_eq!(persistent.writes.load(Ordering::SeqCst), 1);
-        assert_eq!(store.load("default").unwrap(), Some(credentials.clone()));
-
-        // A refreshed access token stays in memory: no Keychain write.
-        let mut refreshed = credentials.clone();
-        refreshed.access_token = "fresh".into();
-        store.save("default", &refreshed).unwrap();
-        assert_eq!(persistent.writes.load(Ordering::SeqCst), 1);
-        assert_eq!(store.load("default").unwrap(), Some(refreshed.clone()));
-        // A real change (new refresh token) is written.
-        refreshed.refresh_token = "rotated".into();
-        store.save("default", &refreshed).unwrap();
-        assert_eq!(persistent.writes.load(Ordering::SeqCst), 2);
-
-        store.delete("default").unwrap();
-        assert!(store.load("default").unwrap().is_none());
-        assert_eq!(persistent.reads.load(Ordering::SeqCst), 1);
-
-        // A cancelled prompt is not repeated until an explicit retry.
-        let denying = Arc::new(CountingStore::default());
-        denying.deny.store(true, Ordering::SeqCst);
-        let store = SessionStore::new(denying.clone());
-        assert!(store.load("default").is_err());
-        assert!(store.load("default").is_err());
-        assert_eq!(denying.reads.load(Ordering::SeqCst), 1);
-        store.retry();
-        assert!(store.load("default").is_err());
-        assert_eq!(denying.reads.load(Ordering::SeqCst), 2);
-    }
-    #[test]
-    fn only_a_passing_failure_leaves_a_stores_home_page_in_doubt() {
-        let api = |status| audible::Error::Api {
-            status,
-            message: String::new(),
-        };
-        assert!(may_pass(&api(503)));
-        assert!(may_pass(&audible::Error::RateLimited { retry_after: None }));
-        assert!(!may_pass(&api(400)));
-        assert!(!may_pass(&audible::Error::NotFound {
-            message: String::new()
-        }));
-    }
-    #[test]
-    fn position_cache_round_trips_and_account_paths_reject_traversal() {
-        assert!(account_directory("../other-account").is_err());
-        let dir =
-            std::env::temp_dir().join(format!("better-audible-cache-test-{}", std::process::id()));
-        let path = dir.join("position.json");
-        write_json(
-            &path,
-            &SavedPosition {
-                millis: 1234,
-                pending: true,
-                sent: None,
-            },
-        )
-        .unwrap();
-        let saved: SavedPosition = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved.millis, 1234);
-        assert!(saved.pending);
-        write_json(
-            &path,
-            &SavedPosition {
-                millis: 4567,
-                pending: false,
-                sent: None,
-            },
-        )
-        .unwrap();
-        let saved: SavedPosition = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved.millis, 4567);
-        assert!(!saved.pending);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn own_records_are_gathered_from_every_account() {
-        let accounts =
-            std::env::temp_dir().join(format!("better-audible-adopt-test-{}", std::process::id()));
-        let path = |key: &str, folder: &str, asin: &str| {
-            accounts.join(key).join(folder).join(format!("{asin}.json"))
-        };
-        let (a, b) = ("a".repeat(64), "b".repeat(64));
-        let (local, bought) = ("LOCAL0000000000", "B000000001");
-        let place = |key: &str, asin: &str, millis: u64, seconds: u64| {
-            let path = path(key, "Positions", asin);
-            let saved = SavedPosition {
-                millis,
-                pending: false,
-                sent: None,
-            };
-            write_json(&path, &saved).unwrap();
-            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
-            let file = std::fs::File::options().write(true).open(path).unwrap();
-            file.set_modified(time).unwrap();
-        };
-        let saved_place = || {
-            let bytes = std::fs::read(path(OWN_FILES_KEY, "Positions", local)).unwrap();
-            serde_json::from_slice::<SavedPosition>(&bytes)
-                .unwrap()
-                .millis
-        };
-        place(&a, local, 1_000, 100);
-        place(&b, local, 2_000, 200);
-        place(&a, bought, 3_000, 300);
-        for (key, position) in [(&a, 5_000), (&b, 9_000)] {
-            update_bookmark_file(&path(key, "Bookmarks", local), position, true).unwrap();
-        }
-        adopt_own_records(&accounts);
-        assert_eq!(saved_place(), 2_000);
-        let own_bookmarks = path(OWN_FILES_KEY, "Bookmarks", local);
-        assert_eq!(
-            read_bookmark_positions(&own_bookmarks).unwrap(),
-            [5_000, 9_000]
-        );
-        // Audible books stay with their account.
-        assert!(path(&a, "Positions", bought).exists());
-        // An older place never replaces a newer one; a newer one does.
-        place(&a, local, 4_000, 150);
-        adopt_own_records(&accounts);
-        assert_eq!(saved_place(), 2_000);
-        place(&a, local, 5_000, 400);
-        adopt_own_records(&accounts);
-        assert_eq!(saved_place(), 5_000);
-        // A bookmark removed since stays removed.
-        update_bookmark_file(&own_bookmarks, 5_000, false).unwrap();
-        adopt_own_records(&accounts);
-        assert_eq!(read_bookmark_positions(&own_bookmarks).unwrap(), [9_000]);
-        std::fs::remove_dir_all(accounts).unwrap();
-    }
-
-    fn scratch_place(name: &str) -> std::path::PathBuf {
-        let directory = std::env::temp_dir().join(format!(
-            "better-audible-place-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&directory);
-        directory.join("book.json")
-    }
-
-    fn read_place(path: &std::path::Path) -> SavedPosition {
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn a_place_audible_cannot_take_now_is_kept_and_waits() {
-        let path = scratch_place("waits");
-        let save = |millis, result: anyhow::Result<PlaceSync>| {
-            keep_and_send(&path, millis, || Some(1_000), || result, || true).unwrap()
-        };
-        let busy = || audible::Error::Api {
-            status: 503,
-            message: "busy".into(),
-        };
-        assert_eq!(save(1_000, Ok(PlaceSync::Synced)), PlaceSync::Synced);
-        assert!(!read_place(&path).pending);
-        for millis in [2_000, 3_000] {
-            assert_eq!(save(millis, Err(busy().into())), PlaceSync::Waiting);
-            let place = read_place(&path);
-            assert!(place.pending);
-            assert_eq!((place.millis, place.sent), (millis, Some(1_000)));
-        }
-        let gone = audible::Error::NotFound {
-            message: "gone".into(),
-        };
-        assert_eq!(
-            save(4_000, Err(gone.into())),
-            PlaceSync::Refused("not found: gone".into())
-        );
-        assert_eq!(read_place(&path).millis, 4_000);
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn a_place_is_kept_while_an_earlier_one_is_still_being_sent() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::mpsc::channel;
-        let path = &scratch_place("stuck");
-        let latest = &AtomicU64::new(1);
-        let is_latest = |version| move || latest.load(Ordering::SeqCst) == version;
-        let (sending, stuck) = channel();
-        let (answer, answered) = channel();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let send = move || {
-                    sending.send(()).unwrap();
-                    Ok(answered.recv().unwrap())
-                };
-                keep_and_send(path, 1_000, || None, send, is_latest(1)).unwrap()
-            });
-            stuck.recv().unwrap();
-            latest.store(2, Ordering::SeqCst);
-            let newer = scope.spawn(move || {
-                let send = || {
-                    // Audible took the first meanwhile, which the file says.
-                    assert_eq!(read_place(path).sent, Some(1_000));
-                    Ok(PlaceSync::Synced)
-                };
-                keep_and_send(path, 2_000, || None, send, is_latest(2)).unwrap()
-            });
-            // Answered in the end whatever happens, so a failure can't hang.
-            let start = std::time::Instant::now();
-            while read_place(path).millis != 2_000 && start.elapsed().as_secs() < 5 {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let kept = read_place(path);
-            answer.send(PlaceSync::Synced).unwrap();
-            assert_eq!((kept.millis, kept.pending), (2_000, true));
-            assert_eq!(newer.join().unwrap(), PlaceSync::Synced);
-        });
-        let place = read_place(path);
-        assert_eq!((place.millis, place.pending), (2_000, false));
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn a_place_that_cannot_be_kept_here_still_reaches_audible() {
-        // A file where the folder should be, so nothing can be written.
-        let blocked = scratch_place("blocked");
-        std::fs::write(blocked.parent().unwrap(), "").unwrap();
-        let sent = keep_and_send(&blocked, 1_000, || None, || Ok(PlaceSync::Synced), || true);
-        assert_eq!(sent.unwrap(), PlaceSync::Synced);
-        let offline = || Err(audible::Error::RateLimited { retry_after: None }.into());
-        assert!(keep_and_send(&blocked, 1_000, || None, offline, || true).is_err());
-        std::fs::remove_file(blocked.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn a_save_never_replaces_a_place_set_on_another_device_unseen() {
-        let key = "a".repeat(64);
-        let saved = |millis, sent: Option<u64>| SavedPosition {
-            millis,
-            pending: sent.is_some(),
-            sent,
-        };
-        let asin = audible::Asin::new("TESTELSEWHERE").unwrap();
-        let unseen = |saved: Option<&SavedPosition>, millis, there| {
-            unseen_place(&key, &asin, saved, millis, there)
-        };
-        // Audible still has what this computer gave it, before or after a
-        // stretch offline.
-        assert_eq!(
-            unseen(Some(&saved(100_000, None)), 200_000, Some(100_000)),
-            None
-        );
-        let offline = saved(300_000, Some(100_000));
-        assert_eq!(unseen(Some(&offline), 400_000, Some(100_000)), None);
-        // The phone moved it, ahead or back, whatever the clocks say.
-        for there in [900_000, 10_000] {
-            assert_eq!(unseen(Some(&offline), 400_000, Some(there)), Some(there));
-        }
-        // Never opened here before, so nothing says the place is known.
-        assert_eq!(unseen(None, 400_000, Some(900_000)), Some(900_000));
-        assert_eq!(unseen(None, 400_000, None), None);
-        // As good as the same place.
-        assert_eq!(unseen(Some(&offline), 895_000, Some(900_000)), None);
-
-        // Once the listener has seen it, their choice is saved.
-        place_seen(&key, &asin, 900_000);
-        assert_eq!(unseen(Some(&offline), 400_000, Some(900_000)), None);
-        assert_eq!(last_seen(&key, &asin), Some(900_000));
-        // Audible answering with the place before the last isn't a phone.
-        place_seen(&key, &asin, 930_000);
-        assert_eq!(
-            unseen(Some(&saved(930_000, None)), 990_000, Some(900_000)),
-            None
-        );
-    }
-
-    #[test]
-    fn own_files_share_records_across_accounts() {
-        let own = audible::Asin::new("LOCAL0000000000").unwrap();
-        let bought = audible::Asin::new("B000000001").unwrap();
-        let (a, b) = ("a".repeat(64), "b".repeat(64));
-        assert_eq!(
-            position_path(&a, &own).unwrap(),
-            position_path(&b, &own).unwrap()
-        );
-        assert_ne!(
-            position_path(&a, &bought).unwrap(),
-            position_path(&b, &bought).unwrap()
-        );
-    }
-
-    #[test]
-    fn bookmark_file_adds_deduplicates_and_removes_positions() {
-        let directory = std::env::temp_dir().join(format!(
-            "better-audible-bookmarks-test-{}",
-            std::process::id()
-        ));
-        let path = directory.join("book.json");
-        update_bookmark_file(&path, 10_000, true).unwrap();
-        update_bookmark_file(&path, 5_000, true).unwrap();
-        update_bookmark_file(&path, 10_000, true).unwrap();
-        assert_eq!(read_bookmark_positions(&path).unwrap(), vec![5_000, 10_000]);
-        update_bookmark_file(&path, 5_000, false).unwrap();
-        assert_eq!(read_bookmark_positions(&path).unwrap(), vec![10_000]);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn appearance_preferences_round_trip_and_unknown_values_are_safe() {
-        for mode in ui::theme::Mode::ALL {
-            for accent in ui::theme::AccentTheme::ALL {
-                let settings = ui::ThemeSettings {
-                    mode,
-                    accent,
-                    tint_with_cover: false,
-                    app_icon: mode,
-                    read_along_step: 3,
-                    read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
-                    read_along_ahead: ui::theme::ReadAlongAhead::Blurred,
-                    read_along_word_by_word: true,
-                    read_along_font: gpui_kit::SharedString::new_static("Newsreader"),
-                };
-                let bytes = serde_json::to_vec(&AppearanceRecord::from(settings.clone())).unwrap();
-                let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(restored.settings(), settings);
-            }
-        }
-        let unknown = AppearanceRecord {
-            mode: "unknown".into(),
-            accent: "unknown".into(),
-            tint_with_cover: true,
-            app_icon: None,
-            read_along_step: None,
-            read_along_anchor: Some("unknown".into()),
-            read_along_hide_ahead: false,
-            read_along_ahead: None,
-            read_along_word_by_word: false,
-            read_along_font: Some("   ".into()),
-        };
-        assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
-        assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
-        assert_eq!(
-            unknown.settings().read_along_step,
-            ui::theme::READ_ALONG_DEFAULT_STEP
-        );
-        assert_eq!(unknown.settings().accent, ui::theme::AccentTheme::Ember);
-        assert_eq!(
-            unknown.settings().read_along_anchor,
-            ui::theme::ReadAlongAnchor::Middle
-        );
-        assert_eq!(
-            unknown.settings().read_along_font.as_ref(),
-            ui::typography::family::BOOK
-        );
-        // Files from before these settings: Middle, every line shown.
-        let old: AppearanceRecord = serde_json::from_slice(
-            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_step":2}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            old.settings().read_along_anchor,
-            ui::theme::ReadAlongAnchor::Middle
-        );
-        assert_eq!(
-            old.settings().read_along_ahead,
-            ui::theme::ReadAlongAhead::Show
-        );
-        assert!(!old.settings().read_along_word_by_word);
-        // Saved while it was called lyrics.
-        let named_lyrics: AppearanceRecord = serde_json::from_slice(
-            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_lyrics":true}"#,
-        )
-        .unwrap();
-        assert!(named_lyrics.settings().read_along_word_by_word);
-        // Files from when lines ahead could only be hidden: dots.
-        let hidden: AppearanceRecord = serde_json::from_slice(
-            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_hide_ahead":true}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            hidden.settings().read_along_ahead,
-            ui::theme::ReadAlongAhead::Dots
-        );
-    }
-
-    #[test]
-    fn superseded_appearance_writes_are_skipped() {
-        let old = register_appearance_write();
-        let _new = register_appearance_write();
-        assert!(save_appearance(ui::ThemeSettings::default(), old).is_ok());
-    }
-
-    #[test]
-    fn obsolete_position_writes_are_discarded_before_accessing_credentials() {
-        let asin = audible::Asin::new("TESTPOSITION").unwrap();
-        let old = register_save(&asin);
-        let _new = register_save(&asin);
-        assert!(save_position(&"a".repeat(64), &asin, 1200, old).is_ok());
-    }
-}
-
 fn chapters_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
     Ok(account_directory(key)?
         .join("Chapters")
@@ -2373,4 +1851,526 @@ pub fn browse_genre(
     Ok(rt
         .block_on(client.search_catalog(&audible::api::catalog::CatalogQuery::category(id)))?
         .products)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(asin: &str, percent: f64) -> LibraryItem {
+        serde_json::from_value(serde_json::json!({
+            "asin": asin,
+            "percent_complete": percent,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn books_in_progress_follow_the_last_listen() {
+        let mut library = Library {
+            // Newest purchase first, as Audible returns them.
+            items: vec![
+                book("B000000001", 40.),
+                book("B000000002", 10.),
+                book("B000000003", 0.),
+                book("B000000004", 20.),
+                book("B000000005", 30.),
+            ],
+            marketplace: String::new(),
+            account_key: String::new(),
+            offline: false,
+            listened: [("B000000004".into(), 100), ("B000000002".into(), 50)].into(),
+        };
+        let order = |library: &Library| {
+            library
+                .in_progress()
+                .iter()
+                .map(|item| item.asin.to_string())
+                .collect::<Vec<_>>()
+        };
+        // Listened-to books first, the rest keep their order, unstarted left out.
+        assert_eq!(
+            order(&library),
+            ["B000000004", "B000000002", "B000000001", "B000000005"]
+        );
+        library.mark_listened(&audible::Asin::new("B000000005").unwrap());
+        assert_eq!(order(&library)[0], "B000000005");
+    }
+
+    #[test]
+    fn audible_times_parse_in_both_forms() {
+        assert_eq!(
+            parse_audible_time("2026-11-01T20:14:51.357Z"),
+            Some(1_793_564_091)
+        );
+        assert_eq!(
+            parse_audible_time("2026-11-01 20:14:51.357"),
+            Some(1_793_564_091)
+        );
+        assert_eq!(parse_audible_time("soon"), None);
+    }
+
+    #[test]
+    fn playable_path_excludes_encrypted_and_partial_downloads() {
+        let directory = std::env::temp_dir().join(format!(
+            "better-audible-playable-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let asin = audible::Asin::new("B002V5D7RU").unwrap();
+        assert!(playable_path(&directory, &asin).is_none());
+        for extension in ["aax", "aaxc", "aaxc.part", "partial.m4b"] {
+            std::fs::write(directory.join(format!("{asin}.{extension}")), []).unwrap();
+        }
+        assert!(playable_path(&directory, &asin).is_none());
+        let audio = directory.join(format!("{asin}.m4b"));
+        std::fs::write(&audio, []).unwrap();
+        assert_eq!(playable_path(&directory, &asin), Some(audio.clone()));
+        std::fs::remove_file(audio).unwrap();
+        let audio = directory.join(format!("{asin}.m4a"));
+        std::fs::write(&audio, []).unwrap();
+        assert_eq!(playable_path(&directory, &asin), Some(audio));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn session_store_reuses_reads_and_tracks_writes_and_deletes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        #[derive(Default)]
+        struct CountingStore {
+            inner: audible::credentials::MemoryStore,
+            reads: AtomicUsize,
+            writes: AtomicUsize,
+            deny: std::sync::atomic::AtomicBool,
+        }
+        impl CredentialStore for CountingStore {
+            fn load(
+                &self,
+                profile: &str,
+            ) -> audible::Result<Option<audible::credentials::Credentials>> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                if self.deny.load(Ordering::SeqCst) {
+                    return Err(audible::Error::CredentialStore("User canceled".into()));
+                }
+                self.inner.load(profile)
+            }
+            fn save(
+                &self,
+                profile: &str,
+                credentials: &audible::credentials::Credentials,
+            ) -> audible::Result<()> {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.inner.save(profile, credentials)
+            }
+            fn delete(&self, profile: &str) -> audible::Result<()> {
+                self.inner.delete(profile)
+            }
+        }
+        let persistent = Arc::new(CountingStore::default());
+        let store = SessionStore::new(persistent.clone());
+        assert!(store.load("default").unwrap().is_none());
+        assert!(store.load("default").unwrap().is_none());
+        assert_eq!(persistent.reads.load(Ordering::SeqCst), 1);
+        let credentials: audible::credentials::Credentials =
+            serde_json::from_value(serde_json::json!({
+                "marketplace": "united_states",
+                "device_serial": "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f",
+                "device_type": "test", "customer_id": "test", "adp_token": "test",
+                "device_private_key": "test", "access_token": "test",
+                "access_token_expires": "2030-01-01T00:00:00Z", "refresh_token": "test"
+            }))
+            .unwrap();
+        store.save("default", &credentials).unwrap();
+        assert_eq!(persistent.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load("default").unwrap(), Some(credentials.clone()));
+
+        // A refreshed access token stays in memory: no Keychain write.
+        let mut refreshed = credentials.clone();
+        refreshed.access_token = "fresh".into();
+        store.save("default", &refreshed).unwrap();
+        assert_eq!(persistent.writes.load(Ordering::SeqCst), 1);
+        assert_eq!(store.load("default").unwrap(), Some(refreshed.clone()));
+        // A real change (new refresh token) is written.
+        refreshed.refresh_token = "rotated".into();
+        store.save("default", &refreshed).unwrap();
+        assert_eq!(persistent.writes.load(Ordering::SeqCst), 2);
+
+        store.delete("default").unwrap();
+        assert!(store.load("default").unwrap().is_none());
+        assert_eq!(persistent.reads.load(Ordering::SeqCst), 1);
+
+        // A cancelled prompt is not repeated until an explicit retry.
+        let denying = Arc::new(CountingStore::default());
+        denying.deny.store(true, Ordering::SeqCst);
+        let store = SessionStore::new(denying.clone());
+        assert!(store.load("default").is_err());
+        assert!(store.load("default").is_err());
+        assert_eq!(denying.reads.load(Ordering::SeqCst), 1);
+        store.retry();
+        assert!(store.load("default").is_err());
+        assert_eq!(denying.reads.load(Ordering::SeqCst), 2);
+    }
+    #[test]
+    fn only_a_passing_failure_leaves_a_stores_home_page_in_doubt() {
+        let api = |status| audible::Error::Api {
+            status,
+            message: String::new(),
+        };
+        assert!(may_pass(&api(503)));
+        assert!(may_pass(&audible::Error::RateLimited { retry_after: None }));
+        assert!(!may_pass(&api(400)));
+        assert!(!may_pass(&audible::Error::NotFound {
+            message: String::new()
+        }));
+    }
+    #[test]
+    fn position_cache_round_trips_and_account_paths_reject_traversal() {
+        assert!(account_directory("../other-account").is_err());
+        let dir =
+            std::env::temp_dir().join(format!("better-audible-cache-test-{}", std::process::id()));
+        let path = dir.join("position.json");
+        write_json(
+            &path,
+            &SavedPosition {
+                millis: 1234,
+                pending: true,
+                sent: None,
+            },
+        )
+        .unwrap();
+        let saved: SavedPosition = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.millis, 1234);
+        assert!(saved.pending);
+        write_json(
+            &path,
+            &SavedPosition {
+                millis: 4567,
+                pending: false,
+                sent: None,
+            },
+        )
+        .unwrap();
+        let saved: SavedPosition = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.millis, 4567);
+        assert!(!saved.pending);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn own_records_are_gathered_from_every_account() {
+        let accounts =
+            std::env::temp_dir().join(format!("better-audible-adopt-test-{}", std::process::id()));
+        let path = |key: &str, folder: &str, asin: &str| {
+            accounts.join(key).join(folder).join(format!("{asin}.json"))
+        };
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let (local, bought) = ("LOCAL0000000000", "B000000001");
+        let place = |key: &str, asin: &str, millis: u64, seconds: u64| {
+            let path = path(key, "Positions", asin);
+            let saved = SavedPosition {
+                millis,
+                pending: false,
+                sent: None,
+            };
+            write_json(&path, &saved).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let saved_place = || {
+            let bytes = std::fs::read(path(OWN_FILES_KEY, "Positions", local)).unwrap();
+            serde_json::from_slice::<SavedPosition>(&bytes)
+                .unwrap()
+                .millis
+        };
+        place(&a, local, 1_000, 100);
+        place(&b, local, 2_000, 200);
+        place(&a, bought, 3_000, 300);
+        for (key, position) in [(&a, 5_000), (&b, 9_000)] {
+            update_bookmark_file(&path(key, "Bookmarks", local), position, true).unwrap();
+        }
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 2_000);
+        let own_bookmarks = path(OWN_FILES_KEY, "Bookmarks", local);
+        assert_eq!(
+            read_bookmark_positions(&own_bookmarks).unwrap(),
+            [5_000, 9_000]
+        );
+        // Audible books stay with their account.
+        assert!(path(&a, "Positions", bought).exists());
+        // An older place never replaces a newer one; a newer one does.
+        place(&a, local, 4_000, 150);
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 2_000);
+        place(&a, local, 5_000, 400);
+        adopt_own_records(&accounts);
+        assert_eq!(saved_place(), 5_000);
+        // A bookmark removed since stays removed.
+        update_bookmark_file(&own_bookmarks, 5_000, false).unwrap();
+        adopt_own_records(&accounts);
+        assert_eq!(read_bookmark_positions(&own_bookmarks).unwrap(), [9_000]);
+        std::fs::remove_dir_all(accounts).unwrap();
+    }
+
+    fn scratch_place(name: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "better-audible-place-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        directory.join("book.json")
+    }
+
+    fn read_place(path: &std::path::Path) -> SavedPosition {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_place_audible_cannot_take_now_is_kept_and_waits() {
+        let path = scratch_place("waits");
+        let save = |millis, result: anyhow::Result<PlaceSync>| {
+            keep_and_send(&path, millis, || Some(1_000), || result, || true).unwrap()
+        };
+        let busy = || audible::Error::Api {
+            status: 503,
+            message: "busy".into(),
+        };
+        assert_eq!(save(1_000, Ok(PlaceSync::Synced)), PlaceSync::Synced);
+        assert!(!read_place(&path).pending);
+        for millis in [2_000, 3_000] {
+            assert_eq!(save(millis, Err(busy().into())), PlaceSync::Waiting);
+            let place = read_place(&path);
+            assert!(place.pending);
+            assert_eq!((place.millis, place.sent), (millis, Some(1_000)));
+        }
+        let gone = audible::Error::NotFound {
+            message: "gone".into(),
+        };
+        assert_eq!(
+            save(4_000, Err(gone.into())),
+            PlaceSync::Refused("not found: gone".into())
+        );
+        assert_eq!(read_place(&path).millis, 4_000);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_place_is_kept_while_an_earlier_one_is_still_being_sent() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc::channel;
+        let path = &scratch_place("stuck");
+        let latest = &AtomicU64::new(1);
+        let is_latest = |version| move || latest.load(Ordering::SeqCst) == version;
+        let (sending, stuck) = channel();
+        let (answer, answered) = channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let send = move || {
+                    sending.send(()).unwrap();
+                    Ok(answered.recv().unwrap())
+                };
+                keep_and_send(path, 1_000, || None, send, is_latest(1)).unwrap()
+            });
+            stuck.recv().unwrap();
+            latest.store(2, Ordering::SeqCst);
+            let newer = scope.spawn(move || {
+                let send = || {
+                    // Audible took the first meanwhile, which the file says.
+                    assert_eq!(read_place(path).sent, Some(1_000));
+                    Ok(PlaceSync::Synced)
+                };
+                keep_and_send(path, 2_000, || None, send, is_latest(2)).unwrap()
+            });
+            // Answered in the end whatever happens, so a failure can't hang.
+            let start = std::time::Instant::now();
+            while read_place(path).millis != 2_000 && start.elapsed().as_secs() < 5 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let kept = read_place(path);
+            answer.send(PlaceSync::Synced).unwrap();
+            assert_eq!((kept.millis, kept.pending), (2_000, true));
+            assert_eq!(newer.join().unwrap(), PlaceSync::Synced);
+        });
+        let place = read_place(path);
+        assert_eq!((place.millis, place.pending), (2_000, false));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_kept_here_still_reaches_audible() {
+        // A file where the folder should be, so nothing can be written.
+        let blocked = scratch_place("blocked");
+        std::fs::write(blocked.parent().unwrap(), "").unwrap();
+        let sent = keep_and_send(&blocked, 1_000, || None, || Ok(PlaceSync::Synced), || true);
+        assert_eq!(sent.unwrap(), PlaceSync::Synced);
+        let offline = || Err(audible::Error::RateLimited { retry_after: None }.into());
+        assert!(keep_and_send(&blocked, 1_000, || None, offline, || true).is_err());
+        std::fs::remove_file(blocked.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_save_never_replaces_a_place_set_on_another_device_unseen() {
+        let key = "a".repeat(64);
+        let saved = |millis, sent: Option<u64>| SavedPosition {
+            millis,
+            pending: sent.is_some(),
+            sent,
+        };
+        let asin = audible::Asin::new("TESTELSEWHERE").unwrap();
+        let unseen = |saved: Option<&SavedPosition>, millis, there| {
+            unseen_place(&key, &asin, saved, millis, there)
+        };
+        // Audible still has what this computer gave it, before or after a
+        // stretch offline.
+        assert_eq!(
+            unseen(Some(&saved(100_000, None)), 200_000, Some(100_000)),
+            None
+        );
+        let offline = saved(300_000, Some(100_000));
+        assert_eq!(unseen(Some(&offline), 400_000, Some(100_000)), None);
+        // The phone moved it, ahead or back, whatever the clocks say.
+        for there in [900_000, 10_000] {
+            assert_eq!(unseen(Some(&offline), 400_000, Some(there)), Some(there));
+        }
+        // Never opened here before, so nothing says the place is known.
+        assert_eq!(unseen(None, 400_000, Some(900_000)), Some(900_000));
+        assert_eq!(unseen(None, 400_000, None), None);
+        // As good as the same place.
+        assert_eq!(unseen(Some(&offline), 895_000, Some(900_000)), None);
+
+        // Once the listener has seen it, their choice is saved.
+        place_seen(&key, &asin, 900_000);
+        assert_eq!(unseen(Some(&offline), 400_000, Some(900_000)), None);
+        assert_eq!(last_seen(&key, &asin), Some(900_000));
+        // Audible answering with the place before the last isn't a phone.
+        place_seen(&key, &asin, 930_000);
+        assert_eq!(
+            unseen(Some(&saved(930_000, None)), 990_000, Some(900_000)),
+            None
+        );
+    }
+
+    #[test]
+    fn own_files_share_records_across_accounts() {
+        let own = audible::Asin::new("LOCAL0000000000").unwrap();
+        let bought = audible::Asin::new("B000000001").unwrap();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(
+            position_path(&a, &own).unwrap(),
+            position_path(&b, &own).unwrap()
+        );
+        assert_ne!(
+            position_path(&a, &bought).unwrap(),
+            position_path(&b, &bought).unwrap()
+        );
+    }
+
+    #[test]
+    fn bookmark_file_adds_deduplicates_and_removes_positions() {
+        let directory = std::env::temp_dir().join(format!(
+            "better-audible-bookmarks-test-{}",
+            std::process::id()
+        ));
+        let path = directory.join("book.json");
+        update_bookmark_file(&path, 10_000, true).unwrap();
+        update_bookmark_file(&path, 5_000, true).unwrap();
+        update_bookmark_file(&path, 10_000, true).unwrap();
+        assert_eq!(read_bookmark_positions(&path).unwrap(), vec![5_000, 10_000]);
+        update_bookmark_file(&path, 5_000, false).unwrap();
+        assert_eq!(read_bookmark_positions(&path).unwrap(), vec![10_000]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn appearance_preferences_round_trip_and_unknown_values_are_safe() {
+        for mode in ui::theme::Mode::ALL {
+            for accent in ui::theme::AccentTheme::ALL {
+                let settings = ui::ThemeSettings {
+                    mode,
+                    accent,
+                    tint_with_cover: false,
+                    app_icon: mode,
+                    read_along_step: 3,
+                    read_along_anchor: ui::theme::ReadAlongAnchor::Bottom,
+                    read_along_ahead: ui::theme::ReadAlongAhead::Blurred,
+                    read_along_word_by_word: true,
+                    read_along_font: gpui_kit::SharedString::new_static("Newsreader"),
+                };
+                let bytes = serde_json::to_vec(&AppearanceRecord::from(settings.clone())).unwrap();
+                let restored: AppearanceRecord = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(restored.settings(), settings);
+            }
+        }
+        let unknown = AppearanceRecord {
+            mode: "unknown".into(),
+            accent: "unknown".into(),
+            tint_with_cover: true,
+            app_icon: None,
+            read_along_step: None,
+            read_along_anchor: Some("unknown".into()),
+            read_along_hide_ahead: false,
+            read_along_ahead: None,
+            read_along_word_by_word: false,
+            read_along_font: Some("   ".into()),
+        };
+        assert_eq!(unknown.settings().mode, ui::theme::Mode::Light);
+        assert_eq!(unknown.settings().app_icon, ui::theme::Mode::Automatic);
+        assert_eq!(
+            unknown.settings().read_along_step,
+            ui::theme::READ_ALONG_DEFAULT_STEP
+        );
+        assert_eq!(unknown.settings().accent, ui::theme::AccentTheme::Ember);
+        assert_eq!(
+            unknown.settings().read_along_anchor,
+            ui::theme::ReadAlongAnchor::Middle
+        );
+        assert_eq!(
+            unknown.settings().read_along_font.as_ref(),
+            ui::typography::family::BOOK
+        );
+        // Files from before these settings: Middle, every line shown.
+        let old: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_step":2}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old.settings().read_along_anchor,
+            ui::theme::ReadAlongAnchor::Middle
+        );
+        assert_eq!(
+            old.settings().read_along_ahead,
+            ui::theme::ReadAlongAhead::Show
+        );
+        assert!(!old.settings().read_along_word_by_word);
+        // Saved while it was called lyrics.
+        let named_lyrics: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_lyrics":true}"#,
+        )
+        .unwrap();
+        assert!(named_lyrics.settings().read_along_word_by_word);
+        // Files from when lines ahead could only be hidden: dots.
+        let hidden: AppearanceRecord = serde_json::from_slice(
+            br#"{"mode":"Dark","accent":"Ember","tint_with_cover":true,"read_along_hide_ahead":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hidden.settings().read_along_ahead,
+            ui::theme::ReadAlongAhead::Dots
+        );
+    }
+
+    #[test]
+    fn superseded_appearance_writes_are_skipped() {
+        let old = register_appearance_write();
+        let _new = register_appearance_write();
+        assert!(save_appearance(ui::ThemeSettings::default(), old).is_ok());
+    }
+
+    #[test]
+    fn obsolete_position_writes_are_discarded_before_accessing_credentials() {
+        let asin = audible::Asin::new("TESTPOSITION").unwrap();
+        let old = register_save(&asin);
+        let _new = register_save(&asin);
+        assert!(save_position(&"a".repeat(64), &asin, 1200, old).is_ok());
+    }
 }

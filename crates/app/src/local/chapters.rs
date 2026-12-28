@@ -142,7 +142,9 @@ fn id3_text(body: &[u8]) -> Option<String> {
     let (&encoding, text) = body.split_first()?;
     let utf16 = |bytes: &[u8], little: bool| {
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 if little {
                     u16::from_le_bytes([pair[0], pair[1]])
@@ -311,14 +313,19 @@ fn quicktime(path: &Path) -> Option<Vec<Mark>> {
         .iter()
         .find_map(|track| at(track, &[b"tref", b"chap"]))?;
     // Some files point to a picture track as well, so take the text one.
-    let track = chapters.chunks_exact(4).map(be32).find_map(|id| {
-        tracks.iter().find(|track| {
-            let header = at(track, &[b"tkhd"]);
-            let own = header.and_then(|h| h.get(if h[0] == 1 { 20..24 } else { 12..16 }));
-            let kind = at(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12));
-            own.map(be32) == Some(id) && matches!(kind, Some(b"text" | b"sbtl"))
-        })
-    })?;
+    let track = chapters
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|id| be32(id))
+        .find_map(|id| {
+            tracks.iter().find(|track| {
+                let header = at(track, &[b"tkhd"]);
+                let own = header.and_then(|h| h.get(if h[0] == 1 { 20..24 } else { 12..16 }));
+                let kind = at(track, &[b"mdia", b"hdlr"]).and_then(|h| h.get(8..12));
+                own.map(be32) == Some(id) && matches!(kind, Some(b"text" | b"sbtl"))
+            })
+        })?;
     let header = at(track, &[b"mdia", b"mdhd"])?;
     let scale = u64::from(be32(header.get(if header[0] == 1 {
         20..24
@@ -334,8 +341,10 @@ fn quicktime(path: &Path) -> Option<Vec<Mark>> {
         Some(
             at(table, &[name])?
                 .get(from..)?
-                .chunks_exact(4)
-                .map(be32)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|n| be32(n))
                 .collect(),
         )
     };
@@ -348,7 +357,9 @@ fn quicktime(path: &Path) -> Option<Vec<Mark>> {
     let chunks: Vec<u64> = match at(table, &[b"co64"]) {
         Some(wide) => wide
             .get(8..)?
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|b| u64::from(be32(b)) << 32 | u64::from(be32(&b[4..])))
             .collect(),
         None => rows(b"stco", 8)?.into_iter().map(u64::from).collect(),
@@ -359,7 +370,9 @@ fn quicktime(path: &Path) -> Option<Vec<Mark>> {
     for (i, chunk) in chunks.iter().enumerate() {
         // The last run that starts at or before this chunk, counted from 1.
         let held = runs
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .take_while(|run| run[0] as usize <= i + 1)
             .last()?[1];
         let mut place = *chunk;
@@ -370,7 +383,9 @@ fn quicktime(path: &Path) -> Option<Vec<Mark>> {
     }
     let lengths = rows(b"stts", 8)?;
     let mut lengths = lengths
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .flat_map(|run| std::iter::repeat_n(u64::from(run[1]), run[0] as usize));
     let mut time = 0;
     let mut marks = Vec::new();

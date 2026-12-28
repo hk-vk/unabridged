@@ -185,7 +185,7 @@ fn decode(path: &Path, pixels: u32) -> anyhow::Result<RenderImage> {
     };
     let mut data = image.into_rgba8();
     // GPUI draws BGRA.
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(RenderImage::new(vec![image::Frame::new(data)]))

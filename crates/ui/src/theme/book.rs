@@ -168,7 +168,7 @@ impl BookPalette {
         let mut buckets = vec![Bucket::default(); BUCKETS];
         let shift = 8 - QUANT_BITS;
 
-        for px in rgba.chunks_exact(4) {
+        for px in rgba.as_chunks::<4>().0 {
             if px[3] < MIN_ALPHA {
                 continue;
             }
