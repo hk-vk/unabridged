@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.ui.kit.animationsOn
 import io.github.hkvk.unabridged.ui.kit.lerp
 import kotlin.math.exp
+import kotlinx.coroutines.delay
 
 const val SOUND_BARS_WIDTH = 21f
 private const val HEIGHT = 18f
@@ -32,6 +33,9 @@ private val trailMs = longArrayOf(60, 0, 40, 100)
 private const val RISE_MS = 80f
 private const val FALL_MS = 240f
 
+/** About 30 steps a second. More can't be seen on bars this small, and each one redraws the glass around them. */
+private const val STEP_MS = 30L
+
 /** Four bars that rise and settle with the voice, and rest as dots. [levelAgo] gives the loudness some milliseconds ago. */
 @Composable
 fun SoundBars(playing: Boolean, color: Color, levelAgo: (Long) -> Float, modifier: Modifier = Modifier) {
@@ -43,7 +47,9 @@ fun SoundBars(playing: Boolean, color: Color, levelAgo: (Long) -> Float, modifie
             return@LaunchedEffect
         }
         var last = withFrameNanos { it }
-        while (playing || heights.any { it > 0.01f }) withFrameNanos { time ->
+        while (playing || heights.any { it > 0.01f }) {
+            delay(STEP_MS)
+            val time = withFrameNanos { it }
             val ms = (time - last) / 1e6f
             last = time
             heights = heights.mapIndexed { i, height ->

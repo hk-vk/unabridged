@@ -53,7 +53,7 @@ private const val BUILD_FULL_AFTER_MS = 700L
 @Composable
 fun NowPlayingScreen(
     now: NowPlaying,
-    readAlong: ReadAlongState?,
+    readAlong: ReadAlongState,
     playback: Playback,
     head: PlayHead,
     motion: PlayerMotion,

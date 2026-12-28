@@ -50,7 +50,8 @@ class ReadAlongEngine(
             val lengths = narration.parts.map { it.lengthMs }
             // Streaming only fetches what will be played.
             val chapterStarts = if (narration.streamed) emptyList() else narration.chapterStarts
-            emitAll(keepAhead(saved, lengths, chapterStarts, phone::rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
+            val rest = { phone.rest() ?: Rest.LowMemory.takeIf { !work.holdsModel && !phone.hasRoomForModel() } }
+            emitAll(keepAhead(saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
         }
     }.distinctUntilChanged().flowOn(worker)
 
@@ -66,6 +67,8 @@ class ReadAlongEngine(
         private var transcriber: Transcriber? = null
         private var reader: AudioReader? = null
         private var readerPart = -1
+
+        val holdsModel: Boolean get() = transcriber != null
 
         override suspend fun write(next: NextPiece): Piece = quietly {
             val heard = read(next)

@@ -17,9 +17,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -31,13 +33,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.SignIn
+import io.github.hkvk.unabridged.readalong.GettingReady
+import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -56,6 +63,7 @@ import io.github.hkvk.unabridged.ui.pages.rememberPagesState
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.NowPlayingScreen
 import io.github.hkvk.unabridged.ui.player.PLAYER
+import io.github.hkvk.unabridged.ui.player.PlayerMotion
 import io.github.hkvk.unabridged.ui.player.PlayerTravel
 import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.player.playerLayout
@@ -98,7 +106,7 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
 private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val playback = app.playback
     val now by playback.now.collectAsStateWithLifecycle()
-    val head = rememberPlayHead(playback)
+    val head = rememberPlayHead(playback) { stage.player.stage == READING || stage.player.reading > 0f }
     val query = rememberTextFieldState()
     val pages = rememberPagesState(stage.explore)
     val actions = rememberBookActions(app, stage)
@@ -143,7 +151,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
 
     now?.let { playing ->
-        val readAlong by app.readAlong.state.collectAsStateWithLifecycle()
+        val readAlong = readAlongWhileOpen(app, playing.book.id, stage.player)
         val layout = remember(width, height, top, bottom, density) {
             playerLayout(width, height, top, bottom, density.fontScale)
         }
@@ -169,6 +177,18 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
     Sheets(app, stage, now, head, actions)
     BackSteps(stage)
+}
+
+/** The text of the book, followed only while the listener has read along open. It stays as it was while that closes. */
+@Composable
+private fun readAlongWhileOpen(app: UnabridgedApp, bookId: String, player: PlayerMotion): ReadAlongState {
+    var shown by remember(bookId) { mutableStateOf(GettingReady) }
+    val isOpen = player.stage == READING
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(bookId, isOpen, lifecycle) {
+        if (isOpen) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { app.readAlong.state.collect { shown = it } }
+    }
+    return shown
 }
 
 /** Shows a sign-in that comes back from the browser, wherever the app was, and leaves Home underneath the welcome. */

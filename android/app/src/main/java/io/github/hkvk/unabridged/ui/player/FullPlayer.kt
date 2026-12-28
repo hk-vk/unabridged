@@ -59,7 +59,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun FullPlayer(
     now: NowPlaying,
-    readAlong: ReadAlongState?,
+    readAlong: ReadAlongState,
     playback: Playback,
     head: PlayHead,
     motion: PlayerMotion,
@@ -81,7 +81,7 @@ fun FullPlayer(
         Heading(now, motion, layout, colors.onField)
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
-        if (readAlong != null && isUp && !layout.sideBySide) Box(Modifier.placedWhile { showsWords }) {
+        if (isUp && !layout.sideBySide) Box(Modifier.placedWhile { showsWords }) {
             ReadAlong(
                 readAlong, now.book.chapters, playback, head, motion, layout, colors,
                 onLook = { sheet.show(Sheet.Reading) },
@@ -108,7 +108,7 @@ fun FullPlayer(
                 onSpeed = { sheet.show(Sheet.Speed) },
                 onSleep = { sheet.show(Sheet.Sleep) },
                 onChapters = { sheet.show(Sheet.Chapters) },
-                onReadAlong = if (layout.sideBySide || readAlong == null) null else ({ motion.go(READING) }),
+                onReadAlong = if (layout.sideBySide) null else ({ motion.go(READING) }),
                 Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
                     .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
             )

@@ -61,8 +61,14 @@ sealed interface ReadAlongState {
     data class Reading(val text: TimedText, val note: String?, val stuck: Boolean = false, val timesWords: Boolean = false) : ReadAlongState
 }
 
+/** What shows for the moment it takes to find the text. */
+val GettingReady: ReadAlongState = ReadAlongState.Reading(TimedText.Empty, "Getting ready")
+
 private const val AUDIBLE = "audible:"
 private const val LOOK_EVERY_MS = 250L
+
+/** Long enough to go on at once after a quick look at something else. */
+private const val KEEP_GOING_MS = 5_000L
 
 /** How long to wait for Audible to say what language a book is in. */
 private const val ASK_FOR_MS = 3_000L
@@ -81,8 +87,11 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
     /** Without a [language] it isn't known yet. */
     private data class Wanted(val book: Book, val streamed: Boolean, val language: SpokenLanguage?, val tries: Int)
 
-    /** Null while nothing is in the player. */
-    val state: StateFlow<ReadAlongState?> = combine(
+    /**
+     * Collect this only while the listener looks at the text. Nobody collecting stops all the work and frees the speech
+     * model. What was written stays on the phone.
+     */
+    val state: StateFlow<ReadAlongState> = combine(
         playback.now.map { it?.book }.distinctUntilChanged(), audible.downloads.all, choices.languages, tries,
     ) { book, downloads, languages, tries ->
         if (book == null) return@combine null
@@ -90,11 +99,11 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
         Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English.takeIf { !book.id.startsWith(AUDIBLE) }, tries)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
-            wanted == null -> flowOf(null)
+            wanted == null -> flowOf(GettingReady)
             wanted.language == null -> inItsLanguage(wanted)
             else -> readOnceReady(wanted, wanted.language)
         }
-    }.stateIn(scope, SharingStarted.Eagerly, null)
+    }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
     private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.state(language.model).flatMapLatest { model ->
         if (model == ModelState.Ready) read(wanted, language) else flowOf(ReadAlongState.NeedsSpeech(language, model))
@@ -102,7 +111,7 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
 
     /** Goes by the language Audible gives the book, and by English when it can't be asked. */
     private fun inItsLanguage(wanted: Wanted): Flow<ReadAlongState> = flow {
-        emit(ReadAlongState.Reading(TimedText.Empty, "Getting ready"))
+        emit(GettingReady)
         val name = try {
             withTimeoutOrNull(ASK_FOR_MS) { 
                 // The first answer may be the library's own record, which has no language.
@@ -169,6 +178,7 @@ private fun noteOn(now: Following, waitsForPlay: Boolean): String? {
         }
         now.rest == Rest.LowBattery -> "Paused to save battery"
         now.rest == Rest.TooHot -> "Paused until your phone cools down"
+        now.rest == Rest.LowMemory -> "Paused, as your phone is low on memory"
         waitsForPlay -> "Press play to see the words"
         else -> null
     }

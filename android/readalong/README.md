@@ -21,9 +21,9 @@ engine.forget(book.id)                  // deletes a book's text
 - **`problem` is set when the audio or the model can't be read,** for example without a connection. The text so far stays, and it tries again by itself after 5 seconds, then less often, up to once a minute.
 - **`needsPhone` is a flow that says when the player needs the connection or the processor.** The engine then stops at once, and does that piece again later. It also runs at low priority with two threads, because a test with four made a stream stall.
 - **Text can have gaps.** It starts at the listener's place. Once there is enough ahead, it fills in the chapter up to there, except for a streamed book. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
-- **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone or a dark screen.
+- **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone, a dark screen or too little free memory for the model.
 
-In the app, `readalong/ReadAlongs.kt` does all of this.
+In the app, `readalong/ReadAlongs.kt` does all of this, and only while the listener has read along open on the screen.
 
 ## How it works
 It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 30 minutes ahead, then rests until 10 are left; while charging it writes 3 hours ahead. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
