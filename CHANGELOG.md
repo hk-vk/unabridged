@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.2
+
 - **Big libraries are more than 2x faster.** Scrolling stays smooth in the list and the grid, however many books you have.
 - **Less than half the memory in a big library.**
 - **Faster with your own audiobook files.** Fixed the app slowing down when you've added a lot of them.
