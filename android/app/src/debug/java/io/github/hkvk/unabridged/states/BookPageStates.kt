@@ -78,5 +78,5 @@ private fun OnPage(
     gettingReady: Boolean = false,
 ) = Box(Modifier.fillMaxSize()) {
     val book = pageBook(ID, listing, details.takeIf { known }, listing?.book?.chapters.orEmpty()) ?: return@Box
-    BookPageContent(book, BookMoment(playing, gettingReady, online, 1f), missing, PageEdges(48f, 48f), BookPageActions({}, {}, {}, {}, {}, {}, {}))
+    BookPageContent(book, BookMoment(playing, gettingReady, online, 1f), missing, PageEdges(48f, 48f), BookPageActions({}, {}, {}, {}, {}, {}, {}, {}, {}))
 }

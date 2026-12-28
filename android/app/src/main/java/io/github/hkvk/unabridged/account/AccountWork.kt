@@ -26,6 +26,15 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     /** Why the account's books couldn't be fetched. Stays until they are, so a page without books can say so. */
     val fetchProblem: StateFlow<Problem?> = _fetchProblem.asStateFlow()
 
+    private val _buying = MutableStateFlow<String?>(null)
+
+    /** The ASIN of the book the listener went to buy, until it is in their library. */
+    val buying: StateFlow<String?> = _buying.asStateFlow()
+
+    fun buy(asin: String) {
+        _buying.value = asin
+    }
+
     init {
         // The library fetches its books on sign-in but keeps a failure to itself, so this asks again.
         scope.launch {
@@ -44,7 +53,9 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     /** Looks for new books. Without a connection the known ones still show, so that is nothing to report. */
     fun refresh() = run {
         try {
-            audible.library.refresh()
+            // The library is asked at most once a minute, which is too seldom for a book just bought.
+            audible.library.refresh(force = _buying.value != null)
+            if (audible.library.books.value.orEmpty().any { it.asin == _buying.value }) _buying.value = null
             _fetchProblem.value = null
         } catch (error: AudibleException) {
             _fetchProblem.value = error.problem

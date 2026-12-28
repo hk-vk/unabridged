@@ -14,11 +14,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.Fetched
 import io.github.hkvk.unabridged.account.asinOf
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.BookDetails
+import io.github.hkvk.unabridged.audible.openStorePage
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.BookActions
@@ -35,6 +38,10 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
     val online = rememberOnline()
+    val context = LocalContext.current
+    val wanted by app.accountWork.buying.collectAsStateWithLifecycle()
+    val refreshing by app.audible.library.refreshing.collectAsStateWithLifecycle()
+    val buying = if (wanted == null || wanted != asinOf(id)) Buying.No else if (refreshing) Buying.Checking else Buying.Went
     val details = remember(id) { Fetched<BookDetails>() }
     var tries by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
@@ -56,6 +63,12 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
             download = { listing?.let(actions::download) },
             pauseDownload = { listing?.let(actions::pauseDownload) },
             tryAgain = { tries++ },
+            buy = {
+                val store = (app.audible.account.value as? Account.SignedIn)?.store
+                val asin = asinOf(id)
+                if (store != null && asin != null && openStorePage(context, store, asin)) app.accountWork.buy(asin)
+            },
+            checkBought = app.accountWork::refresh,
         )
     }
     val missing = when {
@@ -73,5 +86,5 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
             // Taps must not fall through to the page below.
             .pointerInput(Unit) { detectTapGestures {} }
             .background(LocalPageColors.current.page),
-    ) { BookPageContent(book, BookMoment(open?.playing == true, actions.opening == id, online, speed), missing, edges, does) }
+    ) { BookPageContent(book, BookMoment(open?.playing == true, actions.opening == id, online, speed, buying), missing, edges, does) }
 }

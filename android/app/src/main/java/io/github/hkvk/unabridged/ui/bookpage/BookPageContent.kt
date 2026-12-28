@@ -49,11 +49,17 @@ class BookPageActions(
     val download: () -> Unit,
     val pauseDownload: () -> Unit,
     val tryAgain: () -> Unit,
+    /** Opens the book's page on Audible, for one the listener doesn't have. */
+    val buy: () -> Unit,
+    val checkBought: () -> Unit,
 )
 
 /** What changes around the book while its page is open. */
 @Immutable
-data class BookMoment(val playing: Boolean, val gettingReady: Boolean, val online: Boolean, val speed: Float)
+data class BookMoment(val playing: Boolean, val gettingReady: Boolean, val online: Boolean, val speed: Float, val buying: Buying = Buying.No)
+
+/** How far the listener is with buying a book of the store. */
+enum class Buying { No, Went, Checking }
 
 /** Why the page has no summary yet. */
 sealed interface Missing {
@@ -84,7 +90,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
             }
         }
         item(key = "head") { Head(book) }
-        item(key = "listen") { if (listing == null) NotYours() else Listen(listing, moment, does) }
+        item(key = "listen") { if (listing == null) NotYours(moment.buying, does) else Listen(listing, moment, does) }
         if (!book.details?.summary.isNullOrEmpty() || missing != null) {
             item(key = "summary") { Part { Summary(book.details?.summary.orEmpty(), missing, does.tryAgain) } }
         }

@@ -35,6 +35,8 @@ import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
+import io.github.hkvk.unabridged.ui.pages.QuietButton
+import io.github.hkvk.unabridged.ui.pages.SolidButton
 
 /** The main button, the download beside it, and where the listener is. */
 @Composable
@@ -110,17 +112,16 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
     }
 }
 
-/** Stands where the buttons would, for a book of the store. */
+/** The way to a book of the store. It turns into the listener's own book once they have bought it and come back. */
 @Composable
-fun NotYours() = Column(
-    Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = 22.dp),
-    Arrangement.spacedBy(4.dp),
+fun NotYours(buying: Buying, does: BookPageActions) = Column(
+    Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
+    Arrangement.spacedBy(10.dp),
 ) {
-    Text("This book isn’t in your library", Type.button.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth())
-    Text(
-        "If you get it on Audible, it shows up here on its own.",
-        Type.body.copy(textAlign = TextAlign.Center),
-        Modifier.fillMaxWidth(),
-        LocalPageColors.current.soft,
-    )
+    SolidButton("Buy on Audible", does.buy)
+    when (buying) {
+        Buying.No -> Unit
+        Buying.Went -> QuietButton("I bought it", does.checkBought)
+        Buying.Checking -> QuietButton("Checking…") {}
+    }
 }
