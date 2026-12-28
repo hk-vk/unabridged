@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <malloc.h>
 
 #include <atomic>
 #include <string>
@@ -50,6 +51,10 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclas
     auto engine = reinterpret_cast<Engine *>(handle);
     transcribe_close(engine->session);
     delete engine;
+#ifdef M_PURGE
+    // Return freed GGML compute buffers to Android immediately instead of sitting in allocator caches.
+    mallopt(M_PURGE, 0);
+#endif
 }
 
 // From any thread. The run ends as soon as the model next asks.
@@ -68,7 +73,7 @@ static void add_row(std::string &rows, char kind, int64_t start, int64_t end, co
 // One row for each line and word, as "kind, start ms, end ms, text" split by tabs. Bytes, because JNI strings aren't UTF-8.
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
-                                                                jstring language) {
+                                                                jint count, jstring language) {
     auto engine = reinterpret_cast<Engine *>(handle);
     auto session = engine->session;
     engine->stopped.store(false);
@@ -77,9 +82,11 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jcl
     params.timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
     const char *spoken = env->GetStringUTFChars(language, nullptr);
     params.language = spoken;
+    const jint total = env->GetArrayLength(samples);
+    const jint used = (count >= 0 && count < total) ? count : total;
     jfloat *pcm = env->GetFloatArrayElements(samples, nullptr);
     const transcribe_status status =
-        pcm ? transcribe_run(session, pcm, env->GetArrayLength(samples), &params) : TRANSCRIBE_ERR_OOM;
+        pcm ? transcribe_run(session, pcm, used, &params) : TRANSCRIBE_ERR_OOM;
     if (pcm) env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);
     if (spoken) env->ReleaseStringUTFChars(language, spoken);
     if (status == TRANSCRIBE_ERR_ABORTED) {
@@ -92,6 +99,7 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jcl
     }
 
     std::string rows;
+    rows.reserve(4096);
     for (int i = 0; i < transcribe_n_segments(session); ++i) {
         transcribe_segment line;
         transcribe_segment_init(&line);

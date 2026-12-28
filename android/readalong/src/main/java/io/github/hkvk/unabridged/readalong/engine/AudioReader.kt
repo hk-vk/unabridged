@@ -23,6 +23,8 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
     private val extractor = MediaExtractorCompat(extractors, this.sources)
     private val format: MediaFormat
     private val mime: String
+    private var resampler: Resampler? = null
+    private var resamplerRate = 0
 
     init {
         try {
@@ -97,7 +99,11 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
         }
         if (rate == 0) return mono
         val trimmed = if (size == mono.size) mono else mono.copyOf(size)
-        return Resampler(rate).resample(trimmed)
+        val cached = resampler?.takeIf { resamplerRate == rate } ?: Resampler(rate).also {
+            resampler = it
+            resamplerRate = rate
+        }
+        return cached.resample(trimmed)
     }
 
     /** Hands the decoder its next packet. True once it has had the last one. */

@@ -50,19 +50,34 @@ fun DrawScope.drawLit(layout: TextLayoutResult, edge: Float, lit: Color, glow: C
         val past = letter - edge
         return if (past < 0) lerp(glow, lit, (-past / GLOW_BEHIND).coerceAtMost(1f)) else lerp(glow, unlit, (past / GLOW_AHEAD).coerceAtMost(1f))
     }
+    val glowStart = edge - GLOW_BEHIND
+    val glowEnd = edge + GLOW_AHEAD
     for (row in 0 until layout.lineCount) {
         val from = layout.getLineStart(row)
         val to = layout.getLineEnd(row, visibleEnd = true)
         val left = layout.getLineLeft(row)
         val width = layout.getLineRight(row) - left
         if (width <= 0) continue
-        val stops = listOf(from.toFloat(), edge - GLOW_BEHIND, edge, edge + GLOW_AHEAD, to.toFloat()).map { letter ->
-            val at = letter.coerceIn(from.toFloat(), to.toFloat())
-            ((layout.xOf(at, to) - left) / width).coerceIn(0f, 1f) to colorAt(at)
-        }
-        val brush = Brush.horizontalGradient(*stops.toTypedArray(), startX = left, endX = left + width)
-        clipRect(left = -size.width, right = size.width * 2, top = layout.getLineTop(row), bottom = layout.getLineBottom(row)) {
-            drawText(layout, brush, Offset.Zero)
+        val top = layout.getLineTop(row)
+        val bottom = layout.getLineBottom(row)
+        clipRect(left = -size.width, right = size.width * 2, top = top, bottom = bottom) {
+            when {
+                to <= glowStart -> drawText(layout, color = lit, topLeft = Offset.Zero)
+                from >= glowEnd -> drawText(layout, color = unlit, topLeft = Offset.Zero)
+                else -> {
+                    val f = from.toFloat()
+                    val t = to.toFloat()
+                    fun stop(letter: Float): Pair<Float, Color> {
+                        val at = letter.coerceIn(f, t)
+                        return ((layout.xOf(at, to) - left) / width).coerceIn(0f, 1f) to colorAt(at)
+                    }
+                    val brush = Brush.horizontalGradient(
+                        stop(f), stop(glowStart), stop(edge), stop(glowEnd), stop(t),
+                        startX = left, endX = left + width,
+                    )
+                    drawText(layout, brush, Offset.Zero)
+                }
+            }
         }
     }
 }

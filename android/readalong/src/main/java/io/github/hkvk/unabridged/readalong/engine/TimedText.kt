@@ -35,8 +35,11 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
         internal const val SMALLEST_GAP_MS = 1_000L
 
         /** Puts [pieces] together. Stretches that nearly touch count as one, as such a gap holds no words. */
-        internal fun of(pieces: List<Piece>): TimedText {
-            val sorted = pieces.sortedBy { it.fromMs }
+        internal fun of(pieces: List<Piece>): TimedText =
+            ofBroken(pieces.sortedBy { it.fromMs }.map { TimedPiece(it.fromMs, it.toMs, it.lines) })
+
+        /** Like [of], from pieces already sorted by [TimedPiece.fromMs] and broken into lines (no raw words retained). */
+        internal fun ofBroken(sorted: List<TimedPiece>): TimedText {
             val heard = mutableListOf<Stretch>()
             val lines = mutableListOf<TimedLine>()
             for (piece in sorted) {
@@ -59,7 +62,7 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
 data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true) {
     val startMs: Long get() = words.first().startMs
 
-    val text: String get() = words.joinToString(" ") { it.text }
+    val text: String by lazy(LazyThreadSafetyMode.PUBLICATION) { words.joinToString(" ") { it.text } }
 
     /** Whether a sentence stops with it, and not only the audio it was written from. */
     internal val closes: Boolean get() = ending(words.last().text) in SENTENCE_ENDS
@@ -73,6 +76,9 @@ data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true) {
 data class TimedWord(val text: String, val startMs: Long, val endMs: Long)
 
 internal data class Stretch(val fromMs: Long, val toMs: Long)
+
+/** A transcribed stretch kept only as broken lines, so raw [HeardWord]s can be freed right away. */
+internal class TimedPiece(val fromMs: Long, val toMs: Long, val lines: List<TimedLine>)
 
 /** The last of [count] starts, which are in order, at or before [positionMs]; -1 when there is none. */
 private inline fun lastStarted(count: Int, positionMs: Long, startOf: (Int) -> Long): Int {

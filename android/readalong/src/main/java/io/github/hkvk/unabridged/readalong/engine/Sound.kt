@@ -19,7 +19,8 @@ internal fun quietestEnd(samples: FloatArray): Int {
     return (first + quietest + PAUSE_STEPS / 2) * STEP
 }
 
-internal fun isSilent(samples: FloatArray): Boolean = sqrt(energy(samples, 0, samples.size) / samples.size) < SILENCE
+internal fun isSilent(samples: FloatArray, count: Int = samples.size): Boolean =
+    count <= 0 || sqrt(energy(samples, 0, count) / count) < SILENCE
 
 private fun energy(samples: FloatArray, from: Int, to: Int): Float {
     var sum = 0f

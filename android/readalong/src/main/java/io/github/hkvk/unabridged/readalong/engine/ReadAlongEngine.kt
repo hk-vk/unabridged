@@ -78,11 +78,11 @@ class ReadAlongEngine(
 
         override suspend fun write(next: NextPiece): Piece = quietly {
             val heard = read(next)
-            val samples = if (next.open) heard.copyOf(quietestEnd(heard)) else heard
-            val toMs = if (samples.size < heard.size) next.fromMs + samples.size * 1000L / SPEECH_RATE else next.toMs
-            if (samples.size < SHORTEST || isSilent(samples)) return@quietly Piece(next.fromMs, toMs, emptyList())
+            val used = if (next.open) quietestEnd(heard) else heard.size
+            val toMs = if (used < heard.size) next.fromMs + used * 1000L / SPEECH_RATE else next.toMs
+            if (used < SHORTEST || isSilent(heard, used)) return@quietly Piece(next.fromMs, toMs, emptyList())
             val transcriber = transcriber ?: Transcriber.open(models.file(narration.language.model), THREADS).also { transcriber = it }
-            val transcript = transcriber.transcribe(samples, narration.language)
+            val transcript = transcriber.transcribe(heard, narration.language, used)
             Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
         }
 

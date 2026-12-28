@@ -40,8 +40,9 @@ internal fun keepAhead(
     scribe: Scribe,
     elsewhere: CoroutineContext,
 ): Flow<Following> = flow {
-    val pieces = saved.read().toMutableList()
-    var text = TimedText.of(pieces)
+    // Drop raw HeardWords right away so a long book doesn't keep every word twice in memory.
+    val pieces = saved.read().sortedBy { it.fromMs }.mapTo(mutableListOf()) { TimedPiece(it.fromMs, it.toMs, it.lines) }
+    var text = TimedText.ofBroken(pieces)
     var problem: IOException? = null
     var retryMs = FIRST_RETRY_MS
     var filling = true
@@ -75,8 +76,10 @@ internal fun keepAhead(
                 scribe.write(next)
             } ?: continue
             saved.add(piece)
-            pieces += piece
-            text = TimedText.of(pieces)
+            val broken = TimedPiece(piece.fromMs, piece.toMs, piece.lines)
+            val insertAt = pieces.indexOfLast { it.fromMs <= broken.fromMs } + 1
+            pieces.add(insertAt, broken)
+            text = TimedText.ofBroken(pieces)
             problem = null
             retryMs = FIRST_RETRY_MS
         } catch (error: IOException) {
