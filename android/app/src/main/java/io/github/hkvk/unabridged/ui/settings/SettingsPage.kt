@@ -129,11 +129,9 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
     val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
     val triggerUpdate = {
         when (update) {
-            is UpdateState.Available -> app.updates.download()
-            is UpdateState.Ready -> app.updates.install(context)
+            is UpdateState.Available, is UpdateState.Downloading, is UpdateState.Ready -> sheet.show(Sheet.Update)
             else -> app.updates.checkNow()
         }
-        Unit
     }
     LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
         item { SettingsTitle("Settings", motion::back) }

@@ -205,9 +205,9 @@ private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) 
     UpdateState.Idle -> SettingsRow(R.drawable.ic_download, "Check for updates", onClick = onClick)
     UpdateState.Checking -> RowFrame(R.drawable.ic_download, "Checking for updates", null, null) {}
     UpdateState.UpToDate -> SettingsRow(R.drawable.ic_tick, "Up to date", version, onClick = onClick)
-    is UpdateState.Available -> SettingsRow(R.drawable.ic_download, "Update available", state.info.version, "Tap to download", onClick = onClick)
-    is UpdateState.Downloading -> RowFrame(R.drawable.ic_download, "Downloading ${state.version}", null, "${(state.progress * 100).toInt()}%") {}
-    is UpdateState.Ready -> SettingsRow(R.drawable.ic_download, "Install update", state.version, "Verified · tap to install", onClick = onClick)
+    is UpdateState.Available -> SettingsRow(R.drawable.ic_download, "Update available", state.info.version, "Tap to view and update", onClick = onClick)
+    is UpdateState.Downloading -> SettingsRow(R.drawable.ic_download, "Downloading ${state.info.version}", "${(state.progress * 100).toInt()}%", onClick = onClick)
+    is UpdateState.Ready -> SettingsRow(R.drawable.ic_download, "Install update", state.info.version, "Verified · tap to install", onClick = onClick)
     is UpdateState.Failed -> SettingsRow(R.drawable.ic_download, "Check for updates", note = state.message, onClick = onClick)
 }
 
@@ -216,10 +216,10 @@ private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) 
 fun UpdateBanner(state: UpdateState, onClick: () -> Unit, onDismiss: () -> Unit) {
     val colors = LocalPageColors.current
     val haptics = LocalHapticFeedback.current
-    val (title, subtitle, trailingText, canDismiss, clickable) = when (state) {
-        is UpdateState.Available -> UpdateBannerText("Update available · ${state.info.version}", "Tap to download", null, canDismiss = true, clickable = true)
-        is UpdateState.Downloading -> UpdateBannerText("Downloading ${state.version}", "Verifying once finished", "${(state.progress * 100).toInt()}%", canDismiss = false, clickable = false)
-        is UpdateState.Ready -> UpdateBannerText("Ready to install · ${state.version}", "Verified · tap to install", null, canDismiss = true, clickable = true)
+    val (title, subtitle, trailingText, canDismiss) = when (state) {
+        is UpdateState.Available -> UpdateBannerText("Update available · ${state.info.version}", "See what’s new and update", null, canDismiss = true)
+        is UpdateState.Downloading -> UpdateBannerText("Downloading ${state.info.version}", "Verifying once finished", "${(state.progress * 100).toInt()}%", canDismiss = false)
+        is UpdateState.Ready -> UpdateBannerText("Ready to install · ${state.info.version}", "Verified · tap to install", null, canDismiss = true)
         else -> return
     }
     Row(
@@ -228,7 +228,7 @@ fun UpdateBanner(state: UpdateState, onClick: () -> Unit, onDismiss: () -> Unit)
             .clip(RoundedCornerShape(24.dp))
             .background(colors.fill)
             .border(1.dp, colors.hairline, RoundedCornerShape(24.dp))
-            .then(if (clickable) Modifier.pressable(pressedScale = 0.98f, onClick = onClick) else Modifier)
+            .pressable(pressedScale = 0.98f, onClick = onClick)
             .heightIn(min = 64.dp)
             .padding(start = 16.dp, end = if (canDismiss) 8.dp else 16.dp, top = 10.dp, bottom = 10.dp),
         Arrangement.spacedBy(12.dp),
@@ -273,5 +273,4 @@ private data class UpdateBannerText(
     val subtitle: String,
     val trailingText: String?,
     val canDismiss: Boolean,
-    val clickable: Boolean,
 )

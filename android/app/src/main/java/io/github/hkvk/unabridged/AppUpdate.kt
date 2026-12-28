@@ -46,8 +46,8 @@ sealed interface UpdateState {
     data object Checking : UpdateState
     data object UpToDate : UpdateState
     data class Available(val info: UpdateInfo) : UpdateState
-    data class Downloading(val version: String, val progress: Float) : UpdateState
-    data class Ready(val version: String, val file: File) : UpdateState
+    data class Downloading(val info: UpdateInfo, val progress: Float) : UpdateState
+    data class Ready(val info: UpdateInfo, val file: File) : UpdateState
     data class Failed(val message: String) : UpdateState
 }
 
@@ -64,6 +64,9 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
 
     private val _dismissedVersion = MutableStateFlow(prefs.getString("dismissedVersion", null))
     val dismissedVersion: StateFlow<String?> = _dismissedVersion.asStateFlow()
+
+    @Volatile
+    private var awaitingInstallPermission = false
 
     val hasUpdate: Boolean
         get() = hasUpdateBadge(_state.value, _dismissedVersion.value)
@@ -90,7 +93,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
     fun dismiss() {
         val version = when (val current = _state.value) {
             is UpdateState.Available -> current.info.version
-            is UpdateState.Ready -> current.version
+            is UpdateState.Ready -> current.info.version
             else -> return
         }
         prefs.edit { putString("dismissedVersion", version) }
@@ -104,7 +107,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
             prefs.edit { remove("dismissedVersion") }
             _dismissedVersion.value = null
         }
-        _state.value = UpdateState.Downloading(info.version, 0f)
+        _state.value = UpdateState.Downloading(info, 0f)
         scope.launch {
             _state.value = withContext(Dispatchers.IO) { downloadAndVerify(info) }
         }
@@ -121,15 +124,18 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
             return false
         }
         if (!from.packageManager.canRequestPackageInstalls()) {
+            awaitingInstallPermission = true
             val allow = Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${from.packageName}".toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 from.startActivity(allow)
             } catch (_: ActivityNotFoundException) {
+                awaitingInstallPermission = false
                 _state.value = UpdateState.Failed("Allow installing updates from Unabridged in your phone’s settings.")
             }
             return false
         }
+        awaitingInstallPermission = false
         val uri = FileProvider.getUriForFile(from, "${from.packageName}.pdfs", ready.file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -142,6 +148,17 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
             _state.value = UpdateState.Failed("This phone has no app installer available.")
             false
         }
+    }
+
+    /** Continues launching the installer automatically once the user returns from granting "Install unknown apps". */
+    fun resumeInstallIfPermitted(from: Context): Boolean {
+        if (!awaitingInstallPermission) return false
+        if (_state.value !is UpdateState.Ready) {
+            awaitingInstallPermission = false
+            return false
+        }
+        if (!from.packageManager.canRequestPackageInstalls()) return false
+        return install(from)
     }
 
     private suspend fun runCheck(quiet: Boolean) {
@@ -225,7 +242,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
                             output.write(buffer, 0, n)
                             sha.update(buffer, 0, n)
                             if (total > 0) {
-                                _state.value = UpdateState.Downloading(info.version, (received.toFloat() / total).coerceIn(0f, 1f))
+                                _state.value = UpdateState.Downloading(info, (received.toFloat() / total).coerceIn(0f, 1f))
                             }
                         }
                     }
@@ -245,7 +262,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
                     part.copyTo(target, overwrite = true)
                     part.delete()
                 }
-                UpdateState.Ready(info.version, target)
+                UpdateState.Ready(info, target)
             } finally {
                 connection.disconnect()
             }
@@ -331,7 +348,7 @@ fun androidAssetName(version: String): String = "Unabridged-$version-android-arm
 /** Whether the red badge on the Home/Library Account icon should appear for [state]. */
 fun hasUpdateBadge(state: UpdateState, dismissedVersion: String?): Boolean = when (state) {
     is UpdateState.Available -> state.info.version != dismissedVersion
-    is UpdateState.Ready -> state.version != dismissedVersion
+    is UpdateState.Ready -> state.info.version != dismissedVersion
     else -> false
 }
 
@@ -339,6 +356,20 @@ fun hasUpdateBadge(state: UpdateState, dismissedVersion: String?): Boolean = whe
 fun isUpdatePromoted(state: UpdateState, dismissedVersion: String?): Boolean = when (state) {
     is UpdateState.Downloading -> true
     else -> hasUpdateBadge(state, dismissedVersion)
+}
+
+/** Pulls the human-readable "what's new" lines from GitHub release notes, stopping before Install/Commits footers. */
+fun extractUpdateHighlights(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    val lines = mutableListOf<String>()
+    for (line in raw.lineSequence()) {
+        val trimmed = line.trim()
+        if (trimmed.startsWith("## ") || trimmed.startsWith("SHA-256:")) break
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+        val cleaned = trimmed.removePrefix("- ").removePrefix("* ").replace("**", "").trim()
+        if (cleaned.isNotEmpty()) lines += cleaned
+    }
+    return lines
 }
 
 /** Extracts the Android semver from an `android-v<version>` tag, ignoring desktop `v<version>` tags. */

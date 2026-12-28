@@ -102,7 +102,8 @@ class AppUpdateTest {
 
     @Test
     fun `dismissing a version hides its badge and top banner until a newer version arrives`() {
-        val available = UpdateState.Available(UpdateInfo("0.1.1", androidAssetName("0.1.1"), "https://example.com/a.apk"))
+        val v1 = UpdateInfo("0.1.1", androidAssetName("0.1.1"), "https://example.com/a.apk")
+        val available = UpdateState.Available(v1)
         assertTrue(hasUpdateBadge(available, dismissedVersion = null))
         assertTrue(isUpdatePromoted(available, dismissedVersion = null))
 
@@ -113,13 +114,34 @@ class AppUpdateTest {
         assertTrue(hasUpdateBadge(newer, dismissedVersion = "0.1.1"))
         assertTrue(isUpdatePromoted(newer, dismissedVersion = "0.1.1"))
 
-        val downloading = UpdateState.Downloading("0.1.1", 0.4f)
+        val downloading = UpdateState.Downloading(v1, 0.4f)
         assertFalse(hasUpdateBadge(downloading, dismissedVersion = "0.1.1"))
         assertTrue(isUpdatePromoted(downloading, dismissedVersion = "0.1.1"))
 
-        val ready = UpdateState.Ready("0.1.1", File("a.apk"))
+        val ready = UpdateState.Ready(v1, File("a.apk"))
         assertTrue(hasUpdateBadge(ready, dismissedVersion = null))
         assertFalse(hasUpdateBadge(ready, dismissedVersion = "0.1.1"))
+    }
+
+    @Test
+    fun `extractUpdateHighlights keeps user-facing notes and drops install and commit footers`() {
+        val raw = """
+            - **Faster Read Along.** Uses far less memory.
+            - **Search filters.** Hides podcasts by default.
+
+            ## Install on Android
+
+            Download the APK below.
+
+            SHA-256: `abc`
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "Faster Read Along. Uses far less memory.",
+                "Search filters. Hides podcasts by default.",
+            ),
+            extractUpdateHighlights(raw),
+        )
     }
 
     @Test

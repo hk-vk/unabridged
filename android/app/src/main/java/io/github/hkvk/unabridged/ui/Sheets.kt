@@ -28,6 +28,7 @@ import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
 import io.github.hkvk.unabridged.ui.sheet.SupportSheet
+import io.github.hkvk.unabridged.ui.sheet.UpdateSheet
 import io.github.hkvk.unabridged.ui.sheet.ViewSheet
 import io.github.hkvk.unabridged.ui.sheet.forSheet
 
@@ -63,6 +64,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             return QuestionSheet(state, state.question ?: return, colors)
         }
         Sheet.Support -> return SupportSheet(state, pageColors)
+        Sheet.Update -> return UpdateSheet(state, app.updates, pageColors)
         Sheet.Discord -> {
             val sharing by app.discord.sharing.collectAsStateWithLifecycle()
             val speed by app.settings.speed.collectAsStateWithLifecycle()
