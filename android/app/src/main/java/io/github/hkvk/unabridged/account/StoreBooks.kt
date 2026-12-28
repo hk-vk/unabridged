@@ -5,7 +5,8 @@ import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Catalogue
 import java.io.File
 
-private const val MAX_SEEN = 200
+/** More than the longest pages show together. A book that falls out loses its cover. */
+private const val MAX_SEEN = 2_000
 
 /** Books of Audible's store that the pages have shown, so their covers are found by id like any other book's. */
 class StoreBooks(private val catalogue: Catalogue) {

@@ -32,7 +32,7 @@ fun Exploring(app: UnabridgedApp, state: ExploreState, edges: PageEdges, glassBe
         state.showFor(account)
         state.front.fetch(
             catalogue.explore().onEach { store ->
-                app.storeBooks.saw(store.picks.map { it.book } + store.newReleases + store.popular)
+                app.storeBooks.saw(store.picks.map { it.book } + store.newReleases + store.popular + store.bestSellers)
             },
         )
     }
