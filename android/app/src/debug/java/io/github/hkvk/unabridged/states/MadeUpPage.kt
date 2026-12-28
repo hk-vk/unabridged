@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.book.LibraryView
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Shelf
@@ -54,7 +55,7 @@ val madeUpShelf = Shelf(
 
 /** A page as the app lays it out, with [tab] null for search. Nothing on it can be pressed, because its actions are the real ones. */
 @Composable
-fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolean = false) {
+fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolean = false, view: LibraryView = LibraryView()) {
     val app = LocalContext.current.app
     val scope = rememberCoroutineScope()
     val actions = rememberBookActions(app, remember { Stage(scope, SettingsMotion(scope)) })
@@ -71,7 +72,7 @@ fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolea
             Tab.Home -> HomePage(
                 shelf, whyEmpty, null, 1f, edges, rememberLazyListState(), rememberPagerState { shelf.cards.size }, behind, actions, refreshing,
             )
-            Tab.Library -> LibraryPage(shelf, whyEmpty, 1f, edges, rememberLazyGridState(), behind, actions, refreshing)
+            Tab.Library -> LibraryPage(shelf, whyEmpty, view, 1f, edges, rememberLazyGridState(), behind, actions, refreshing)
             null -> SearchPage(shelf, whyEmpty, "", edges, behind, actions, refreshing)
         }
         Box(Modifier.fillMaxSize().pointerInput(Unit) {})

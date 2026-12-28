@@ -31,8 +31,8 @@ fun BookTile(book: Listing, note: String, onClick: () -> Unit, modifier: Modifie
     }
 
 @Composable
-fun BookRow(book: Listing, onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 7.dp),
+fun BookRow(book: Listing, onClick: () -> Unit, modifier: Modifier = Modifier, note: String? = null) = Row(
+    modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 7.dp),
     Arrangement.spacedBy(14.dp),
     Alignment.CenterVertically,
 ) {
@@ -40,13 +40,14 @@ fun BookRow(book: Listing, onClick: () -> Unit) = Row(
     Column {
         Text(book.title, Type.rowTitle, maxLines = 2)
         Text(book.author, Type.small, color = LocalPageColors.current.soft, maxLines = 1)
+        if (note != null) Text(note, Type.caption, color = LocalPageColors.current.soft, maxLines = 1)
     }
 }
 
 /** "44%, 6 hr 12 min left", or the length of a book not started. */
 fun progressNote(book: Listing, speed: Float): String = when {
     book.book == null -> downloadNote(book.download)
-    book.place == null -> spokenTime((book.lengthMs / speed).roundToLong())
-    book.place.finished -> "Finished"
+    book.finished -> "Finished"
+    !book.inProgress -> spokenTime((book.lengthMs / speed).roundToLong())
     else -> "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"
 }

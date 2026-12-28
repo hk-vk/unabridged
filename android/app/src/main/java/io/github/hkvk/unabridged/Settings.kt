@@ -4,6 +4,9 @@ import android.app.UiModeManager
 import android.content.Context
 import android.os.Build
 import androidx.core.content.edit
+import io.github.hkvk.unabridged.book.Filter
+import io.github.hkvk.unabridged.book.LibraryView
+import io.github.hkvk.unabridged.book.Sort
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +24,15 @@ class Settings(private val context: Context) {
 
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
+
+    private val _libraryView = MutableStateFlow(
+        LibraryView(
+            Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
+            Filter.entries.find { it.name == saved.getString("libraryFilter", null) } ?: Filter.All,
+            saved.getBoolean("libraryAsList", false),
+        ),
+    )
+    val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
 
     var lastBookId: String?
         get() = saved.getString("lastBook", null)
@@ -43,6 +55,15 @@ class Settings(private val context: Context) {
                     Appearance.Dark -> UiModeManager.MODE_NIGHT_YES
                 },
             )
+        }
+    }
+
+    fun setLibraryView(view: LibraryView) {
+        _libraryView.value = view
+        saved.edit {
+            putString("librarySort", view.sort.name)
+            putString("libraryFilter", view.filter.name)
+            putBoolean("libraryAsList", view.asList)
         }
     }
 

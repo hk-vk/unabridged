@@ -19,6 +19,7 @@ import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
+import io.github.hkvk.unabridged.ui.sheet.ViewSheet
 import io.github.hkvk.unabridged.ui.sheet.forSheet
 
 /** The sheet that is up, if any. */
@@ -30,6 +31,10 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
     val pageColors = LocalPageColors.current.forSheet()
     when (state.sheet) {
         Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
+        Sheet.View -> {
+            val view by app.settings.libraryView.collectAsStateWithLifecycle()
+            return ViewSheet(state, view, pageColors, app.settings::setLibraryView)
+        }
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
         Sheet.AccountBook -> {
             val shelf by app.shelf.collectAsStateWithLifecycle()

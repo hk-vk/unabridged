@@ -23,7 +23,8 @@ data class Listing(
     val audible: AudibleBook? = null,
     val download: Download? = null,
 ) {
-    val inProgress: Boolean get() = place != null && !place.finished
+    val finished: Boolean get() = place?.finished == true
+    val inProgress: Boolean get() = positionMs > 0
 
     /** How far into the book the listener is. A finished book starts over. */
     val positionMs: Long get() = place?.takeUnless { it.finished }?.positionMs ?: 0

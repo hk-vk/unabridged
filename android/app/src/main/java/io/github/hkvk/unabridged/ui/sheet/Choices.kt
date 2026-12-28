@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -17,6 +18,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Icon
@@ -27,7 +29,8 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 @Composable
 fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, onChoose: (Int) -> Unit) =
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        labels.indices.chunked(3).forEach { row ->
+        val rows = labels.indices.chunked(3)
+        rows.forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { index ->
                     val isChosen = index == chosen
@@ -41,11 +44,13 @@ fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, onChoose: (Int
                         val weight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium
                         Text(
                             labels[index],
-                            Type.button.copy(fontWeight = weight, fontFeatureSettings = "tnum"),
+                            Type.button.copy(fontWeight = weight, fontFeatureSettings = "tnum", textAlign = TextAlign.Center),
+                            Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                             color = if (isChosen) colors.onChosen else colors.text,
                         )
                     }
                 }
+                if (rows.size > 1) repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }

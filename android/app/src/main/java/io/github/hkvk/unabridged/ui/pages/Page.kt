@@ -42,6 +42,9 @@ fun PageHeader(
     glassBehind: Backdrop,
     onAccount: () -> Unit,
     onAdd: (() -> Unit)? = null,
+    onView: (() -> Unit)? = null,
+    /** Some books are left out, which the view button's colour gives away. */
+    filtered: Boolean = false,
     /** Shows that newer books are being looked for while the known ones stay. */
     refreshing: Boolean = false,
 ) = Row(
@@ -53,6 +56,9 @@ fun PageHeader(
     Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
     AnimatedVisibility(refreshing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
         WorkingArc(colors.soft, Modifier.padding(end = 10.dp).semantics { contentDescription = "Looking for new books" })
+    }
+    if (onView != null) {
+        IconButton(R.drawable.ic_sort, "Sort and filter", if (filtered) colors.accent else colors.ink, onView, size = 48.dp, iconSize = 22.dp)
     }
     if (onAdd != null) IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 48.dp, iconSize = 22.dp)
     IconButton(

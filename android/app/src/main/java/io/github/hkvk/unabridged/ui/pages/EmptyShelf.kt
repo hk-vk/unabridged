@@ -23,6 +23,7 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -74,6 +75,22 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
         "No books yet",
         "Your Audible library is empty. You can add M4B, M4A and MP3 books that are on this phone.",
     ) { SolidButton("Add books", actions::addBooks) }
+}
+
+/** The library has books, but none that [filter] keeps. */
+@Composable
+fun NothingKept(filter: Filter, actions: BookActions) {
+    val (title, text) = when (filter) {
+        Filter.All -> return
+        Filter.InProgress -> "Nothing in progress" to "Books you start listening to show here."
+        Filter.Finished -> "No finished books" to "Books you finish show here."
+        Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
+        Filter.OnThisPhone -> "Nothing on this phone yet" to "Download a book from your library to listen without a connection."
+        Filter.YourFiles -> "No files of your own yet" to "You can add M4B, M4A and MP3 books that are on this phone."
+    }
+    Explained(title, text) {
+        if (filter == Filter.YourFiles) SolidButton("Add books", actions::addBooks) else SolidButton("Show all books", actions::showAllBooks)
+    }
 }
 
 @Composable

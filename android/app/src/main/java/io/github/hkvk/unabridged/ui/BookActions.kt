@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -94,6 +95,10 @@ class BookActions(
     private fun listingOf(book: Book): Listing? = app.shelf.value?.books?.find { it.id == book.id }
 
     fun addBooks() = stage.sheet.show(Sheet.AddBooks)
+
+    fun chooseView() = stage.sheet.show(Sheet.View)
+
+    fun showAllBooks() = app.settings.setLibraryView(app.settings.libraryView.value.copy(filter = Filter.All))
 
     fun openSettings() = stage.settings.open()
 

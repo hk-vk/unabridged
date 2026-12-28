@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -32,6 +33,7 @@ import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 private val NO_BOOKS = Shelf(emptyList())
@@ -65,6 +67,9 @@ fun Pages(
 ) {
     val shelved by app.shelf.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
+    val libraryView by app.settings.libraryView.collectAsStateWithLifecycle()
+    // Books in a new order are looked at from the first one.
+    LaunchedEffect(Unit) { app.settings.libraryView.drop(1).collect { state.library.scrollToItem(0) } }
     val account by app.audible.account.collectAsStateWithLifecycle()
     val accountBooks by app.audible.library.books.collectAsStateWithLifecycle()
     val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
@@ -91,7 +96,7 @@ fun Pages(
             HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)
         }
         Showing(dock.tab == Tab.Library && !dock.searching) {
-            LibraryPage(shelf, whyEmpty, speed, edges, state.library, colorsBehind, actions, showsRefresh)
+            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh)
         }
         Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, edges, colorsBehind, actions, showsRefresh) }
     }
