@@ -106,7 +106,21 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
     }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
     private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.state(language.model).flatMapLatest { model ->
-        if (model == ModelState.Ready) read(wanted, language) else flowOf(ReadAlongState.NeedsSpeech(language, model))
+        if (model == ModelState.Ready) read(wanted, language) else readSaved(wanted, language, ReadAlongState.NeedsSpeech(language, model))
+    }
+
+    /** Shows what was written before where the voice is, and [otherwise] everywhere else. */
+    private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: ReadAlongState): Flow<ReadAlongState> = flow {
+        val text = engine.saved(narrationOf(wanted, language))
+        val reading = ReadAlongState.Reading(text, note = null, timesWords = language == SpokenLanguage.English)
+        while (true) {
+            emit(if (text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs })) reading else otherwise)
+            delay(LOOK_EVERY_MS)
+        }
+    }.distinctUntilChanged()
+
+    private fun narrationOf(wanted: Wanted, language: SpokenLanguage) = with(wanted.book) {
+        Narration(id, language, parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }, chapters.map { it.startMs }, wanted.streamed)
     }
 
     /** Goes by the language Audible gives the book, and by English when it can't be asked. */
@@ -152,9 +166,7 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
                 delay(LOOK_EVERY_MS)
             }
         }.flowOn(Dispatchers.Main.immediate)
-        val parts = book.parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }
-        val narration = Narration(book.id, language, parts, book.chapters.map { it.startMs }, streamed)
-        val following = engine.follow(narration, needsPhone) { withContext(Dispatchers.Main.immediate) { playback.positionMs } }
+        val following = engine.follow(narrationOf(wanted, language), needsPhone) { withContext(Dispatchers.Main.immediate) { playback.positionMs } }
         return combine(following, playback.now.map { it?.playing == true }.distinctUntilChanged(), audible.downloads.all) { now, playing, downloads ->
             val problem = now.problem?.let(::audibleProblem)
             if (streamed && now.text.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {

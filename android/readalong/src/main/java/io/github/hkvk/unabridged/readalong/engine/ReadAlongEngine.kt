@@ -46,7 +46,7 @@ class ReadAlongEngine(
      */
     fun follow(narration: Narration, needsPhone: Flow<Boolean>, place: suspend () -> Long): Flow<Following> = flow {
         Work(narration).use { work ->
-            val saved = SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
+            val saved = savedText(narration)
             val lengths = narration.parts.map { it.lengthMs }
             // Streaming only fetches what will be played.
             val chapterStarts = if (narration.streamed) emptyList() else narration.chapterStarts
@@ -54,6 +54,12 @@ class ReadAlongEngine(
             emitAll(keepAhead(saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
         }
     }.distinctUntilChanged().flowOn(worker)
+
+    /** The text written before. It takes no model to read. */
+    suspend fun saved(narration: Narration): TimedText = withContext(worker) { TimedText.of(savedText(narration).read()) }
+
+    private fun savedText(narration: Narration) =
+        SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
 
     /** Deletes what was written of a book. */
     suspend fun forget(id: String) {
