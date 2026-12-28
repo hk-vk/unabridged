@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -73,7 +74,13 @@ fun FeedbackPage(speed: Float, onBack: () -> Unit, inside: PaddingValues) {
                     field()
                 },
             )
-            DetailsChoice(withDetails, details.joinToString(" · ")) { withDetails = !withDetails }
+        }
+        Box(Modifier.padding(vertical = 14.dp)) {
+            SettingsGroup(null, listOf({
+                SwitchRow(R.drawable.ic_more, "Include app details", withDetails, details.joinToString(" · ")) { withDetails = !withDetails }
+            }))
+        }
+        Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
             problem?.let { Text(it, Type.body, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, colors.accent) }
             SolidButton("Continue in browser") {
                 val text = message.text.toString()
@@ -89,22 +96,8 @@ fun FeedbackPage(speed: Float, onBack: () -> Unit, inside: PaddingValues) {
     }
 }
 
-@Composable
-private fun DetailsChoice(on: Boolean, details: String, onToggle: () -> Unit) = Row(
-    Modifier.fillMaxWidth().pressable(role = Role.Checkbox, pressedScale = 0.98f, onClick = onToggle)
-        .semantics { toggleableState = ToggleableState(on) }.heightIn(min = 56.dp),
-    Arrangement.spacedBy(14.dp),
-    Alignment.CenterVertically,
-) {
-    val colors = LocalPageColors.current
-    Column(Modifier.weight(1f)) {
-        Text("Include app details", Type.button)
-        Text(details, Type.small, color = colors.soft)
-    }
-    Icon(if (on) R.drawable.ic_tick else R.drawable.ic_cancel, if (on) colors.accent else colors.soft, 22.dp)
-}
-
-private fun openInBrowser(context: Context, address: String): Boolean = try {
+/** False when there is no browser. */
+fun openInBrowser(context: Context, address: String): Boolean = try {
     context.startActivity(Intent(Intent.ACTION_VIEW, address.toUri()))
     true
 } catch (_: ActivityNotFoundException) {

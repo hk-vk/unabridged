@@ -57,7 +57,6 @@ import io.github.hkvk.unabridged.ui.player.rememberPlayHead
 import io.github.hkvk.unabridged.ui.settings.SettingsMotion
 import io.github.hkvk.unabridged.ui.settings.SettingsPage
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
-import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.welcome.WelcomeLayer
 import io.github.hkvk.unabridged.ui.welcome.WelcomeState
 import kotlinx.coroutines.flow.StateFlow
@@ -146,7 +145,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         }
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
 
-    SettingsPage(app, stage.settings, PageEdges(top, bottom), onSignOut = { stage.sheet.show(Sheet.SignOut) })
+    SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet)
     LifecycleResumeEffect(app) {
         app.accountWork.refresh()
         onPauseOrDispose {}

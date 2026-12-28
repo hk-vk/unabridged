@@ -40,8 +40,9 @@ import io.github.hkvk.unabridged.ui.sheet.SheetState
 fun ReadingLook.textStyle(): TextStyle =
     Type.readLine.copy(fontFamily = font.family, fontWeight = font.weight, fontSize = READING_SIZES[size].sp)
 
+/** Without a [bookId] there is no spoken language to ask about. */
 @Composable
-fun ReadingSheet(state: SheetState, choices: ReadingChoices, bookId: String, colors: SheetColors, onLanguage: () -> Unit) {
+fun ReadingSheet(state: SheetState, choices: ReadingChoices, bookId: String?, colors: SheetColors, onLanguage: () -> Unit) {
     val look by choices.look.collectAsStateWithLifecycle()
     val languages by choices.languages.collectAsStateWithLifecycle()
     SheetHost(state, "Text", colors) {
@@ -60,7 +61,7 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, bookId: String, col
                 val style = Type.section.copy(fontFamily = font.family, fontWeight = font.weight)
                 OneOf(font.label, font.note, font == look.font, colors, style) { choices.setLook(look.copy(font = font)) }
             }
-            item {
+            if (bookId != null) item {
                 OneOf("Spoken language", (languages[bookId] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = onLanguage)
             }
         }

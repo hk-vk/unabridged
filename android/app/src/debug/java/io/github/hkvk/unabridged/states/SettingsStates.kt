@@ -1,0 +1,79 @@
+package io.github.hkvk.unabridged.states
+
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.Appearance
+import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.Store
+import io.github.hkvk.unabridged.readalong.ReadingLook
+import io.github.hkvk.unabridged.readalong.engine.SpeechModel
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.settings.AboutGroup
+import io.github.hkvk.unabridged.ui.settings.AccountGroup
+import io.github.hkvk.unabridged.ui.settings.AppearanceGroup
+import io.github.hkvk.unabridged.ui.settings.DownloadedBook
+import io.github.hkvk.unabridged.ui.settings.DownloadedBooksPage
+import io.github.hkvk.unabridged.ui.settings.DownloadsGroup
+import io.github.hkvk.unabridged.ui.settings.FeedbackPage
+import io.github.hkvk.unabridged.ui.settings.NotificationsGroup
+import io.github.hkvk.unabridged.ui.settings.ReadAlongGroup
+import io.github.hkvk.unabridged.ui.settings.SettingsTitle
+import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
+import io.github.hkvk.unabridged.ui.settings.speechRow
+import io.github.hkvk.unabridged.ui.settings.summed
+import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
+import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SheetState
+import io.github.hkvk.unabridged.ui.sheet.forSheet
+
+private val inside = PaddingValues(top = 56.dp, bottom = 48.dp)
+private val signedIn = Account.SignedIn("Sample Listener", Store("in", "India"))
+private val kept = List(4) { DownloadedBook("made-up-$it", madeUpShelf.books[it].title, (620L - it * 130) * 1_000_000) }
+
+/** The settings, where every switch works but changes nothing real. */
+val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
+    "settings" to { MadeUpSettings(signedIn) },
+    "settings-signed-out" to { MadeUpSettings(Account.SignedOut) },
+    "settings-audible-signed-out" to { MadeUpSettings(signedIn, signedOutByAudible = true) },
+    "downloads" to { DownloadedBooksPage(kept, {}, {}, inside) },
+    "downloads-none" to { DownloadedBooksPage(emptyList(), {}, {}, inside) },
+    "downloads-remove" to { Removing() },
+    "whats-new" to { WhatsNewPage(LocalContext.current.app.assets, {}, {}, inside) },
+    "feedback" to { FeedbackPage(1f, {}, inside) },
+)
+
+@Composable
+private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false) {
+    var appearance by remember { mutableStateOf(Appearance.Auto) }
+    var look by remember { mutableStateOf(ReadingLook()) }
+    var wifiOnly by remember { mutableStateOf(true) }
+    var sleepTimer by remember { mutableStateOf(true) }
+    var playing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    LazyColumn(contentPadding = inside) {
+        item { SettingsTitle("Settings") {} }
+        item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
+        item { AppearanceGroup(appearance) { appearance = it } }
+        item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
+        item { DownloadsGroup(wifiOnly, { wifiOnly = it }, summed(kept, context)) {} }
+        item { NotificationsGroup(sleepTimer, playing, { sleepTimer = !sleepTimer }) { playing = !playing } }
+        item { AboutGroup("0.1.0", {}, {}, {}, {}) }
+    }
+}
+
+@Composable
+private fun Removing() {
+    val scope = rememberCoroutineScope()
+    val sheet = remember { SheetState(scope).apply { show(Sheet.RemoveDownload) } }
+    DownloadedBooksPage(kept, {}, {}, inside)
+    RemoveDownloadSheet(sheet, kept[0].title, LocalPageColors.current.forSheet()) {}
+}

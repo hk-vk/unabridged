@@ -20,6 +20,7 @@ import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
 import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
+import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
@@ -45,6 +46,12 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.AllBookmarks -> {
             val colors = if (now != null && stage.player.stage != DOCKED) rememberBookColors(now.book).forSheet() else pageColors
             return Bookmarks(app, stage, null, colors, actions)
+        }
+        // From the settings it is about no book in particular.
+        Sheet.Reading -> if (stage.settings.isOpen) return ReadingSheet(state, app.readAlong.choices, null, pageColors) {}
+        Sheet.RemoveDownload -> {
+            val book = remember(state.about) { app.shelf.value?.books?.find { it.id == state.about } } ?: return
+            return RemoveDownloadSheet(state, book.title, pageColors) { actions.removeDownload(book) }
         }
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
         Sheet.AccountBook -> {

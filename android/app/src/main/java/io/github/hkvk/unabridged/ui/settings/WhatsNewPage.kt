@@ -14,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -34,6 +35,6 @@ fun WhatsNewPage(assets: AssetManager, onBack: () -> Unit, onFeedback: () -> Uni
                 Text(change.body, Type.body, color = soft)
             }
         }
-        item { SettingsRow("Send feedback", "Tell the developer what works and what doesn’t", onFeedback) }
+        item { SettingsGroup(null, listOf({ SettingsRow(R.drawable.ic_more, "Send feedback", onClick = onFeedback) })) }
     }
 }

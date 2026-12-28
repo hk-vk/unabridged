@@ -57,8 +57,20 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         _all.value = emptyMap()
     }
 
+    /** Whether downloads wait for a network that isn't paid by the megabyte. Set it before anything starts. */
+    @Volatile
+    var wifiOnly = false
+
+    /** Moves the downloads of [books] that aren't done over to [wifiOnly] as it is now. */
+    fun reschedule(books: List<AudibleBook>) = books
+        .filter { book -> _all.value[book.asin].let { it is Download.Waiting || it is Download.Running } }
+        .forEach {
+            pause(it.asin)
+            start(it)
+        }
+
     /** Downloads [book], or goes on where it stopped. Call it for a tap, while the app shows. */
-    fun start(book: AudibleBook, wifiOnly: Boolean = false) {
+    fun start(book: AudibleBook) {
         val asin = book.asin
         if (shelf == null || _all.value[asin].let { it != null && it !is Download.Paused }) return
         val total = wanted.value[asin]?.totalBytes ?: 0

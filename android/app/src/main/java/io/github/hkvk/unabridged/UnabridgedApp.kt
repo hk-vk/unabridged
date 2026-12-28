@@ -5,6 +5,7 @@ import android.content.Context
 import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.AccountWork
+import io.github.hkvk.unabridged.account.DownloadChoices
 import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Book
@@ -43,6 +44,7 @@ class UnabridgedApp : Application() {
     val scope = MainScope()
     val settings by lazy { Settings(this) }
     val audible by lazy { Audible.get(this) }
+    val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
     val covers by lazy {
         Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } }
@@ -74,6 +76,7 @@ class UnabridgedApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        downloadChoices
         sleepAlert.start(scope)
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
     }

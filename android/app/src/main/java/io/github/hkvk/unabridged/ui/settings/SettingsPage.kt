@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -45,11 +48,16 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.PageEdges
+import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SheetState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** The desktop app's. */
+private const val SPONSOR_URL = "https://github.com/sponsors/hk-vk"
+
 @Composable
-fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, onSignOut: () -> Unit) {
+fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, sheet: SheetState) {
     if (motion.shown == 0f && !motion.isOpen) return
     val colors = LocalPageColors.current
     Box(
@@ -64,9 +72,11 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, o
         Alignment.TopCenter,
     ) {
         val inside = PaddingValues(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp)
+        val list = rememberLazyListState()
         when (motion.screen) {
-            SettingsScreen.Main -> Main(app, motion, onSignOut, inside)
+            SettingsScreen.Main -> Main(app, motion, sheet, list, inside)
             SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
+            SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside)
             SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
             SettingsScreen.Feedback -> {
                 val speed by app.settings.speed.collectAsStateWithLifecycle()
@@ -88,94 +98,65 @@ fun SettingsTitle(text: String, onBack: () -> Unit) = Row(
 }
 
 @Composable
-private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Unit, inside: PaddingValues) {
-    val appearance by app.settings.appearance.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
+private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, list: LazyListState, inside: PaddingValues) {
+    val context = LocalContext.current
+    LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), list, inside) {
         item { SettingsTitle("Settings", motion::back) }
         item {
-            Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
-                Text("Appearance", Type.section, Modifier.semantics { heading() })
-                AppearanceChoice(appearance, app.settings::setAppearance)
-                if (appearance == Appearance.Auto) Text("Follows your phone.", Type.small, color = LocalPageColors.current.soft)
+            val account by app.audible.account.collectAsStateWithLifecycle()
+            val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
+            val signIn = { motion.open(SettingsScreen.SignIn) }
+            AccountGroup(account, fetchProblem == Problem.SignedOut, signIn, { app.accountWork.signOut(signIn) }, { sheet.show(Sheet.SignOut) })
+        }
+        item {
+            val appearance by app.settings.appearance.collectAsStateWithLifecycle()
+            AppearanceGroup(appearance, app.settings::setAppearance)
+        }
+        item {
+            val choices = app.readAlong.choices
+            val look by choices.look.collectAsStateWithLifecycle()
+            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models))
+        }
+        item {
+            val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()
+            DownloadsGroup(wifiOnly, app.downloadChoices::setWifiOnly, summed(rememberDownloadedBooks(app), context)) {
+                motion.open(SettingsScreen.Downloads)
             }
         }
-        item { AccountRows(app, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
-        item { SpeechRows(app.readAlong.models) }
-        item { LiveUpdatesRow(app) }
-        item { SettingsRow("What’s new", "What changed in this version") { motion.open(SettingsScreen.WhatsNew) } }
-        item { SettingsRow("Send feedback", "Tell the developer what works and what doesn’t") { motion.open(SettingsScreen.Feedback) } }
-        item { SettingsRow("Licences", "The fonts, icons and code this app uses") { motion.open(SettingsScreen.Licences) } }
+        item { Notifications(app) }
         item {
-            Text(
-                "Unabridged ${BuildConfig.VERSION_NAME}",
-                Type.small,
-                Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                LocalPageColors.current.soft,
+            AboutGroup(
+                BuildConfig.VERSION_NAME,
+                onWhatsNew = { motion.open(SettingsScreen.WhatsNew) },
+                onFeedback = { motion.open(SettingsScreen.Feedback) },
+                onSupport = { openInBrowser(context, SPONSOR_URL) },
+                onLicences = { motion.open(SettingsScreen.Licences) },
             )
         }
     }
 }
 
 @Composable
-private fun AccountRows(app: UnabridgedApp, onSignIn: () -> Unit, onSignOut: () -> Unit) {
-    val account by app.audible.account.collectAsStateWithLifecycle()
-    val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
-    Column(Modifier.padding(top = 28.dp)) {
-        Text("Audible", Type.section, Modifier.padding(horizontal = 20.dp).semantics { heading() })
-        when (val current = account) {
-            Account.Loading -> Text("One moment", Type.body, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), LocalPageColors.current.soft)
-            Account.SignedOut -> SettingsRow("Sign in to Audible", "See the books you own beside your own files", onSignIn)
-            is Account.SignedIn -> {
-                val who = current.name?.let { "Signed in as $it" } ?: "Signed in"
-                Text("$who, ${current.store.name}", Type.body, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), LocalPageColors.current.soft)
-                if (fetchProblem == Problem.SignedOut) {
-                    SettingsRow("Sign in again", "Audible signed you out, so it sends no new books") { app.accountWork.signOut(onSignIn) }
-                }
-                SettingsRow("Sign out", "Your Audible books leave this app", onSignOut)
-            }
-        }
-    }
+private fun rememberDownloadedBooks(app: UnabridgedApp): List<DownloadedBook> {
+    val shelf by app.shelf.collectAsStateWithLifecycle()
+    return remember(shelf) { downloadedBooks(shelf?.books.orEmpty()) }
 }
 
+/** Looks again on return, as the phone's settings may have changed. */
 @Composable
-private fun AppearanceChoice(chosen: Appearance, onChoose: (Appearance) -> Unit) {
-    val colors = LocalPageColors.current
-    Row(Modifier.fillMaxWidth().background(colors.fill, RoundedCornerShape(20.dp)).padding(4.dp)) {
-        Appearance.entries.forEach { choice ->
-            val isChosen = choice == chosen
-            Box(
-                Modifier.weight(1f).pressable(role = Role.RadioButton) { onChoose(choice) }
-                    .semantics { selected = isChosen }
-                    .then(if (isChosen) Modifier.background(colors.solid, RoundedCornerShape(16.dp)) else Modifier)
-                    .heightIn(min = 48.dp),
-                Alignment.Center,
-            ) { Text(choice.name, Type.button, color = if (isChosen) colors.onSolid else colors.ink) }
-        }
-    }
-}
-
-/** Only there when something is switched off. The switches are in the phone's settings, so it looks again on return. */
-@Composable
-private fun LiveUpdatesRow(app: UnabridgedApp) {
-    var isOn by remember { mutableStateOf(app.liveUpdates.isOn) }
+private fun Notifications(app: UnabridgedApp) {
+    val access = app.liveUpdates
+    val playing by app.settings.playingAlert.collectAsStateWithLifecycle()
+    var sleepTimer by remember { mutableStateOf(access.isOn) }
+    var allowed by remember { mutableStateOf(access.notificationsOn) }
     LifecycleResumeEffect(Unit) {
-        isOn = app.liveUpdates.isOn
+        sleepTimer = access.isOn
+        allowed = access.notificationsOn
         onPauseOrDispose {}
     }
-    if (isOn) return
-    if (app.liveUpdates.notificationsOn) {
-        SettingsRow("Turn on live updates", "Shows the sleep timer in the status bar", app.liveUpdates::openSettings)
-    } else {
-        SettingsRow("Turn on notifications", "Shows the sleep timer outside the app", app.liveUpdates::openSettings)
+    NotificationsGroup(sleepTimer, playing && allowed, access::openSettings) {
+        if (allowed) app.settings.setPlayingAlert(!playing) else access.openSettings()
     }
-}
-
-@Composable
-fun SettingsRow(label: String, note: String, onClick: () -> Unit) = Column(
-    Modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
-) {
-    Text(label, Type.button)
-    Text(note, Type.small, color = LocalPageColors.current.soft)
 }
 
 @Composable
