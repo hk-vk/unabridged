@@ -49,6 +49,7 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.lerp
 import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -154,20 +155,27 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
     }
 }
 
+/** Where the title starts in read along, beside the small cover, and what the two buttons after it take. */
+private const val READING_TITLE_LEFT = 86f
+private const val READING_BUTTONS = 112f
+
 @Composable
 private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout, color: Color) {
     // Beside the cover it stays as it is.
     val reading = { if (layout.sideBySide) 0f else motion.reading }
+    // Read along puts its buttons at the end of this line. The words shrink on the way, so they get more of their own size.
+    val room = layout.left * 2 + layout.width - READING_TITLE_LEFT - READING_BUTTONS
+    fun edge(size: Float) = lerp(layout.width, room / size, reading())
     Column(
         Modifier.offset(layout.left.dp, layout.titleTop.dp).width(layout.width.dp).graphicsLayer {
             if (layout.sideBySide) return@graphicsLayer
-            translationX = motion.reading * (86 - layout.left) * density
+            translationX = motion.reading * (READING_TITLE_LEFT - layout.left) * density
             translationY = motion.reading * (layout.readingTitleTop - layout.titleTop) * density
         },
     ) {
         BasicText(
             now.book.title,
-            Modifier.shrinking { 1 - reading() * 0.36f },
+            Modifier.shrinking { 1 - reading() * 0.36f }.fadedPast { edge(0.64f) },
             Type.playerTitle.copy(color = color),
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
@@ -175,7 +183,7 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
         )
         val quiet = color.copy(alpha = 0.84f)
         Column(
-            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }
+            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }.fadedPast { edge(0.87f) }
                 .graphicsLayer { translationY = reading() * -11 * density },
         ) {
             Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
