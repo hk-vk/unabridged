@@ -19,25 +19,31 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import io.github.hkvk.unabridged.BuildConfig
@@ -49,51 +55,81 @@ import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.SolidButton
+import kotlinx.coroutines.launch
 
-/** Writes a message here, and hands it to the browser to be sent from there. */
+/** Sends a message to the developer, who alone can read it. */
 @Composable
 fun FeedbackPage(speed: Float, onBack: () -> Unit, inside: PaddingValues) {
-    val context = LocalContext.current
-    val colors = LocalPageColors.current
     val message = rememberTextFieldState()
+    val replyTo = rememberTextFieldState()
     var withDetails by rememberSaveable { mutableStateOf(true) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var sent by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     // Plain facts, never a book title, a name or an account.
-    val details = listOf("Unabridged ${BuildConfig.VERSION_NAME}", "Android ${Build.VERSION.RELEASE}", Build.MODEL, speedName(speed))
+    val details = mapOf(
+        "version" to BuildConfig.VERSION_NAME,
+        "os" to "Android ${Build.VERSION.RELEASE}, ${Build.MODEL}",
+        "arch" to Build.SUPPORTED_ABIS.first(),
+        "speed" to speedName(speed),
+    )
     Column(Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(inside)) {
         SettingsTitle("Send feedback", onBack)
+        if (sent) return@Column Sent(replyTo.text.isNotBlank(), onBack)
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
-            BasicTextField(
-                message,
-                Modifier.fillMaxWidth().background(colors.fill, RoundedCornerShape(20.dp)).heightIn(min = 160.dp).padding(16.dp)
-                    .semantics { contentDescription = "Feedback message" },
-                textStyle = Type.body.copy(color = colors.ink),
-                cursorBrush = SolidColor(colors.accent),
-                decorator = { field ->
-                    if (message.text.isEmpty()) Text("What’s working, what isn’t, or what you’d like to see", Type.body, color = colors.soft)
-                    field()
-                },
-            )
+            Field(message, "Feedback message", "What’s working, what isn’t, or what you’d like to see", Modifier.heightIn(min = 160.dp))
+            Field(replyTo, "Email address, optional", "Email, only if you’d like a reply", isEmail = true)
         }
         Box(Modifier.padding(vertical = 14.dp)) {
             SettingsGroup(null, listOf({
-                SwitchRow(R.drawable.ic_more, "Include app details", withDetails, details.joinToString(" · ")) { withDetails = !withDetails }
+                SwitchRow(R.drawable.ic_more, "Include app details", withDetails, details.values.joinToString(" · ")) { withDetails = !withDetails }
             }))
         }
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
-            problem?.let { Text(it, Type.body, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, colors.accent) }
-            SolidButton("Continue in browser") {
-                val text = message.text.toString()
-                val shared = if (withDetails) details else emptyList()
-                problem = feedbackProblem(text, shared)
-                    ?: if (openInBrowser(context, feedbackAddress(text, shared))) null else "Sending feedback needs a web browser on this phone."
+            problem?.let { Text(it, Type.body, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, LocalPageColors.current.accent) }
+            SolidButton(if (sending) "Sending…" else "Send") {
+                if (sending) return@SolidButton
+                sending = true
+                scope.launch {
+                    problem = send(Feedback(message.text.toString(), replyTo.text.toString(), if (withDetails) details else emptyMap()))
+                    sending = false
+                    sent = problem == null
+                }
             }
-            Text(
-                "It opens as a new issue on GitHub, where you can read it over before you send it. You need a GitHub account, and anyone can read what you post there.",
-                Type.small, color = colors.soft,
-            )
+            Text("It’s read by the developer, and it’s never made public.", Type.small, color = LocalPageColors.current.soft)
         }
     }
+}
+
+@Composable
+private fun Sent(mayReply: Boolean, onDone: () -> Unit) = Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(10.dp)) {
+    Text("Thank you!", Type.section, Modifier.semantics { heading() })
+    Text(
+        if (mayReply) "Your feedback was sent. It’s read by the developer, who may reply by email. It’s never made public."
+        else "Your feedback was sent. It’s read by the developer, and it’s never made public.",
+        Type.body, Modifier.padding(bottom = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, LocalPageColors.current.soft,
+    )
+    SolidButton("Done", onDone)
+}
+
+@Composable
+private fun Field(text: TextFieldState, name: String, hint: String, modifier: Modifier = Modifier, isEmail: Boolean = false) {
+    val colors = LocalPageColors.current
+    BasicTextField(
+        text,
+        Modifier.fillMaxWidth().background(colors.fill, RoundedCornerShape(20.dp)).then(modifier).padding(16.dp).semantics { contentDescription = name },
+        textStyle = Type.body.copy(color = colors.ink),
+        cursorBrush = SolidColor(colors.accent),
+        keyboardOptions = if (isEmail) KeyboardOptions(keyboardType = KeyboardType.Email) else KeyboardOptions(KeyboardCapitalization.Sentences),
+        lineLimits = if (isEmail) TextFieldLineLimits.SingleLine else TextFieldLineLimits.Default,
+        decorator = { field ->
+            Box {
+                if (text.text.isEmpty()) Text(hint, Type.body, color = colors.soft)
+                field()
+            }
+        },
+    )
 }
 
 /** False when there is no browser. */
