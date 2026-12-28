@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audible_finish_sign_in">Page not found? Tap to finish signing in</string>
+    <string name="audible_sign_in_first">Sign in to Amazon first. Tap this when the page can’t be found.</string>
+</resources>
