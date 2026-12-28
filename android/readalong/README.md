@@ -3,7 +3,7 @@ Turns a book's narration into text with times, on the phone. No audio leaves it.
 
 ## Using it
 ```kotlin
-val engine = ReadAlongEngine(context, scope) { MediaExtractorCompat(extractors, dataSources) }
+val engine = ReadAlongEngine(context, scope, isBuffering) { MediaExtractorCompat(extractors, dataSources) }
 
 engine.models.state(language.model)     // Missing, Downloading or Ready
 engine.models.download(language.model)  // goes on where it stopped, and checks the file
@@ -17,6 +17,7 @@ engine.forget(book.id)                  // deletes a book's text
 
 - **Give it the player's extractors and data sources.** The times then agree with the player's, and downloaded Audible books open too. It needs files on the phone, so don't pass it a streamed book.
 - **`follow` works only while it is collected,** and only once the model is `Ready`. It throws an `IOException` when the audio or the model can't be read. What it wrote is kept.
+- **`isBuffering` is a flow that says when the player waits for audio.** The engine then stops at once, and does that piece again later. It also runs at low priority with two threads, because a test with four made a stream stall.
 - **Text can have gaps.** It starts at the listener's place and doesn't go back for what was skipped. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
 - **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone or a dark screen.
 
@@ -41,7 +42,7 @@ Checked on 2026-12-28 against each project's own documentation.
 - **The first three** run through [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), so one library covers them. It is MIT, as is ggml inside it. Desktop runs Whisper through whisper.cpp, which is built on ggml too. Whisper's lines are enough for read along: desktop shares a line's time out over its words.
 - **Weights:** both Parakeets are CC BY 4.0, so the app must credit NVIDIA, and Moondream for Ultra. Whisper's are MIT from OpenAI; the converted file says Apache 2.0.
 
-**Chosen:** Parakeet 110M with 2 threads for English, Whisper small for the 15 other languages desktop offers. Ultra is left out: it was slower and is a much larger download.
+**Chosen:** Parakeet 110M with 2 threads for English, Whisper small, also with 2, for the 15 other languages desktop offers. Ultra is left out: it was slower and is a much larger download.
 
 Totals from the first runs on one phone, for a clip of 273 seconds read by a computer voice, with loading and decoding included:
 
@@ -52,6 +53,8 @@ Totals from the first runs on one phone, for a clip of 273 seconds read by a com
 | Parakeet Ultra | 4 | 62 |
 | Whisper small | 4 | 120 |
 | Parakeet 110M | 4 | 223, with the phone locked for at least part of it |
+
+With the screen on, unplugged and cool, Parakeet 110M with 2 threads takes 18 seconds without loading: 14.8 times as fast as the narration, at most 747 MB of memory and times for every word. Whisper small with 4 threads is 2.9 times as fast as the narration, needs 569 MB and gives times for lines only. With 2 threads it has not been measured.
 
 Whether a locked phone really is that slow is still being measured.
 

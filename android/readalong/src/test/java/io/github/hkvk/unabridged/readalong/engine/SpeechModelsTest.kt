@@ -36,7 +36,6 @@ class SpeechModelsTest {
         url = "http://127.0.0.1:${server.address.port}/model",
         bytes = bytes.size.toLong(),
         sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
-        threads = 1,
     )
 
     @After

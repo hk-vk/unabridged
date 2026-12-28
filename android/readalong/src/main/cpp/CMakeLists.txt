@@ -40,7 +40,8 @@ function(add_engine name arch)
     target_link_libraries(${name} PRIVATE -Wl,--start-group ${BINARY_DIR}/src/libtranscribe.a
         ${BINARY_DIR}/ggml/src/libggml.a ${BINARY_DIR}/ggml/src/libggml-cpu.a ${BINARY_DIR}/ggml/src/libggml-base.a
         -Wl,--end-group)
-    target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+    # The app can only strip libraries when it has the NDK too. Unstripped, each takes 44 MB instead of 3.
+    target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--strip-all)
 endfunction()
 
 add_engine(readalong armv8-a)

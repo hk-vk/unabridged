@@ -19,8 +19,13 @@ import kotlinx.coroutines.withContext
 /** The text so far. [rest] says why it isn't growing, unless there is enough of it already. */
 data class Following(val text: TimedText, val rest: Rest?)
 
-/** Writes down what a narrator says, on the phone, a little ahead of the listener. */
-class ReadAlongEngine(context: Context, scope: CoroutineScope, private val newExtractor: () -> MediaExtractorCompat) {
+/** Writes down what a narrator says, on the phone, a little ahead of the listener. Stops while the player [isBuffering]. */
+class ReadAlongEngine(
+    context: Context,
+    scope: CoroutineScope,
+    private val isBuffering: Flow<Boolean>,
+    private val newExtractor: () -> MediaExtractorCompat,
+) {
     val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope)
 
     private val folder = File(context.filesDir, "readalong")
@@ -54,7 +59,7 @@ class ReadAlongEngine(context: Context, scope: CoroutineScope, private val newEx
                     work.close()
                     delay(LOOK_EVERY_MS)
                 } else {
-                    val piece = work.transcribe(next)
+                    val piece = givingWay(isBuffering) { quietly { work.transcribe(next) } } ?: continue
                     saved.add(piece)
                     pieces += piece
                     text = TimedText.of(pieces)
@@ -77,13 +82,12 @@ class ReadAlongEngine(context: Context, scope: CoroutineScope, private val newEx
         private var readerPart = -1
 
         suspend fun transcribe(next: NextPiece): Piece {
-            val heard = quietly { readerOf(next.part).read(next.fromMs - next.partStartMs, next.toMs - next.partStartMs) }
+            val heard = readerOf(next.part).read(next.fromMs - next.partStartMs, next.toMs - next.partStartMs)
             val samples = if (next.open) heard.copyOf(quietestEnd(heard)) else heard
             val toMs = if (samples.size < heard.size) next.fromMs + samples.size * 1000L / SPEECH_RATE else next.toMs
             if (samples.size < SHORTEST || isSilent(samples)) return Piece(next.fromMs, toMs, emptyList())
-            val model = narration.language.model
-            val transcriber = transcriber ?: Transcriber.open(models.file(model), model.threads).also { transcriber = it }
-            val transcript = quietly { transcriber.transcribe(samples, narration.language) }
+            val transcriber = transcriber ?: Transcriber.open(models.file(narration.language.model), THREADS).also { transcriber = it }
+            val transcript = transcriber.transcribe(samples, narration.language)
             return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
         }
 
@@ -105,11 +109,11 @@ class ReadAlongEngine(context: Context, scope: CoroutineScope, private val newEx
         }
     }
 
-    /** Lets playback and the screen go first. A lower priority still would confine the work to the slowest cores. */
+    /** Lets playback and the screen go first. The model's own threads take this priority over. */
     private inline fun <T> quietly(work: () -> T): T {
         val thread = Process.myTid()
         val usual = Process.getThreadPriority(thread)
-        Process.setThreadPriority(thread, usual + STEP_BACK)
+        Process.setThreadPriority(thread, LOW)
         try {
             return work()
         } finally {
@@ -119,7 +123,12 @@ class ReadAlongEngine(context: Context, scope: CoroutineScope, private val newEx
 
     private companion object {
         const val LOOK_EVERY_MS = 1_000L
-        const val STEP_BACK = 5
+
+        /** The lowest that isn't confined to the slowest cores. */
+        const val LOW = Process.THREAD_PRIORITY_BACKGROUND - 1
+
+        /** More made a stream stall. */
+        const val THREADS = 2
         const val SHORTEST = SPEECH_RATE / 2
     }
 }

@@ -56,7 +56,7 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
 
     // Opens files as the player does, so the times agree.
     private val sources = audible.dataSources(DefaultDataSource.Factory(context))
-    private val engine = ReadAlongEngine(context, scope) { MediaExtractorCompat(audioExtractors(), sources) }
+    private val engine = ReadAlongEngine(context, scope, playback.now.map { it?.loading == true }) { MediaExtractorCompat(audioExtractors(), sources) }
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
