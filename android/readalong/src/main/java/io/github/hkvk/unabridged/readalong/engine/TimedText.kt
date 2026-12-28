@@ -4,11 +4,41 @@ package io.github.hkvk.unabridged.readalong.engine
 class TimedText internal constructor(val lines: List<TimedLine>, private val heard: List<Stretch>) {
     /** The same text with a line for each sentence, however long. */
     fun bySentence(): TimedText {
-        val sentences = mutableListOf<TimedLine>()
-        for (line in lines) {
-            if (line.opens || sentences.isEmpty()) sentences += line else sentences[sentences.lastIndex] = sentences.last() + line
+        val sentences = ArrayList<TimedLine>(lines.size)
+        var i = 0
+        while (i < lines.size) {
+            val first = lines[i]
+            var j = i + 1
+            while (j < lines.size && !lines[j].opens) j++
+            if (j == i + 1) {
+                sentences += first
+            } else {
+                var totalWords = 0
+                for (k in i until j) totalWords += lines[k].words.size
+                val merged = ArrayList<TimedWord>(totalWords)
+                for (k in i until j) merged.addAll(lines[k].words)
+                sentences += TimedLine(merged, first.opens)
+            }
+            i = j
         }
         return TimedText(sentences, heard)
+    }
+
+    /** Appends [piece] in chronological order without re-walking every earlier piece. */
+    internal fun appending(piece: TimedPiece): TimedText {
+        val last = heard.lastOrNull()
+        val goesOn = last != null && piece.fromMs <= last.toMs + SMALLEST_GAP_MS
+        val cutsSentence = goesOn && lines.lastOrNull()?.closes == false
+        val nextLines = ArrayList<TimedLine>(lines.size + piece.lines.size).apply {
+            addAll(lines)
+            piece.lines.forEachIndexed { index, line -> add(if (index == 0 && cutsSentence) line.copy(opens = false) else line) }
+        }
+        val nextHeard = ArrayList<Stretch>(heard.size + 1).apply {
+            addAll(heard)
+            if (last != null && goesOn) set(lastIndex, Stretch(last.fromMs, maxOf(last.toMs, piece.toMs)))
+            else add(Stretch(piece.fromMs, piece.toMs))
+        }
+        return TimedText(nextLines, nextHeard)
     }
 
     /** The line being read at [positionMs], or the first one before any has started. */

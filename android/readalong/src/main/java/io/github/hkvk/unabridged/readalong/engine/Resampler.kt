@@ -12,10 +12,10 @@ const val SPEECH_RATE = 16_000
 internal class Resampler(private val rate: Int) {
     private val filters = Array(PHASES) { phase -> filter(phase.toDouble() / PHASES) }
 
-    fun resample(input: FloatArray): FloatArray {
-        if (rate == SPEECH_RATE) return input
+    fun resample(input: FloatArray, count: Int = input.size): FloatArray {
+        if (rate == SPEECH_RATE) return if (count == input.size) input else input.copyOf(count)
         val step = rate.toDouble() / SPEECH_RATE
-        return FloatArray((input.size.toLong() * SPEECH_RATE / rate).toInt()) { index ->
+        return FloatArray((count.toLong() * SPEECH_RATE / rate).toInt()) { index ->
             val position = index * step
             val center = position.toInt()
             val filter = filters[((position - center) * PHASES).toInt()]
@@ -23,7 +23,7 @@ internal class Resampler(private val rate: Int) {
             var weight = 0f
             for (tap in 0 until TAPS) {
                 val at = center - RADIUS + 1 + tap
-                if (at in input.indices) {
+                if (at in 0 until count) {
                     sum += input[at] * filter[tap]
                     weight += filter[tap]
                 }

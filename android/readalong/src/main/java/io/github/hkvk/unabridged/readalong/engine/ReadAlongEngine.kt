@@ -88,6 +88,7 @@ class ReadAlongEngine(
 
         /** The model takes the most memory. An open book stays open, as finding the way around it again costs more. */
         override fun pause() {
+            reader?.freeBuffer()
             transcriber?.close()
             transcriber = null
         }

@@ -77,9 +77,15 @@ internal fun keepAhead(
             } ?: continue
             saved.add(piece)
             val broken = TimedPiece(piece.fromMs, piece.toMs, piece.lines)
-            val insertAt = pieces.indexOfLast { it.fromMs <= broken.fromMs } + 1
-            pieces.add(insertAt, broken)
-            text = TimedText.ofBroken(pieces)
+            val atEnd = pieces.isEmpty() || pieces.last().fromMs <= broken.fromMs
+            if (atEnd) {
+                pieces.add(broken)
+                text = text.appending(broken)
+            } else {
+                val insertAt = pieces.indexOfLast { it.fromMs <= broken.fromMs } + 1
+                pieces.add(insertAt, broken)
+                text = TimedText.ofBroken(pieces)
+            }
             problem = null
             retryMs = FIRST_RETRY_MS
         } catch (error: IOException) {

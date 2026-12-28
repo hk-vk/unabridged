@@ -33,6 +33,7 @@ import io.github.hkvk.unabridged.readalong.LinesAhead
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.kit.lerp
+import kotlin.math.roundToInt
 
 private const val HEARD = 0.62f
 private const val AHEAD = 0.46f
@@ -88,8 +89,9 @@ fun SpokenLine(
                 .graphicsLayer {
                     alpha = light * lerp(textUnder(veil), 1f, shown)
                     renderEffect = if (veil == LinesAhead.Blurred && shown < 1 && BLURS) {
-                        val radius = 7.dp.toPx() * (1 - shown)
-                        BlurEffect(radius, radius, TileMode.Decal)
+                        // Quantise to half-dp steps so revealing a line doesn't allocate dozens of distinct blur shaders.
+                        val step = ((1 - shown) * 14f).roundToInt()
+                        if (step > 0) BlurEffect(step * 0.5f * density, step * 0.5f * density, TileMode.Decal) else null
                     } else null
                 }
                 .drawWithContent {

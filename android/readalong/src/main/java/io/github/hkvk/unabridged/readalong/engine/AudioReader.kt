@@ -25,6 +25,8 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
     private val mime: String
     private var resampler: Resampler? = null
     private var resamplerRate = 0
+    /** Reused across consecutive pieces to avoid allocating a ~6 MB decode buffer every 30 seconds. */
+    private var decodeBuffer = FloatArray(0)
 
     init {
         try {
@@ -63,7 +65,15 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
         }
     }
 
-    override fun close() = extractor.release()
+    /** Releases the scratch decode buffer while keeping the extractor and its seek table open. */
+    fun freeBuffer() {
+        decodeBuffer = FloatArray(0)
+    }
+
+    override fun close() {
+        freeBuffer()
+        extractor.release()
+    }
 
     private fun mimeOf(track: Int) = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME).orEmpty()
 
@@ -85,7 +95,7 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
                 channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                 if (!hasShortSamples(codec.outputFormat)) throw IOException("These samples aren't 16-bit")
                 wanted = ((toUs - fromUs) * rate / 1_000_000).toInt()
-                mono = FloatArray(wanted)
+                mono = if (decodeBuffer.size >= wanted) decodeBuffer else FloatArray(wanted).also { decodeBuffer = it }
             }
             val frames = info.size / 2 / channels
             val early = ((fromUs - info.presentationTimeUs) * rate / 1_000_000).coerceIn(0, frames.toLong()).toInt()
@@ -97,13 +107,14 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
             codec.releaseOutputBuffer(index, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        if (rate == 0) return mono
-        val trimmed = if (size == mono.size) mono else mono.copyOf(size)
+        if (rate == 0) return FloatArray(0)
+        // Return a fresh copy only when rate == SPEECH_RATE (so the caller never aliases decodeBuffer).
+        if (rate == SPEECH_RATE) return mono.copyOf(size)
         val cached = resampler?.takeIf { resamplerRate == rate } ?: Resampler(rate).also {
             resampler = it
             resamplerRate = rate
         }
-        return cached.resample(trimmed)
+        return cached.resample(mono, size)
     }
 
     /** Hands the decoder its next packet. True once it has had the last one. */

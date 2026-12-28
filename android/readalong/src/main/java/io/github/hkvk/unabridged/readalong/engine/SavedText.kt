@@ -13,8 +13,6 @@ import kotlinx.serialization.json.Json
  * only ever cost the piece being written.
  */
 internal class SavedText(private val file: File) {
-    private val json = Json { ignoreUnknownKeys = true }
-
     fun read(): List<Piece> {
         if (!file.exists()) return emptyList()
         return file.useLines { lines ->
@@ -39,6 +37,8 @@ internal class SavedText(private val file: File) {
     }
 
     companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
         /** Lengths this close are the same recording: a stream and a download of it can differ a little. */
         private const val SAME_LENGTH_MS = 2_000L
 
