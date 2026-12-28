@@ -81,7 +81,7 @@ fun FullPlayer(
                 .graphicsLayer { hop(motion.reading, layout.readingScrubShift) },
         )
         PlayerControls(
-            now.playing, playback, colors,
+            now.playing, now.loading, playback, colors,
             Modifier.offset((layout.left - 12).dp, layout.controlsTop.dp).width((layout.width + 24).dp).graphicsLayer {
                 hop(motion.reading, layout.readingControlsShift)
                 val size = 1 - motion.reading * 0.12f

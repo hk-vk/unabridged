@@ -38,12 +38,12 @@ import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 
 @Composable
-fun PlayerControls(playing: Boolean, playback: Playback, colors: BookColors, modifier: Modifier = Modifier) {
+fun PlayerControls(playing: Boolean, loading: Boolean, playback: Playback, colors: BookColors, modifier: Modifier = Modifier) {
     val quiet = colors.onField.copy(alpha = 0.72f)
     Row(modifier.height(84.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconButton(R.drawable.ic_previous, "Previous chapter", quiet, playback::previousChapter, size = 56.dp, iconSize = 21.dp)
         SkipButton(R.drawable.ic_back_30, "Back 30 seconds", colors.onField, turn = -22f) { playback.skip(-SKIP_MS) }
-        PlayButton(playing, colors, playback::toggle, buttonSize = 78, iconSize = 36)
+        PlayButton(playing, colors, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
         SkipButton(R.drawable.ic_forward_30, "Forward 30 seconds", colors.onField, turn = 22f) { playback.skip(SKIP_MS) }
         IconButton(R.drawable.ic_next, "Next chapter", quiet, playback::nextChapter, size = 56.dp, iconSize = 21.dp)
     }
@@ -59,10 +59,11 @@ fun PlayButton(
     iconSize: Int,
     modifier: Modifier = Modifier,
     label: String = if (playing) "Pause" else "Play",
+    loading: Boolean = false,
 ) = Box(
     modifier.pressable(label, onClick = onClick).size(buttonSize.dp).background(colors.light, CircleShape),
     Alignment.Center,
-) { PlayPauseIcon(playing, colors.deep, iconSize.dp) }
+) { PlayPauseIcon(playing, loading, colors.deep, iconSize.dp) }
 
 /** Turns a little the way it skips while pressed. */
 @Composable

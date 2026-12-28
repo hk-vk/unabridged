@@ -45,6 +45,8 @@ data class NowPlaying(
     val book: Book,
     val chapterIndex: Int,
     val playing: Boolean,
+    /** Waiting for the book's sound, though the listener has pressed play. */
+    val loading: Boolean = false,
     /** Why the book can't play, in words for the listener. */
     val problem: String? = null,
 ) {
@@ -202,7 +204,7 @@ class Playback(
 
     private fun update() {
         val now = _now.value ?: return
-        _now.value = now.copy(chapterIndex = now.book.chapterIndexAt(positionMs), playing = exo.playWhenReady)
+        _now.value = now.copy(chapterIndex = now.book.chapterIndexAt(positionMs), playing = exo.playWhenReady, loading = exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING)
         sessionPlayer.refresh()
     }
 
@@ -263,6 +265,7 @@ class Playback(
                 sleep.turnOff()
                 _now.value?.let { places.finish(it.book) }
             }
+            update()
         }
 
         override fun onPlayerError(error: PlaybackException) {

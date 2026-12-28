@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -14,10 +15,13 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import io.github.hkvk.unabridged.ui.kit.Swap
 import io.github.hkvk.unabridged.ui.kit.lerp
+import io.github.hkvk.unabridged.ui.loading.WorkingArc
+import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 
 /** The two halves of a play triangle, and the pause bars they turn into, on a 24-unit grid. */
 private val playHalves = listOf(
@@ -28,6 +32,15 @@ private val pauseBars = listOf(
     floatArrayOf(6.9f, 5.8f, 8.7f, 5.8f, 8.7f, 18.2f, 6.9f, 18.2f),
     floatArrayOf(15.3f, 5.8f, 17.1f, 5.8f, 17.1f, 18.2f, 15.3f, 18.2f),
 )
+
+/** Nobody notices a shorter wait, and a sign that only blinks is worse than none. */
+private const val WAITING_MS = 300L
+
+/** Play or pause, or a turning arc once the book keeps the listener waiting. */
+@Composable
+fun PlayPauseIcon(playing: Boolean, loading: Boolean, color: Color, size: Dp) =
+    if (rememberTakingLong(loading, WAITING_MS)) WorkingArc(color, Modifier.semantics { contentDescription = "Loading" }, size)
+    else PlayPauseIcon(playing, color, size)
 
 @Composable
 fun PlayPauseIcon(playing: Boolean, color: Color, size: Dp, modifier: Modifier = Modifier) {
