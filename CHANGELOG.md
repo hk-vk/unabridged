@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Any book can be marked as finished.** Marking one failed if it wasn't among the 20 newest in your library, and it went back to In progress. If Audible can't be reached, your mark now stays until it's sent.
+
 ## 0.5.1
 
 - **See your library as covers.** Switch any list of your books between a list and a grid from the new View button beside search. Drag the slider to make the covers as small or as large as you like, and the reset button brings back the usual size.

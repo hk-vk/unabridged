@@ -343,6 +343,9 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             };
             library.listened = audible_listened(rt, client, &library.items);
             apply_audible_finished(rt, client, &mut library.items);
+            // Before sending: a mark Audible takes now is no longer pending,
+            // and the list read above doesn't have it yet.
+            apply_pending_finished(&mut library);
             let _ = write_json(&cache, &library);
             remember_account(&library.account_key);
             send_pending_finished(rt, client, &library.account_key);
@@ -440,10 +443,7 @@ fn send_pending_finished(rt: &tokio::runtime::Runtime, client: &Audible, key: &s
             });
             continue;
         };
-        let result = rt.block_on(client.set_finished(&parsed, finished));
-        // Sent, or a book the website has no button for (no longer in the
-        // library, say): either way, stop retrying.
-        if matches!(result, Ok(()) | Err(audible::Error::NotFound { .. })) {
+        if rt.block_on(client.set_finished(&parsed, finished)).is_ok() {
             update_pending_finished(key, |pending| {
                 if pending.get(&asin) == Some(&finished) {
                     pending.remove(&asin);
