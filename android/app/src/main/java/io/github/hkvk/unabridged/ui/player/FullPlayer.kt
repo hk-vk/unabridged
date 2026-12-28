@@ -81,7 +81,7 @@ fun FullPlayer(
         Heading(now, motion, layout, colors.onField)
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
-        if (isUp && !layout.sideBySide) Box(Modifier.placedWhile { showsWords }) {
+        if (isUp && layout.canRead) Box(Modifier.placedWhile { showsWords }) {
             ReadAlong(
                 readAlong, now.book.chapters, playback, head, motion, layout, colors,
                 onLook = { sheet.show(Sheet.Reading) },
@@ -91,26 +91,27 @@ fun FullPlayer(
         Scrubber(
             now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump,
             Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
-                .graphicsLayer { hop(motion.reading, layout.readingScrubShift) },
+                .graphicsLayer { if (!layout.sideBySide) hop(motion.reading, layout.readingScrubShift) },
         )
         PlayerControls(
             now.playing, now.loading, playback, colors,
             Modifier.offset((layout.left - 12).dp, layout.controlsTop.dp).width((layout.width + 24).dp).graphicsLayer {
+                if (layout.sideBySide) return@graphicsLayer
                 hop(motion.reading, layout.readingControlsShift)
                 val size = 1 - motion.reading * 0.12f
                 scaleX = size
                 scaleY = size
             },
         )
-        if (motion.stage != READING || motion.moving) {
+        if (layout.sideBySide || motion.stage != READING || motion.moving) {
             PlayerTools(
                 speedName(speed), sleep, colors.onField,
                 onSpeed = { sheet.show(Sheet.Speed) },
                 onSleep = { sheet.show(Sheet.Sleep) },
                 onChapters = { sheet.show(Sheet.Chapters) },
-                onReadAlong = if (layout.sideBySide) null else ({ motion.go(READING) }),
+                onReadAlong = if (layout.canRead) ({ motion.go(if (motion.stage == READING) PLAYER else READING) }) else null,
                 Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
-                    .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
+                    .graphicsLayer { if (!layout.sideBySide) alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
             )
         }
     }
@@ -141,7 +142,7 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
     }
     if (motion.stage == READING) {
         Row(
-            Modifier.fillMaxWidth().offset(y = (layout.readingCover.top + 4).dp).padding(end = 8.dp)
+            Modifier.fillMaxWidth().offset(y = (if (layout.sideBySide) layout.iconsTop else layout.readingCover.top + 4).dp).padding(end = 8.dp)
                 .graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
             Arrangement.End,
         ) {
@@ -155,15 +156,18 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
 
 @Composable
 private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout, color: Color) {
+    // Beside the cover it stays as it is.
+    val reading = { if (layout.sideBySide) 0f else motion.reading }
     Column(
         Modifier.offset(layout.left.dp, layout.titleTop.dp).width(layout.width.dp).graphicsLayer {
+            if (layout.sideBySide) return@graphicsLayer
             translationX = motion.reading * (86 - layout.left) * density
             translationY = motion.reading * (layout.readingTitleTop - layout.titleTop) * density
         },
     ) {
         BasicText(
             now.book.title,
-            Modifier.shrinking { 1 - motion.reading * 0.36f },
+            Modifier.shrinking { 1 - reading() * 0.36f },
             Type.playerTitle.copy(color = color),
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
@@ -171,13 +175,13 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
         )
         val quiet = color.copy(alpha = 0.84f)
         Column(
-            Modifier.padding(top = 6.dp).shrinking { 1 - motion.reading * 0.13f }
-                .graphicsLayer { translationY = motion.reading * -11 * density },
+            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }
+                .graphicsLayer { translationY = reading() * -11 * density },
         ) {
             Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
             val second = now.problem ?: now.book.narrator.ifEmpty { null }?.let { "Read by $it" }
             if (second != null) {
-                Text(second, Type.body, Modifier.graphicsLayer { alpha = (1 - motion.reading * 3).coerceAtLeast(0f) }, quiet, maxLines = 1)
+                Text(second, Type.body, Modifier.graphicsLayer { alpha = (1 - reading() * 3).coerceAtLeast(0f) }, quiet, maxLines = 1)
             }
         }
     }

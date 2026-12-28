@@ -20,6 +20,9 @@ data class PlayerLayout(
     val panelTop: Float,
     val panelOpenTop: Float,
     val panelHeight: Float,
+    val panelWidth: Float,
+    /** The room beside the words. */
+    val panelSide: Float,
     val readingCover: Rect,
     val readingTitleTop: Float,
     /** How far the scrubber and controls move down to clear the text. */
@@ -28,6 +31,9 @@ data class PlayerLayout(
 ) {
     /** How far a finger travels from the player to read along. */
     val readTravel: Float get() = panelTop - panelOpenTop
+
+    /** Whether lines of text fit. */
+    val canRead: Boolean get() = panelWidth >= NARROWEST_TEXT
 }
 
 private const val COVER_OVERLAP = 36f
@@ -35,6 +41,10 @@ private const val CONTROLS_STEP = 100f
 private const val TOOLS_HEIGHT = 48f
 private const val WIDEST_CONTENT = 480f
 private const val SHORTEST_COVER = 90f
+private const val NARROWEST_TEXT = 260f
+
+/** Enough to clear the camera on a phone lying on its side. */
+private const val SIDE_OF_TEXT = 44f
 
 fun playerLayout(
     width: Float,
@@ -75,6 +85,8 @@ fun playerLayout(
         panelTop = height,
         panelOpenTop = panelOpenTop,
         panelHeight = readingScrub - 10 - panelOpenTop,
+        panelWidth = width,
+        panelSide = left,
         readingCover = Rect(20f, topInset + 14, 76f, topInset + 70),
         readingTitleTop = topInset + 19,
         readingScrubShift = readingScrub - scrub,
@@ -110,9 +122,12 @@ private fun besideCover(
         controlsTop = controls,
         toolsTop = controls + CONTROLS_STEP * fit,
         panelTop = height,
-        panelOpenTop = height,
-        panelHeight = 0f,
-        readingCover = Rect.Zero,
+        // The words lie over the cover, and the controls stay where they are.
+        panelOpenTop = 0f,
+        panelHeight = height,
+        panelWidth = coverWidth,
+        panelSide = SIDE_OF_TEXT,
+        readingCover = Rect(0f, 0f, coverWidth, height),
         readingTitleTop = title,
         readingScrubShift = 0f,
         readingControlsShift = 0f,

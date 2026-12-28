@@ -60,6 +60,8 @@ fun SpokenLine(
     colors: BookColors,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** Null where a second tap means nothing, which lets a single tap act at once. */
+    onDoubleClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -76,7 +78,7 @@ fun SpokenLine(
     val veiled = moment == When.Ahead && veil != LinesAhead.Show
     Box(
         Modifier.fillMaxWidth()
-            .combinedClickable(null, null, onLongClickLabel = "Change the text", onLongClick = onLongClick, onClickLabel = "Play from here", onClick = onClick)
+            .combinedClickable(null, null, onLongClickLabel = "Change the text", onLongClick = onLongClick, onDoubleClick = onDoubleClick, onClickLabel = "Play from here", onClick = onClick)
             .then(modifier)
             .drawBehind { layout?.let { if (shown < 1) drawVeil(veil, line, it, colors.onField, 1 - shown) } },
     ) {

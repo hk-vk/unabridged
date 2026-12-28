@@ -29,6 +29,14 @@ class PlayerLayoutTest {
     }
 
     @Test
+    fun `a phone on its side reads over the cover, unless there is too little room for lines`() {
+        val wide = layout(800f, 360f)
+        assertTrue(wide.canRead)
+        assertTrue(wide.panelWidth <= wide.left)
+        assertFalse(layout(320f, 480f, 2f).canRead)
+    }
+
+    @Test
     fun `the docked cover is a square icon inside the player and before its title`() {
         val player = dockLayout(360f, 790f, 24f).player(0f)
         val cover = dockedCover(player)

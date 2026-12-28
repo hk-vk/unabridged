@@ -45,7 +45,7 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: 
         val open = motion.open
         val reading = motion.reading
         val at = lerp(lerp(dockedCover(docked()), layout.cover, open), layout.readingCover, reading).inPx(density)
-        val corner = lerp((1 - open) * at.width / 4, 10 * density, reading)
+        val corner = lerp((1 - open) * at.width / 4, if (layout.sideBySide) 0f else 10 * density, reading)
         val shape = Path().apply { addRoundRect(RoundRect(at, CornerRadius(corner))) }
         clipPath(shape) { drawCropped(cover, at) }
 

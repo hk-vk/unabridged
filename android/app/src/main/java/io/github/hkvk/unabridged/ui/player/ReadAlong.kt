@@ -3,11 +3,12 @@ package io.github.hkvk.unabridged.ui.player
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -16,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -58,27 +60,29 @@ fun ReadAlong(
     Box(
         Modifier
             .offset(y = layout.panelTop.dp)
-            .fillMaxSize()
+            .width(layout.panelWidth.dp)
+            .fillMaxHeight()
             .graphicsLayer { translationY = -motion.reading * layout.readTravel * density }
-            .background(colors.panel, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+            .background(colors.panel, if (layout.sideBySide) RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
     ) {
         Box(Modifier.fillMaxWidth().height(layout.panelHeight.dp)) {
             val reading = state as? ReadAlongState.Reading
             if (motion.searching) {
-                TextSearch(reading?.text ?: TimedText.Empty, chapters, colors, layout.left.dp, playback::jumpTo) { motion.searching = false }
+                TextSearch(reading?.text ?: TimedText.Empty, chapters, colors, layout.panelSide.dp, playback::jumpTo) { motion.searching = false }
             } else if (reading != null && reading.text.lines.isNotEmpty()) {
                 Lines(
                     reading.text, { head.positionMs + (LEAD_MS * speed).toLong() }, reading.timesWords, look, colors,
-                    layout.left.dp, layout.panelHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
+                    layout.panelSide.dp, layout.panelHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
                 )
                 val hasWords by remember(reading.text) { derivedStateOf { reading.text.covers(head.positionMs) } }
                 if (!hasWords) Waiting(reading.note ?: "Catching up…", colors, Modifier.align(Alignment.BottomCenter))
-                Box(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 14.dp).background(colors.field, CircleShape)) {
+                // In the panel's own colour, so it only keeps the text from running through the icon.
+                Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp).background(colors.panel, CircleShape)) {
                     IconButton(R.drawable.ic_search, "Search the text", colors.onField, { motion.searching = true }, iconSize = 21.dp)
                 }
             } else {
                 val does = with(app.readAlong) { OfferActions(::downloadBook, models::download, onLanguage, ::tryAgain) }
-                Offer(state, does, seen, colors, Modifier.padding(start = layout.left.dp, end = layout.left.dp, top = 34.dp))
+                Offer(state, does, seen, colors, Modifier.padding(start = layout.panelSide.dp, end = layout.panelSide.dp, top = 34.dp))
             }
         }
     }

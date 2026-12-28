@@ -162,7 +162,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         }
         remember(layout, dock) {
             stage.player.travel = PlayerTravel(dock.player(0f).top * density.density, layout.readTravel.coerceAtLeast(1f) * density.density)
-            stage.player.last = if (layout.sideBySide) PLAYER else READING
+            stage.player.last = if (layout.canRead) READING else PLAYER
         }
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color(0xFF120E18), alpha = stage.player.open * 0.5f) })
         // Out of the way of the welcome, and of what is typed in search.

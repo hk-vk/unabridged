@@ -54,6 +54,9 @@ private const val BETWEEN_SENTENCES = 13
 /** The part of the height, below the resting place, that the voice may move down through before the text follows. */
 private const val ROOM = 0.3f
 
+/** The button back to the voice sits above the one that searches. */
+private const val BACK_ABOVE = 70
+
 /**
  * The book's words in a space [height] tall, following the voice until the listener scrolls. [voiceMs] is where the
  * voice is, and [timesWords] says that each word has its own moment.
@@ -110,12 +113,14 @@ fun Lines(
                         onJump(line.startMs)
                     },
                     onLook,
+                    // Away from the voice, two taps anywhere in the text go back to it.
+                    onDoubleClick = if (following.browsing) following::goBack else null,
                     Modifier.padding(top = above.dp, bottom = below.dp),
                 )
             }
         }
         val isAbove by remember(shown) { derivedStateOf { current < list.firstVisibleItemIndex } }
-        AnimatedVisibility(following.browsing, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 16.dp), fadeIn(tween(160)), fadeOut(tween(160))) {
+        AnimatedVisibility(following.browsing, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = BACK_ABOVE.dp), fadeIn(tween(160)), fadeOut(tween(160))) {
             IconButton(
                 R.drawable.ic_chevron_down, "Back to the voice", colors.deep, following::goBack,
                 Modifier.background(colors.light, CircleShape).rotate(if (isAbove) 180f else 0f), iconSize = 22.dp,
