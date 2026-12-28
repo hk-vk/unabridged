@@ -140,7 +140,12 @@ impl Shell {
                             })
                             .detach();
                         }
-                        if !smoke && let Some(main) = main_window {
+                        // Unless the book was closed while the window was opening,
+                        // which closes the mini player again below.
+                        if !smoke
+                            && shell.read(cx).player.is_some()
+                            && let Some(main) = main_window
+                        {
                             let _ = main.update(cx, |_, window, _| window.minimize_window());
                         }
                     }
