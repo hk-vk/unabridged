@@ -73,7 +73,7 @@ class BookActions(
         val wanted = listing.audible ?: return
         if (opening != null) return
         opening = listing.id
-        app.accountWork.stream(app.accountBooks, wanted) { book ->
+        app.accountWork.stream(app.accountBooks, wanted, atMs) { book ->
             opening = null
             if (book != null) start(book, atMs)
             then(book != null)
