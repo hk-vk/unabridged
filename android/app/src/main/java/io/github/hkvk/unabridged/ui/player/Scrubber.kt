@@ -48,8 +48,8 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import io.github.hkvk.unabridged.book.chapterFraction
 import io.github.hkvk.unabridged.book.clockTime
+import io.github.hkvk.unabridged.book.fractionAt
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -78,7 +78,7 @@ fun Scrubber(
 ) {
     var dragged by remember { mutableStateOf<Float?>(null) }
     val current by rememberUpdatedState(now)
-    val fraction = { dragged ?: current.book.chapterFraction(current.chapterIndex, head.positionMs) }
+    val fraction = { dragged ?: current.chapter.fractionAt(head.positionMs) }
     val jump by rememberUpdatedState { to: Float -> onJump(now.chapter.startMs + (now.chapter.lengthMs * to).toLong()) }
 
     Column(modifier) {
@@ -91,7 +91,7 @@ fun Scrubber(
             modifier = Modifier
                 .semantics {
                     contentDescription = "Place in chapter"
-                    val at = current.book.chapterFraction(current.chapterIndex, head.positionMs)
+                    val at = current.chapter.fractionAt(head.positionMs)
                     stateDescription = "${clockTime((at * length).toLong())} of ${clockTime(length)}"
                     progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
                     setProgress { jump(it); true }
@@ -126,7 +126,7 @@ fun Scrubber(
         val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - fraction()) * length / speed).toLong()) } }
         val movedBy by remember(now) {
             derivedStateOf {
-                dragged?.let { ((it - now.book.chapterFraction(now.chapterIndex, head.positionMs)) * length).toLong() / 1000 }
+                dragged?.let { ((it - now.chapter.fractionAt(head.positionMs)) * length).toLong() / 1000 }
             }
         }
         Row(Modifier.fillMaxWidth().height(26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {

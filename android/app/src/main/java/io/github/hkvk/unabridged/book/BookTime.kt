@@ -21,18 +21,14 @@ fun Book.partPlaceAt(positionMs: Long): PartPlace {
 fun Book.positionOf(partIndex: Int, offsetMs: Long): Long =
     parts.take(partIndex).sumOf { it.lengthMs } + offsetMs
 
-/** How much of chapter [index] is behind [positionMs], from 0 to 1. */
-fun Book.chapterFraction(index: Int, positionMs: Long): Float {
-    val chapter = chapters[index]
-    if (chapter.lengthMs <= 0) return 0f
-    return ((positionMs - chapter.startMs).toFloat() / chapter.lengthMs).coerceIn(0f, 1f)
-}
+/** How much of the chapter is behind [positionMs], from 0 to 1. */
+fun Chapter.fractionAt(positionMs: Long): Float =
+    if (lengthMs <= 0) 0f else ((positionMs - startMs).toFloat() / lengthMs).coerceIn(0f, 1f)
 
-fun Book.percentAt(positionMs: Long): String =
-    "${(positionMs * 100f / durationMs.coerceAtLeast(1)).roundToInt()}%"
+fun percent(positionMs: Long, lengthMs: Long): String = "${(positionMs * 100f / lengthMs.coerceAtLeast(1)).roundToInt()}%"
 
-fun Book.timeLeftAt(positionMs: Long, speed: Float): String =
-    "${spokenTime(((durationMs - positionMs) / speed).roundToLong())} left"
+fun timeLeft(positionMs: Long, lengthMs: Long, speed: Float): String =
+    "${spokenTime(((lengthMs - positionMs) / speed).roundToLong())} left"
 
 /** "6 hr 12 min", and never less than a minute. */
 fun spokenTime(ms: Long): String {

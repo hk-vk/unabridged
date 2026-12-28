@@ -2,6 +2,8 @@ package io.github.hkvk.unabridged
 
 import android.app.Application
 import android.content.Context
+import io.github.hkvk.unabridged.account.AccountWork
+import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
@@ -22,7 +24,11 @@ import kotlinx.coroutines.launch
 class UnabridgedApp : Application() {
     val scope = MainScope()
     val settings by lazy { Settings(this) }
-    val covers by lazy { Covers(this) }
+    val audible by lazy { Audible.get(this) }
+    val accountWork by lazy { AccountWork(audible, scope) }
+    val covers by lazy {
+        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } }
+    }
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }

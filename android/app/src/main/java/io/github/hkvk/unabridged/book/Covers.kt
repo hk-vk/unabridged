@@ -24,6 +24,7 @@ import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.dominantColor
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,8 +33,14 @@ private const val COVER_PX = 1080
 private const val CACHE_BYTES = 48 * 1024 * 1024
 
 /** Cover pictures, kept as square JPEGs beside the library. */
-class Covers(private val context: Context) {
+class Covers(
+    private val context: Context,
+    /** Finds the cover of a book that isn't on this phone, by its ID. */
+    private val fetch: suspend (String) -> File?,
+) {
     private val directory = File(context.filesDir, "covers").apply { mkdirs() }
+
+    private val colors = ConcurrentHashMap<String, Int>()
 
     private val cache = object : LruCache<String, ImageBitmap>(CACHE_BYTES) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
@@ -47,9 +54,18 @@ class Covers(private val context: Context) {
             ?: titleCover(id, title, author)
         file(id).outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
         cache.evictAll()
+        return colorOf(cover)
+    }
+
+    private fun colorOf(cover: Bitmap): Int {
         val sample = cover.scale(64, 64)
         val pixels = IntArray(64 * 64).also { sample.getPixels(it, 0, 64, 0, 0, 64, 64) }
         return (dominantColor(pixels) ?: Color.Gray).toArgb()
+    }
+
+    /** The characteristic colour of a cover that has no saved one. */
+    suspend fun color(id: String): Int? = colors[id] ?: withContext(Dispatchers.IO) {
+        picture(id)?.let { decode(it, 64) }?.let(::colorOf)?.also { colors[id] = it }
     }
 
     fun delete(id: String) {
@@ -57,28 +73,31 @@ class Covers(private val context: Context) {
     }
 
     /** The cover at about [px] wide, or null when its file is gone. */
-    suspend fun load(id: String, px: Int): ImageBitmap? = cached("$id/$px") { decode(id, px) }
+    suspend fun load(id: String, px: Int): ImageBitmap? = cached("$id/$px") { picture(id)?.let { decode(it, px) } }
 
     /** The cover blurred until only its colours are left. */
-    suspend fun ambient(id: String): ImageBitmap? = cached("$id/ambient") { decode(id, 48)?.let(::blurredColors) }
+    suspend fun ambient(id: String): ImageBitmap? = cached("$id/ambient") { picture(id)?.let { decode(it, 48) }?.let(::blurredColors) }
 
     fun cachedCover(id: String, px: Int): ImageBitmap? = cache["$id/$px"]
 
     /** A small JPEG for system surfaces that can't read the app's files. */
-    fun thumbnail(id: String): ByteArray? = decode(id, 320)?.let { cover ->
+    fun thumbnail(id: String): ByteArray? = decode(file(id), 320)?.let { cover ->
         ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
     }
 
-    private suspend fun cached(key: String, make: () -> Bitmap?): ImageBitmap? =
+    private suspend fun cached(key: String, make: suspend () -> Bitmap?): ImageBitmap? =
         cache[key] ?: withContext(Dispatchers.IO) { make()?.asImageBitmap()?.also { cache.put(key, it) } }
 
     private fun file(id: String) = File(directory, "$id.jpg")
 
-    private fun decode(id: String, px: Int): Bitmap? {
+    private suspend fun picture(id: String): File? = file(id).takeIf { it.exists() } ?: fetch(id)
+
+    private fun decode(file: File, px: Int): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, options)
         var sample = 1
-        while (COVER_PX / (sample * 2) >= px) sample *= 2
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        return BitmapFactory.decodeFile(file(id).path, options)
+        while (options.outWidth / (sample * 2) >= px) sample *= 2
+        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     /** Art that isn't square sits whole on a blurred, stretched copy of itself. */

@@ -21,13 +21,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.account.listed
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Stage
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.SoftOut
-import io.github.hkvk.unabridged.ui.sheet.Sheet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -61,8 +62,16 @@ fun Pages(
     val books by app.library.books.collectAsStateWithLifecycle()
     val places by app.places.all.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
+    val account by app.audible.account.collectAsStateWithLifecycle()
+    val accountBooks by app.audible.library.books.collectAsStateWithLifecycle()
     // Nothing to show for the blink it takes to read the library.
-    val shelf = Shelf(books ?: return, places)
+    val onPhone = books ?: return
+    val shelf = remember(onPhone, places, accountBooks) { shelf(onPhone, places, accountBooks.orEmpty().map { it.listed() }) }
+    val whyEmpty = when {
+        account !is Account.SignedIn -> Emptiness.SignedOut
+        accountBooks == null -> Emptiness.FetchingAccount
+        else -> Emptiness.NothingInAccount
+    }
     val cards = rememberPagerState { shelf.cards.size }
 
     val page = LocalPageColors.current.page
@@ -76,20 +85,13 @@ fun Pages(
     }
     Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(stage.dock.scrolling)) {
         val dock = stage.dock
-        val account = { stage.settings.open() }
         Showing(dock.tab == Tab.Home && !dock.searching) {
-            HomePage(
-                shelf, now, speed, edges, state.home, cards, colorsBehind, account,
-                actions::open, actions::playOrPause, actions.chooseFiles, actions.chooseFolder,
-            )
+            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions)
         }
         Showing(dock.tab == Tab.Library && !dock.searching) {
-            LibraryPage(
-                shelf, speed, edges, state.library, colorsBehind, account,
-                { stage.sheet.show(Sheet.AddBooks) }, actions::open, actions.chooseFiles, actions.chooseFolder,
-            )
+            LibraryPage(shelf, whyEmpty, speed, edges, state.library, colorsBehind, actions)
         }
-        Showing(dock.searching) { SearchPage(shelf, query, edges, colorsBehind, account, actions::open) }
+        Showing(dock.searching) { SearchPage(shelf, query, edges, colorsBehind, actions) }
     }
 }
 

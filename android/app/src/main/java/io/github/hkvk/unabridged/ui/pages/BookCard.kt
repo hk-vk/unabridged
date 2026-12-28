@@ -4,9 +4,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -26,8 +28,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import io.github.hkvk.unabridged.book.Book
-import io.github.hkvk.unabridged.book.timeLeftAt
+import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.book.timeLeft
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -41,8 +43,7 @@ const val CARD_WIDTH = 288
 /** A book to carry on with. [offset] is how many cards it is from the front, for the deck's depth. */
 @Composable
 fun BookCard(
-    book: Book,
-    positionMs: Long,
+    book: Listing,
     speed: Float,
     playing: Boolean,
     offset: () -> Float,
@@ -51,6 +52,7 @@ fun BookCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = rememberBookColors(book)
+    val onPhone = book.book != null
     val shape = RoundedCornerShape(32.dp)
     Box(
         modifier
@@ -67,7 +69,7 @@ fun BookCard(
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .clickable(onClickLabel = "Open ${book.title}", onClick = onOpen),
     ) {
-        rememberCover(book, LARGE_COVER)?.let { cover ->
+        rememberCover(book.id, LARGE_COVER)?.let { cover ->
             Image(
                 cover,
                 null,
@@ -87,14 +89,17 @@ fun BookCard(
             )
         }
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-            Column(Modifier.padding(end = 72.dp)) {
+            Column(Modifier.padding(end = if (onPhone) 72.dp else 0.dp)) {
                 Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
-            ChapterBar(book, { positionMs }, colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp))
-            Text(book.timeLeftAt(positionMs, speed), Type.time, color = colors.onField, maxLines = 1)
+            ChapterBar(book.chapters, { book.positionMs }, colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.onField, maxLines = 1)
+                if (!onPhone) Text(NOT_ON_PHONE, Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1)
+            }
         }
-        PlayButton(
+        if (onPhone) PlayButton(
             playing, colors, onPlay, buttonSize = 60, iconSize = 27,
             Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp),
             label = (if (playing) "Pause " else "Play ") + book.title,

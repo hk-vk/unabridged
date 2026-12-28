@@ -33,8 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.clockTime
-import io.github.hkvk.unabridged.book.percentAt
-import io.github.hkvk.unabridged.book.timeLeftAt
+import io.github.hkvk.unabridged.book.percent
+import io.github.hkvk.unabridged.book.timeLeft
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -49,11 +49,11 @@ fun ChaptersSheet(state: SheetState, now: NowPlaying, head: PlayHead, speed: Flo
     val list = rememberLazyListState((now.chapterIndex - 1).coerceAtLeast(0))
     SheetHost(state, "Chapters", colors) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            ChapterBar(book, { head.positionMs }, colors.chosen, colors.track)
+            ChapterBar(book.chapters, { head.positionMs }, colors.chosen, colors.track)
             Row(Modifier.fillMaxWidth().padding(top = 9.dp), Arrangement.SpaceBetween) {
-                val place = "${book.percentAt(head.positionMs)}, chapter ${now.chapterIndex + 1} of ${book.chapters.size}"
+                val place = "${percent(head.positionMs, book.durationMs)}, chapter ${now.chapterIndex + 1} of ${book.chapters.size}"
                 Text(place, Type.time, color = colors.text)
-                Text(book.timeLeftAt(head.positionMs, speed), Type.time, color = colors.text)
+                Text(timeLeft(head.positionMs, book.durationMs, speed), Type.time, color = colors.text)
             }
         }
         LazyColumn(state = list) {

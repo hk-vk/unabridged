@@ -33,8 +33,8 @@ import kotlin.math.roundToInt
 /** One cover that is the small round one in the dock, the wide one in the player and the small square in read along. */
 @Composable
 fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: () -> Rect) {
-    val cover = rememberCover(book, LARGE_COVER)
-    val colors = rememberCoverColors(book)
+    val cover = rememberCover(book.id, LARGE_COVER)
+    val colors = rememberCoverColors(book.id)
     Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
         val open = motion.open
         val reading = motion.reading

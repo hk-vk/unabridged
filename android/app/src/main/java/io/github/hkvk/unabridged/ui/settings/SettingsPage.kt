@@ -35,6 +35,8 @@ import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.BuildConfig
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
@@ -45,7 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges) {
+fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, onSignOut: () -> Unit) {
     if (motion.shown == 0f && !motion.isOpen) return
     val colors = LocalPageColors.current
     Box(
@@ -61,14 +63,15 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges) {
     ) {
         val inside = PaddingValues(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp)
         when (motion.screen) {
-            SettingsScreen.Main -> Main(app, motion, inside)
+            SettingsScreen.Main -> Main(app, motion, onSignOut, inside)
+            SettingsScreen.SignIn -> SignInPage(app.audible, inside, motion::back, onSignedIn = motion::close)
             SettingsScreen.Licences -> Licences(app.assets, motion, inside)
         }
     }
 }
 
 @Composable
-private fun Title(text: String, onBack: () -> Unit) = Row(
+fun SettingsTitle(text: String, onBack: () -> Unit) = Row(
     Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, bottom = 14.dp),
     Arrangement.spacedBy(4.dp),
     Alignment.CenterVertically,
@@ -78,10 +81,10 @@ private fun Title(text: String, onBack: () -> Unit) = Row(
 }
 
 @Composable
-private fun Main(app: UnabridgedApp, motion: SettingsMotion, inside: PaddingValues) {
+private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Unit, inside: PaddingValues) {
     val appearance by app.settings.appearance.collectAsStateWithLifecycle()
     LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
-        item { Title("Settings", motion::back) }
+        item { SettingsTitle("Settings", motion::back) }
         item {
             Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
                 Text("Appearance", Type.section, Modifier.semantics { heading() })
@@ -89,6 +92,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, inside: PaddingValu
                 if (appearance == Appearance.Auto) Text("Follows your phone.", Type.small, color = LocalPageColors.current.soft)
             }
         }
+        item { AccountRows(app.audible, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
         item { LiveUpdatesRow(app) }
         item { SettingsRow("Licences", "The fonts, icons and code this app uses") { motion.open(SettingsScreen.Licences) } }
         item {
@@ -98,6 +102,23 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, inside: PaddingValu
                 Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                 LocalPageColors.current.soft,
             )
+        }
+    }
+}
+
+@Composable
+private fun AccountRows(audible: Audible, onSignIn: () -> Unit, onSignOut: () -> Unit) {
+    val account by audible.account.collectAsStateWithLifecycle()
+    Column(Modifier.padding(top = 28.dp)) {
+        Text("Audible", Type.section, Modifier.padding(horizontal = 20.dp).semantics { heading() })
+        when (val current = account) {
+            Account.Loading -> Text("One moment", Type.body, Modifier.padding(horizontal = 20.dp, vertical = 12.dp), LocalPageColors.current.soft)
+            Account.SignedOut -> SettingsRow("Sign in to Audible", "See the books you own beside your own files", onSignIn)
+            is Account.SignedIn -> {
+                val who = current.name?.let { "Signed in as $it" } ?: "Signed in"
+                Text("$who, ${current.store.name}", Type.body, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), LocalPageColors.current.soft)
+                SettingsRow("Sign out", "Your Audible books leave this app", onSignOut)
+            }
         }
     }
 }
@@ -147,7 +168,7 @@ private fun SettingsRow(label: String, note: String, onClick: () -> Unit) = Colu
 private fun Licences(assets: AssetManager, motion: SettingsMotion, inside: PaddingValues) {
     val texts by produceState(emptyList<String>()) { value = withContext(Dispatchers.IO) { readLicences(assets) } }
     LazyColumn(Modifier.widthIn(max = 640.dp).fillMaxSize(), contentPadding = inside) {
-        item { Title("Licences", motion::back) }
+        item { SettingsTitle("Licences", motion::back) }
         items(texts) { Text(it, Type.small, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp), LocalPageColors.current.soft) }
     }
 }

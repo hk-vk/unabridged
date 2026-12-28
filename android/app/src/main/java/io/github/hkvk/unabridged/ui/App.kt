@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -50,6 +51,7 @@ import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.player.playerLayout
 import io.github.hkvk.unabridged.ui.player.rememberPlayHead
 import io.github.hkvk.unabridged.ui.settings.SettingsPage
+import io.github.hkvk.unabridged.ui.sheet.Sheet
 import kotlinx.coroutines.flow.StateFlow
 
 /** [playerRequests] goes up each time something outside the app asks for the full player. */
@@ -123,7 +125,11 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         }
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
 
-    SettingsPage(app, stage.settings, PageEdges(top, bottom))
+    SettingsPage(app, stage.settings, PageEdges(top, bottom), onSignOut = { stage.sheet.show(Sheet.SignOut) })
+    LifecycleResumeEffect(app) {
+        app.accountWork.refresh()
+        onPauseOrDispose {}
+    }
     Sheets(app, stage, now, head, actions)
     BackSteps(stage)
 }

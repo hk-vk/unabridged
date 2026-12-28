@@ -18,10 +18,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
-import io.github.hkvk.unabridged.book.Book
-import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Text
 
 private const val RECENT = 12
@@ -29,25 +28,22 @@ private const val RECENT = 12
 @Composable
 fun HomePage(
     shelf: Shelf,
+    whyEmpty: Emptiness,
     now: NowPlaying?,
     speed: Float,
     edges: PageEdges,
     list: LazyListState,
     cards: PagerState,
     glassBehind: Backdrop,
-    onAccount: () -> Unit,
-    onOpen: (Book) -> Unit,
-    onPlay: (Book) -> Unit,
-    onFiles: () -> Unit,
-    onFolder: () -> Unit,
+    actions: BookActions,
 ) = LazyColumn(
     Modifier.fillMaxSize(),
     list,
     PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp),
 ) {
-    item { PageHeader(if (shelf.started) "Continue listening" else "Your books", glassBehind, onAccount) }
+    item { PageHeader(if (shelf.started) "Continue listening" else "Your books", glassBehind, actions::openSettings) }
     if (shelf.books.isEmpty()) {
-        item { EmptyShelf(onFiles, onFolder) }
+        item { EmptyShelf(whyEmpty, actions) }
         return@LazyColumn
     }
     item {
@@ -61,25 +57,22 @@ fun HomePage(
             val book = shelf.cards.getOrNull(page) ?: return@HorizontalPager
             BookCard(
                 book,
-                shelf.places[book.id].start(),
                 speed,
                 playing = now?.playing == true && now.book.id == book.id,
                 offset = { page - (cards.currentPage + cards.currentPageOffsetFraction) },
-                onOpen = { onOpen(book) },
-                onPlay = { onPlay(book) },
+                onOpen = { actions.open(book) },
+                onPlay = { actions.playOrPause(book) },
             )
         }
     }
     if (shelf.started) {
         item {
-            Text("Added recently", Type.section, Modifier.padding(start = 20.dp, top = 0.dp, bottom = 12.dp).semantics { heading() })
+            Text("Added recently", Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(shelf.books.take(RECENT), key = { it.id }) { book ->
-                    BookTile(book, book.author, { onOpen(book) }, Modifier.width(132.dp))
+                    BookTile(book, book.author, { actions.open(book) }, Modifier.width(132.dp))
                 }
             }
         }
     }
 }
-
-private fun Place?.start(): Long = if (this == null || finished) 0 else positionMs

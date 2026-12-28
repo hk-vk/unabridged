@@ -48,8 +48,3 @@ class Places(
         val serializer = MapSerializer(String.serializer(), Place.serializer())
     }
 }
-
-/** Books that have been started and not finished, the latest first. */
-fun List<Book>.inProgress(places: Map<String, Place>): List<Book> =
-    filter { book -> places[book.id]?.let { !it.finished } == true }
-        .sortedByDescending { places.getValue(it.id).updatedAt }

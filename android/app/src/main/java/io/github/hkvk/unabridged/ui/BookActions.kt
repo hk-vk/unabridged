@@ -8,7 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import io.github.hkvk.unabridged.UnabridgedApp
-import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.ui.settings.SettingsScreen
+import io.github.hkvk.unabridged.ui.sheet.Sheet
 
 /** Some file managers don't know M4B and call it plain data. */
 private val audioTypes = arrayOf("audio/*", "video/mp4", "application/ogg", "application/octet-stream")
@@ -21,17 +23,25 @@ class BookActions(
     val chooseFiles: () -> Unit,
     val chooseFolder: () -> Unit,
 ) {
-    fun open(book: Book) {
+    /** Opens the player, or says why the book can't be played yet. */
+    fun open(listing: Listing) {
+        val book = listing.book ?: return stage.sheet.showAbout(listing)
         app.playback.open(book)
         stage.showPlayer()
     }
 
-    fun playOrPause(book: Book) {
+    fun playOrPause(listing: Listing) {
         val now = app.playback.now.value
-        if (now?.book?.id == book.id && now.playing) return app.playback.pause()
-        app.playback.open(book)
+        if (now?.book?.id == listing.id && now.playing) return app.playback.pause()
+        app.playback.open(listing.book ?: return)
         app.playback.play()
     }
+
+    fun addBooks() = stage.sheet.show(Sheet.AddBooks)
+
+    fun openSettings() = stage.settings.open()
+
+    fun signIn() = stage.settings.open(SettingsScreen.SignIn)
 }
 
 @Composable

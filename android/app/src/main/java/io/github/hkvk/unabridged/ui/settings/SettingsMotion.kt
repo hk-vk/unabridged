@@ -7,9 +7,9 @@ import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class SettingsScreen { Main, Licences }
+enum class SettingsScreen { Main, SignIn, Licences }
 
-/** Slides the settings in over the pages, and the licences in their place. */
+/** Slides the settings in over the pages, and the screens they lead to in their place. */
 @Stable
 class SettingsMotion(scope: CoroutineScope) {
     private val slide = Slide(0f, scope, response = 0.4f)

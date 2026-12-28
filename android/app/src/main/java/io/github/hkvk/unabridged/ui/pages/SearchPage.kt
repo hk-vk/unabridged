@@ -9,9 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
-import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Text
 
 @Composable
@@ -20,13 +20,12 @@ fun SearchPage(
     query: String,
     edges: PageEdges,
     glassBehind: Backdrop,
-    onAccount: () -> Unit,
-    onOpen: (Book) -> Unit,
+    actions: BookActions,
 ) {
     val found = shelf.matching(query)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp)) {
-        item { PageHeader("Search", glassBehind, onAccount) }
-        items(found, key = { it.id }) { book -> BookRow(book) { onOpen(book) } }
+        item { PageHeader("Search", glassBehind, actions::openSettings) }
+        items(found, key = { it.id }) { book -> BookRow(book) { actions.open(book) } }
         if (found.isEmpty()) {
             item {
                 Text(

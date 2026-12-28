@@ -13,7 +13,9 @@ import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
+import io.github.hkvk.unabridged.ui.sheet.NotOnPhoneSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
 import io.github.hkvk.unabridged.ui.sheet.forSheet
@@ -24,8 +26,12 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
     val state = stage.sheet
     val onTimerStarted = rememberTimerAlertAccess(app, state)
     if (!state.visible) return
-    if (state.sheet == Sheet.AddBooks) {
-        return AddBooksSheet(state, LocalPageColors.current.forSheet(), actions.chooseFiles, actions.chooseFolder)
+    val pageColors = LocalPageColors.current.forSheet()
+    when (state.sheet) {
+        Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
+        Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
+        Sheet.NotOnPhone -> return NotOnPhoneSheet(state, state.about ?: return, pageColors)
+        else -> Unit
     }
     val playing = now ?: return
     val colors = rememberBookColors(playing.book).forSheet()

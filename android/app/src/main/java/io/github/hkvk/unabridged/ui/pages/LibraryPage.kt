@@ -14,20 +14,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
-import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.ui.BookActions
 
 @Composable
 fun LibraryPage(
     shelf: Shelf,
+    whyEmpty: Emptiness,
     speed: Float,
     edges: PageEdges,
     grid: LazyGridState,
     glassBehind: Backdrop,
-    onAccount: () -> Unit,
-    onAdd: () -> Unit,
-    onOpen: (Book) -> Unit,
-    onFiles: () -> Unit,
-    onFolder: () -> Unit,
+    actions: BookActions,
 ) = LazyVerticalGrid(
     GridCells.Adaptive(130.dp),
     Modifier.fillMaxSize(),
@@ -37,13 +34,13 @@ fun LibraryPage(
     verticalArrangement = Arrangement.spacedBy(18.dp),
 ) {
     item(span = { GridItemSpan(maxLineSpan) }) {
-        Box(Modifier.acrossPadding(20)) { PageHeader("Library", glassBehind, onAccount, onAdd.takeIf { shelf.books.isNotEmpty() }) }
+        Box(Modifier.acrossPadding(20)) { PageHeader("Library", glassBehind, actions::openSettings, if (shelf.books.isEmpty()) null else actions::addBooks) }
     }
     if (shelf.books.isEmpty()) {
-        item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.acrossPadding(20)) { EmptyShelf(onFiles, onFolder) } }
+        item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.acrossPadding(20)) { EmptyShelf(whyEmpty, actions) } }
     }
     items(shelf.books, key = { it.id }) { book ->
-        BookTile(book, progressNote(book, shelf.places[book.id], speed), { onOpen(book) })
+        BookTile(book, progressNote(book, speed), { actions.open(book) })
     }
 }
 
