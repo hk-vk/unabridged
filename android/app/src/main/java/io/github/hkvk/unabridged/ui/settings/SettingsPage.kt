@@ -111,7 +111,8 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()
-            AppearanceGroup(appearance, app.settings::setAppearance)
+            val icon by app.settings.appIcon.collectAsStateWithLifecycle()
+            AppearanceGroup(appearance, app.settings::setAppearance, icon, app.settings::setAppIcon)
         }
         item {
             val choices = app.readAlong.choices

@@ -22,6 +22,11 @@ class Settings(private val context: Context) {
     )
     val appearance: StateFlow<Appearance> = _appearance.asStateFlow()
 
+    private val _appIcon = MutableStateFlow(
+        Appearance.entries.find { it.name == saved.getString("appIcon", null) } ?: Appearance.Auto,
+    )
+    val appIcon: StateFlow<Appearance> = _appIcon.asStateFlow()
+
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
 
@@ -56,6 +61,11 @@ class Settings(private val context: Context) {
                 },
             )
         }
+    }
+
+    fun setAppIcon(icon: Appearance) {
+        _appIcon.value = icon
+        saved.edit { putString("appIcon", icon.name) }
     }
 
     fun setLibraryView(view: LibraryView) {

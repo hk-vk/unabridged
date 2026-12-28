@@ -63,7 +63,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
     LazyColumn(contentPadding = inside) {
         item { SettingsTitle("Settings") {} }
         item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
-        item { AppearanceGroup(appearance) { appearance = it } }
+        item { AppearanceGroup(appearance, { appearance = it }, Appearance.Auto) {} }
         item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }

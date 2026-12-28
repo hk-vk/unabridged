@@ -75,11 +75,19 @@ private fun Who(account: Account.SignedIn) = Row(
 }
 
 @Composable
-fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit) = SettingsGroup("Appearance", listOf({
-    Row(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(8.dp)) {
-        Appearance.entries.forEach { choice -> ChoiceButton(choice.name, choice == chosen, Modifier.weight(1f)) { onChoose(choice) } }
+fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit, icon: Appearance, onIcon: (Appearance) -> Unit) = SettingsGroup("Appearance", listOf(
+    { LightOrDark("Pages", chosen, onChoose) },
+    { LightOrDark("App icon", icon, onIcon) },
+))
+
+@Composable
+private fun LightOrDark(label: String, chosen: Appearance, onChoose: (Appearance) -> Unit) =
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
+        Text(label, Type.button, Modifier.padding(horizontal = 6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Appearance.entries.forEach { choice -> ChoiceButton(choice.name, choice == chosen, Modifier.weight(1f)) { onChoose(choice) } }
+        }
     }
-}))
 
 /** [speech] has a row for each speech model on this phone. */
 @Composable
