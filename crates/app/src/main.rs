@@ -321,6 +321,8 @@ struct Shell {
     mini_book_time: bool,
     mini_opening: bool,
     main_opening: bool,
+    /// Close the mini player once the main window has opened.
+    mini_closing: bool,
     previous_page: Page,
     selected_book: Option<audible::Asin>,
     selected_catalog_book: Option<audible::models::Product>,
@@ -578,6 +580,12 @@ struct MainShell(gpui_kit::WeakEntity<Shell>);
 
 impl gpui_kit::Global for MainShell {}
 
+/// Set while a main window with a fresh shell is opening, so a Dock click in
+/// the meantime doesn't open a second one.
+struct MainWindowOpening;
+
+impl gpui_kit::Global for MainWindowOpening {}
+
 /// Runs a playback command on the shell shared by the main and mini windows.
 fn run_main_playback_command(command: media::Command, cx: &mut gpui_kit::App) {
     if let Some(shell) = cx
@@ -700,7 +708,11 @@ fn toggle_player_search(_: &FocusSearch, cx: &mut gpui_kit::App) {
 
 /// Opens the main window with a fresh shell.
 fn open_main_window(cx: &mut gpui_kit::App) {
-    match cx.open_window(windows::main_window_options(), |window, cx| {
+    if cx.has_global::<MainWindowOpening>() {
+        return;
+    }
+    cx.set_global(MainWindowOpening);
+    let opening = cx.open_window(windows::main_window_options(), |window, cx| {
         window.set_window_title("Unabridged");
         #[cfg(target_os = "linux")]
         chrome::set_window_icon(window);
@@ -709,23 +721,31 @@ fn open_main_window(cx: &mut gpui_kit::App) {
         let view = cx.new(|cx| Shell::new(window, cx));
         cx.set_global(MainShell(view.downgrade()));
         cx.new(|cx| Root::new(view, window, cx))
-    }) {
-        Ok(_handle) => {
-            #[cfg(debug_assertions)]
-            smoke_open_mini(_handle, cx);
-            #[cfg(debug_assertions)]
-            tour::start(_handle, cx);
-            if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none()
-                && std::env::var_os("BETTER_AUDIBLE_IMPORT_DEMO").is_none()
-            {
-                cx.activate(true);
+    });
+    cx.spawn(async move |cx| {
+        let result = opening.await;
+        cx.update(|cx| {
+            cx.remove_global::<MainWindowOpening>();
+            match result {
+                Ok(_handle) => {
+                    #[cfg(debug_assertions)]
+                    smoke_open_mini(_handle, cx);
+                    #[cfg(debug_assertions)]
+                    tour::start(_handle, cx);
+                    if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none()
+                        && std::env::var_os("BETTER_AUDIBLE_IMPORT_DEMO").is_none()
+                    {
+                        cx.activate(true);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Could not open the app window: {error:#}");
+                    cx.quit();
+                }
             }
-        }
-        Err(error) => {
-            eprintln!("Could not open the app window: {error:#}");
-            cx.quit();
-        }
-    }
+        });
+    })
+    .detach();
 }
 
 /// A Dock click or relaunch while running: show the main window again. The

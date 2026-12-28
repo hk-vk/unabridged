@@ -102,78 +102,93 @@ impl Shell {
             // and glitching X11. Mount `MiniPlayer` directly so it owns the full
             // borderless surface.
             #[cfg(target_os = "linux")]
-            let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
-                .open_window(options, |window, cx| {
-                    window.set_window_title("Unabridged");
-                    chrome::set_window_icon(window);
-                    mini_player::float_everywhere(window);
-                    cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx))
-                })
-                .map(Into::into);
+            let opening = cx.open_window(options, |window, cx| {
+                window.set_window_title("Unabridged");
+                chrome::set_window_icon(window);
+                mini_player::float_everywhere(window);
+                cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx))
+            });
             #[cfg(not(target_os = "linux"))]
-            let result: anyhow::Result<gpui_kit::AnyWindowHandle> = cx
-                .open_window(options, |window, cx| {
-                    mini_player::float_everywhere(window);
-                    let mini = cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx));
-                    cx.new(|cx| Root::new(mini, window, cx))
-                })
-                .map(Into::into);
-            // The panel may not be attached to its view until after creation;
-            // apply the native tweaks again now that it is (they are idempotent).
-            if let Ok(handle) = &result {
-                let _ = handle.update(cx, |_, window, _| mini_player::float_everywhere(window));
-                #[cfg(target_os = "linux")]
-                {
-                    // X11 window managers ignore `_NET_WM_STATE` client messages
-                    // sent before the window finishes mapping; reapply shortly after.
-                    let handle = *handle;
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(150))
-                            .await;
-                        cx.update(|cx| {
-                            let _ = handle
-                                .update(cx, |_, window, _| mini_player::float_everywhere(window));
-                        });
-                    })
-                    .detach();
-                }
-                if !smoke && let Some(main) = main_window {
-                    let _ = main.update(cx, |_, window, _| window.minimize_window());
-                }
-            }
-            shell.update(cx, |this, cx| {
-                this.mini_opening = false;
-                match result {
-                    Ok(handle) => {
-                        this.mini_window = Some(handle);
-                        #[cfg(debug_assertions)]
-                        if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_some() {
-                            eprintln!("Smoke test: mini player window opened");
+            let opening = cx.open_window(options, |window, cx| {
+                mini_player::float_everywhere(window);
+                let mini = cx.new(|cx| mini_player::MiniPlayer::new(view_shell, window, cx));
+                cx.new(|cx| Root::new(mini, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                let result: anyhow::Result<gpui_kit::AnyWindowHandle> =
+                    opening.await.map(Into::into);
+                cx.update(|cx| {
+                    // The panel may not be attached to its view until after creation;
+                    // apply the native tweaks again now that it is (they are idempotent).
+                    if let Ok(handle) = &result {
+                        let _ =
+                            handle.update(cx, |_, window, _| mini_player::float_everywhere(window));
+                        #[cfg(target_os = "linux")]
+                        {
+                            // X11 window managers ignore `_NET_WM_STATE` client messages
+                            // sent before the window finishes mapping; reapply shortly after.
+                            let handle = *handle;
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(150))
+                                    .await;
+                                cx.update(|cx| {
+                                    let _ = handle.update(cx, |_, window, _| {
+                                        mini_player::float_everywhere(window)
+                                    });
+                                });
+                            })
+                            .detach();
+                        }
+                        if !smoke && let Some(main) = main_window {
+                            let _ = main.update(cx, |_, window, _| window.minimize_window());
                         }
                     }
-                    Err(error) => {
-                        this.download_notice =
-                            Some(format!("Could not open the mini player: {error}"))
+                    shell.update(cx, |this, cx| {
+                        this.mini_opening = false;
+                        match result {
+                            Ok(handle) => {
+                                this.mini_window = Some(handle);
+                                #[cfg(debug_assertions)]
+                                if std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_some() {
+                                    eprintln!("Smoke test: mini player window opened");
+                                }
+                            }
+                            Err(error) => {
+                                this.download_notice =
+                                    Some(format!("Could not open the mini player: {error}"))
+                            }
+                        }
+                        // The book was closed while the window was opening.
+                        if this.player.is_none() {
+                            this.close_mini_player(cx);
+                        }
+                        cx.notify();
+                    });
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("BETTER_AUDIBLE_SMOKE_REOPEN").is_some() {
+                        let shell = shell.clone();
+                        cx.defer(move |cx| {
+                            let main = shell.read(cx).main_window;
+                            if let Some(handle) = main {
+                                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            }
+                            shell.update(cx, |this, cx| this.show_main_player(cx));
+                        });
                     }
-                }
-                cx.notify();
-            });
-            #[cfg(debug_assertions)]
-            if std::env::var_os("BETTER_AUDIBLE_SMOKE_REOPEN").is_some() {
-                let shell = shell.clone();
-                cx.defer(move |cx| {
-                    let main = shell.read(cx).main_window;
-                    if let Some(handle) = main {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    }
-                    shell.update(cx, |this, cx| this.show_main_player(cx));
                 });
-            }
+            })
+            .detach();
         });
     }
 
     pub(crate) fn close_mini_player(&mut self, cx: &mut Context<Self>) {
+        // Until the main window is there, this can be the only window, and
+        // closing the last one quits the app on Windows and Linux.
+        if self.main_opening {
+            self.mini_closing = true;
+            return;
+        }
         // It reopens as the pill.
         self.mini_lyrics = false;
         self.mini_lyrics_at = None;
@@ -208,14 +223,11 @@ impl Shell {
                     .update(cx, |_, window, _| window.activate_window())
                     .is_ok()
             {
-                shell.update(cx, |this, cx| {
-                    this.main_opening = false;
-                    cx.notify();
-                });
+                shell.update(cx, |this, cx| this.main_window_ready(cx));
                 return;
             }
             let view_shell = shell.clone();
-            let result = cx.open_window(main_window_options(), |window, cx| {
+            let opening = cx.open_window(main_window_options(), |window, cx| {
                 window.set_window_title("Unabridged");
                 #[cfg(target_os = "linux")]
                 chrome::set_window_icon(window);
@@ -223,23 +235,36 @@ impl Shell {
                 media::attach_window(window);
                 cx.new(|cx| Root::new(view_shell, window, cx))
             });
-            shell.update(cx, |this, cx| {
-                this.main_opening = false;
-                match result {
-                    Ok(handle) => {
-                        this.main_window = Some(handle.into());
-                        #[cfg(debug_assertions)]
-                        if std::env::var_os("BETTER_AUDIBLE_SMOKE_REOPEN").is_some() {
-                            eprintln!("Smoke test: main player window reopened");
+            cx.spawn(async move |cx| {
+                let result = opening.await;
+                shell.update(cx, |this, cx| {
+                    match result {
+                        Ok(handle) => {
+                            this.main_window = Some(handle.into());
+                            #[cfg(debug_assertions)]
+                            if std::env::var_os("BETTER_AUDIBLE_SMOKE_REOPEN").is_some() {
+                                eprintln!("Smoke test: main player window reopened");
+                            }
+                        }
+                        Err(error) => {
+                            this.download_notice =
+                                Some(format!("Could not open the main window: {error}"))
                         }
                     }
-                    Err(error) => {
-                        this.download_notice =
-                            Some(format!("Could not open the main window: {error}"))
-                    }
-                }
-                cx.notify();
-            });
+                    this.main_window_ready(cx);
+                });
+            })
+            .detach();
         });
+    }
+
+    /// The main window is in front, or could not be opened: closes the mini
+    /// player if that was waiting for it.
+    fn main_window_ready(&mut self, cx: &mut Context<Self>) {
+        self.main_opening = false;
+        if std::mem::take(&mut self.mini_closing) {
+            self.close_mini_player(cx);
+        }
+        cx.notify();
     }
 }

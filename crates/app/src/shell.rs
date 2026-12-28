@@ -188,6 +188,7 @@ impl Shell {
             mini_book_time: false,
             mini_opening: false,
             main_opening: false,
+            mini_closing: false,
             previous_page: Page::Library,
             selected_book: None,
             selected_catalog_book: None,

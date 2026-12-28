@@ -734,6 +734,88 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
 
+/// A book playing with the main window closed, as after a click on its close
+/// button while the mini player is up.
+fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let cx = &mut cx.cx;
+    shell.update(cx, |shell, _| {
+        shell.player = Some(ActivePlayer {
+            asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+            account_key: "test-key".into(),
+            title: "Dune".into(),
+            player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
+            was_playing: false,
+            chapters: Vec::new(),
+            outline: Vec::new(),
+            chapters_loading: false,
+            stream: None,
+            streaming: true,
+            stall: None,
+        });
+    });
+    cx.update(|cx| {
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        let main = shell.read(cx).main_window.unwrap();
+        main.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// Windows and Linux quit the app when its last window closes, so the mini
+/// player has to stay until the main window is open.
+#[gpui::test]
+fn the_mini_player_stays_until_the_main_window_is_back(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    shell.update(cx, |shell, cx| shell.open_mini_player(cx));
+    cx.run_until_parked();
+    let mini = shell.read_with(cx, |s, _| s.mini_window);
+    assert_eq!(cx.windows(), vec![mini.expect("the mini player opens")]);
+    assert!(!shell.read_with(cx, |s, _| s.mini_opening));
+
+    let fewest = Rc::new(Cell::new(usize::MAX));
+    let _closed = cx.update(|cx| {
+        let fewest = fewest.clone();
+        cx.on_window_closed(move |cx, _| fewest.set(fewest.get().min(cx.windows().len())))
+    });
+    shell.update(cx, |shell, cx| shell.show_main_player(cx));
+    cx.run_until_parked();
+    assert_eq!(fewest.get(), 1, "a window has to be open the whole time");
+    let (main, mini) = shell.read_with(cx, |s, _| (s.main_window, s.mini_window));
+    assert_eq!(cx.windows(), vec![main.unwrap()]);
+    assert_eq!(mini, None);
+}
+
+#[gpui::test]
+fn a_mini_player_still_opening_goes_away_with_its_book(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    shell.update(cx, |shell, cx| {
+        shell.open_mini_player(cx);
+        shell.close_mini_player(cx);
+        shell.player = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(shell.read_with(cx, |s, _| s.mini_window), None);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn a_second_dock_click_does_not_open_a_second_main_window(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    cx.update(|cx| {
+        reopen(cx);
+        reopen(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    // Once it's open, a click brings that window forward.
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}
+
 fn focused(shell: &Entity<Shell>, cx: &mut VisualTestContext, asin: &str) -> bool {
     press_key(cx, "ctrl-enter");
     let open = shell.read_with(cx, |s, _| {

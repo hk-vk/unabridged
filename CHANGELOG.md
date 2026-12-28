@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it, instead of stopping at their edges.
+
 ## 0.5.1
 
 - **See your library as covers.** Switch any list of your books between a list and a grid from the new View button beside search. Drag the slider to make the covers as small or as large as you like, and the reset button brings back the usual size.
