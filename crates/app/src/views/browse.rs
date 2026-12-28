@@ -5,6 +5,9 @@ use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
 
+/// A book in a list.
+const ROW_HEIGHT: f32 = 64.;
+
 impl Shell {
     pub(crate) fn bookmarks_view(
         &self,
@@ -395,6 +398,21 @@ impl Shell {
             window,
             cx,
         );
+        let mut lists = Vec::new();
+        let (own, others) = items.split_at(own_files.min(items.len()));
+        for (books, first, id, title) in [
+            (own, 0, "your-files", "Your files"),
+            (others, own.len(), "downloads", "Downloads"),
+        ] {
+            if books.is_empty() {
+                continue;
+            }
+            if sections {
+                let header = div().pb(px(6.)).child(section(id, title, books.len()));
+                lists.push(header.into_any_element());
+            }
+            lists.push(self.book_rows(id, library, books, first, &handles, cx));
+        }
         div()
             .flex()
             .flex_col()
@@ -430,27 +448,39 @@ impl Shell {
             .children(add_local)
             .children(tools)
             .children(grids)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(items.into_iter().enumerate().flat_map(|(index, item)| {
-                        let header = if !sections {
-                            None
-                        } else if index == own_files {
-                            Some(section("downloads", "Downloads", count - own_files))
-                        } else if index == 0 {
-                            Some(section("your-files", "Your files", own_files))
-                        } else {
-                            None
-                        };
-                        let row = self.book_row(library, item, index, &handles, cx);
-                        let header =
-                            header.map(|header| div().pb(px(6.)).child(header).into_any_element());
-                        header.into_iter().chain([row])
-                    })),
-            )
+            .child(div().flex().flex_col().children(lists))
             .into_any_element()
+    }
+
+    /// Books as compact rows, the first of them at `first` in `handles`.
+    fn book_rows(
+        &self,
+        id: &'static str,
+        library: &backend::Library,
+        books: &[&audible::models::LibraryItem],
+        first: usize,
+        handles: &std::rc::Rc<[gpui_kit::FocusHandle]>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let places = super::long_list::places(library, books);
+        let rows = super::long_list::Rows {
+            count: places.len(),
+            height: px(ROW_HEIGHT),
+            gap: px(0.),
+        };
+        let all = handles.clone();
+        let handles = handles[first..first + books.len()].into();
+        self.long_list(
+            id,
+            rows,
+            1,
+            handles,
+            cx,
+            move |shell, library, row, cx| match library.items.get(places[row]) {
+                Some(item) => shell.book_row(library, item, first + row, &all, cx),
+                None => div().into_any_element(),
+            },
+        )
     }
 
     /// A library book as a compact row: cover, title and credits, how far along it
@@ -461,7 +491,7 @@ impl Shell {
         library: &backend::Library,
         item: &audible::models::LibraryItem,
         index: usize,
-        handles: &[gpui_kit::FocusHandle],
+        handles: &std::rc::Rc<[gpui_kit::FocusHandle]>,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
@@ -565,7 +595,7 @@ impl Shell {
             .gap(px(12.))
             .mx(px(-10.))
             .px(px(10.))
-            .h(px(64.))
+            .h(px(ROW_HEIGHT))
             .rounded(px(10.))
             .hover(move |style| style.bg(row_hover))
             // Between the titles, clear of the covers.
@@ -590,7 +620,7 @@ impl Shell {
                             None,
                             handles.get(index),
                         )
-                        .arrow_nav(handles.to_vec(), index, NavDirection::Vertical, false),
+                        .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
                     asin.clone(),
                     cx,
                 )

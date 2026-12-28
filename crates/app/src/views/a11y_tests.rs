@@ -734,6 +734,88 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
 
+/// A book playing with the main window closed, as after a click on its close
+/// button while the mini player is up.
+fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let cx = &mut cx.cx;
+    shell.update(cx, |shell, _| {
+        shell.player = Some(ActivePlayer {
+            asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+            account_key: "test-key".into(),
+            title: "Dune".into(),
+            player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
+            was_playing: false,
+            chapters: Vec::new(),
+            outline: Vec::new(),
+            chapters_loading: false,
+            stream: None,
+            streaming: true,
+            stall: None,
+        });
+    });
+    cx.update(|cx| {
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+        let main = shell.read(cx).main_window.unwrap();
+        main.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+/// Windows and Linux quit the app when its last window closes, so the mini
+/// player has to stay until the main window is open.
+#[gpui::test]
+fn the_mini_player_stays_until_the_main_window_is_back(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    shell.update(cx, |shell, cx| shell.open_mini_player(cx));
+    cx.run_until_parked();
+    let mini = shell.read_with(cx, |s, _| s.mini_window);
+    assert_eq!(cx.windows(), vec![mini.expect("the mini player opens")]);
+    assert!(!shell.read_with(cx, |s, _| s.mini_opening));
+
+    let fewest = Rc::new(Cell::new(usize::MAX));
+    let _closed = cx.update(|cx| {
+        let fewest = fewest.clone();
+        cx.on_window_closed(move |cx, _| fewest.set(fewest.get().min(cx.windows().len())))
+    });
+    shell.update(cx, |shell, cx| shell.show_main_player(cx));
+    cx.run_until_parked();
+    assert_eq!(fewest.get(), 1, "a window has to be open the whole time");
+    let (main, mini) = shell.read_with(cx, |s, _| (s.main_window, s.mini_window));
+    assert_eq!(cx.windows(), vec![main.unwrap()]);
+    assert_eq!(mini, None);
+}
+
+#[gpui::test]
+fn a_mini_player_still_opening_goes_away_with_its_book(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    shell.update(cx, |shell, cx| {
+        shell.open_mini_player(cx);
+        shell.close_mini_player(cx);
+        shell.player = None;
+    });
+    cx.run_until_parked();
+    assert_eq!(shell.read_with(cx, |s, _| s.mini_window), None);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn a_second_dock_click_does_not_open_a_second_main_window(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    cx.update(|cx| {
+        reopen(cx);
+        reopen(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    // Once it's open, a click brings that window forward.
+    cx.update(reopen);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}
+
 fn focused(shell: &Entity<Shell>, cx: &mut VisualTestContext, asin: &str) -> bool {
     press_key(cx, "ctrl-enter");
     let open = shell.read_with(cx, |s, _| {
@@ -902,9 +984,164 @@ fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
             };
             let first = top(cx, 0);
             assert_eq!(top(cx, columns - 1), first, "{width} wide at {scale}x");
-            assert!(top(cx, columns) > first, "{width} wide at {scale}x");
+            // Rows are placed by the height a card is expected to have.
+            let card = cx.debug_bounds("grid-GRIDBOOK000").unwrap().size.height;
+            let gap = cx.update(|window, _| window.pixel_snap(px(26.)));
+            let next = top(cx, columns) - first - gap;
+            assert!(
+                (next - card).abs() < px(0.01),
+                "{width} wide at {scale}x: {next:?} for a card {card:?} high"
+            );
         }
     }
+}
+
+/// Only the books near the screen are built, until someone uses the keyboard.
+#[gpui::test]
+fn a_long_library_builds_the_books_near_the_screen(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let built = |cx: &mut VisualTestContext, index: usize| {
+        cx.debug_bounds(format!("grid-GRIDBOOK{index:03}").leak())
+            .is_some()
+    };
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..400)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+    draw(cx);
+    assert!(built(cx, 0) && !built(cx, 200) && built(cx, 399));
+
+    // Scrolling builds the ones it reaches and drops the ones it left.
+    let all = shell.read_with(cx, |s, _| s.content_scroll().max_offset().y);
+    shell.update(cx, |s, cx| {
+        s.content_scroll().set_offset(point(px(0.), -all / 2.));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(built(cx, 200) && !built(cx, 60));
+
+    // A key press alone, such as Space to play, doesn't build the rest.
+    press_key(cx, "space");
+    draw(cx);
+    assert!(built(cx, 200) && !built(cx, 60));
+}
+
+/// Tab and the arrow keys go through a long list as if every row were built.
+#[gpui::test]
+fn the_keyboard_reaches_every_book_in_a_long_library(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    for grid in [true, false] {
+        shell.update(cx, |shell, cx| {
+            if let Account::Ready(library) = &mut shell.account {
+                library.items = (0..400)
+                    .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                    .collect();
+            }
+            shell.prefs.library_view = library_view::LibraryView {
+                grid,
+                ..Default::default()
+            };
+            shell.scroll_to_top();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.blur(cx));
+        draw(cx);
+        let tab_to = |cx: &mut VisualTestContext, index: usize, most: usize| {
+            let asin = format!("GRIDBOOK{index:03}");
+            (0..most).any(|_| {
+                press_key(cx, "tab");
+                draw(cx);
+                focused(&shell, cx, &asin)
+            })
+        };
+        // Tab visits the books in order, well past the ones on screen.
+        assert!(tab_to(cx, 0, 40), "grid {grid}");
+        for index in 1..120 {
+            assert!(tab_to(cx, index, 5), "book {index}, grid {grid}");
+        }
+
+        // On one of a book's buttons, scrolled out of sight, then on to the next.
+        press_key(cx, "tab");
+        draw(cx);
+        shell.update(cx, |s, cx| {
+            let end = s.content_scroll().max_offset().y;
+            s.content_scroll().set_offset(point(px(0.), -end));
+            cx.notify();
+        });
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        draw(cx);
+        draw(cx);
+        assert!(tab_to(cx, 120, 5), "after scrolling away, grid {grid}");
+
+        // End goes to the last book, and Shift-Tab back from it.
+        press_key(cx, "end");
+        draw(cx);
+        assert!(focused(&shell, cx, "GRIDBOOK399"), "grid {grid}");
+        let back = (0..5).any(|_| {
+            press_key(cx, "shift-tab");
+            draw(cx);
+            focused(&shell, cx, "GRIDBOOK398")
+        });
+        assert!(back, "grid {grid}");
+    }
+}
+
+/// A page lays out every cover, but only those near the screen are loaded.
+#[gpui::test]
+fn a_long_library_only_loads_the_covers_near_the_screen(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let covers = std::env::temp_dir().join(format!("better-audible-covers-{}", std::process::id()));
+    std::fs::create_dir_all(&covers).unwrap();
+    shell.update(cx, |shell, _| {
+        let ids = (0..200).map(|n| format!("GRIDBOOK{n:03}"));
+        let books = ids.clone().map(|id| sample_local_item(&id, &id));
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = books.collect();
+        }
+        for id in ids {
+            let path = covers.join(format!("{id}.png"));
+            image::RgbImage::new(4, 4).save(&path).unwrap();
+            shell.covers.insert(audible::Asin::new(id).unwrap(), path);
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+    });
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    draw(cx);
+    let on_opening = cx.update(|_, cx| ui::components::covers_in_memory(cx));
+    assert!((10..80).contains(&on_opening), "{on_opening} covers loaded");
+
+    // The ones scrolled to are loaded as they come near.
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: point(px(700.), px(500.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+        ..Default::default()
+    });
+    draw(cx);
+    let after = cx.update(|_, cx| ui::components::covers_in_memory(cx));
+    assert!(after > on_opening && after < 160, "{after} covers loaded");
+    std::fs::remove_dir_all(covers).unwrap();
 }
 
 /// Half of a small Windows screen is under 800 wide.

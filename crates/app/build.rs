@@ -52,8 +52,13 @@ fn build_transcriber() {
     let Some(out_dir) = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from) else {
         return;
     };
-    // OUT_DIR is target/<profile>/build/<crate>-<hash>/out.
-    let Some(profile_dir) = out_dir.ancestors().nth(3) else {
+    // OUT_DIR is somewhere inside target/<profile>/build; how deep depends on
+    // the Cargo version.
+    let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(std::path::Path::parent)
+    else {
         return;
     };
     let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {

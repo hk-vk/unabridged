@@ -16,6 +16,7 @@ pub use button::{BackLink, Button, ButtonShape, ButtonVariant, ClickHandler, Ico
 pub use chip::{Chip, ChipStyle, KeyHint};
 pub use controls::{GroupedList, ListRow, SearchField, Switch, TextField, ToggleHandler};
 pub use cover::{Cover, CoverSize};
+pub use cover_cache::covers_in_memory;
 pub use focus::{
     AccessibleControlExt, CONTROL_CONTEXT, HORIZONTAL_LIST_CONTEXT, NavDirection, SLIDER_CONTEXT,
     apply_focus_ring, field_focus_ring, focus_ring_shadows, handle_nav_key, nav_handles,

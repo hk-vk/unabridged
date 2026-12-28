@@ -1369,6 +1369,603 @@ pub fn search_catalog(query: String) -> anyhow::Result<Vec<audible::models::Prod
         .products)
 }
 
+fn chapters_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?
+        .join("Chapters")
+        .join(format!("{asin}.json")))
+}
+
+/// The chapters saved the last time this book's were fetched, read from
+/// disk without touching the network, so the player can show them at once.
+pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
+    if crate::local::is_local(asin) {
+        return crate::local::chapter_info(asin);
+    }
+    let bytes = std::fs::read(chapters_path(key, asin).ok()?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
+    if crate::local::is_local(asin) {
+        return crate::local::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
+    }
+    let path = chapters_path(key, asin)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = signed_in("Sign in to load chapters")?;
+    match rt.block_on(client.chapters(asin)) {
+        Ok(chapters) => {
+            let _ = write_json(&path, &chapters);
+            Ok(chapters)
+        }
+        Err(error) => cached_chapters(key, asin).ok_or_else(|| error.into()),
+    }
+}
+
+/// A book's companion PDF, fetched once to `Accounts/<key>/PDFs/<asin>.pdf`.
+pub fn book_pdf(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
+    let directory = account_directory(key)?.join("PDFs");
+    let path = directory.join(format!("{asin}.pdf"));
+    if path.exists() {
+        return Ok(path);
+    }
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to open this PDF"))?;
+    let fetched = directory.join(format!("{asin}.pdf.download"));
+    rt.block_on(client.download_pdf(asin, &fetched))?;
+    let mut start = [0u8; 8];
+    let read = std::io::Read::read(&mut std::fs::File::open(&fetched)?, &mut start)?;
+    if !crate::pdf::looks_like_pdf(&start[..read]) {
+        let _ = std::fs::remove_file(&fetched);
+        anyhow::bail!("Audible didn’t send the PDF. Try again in a moment.");
+    }
+    std::fs::rename(&fetched, &path)?;
+    Ok(path)
+}
+
+/// The text on each page of a book's PDF, read once and kept next to it.
+pub fn book_pdf_text(
+    key: &str,
+    asin: &audible::Asin,
+    pdf: &std::path::Path,
+) -> anyhow::Result<Vec<crate::pdf::PageText>> {
+    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
+    std::fs::create_dir_all(&directory)?;
+    crate::pdf::text(pdf, &directory.join("text.json"))
+}
+
+/// Where you were in a book's PDF: the page, from 0, and the zoom.
+pub fn pdf_place(key: &str, asin: &audible::Asin) -> Option<(usize, f32)> {
+    let path = account_directory(key)
+        .ok()?
+        .join("PDFs")
+        .join(asin.as_str())
+        .join("place.json");
+    let place: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some((
+        place.get("page")?.as_u64()? as usize,
+        place.get("zoom")?.as_f64()? as f32,
+    ))
+}
+
+pub fn save_pdf_place(
+    key: &str,
+    asin: &audible::Asin,
+    page: usize,
+    zoom: f32,
+) -> anyhow::Result<()> {
+    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
+    std::fs::create_dir_all(&directory)?;
+    // Written aside and moved into place, so a save cut short (or two at
+    // once, mid-pinch) never leaves half a file.
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let temporary = directory.join(format!("place.{unique}.tmp"));
+    std::fs::write(
+        &temporary,
+        serde_json::to_vec(&serde_json::json!({ "page": page, "zoom": zoom }))?,
+    )?;
+    std::fs::rename(temporary, directory.join("place.json"))?;
+    Ok(())
+}
+
+/// The drawn pages of a book's PDF, `width` pixels wide, kept next to it.
+pub fn book_pdf_pages(
+    key: &str,
+    asin: &audible::Asin,
+    pdf: &std::path::Path,
+    width: u32,
+) -> anyhow::Result<Vec<crate::pdf::Page>> {
+    let directory = account_directory(key)?
+        .join("PDFs")
+        .join(asin.as_str())
+        .join(width.to_string());
+    crate::pdf::pages(pdf, &directory, width)
+}
+
+static BOOKMARK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn bookmark_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
+    record_path(key, "Bookmarks", asin)
+}
+
+fn read_bookmark_positions(path: &std::path::Path) -> anyhow::Result<Vec<u64>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn bookmarks(key: &str, asins: &[audible::Asin]) -> anyhow::Result<Vec<(audible::Asin, u64)>> {
+    let _guard = BOOKMARK_SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
+    let mut result = Vec::new();
+    for asin in asins {
+        result.extend(
+            read_bookmark_positions(&bookmark_path(key, asin)?)?
+                .into_iter()
+                .map(|position| (asin.clone(), position)),
+        );
+    }
+    Ok(result)
+}
+
+pub fn update_bookmark(
+    key: &str,
+    asin: &audible::Asin,
+    position: u64,
+    add: bool,
+) -> anyhow::Result<()> {
+    let _guard = BOOKMARK_SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
+    let path = bookmark_path(key, asin)?;
+    update_bookmark_file(&path, position, add)
+}
+
+fn update_bookmark_file(path: &std::path::Path, position: u64, add: bool) -> anyhow::Result<()> {
+    let mut positions = read_bookmark_positions(path)?;
+    if add {
+        if !positions.contains(&position) {
+            positions.push(position);
+            positions.sort_unstable();
+        }
+    } else {
+        positions.retain(|saved| *saved != position);
+    }
+    write_json(path, &positions)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct AppearanceRecord {
+    mode: String,
+    accent: String,
+    tint_with_cover: bool,
+    /// Missing in files saved before the app icon setting existed.
+    #[serde(default)]
+    app_icon: Option<String>,
+    /// Missing in files saved before read along had a text size.
+    #[serde(default)]
+    read_along_step: Option<u8>,
+    /// Missing in files saved before read along could move the spoken line.
+    #[serde(default)]
+    read_along_anchor: Option<String>,
+    /// Saved before read along had a choice of styles: whether lines ahead
+    /// were hidden. Still written, so older builds keep hiding them.
+    #[serde(default)]
+    read_along_hide_ahead: bool,
+    /// Missing in files saved before read along had a choice of styles.
+    #[serde(default)]
+    read_along_ahead: Option<String>,
+    /// Missing in files saved before read along could follow word by word.
+    #[serde(default, alias = "read_along_lyrics")]
+    read_along_word_by_word: bool,
+    /// Missing in files saved before read along had font choices.
+    #[serde(default)]
+    read_along_font: Option<String>,
+}
+
+impl From<ui::ThemeSettings> for AppearanceRecord {
+    fn from(settings: ui::ThemeSettings) -> Self {
+        Self {
+            mode: settings.mode.label().into(),
+            accent: settings.accent.name().into(),
+            tint_with_cover: settings.tint_with_cover,
+            app_icon: Some(settings.app_icon.label().into()),
+            read_along_step: Some(settings.read_along_step),
+            read_along_anchor: Some(settings.read_along_anchor.label().into()),
+            read_along_hide_ahead: settings.read_along_ahead != ui::theme::ReadAlongAhead::Show,
+            read_along_ahead: Some(settings.read_along_ahead.label().into()),
+            read_along_word_by_word: settings.read_along_word_by_word,
+            read_along_font: Some(settings.read_along_font_family().to_string()),
+        }
+    }
+}
+
+impl AppearanceRecord {
+    fn settings(&self) -> ui::ThemeSettings {
+        let mode = ui::theme::Mode::ALL
+            .into_iter()
+            .find(|mode| mode.label() == self.mode)
+            .unwrap_or(ui::theme::Mode::Light);
+        let accent = ui::theme::AccentTheme::ALL
+            .into_iter()
+            .find(|accent| accent.name() == self.accent)
+            .unwrap_or_default();
+        let app_icon = ui::theme::Mode::ALL
+            .into_iter()
+            .find(|mode| Some(mode.label()) == self.app_icon.as_deref())
+            .unwrap_or_default();
+        let read_along_font = self
+            .read_along_font
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| gpui_kit::SharedString::from(name.to_owned()))
+            .unwrap_or_else(|| gpui_kit::SharedString::new_static(ui::typography::family::BOOK));
+        ui::ThemeSettings {
+            mode,
+            accent,
+            tint_with_cover: self.tint_with_cover,
+            app_icon,
+            read_along_step: ui::theme::READ_ALONG_DEFAULT_STEP,
+            read_along_anchor: ui::theme::ReadAlongAnchor::ALL
+                .into_iter()
+                .find(|anchor| Some(anchor.label()) == self.read_along_anchor.as_deref())
+                .unwrap_or_default(),
+            read_along_ahead: ui::theme::ReadAlongAhead::ALL
+                .into_iter()
+                .find(|ahead| Some(ahead.label()) == self.read_along_ahead.as_deref())
+                .unwrap_or(if self.read_along_hide_ahead {
+                    ui::theme::ReadAlongAhead::Dots
+                } else {
+                    ui::theme::ReadAlongAhead::Show
+                }),
+            read_along_word_by_word: self.read_along_word_by_word,
+            read_along_font,
+        }
+        .with_read_along_step(self.read_along_step.map_or(0, |step| {
+            step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8
+        }))
+    }
+}
+
+fn appearance_path() -> anyhow::Result<std::path::PathBuf> {
+    Ok(crate::paths::support()?.join("appearance.json"))
+}
+
+/// Speed, volume and download quality, carried over between launches.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlaybackPrefs {
+    pub speed: Option<f32>,
+    pub volume: Option<f32>,
+    #[serde(default)]
+    pub download_quality: DownloadQuality,
+    /// Which speech model read along downloads where it uses Whisper.
+    #[serde(default)]
+    pub speech_model: crate::whisper::Model,
+    /// Which engine read along transcribes with: Automatic, Apple or Whisper.
+    #[serde(default)]
+    pub read_along_engine: crate::transcript::Preference,
+    /// macOS: the Dock icon shows the cover and progress of the book loaded.
+    #[serde(default)]
+    pub dock_cover: bool,
+    /// The version whose What's new was last offered.
+    #[serde(default)]
+    pub whats_new_seen: Option<String>,
+    /// Chose to use only their own files, without an Audible account.
+    #[serde(default)]
+    pub own_files: bool,
+    /// Discord Rich Presence sharing and display preferences.
+    #[serde(default)]
+    pub discord: crate::discord::Prefs,
+    /// How lists of books in the library look.
+    #[serde(default)]
+    pub library_view: crate::library_view::LibraryView,
+}
+
+/// How good, and how big, new downloads are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DownloadQuality {
+    /// Audible's highest bitrate, usually about 128 kbps: around 55 MB an hour.
+    #[default]
+    High,
+    /// Audible's lower bitrate, about 64 kbps: half the size, fine for speech.
+    Standard,
+}
+
+impl DownloadQuality {
+    pub const ALL: [Self; 2] = [Self::High, Self::Standard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Standard => "Standard",
+        }
+    }
+
+    pub(crate) fn audible(self) -> audible::models::Quality {
+        match self {
+            Self::High => audible::models::Quality::High,
+            Self::Standard => audible::models::Quality::Normal,
+        }
+    }
+}
+
+fn playback_path() -> anyhow::Result<std::path::PathBuf> {
+    Ok(appearance_path()?.with_file_name("playback.json"))
+}
+
+/// Whether this Mac has run the app before: an account signed in, or
+/// settings saved here.
+pub fn returning_user() -> bool {
+    [last_account_path(), playback_path(), appearance_path()]
+        .into_iter()
+        .flatten()
+        .any(|path| path.exists())
+}
+
+pub fn load_playback() -> PlaybackPrefs {
+    playback_path()
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+static PLAYBACK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn save_playback(prefs: &PlaybackPrefs) -> anyhow::Result<()> {
+    let _guard = PLAYBACK_SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Could not save playback settings"))?;
+    write_json(&playback_path()?, prefs)
+}
+
+pub fn load_appearance() -> ui::ThemeSettings {
+    let fallback = ui::ThemeSettings {
+        mode: ui::theme::Mode::Light,
+        ..Default::default()
+    };
+    appearance_path()
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<AppearanceRecord>(&bytes).ok())
+        .map(|record| record.settings())
+        .unwrap_or(fallback)
+}
+
+static APPEARANCE_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static APPEARANCE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn register_appearance_write() -> u64 {
+    APPEARANCE_VERSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+pub fn save_appearance(settings: ui::ThemeSettings, version: u64) -> anyhow::Result<()> {
+    let _guard = APPEARANCE_SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Could not save appearance"))?;
+    if APPEARANCE_VERSION.load(std::sync::atomic::Ordering::SeqCst) != version {
+        return Ok(());
+    }
+    write_json(&appearance_path()?, &AppearanceRecord::from(settings))
+}
+
+/// A row of books in Explore.
+pub struct Shelf {
+    pub title: &'static str,
+    pub books: Vec<audible::models::Product>,
+}
+
+pub struct ExploreFeed {
+    pub genres: Vec<audible::models::Category>,
+    /// The banner's books: Audible's picks for the listener, or the latest
+    /// release in stores without any.
+    pub picks: Vec<audible::api::home::Pick>,
+    /// New releases first, then the rest. None is empty.
+    pub shelves: Vec<Shelf>,
+    /// The store's main language, as Audible names it on products.
+    pub language: &'static str,
+    pub warning: Option<String>,
+    /// Whether everything the store has was fetched.
+    pub complete: bool,
+}
+
+impl ExploreFeed {
+    pub fn new(
+        mut home: audible::api::home::HomeFeed,
+        genres: Vec<audible::models::Category>,
+        language: &'static str,
+        warning: Option<String>,
+    ) -> Self {
+        // New releases from the store's list can repeat books in Audible's rows.
+        let mut seen: std::collections::HashSet<_> = (home.picks.iter())
+            .map(|pick| pick.product.asin.clone())
+            .collect();
+        for books in [
+            &mut home.new_releases,
+            &mut home.popular,
+            &mut home.best_sellers,
+        ] {
+            books.retain(|book| seen.insert(book.asin.clone()));
+        }
+        if home.picks.is_empty() && !home.new_releases.is_empty() {
+            home.picks.push(audible::api::home::Pick {
+                reason: "New release".into(),
+                product: home.new_releases.remove(0),
+            });
+        }
+        let shelves = [
+            (NEW_RELEASES, home.new_releases),
+            ("Most popular", home.popular),
+            ("Bestsellers", home.best_sellers),
+        ];
+        Self {
+            genres,
+            picks: home.picks,
+            shelves: shelves
+                .into_iter()
+                .filter(|(_, books)| !books.is_empty())
+                .map(|(title, books)| Shelf { title, books })
+                .collect(),
+            language,
+            complete: warning.is_none(),
+            warning,
+        }
+    }
+
+    pub fn books(&self) -> impl Iterator<Item = &audible::models::Product> {
+        let shelved = self.shelves.iter().flat_map(|shelf| &shelf.books);
+        self.picks.iter().map(|pick| &pick.product).chain(shelved)
+    }
+}
+
+/// Explore as it's kept between launches.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedExplore {
+    home: audible::api::home::HomeFeed,
+    genres: Vec<audible::models::Category>,
+}
+
+fn explore_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("explore.json"))
+}
+
+/// Explore as this account last saw it, read from disk only.
+pub fn cached_explore(key: &str) -> Option<ExploreFeed> {
+    let saved = std::fs::read(explore_path(key).ok()?).ok()?;
+    let saved: SavedExplore = serde_json::from_slice(&saved).ok()?;
+    let credentials = store().ok()?.load(PROFILE).ok()??;
+    let language = credentials.marketplace.language();
+    Some(ExploreFeed::new(saved.home, saved.genres, language, None))
+}
+
+/// Whether a request that failed this way may work in a moment, so its failure
+/// says nothing about what the store has.
+fn may_pass(error: &audible::Error) -> bool {
+    match error {
+        audible::Error::Network(_) | audible::Error::RateLimited { .. } => true,
+        audible::Error::Api { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
+/// Fetches Explore, and keeps it for [`cached_explore`] when it's complete.
+pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
+    // Fetched while the rest is.
+    let genres = rt.spawn({
+        let client = client.clone();
+        async move { client.categories().await }
+    });
+    // Not every store has Audible's home page, and it can change without
+    // notice, so Explore does without it when it must.
+    let home = rt.block_on(client.home_feed());
+    let missed_home = home.as_ref().is_err_and(may_pass);
+    let mut home = home.unwrap_or_default();
+    let language = client.marketplace().language();
+    let mut no_releases = false;
+    if home.new_releases.is_empty() {
+        match rt.block_on(client.newest_releases(None, today(), 20)) {
+            Ok(releases) => home.new_releases = in_language(releases, language),
+            Err(_) => no_releases = true,
+        }
+    }
+    let genres = rt.block_on(genres)?;
+    let warning = match (&genres, no_releases) {
+        (Err(_), true) => {
+            Some("Explore is unavailable right now. Search is still available.".into())
+        }
+        (Err(_), false) => Some("Genres are unavailable right now.".into()),
+        (Ok(_), true) => Some("New releases are unavailable right now.".into()),
+        (Ok(_), false) => None,
+    };
+    let saved = SavedExplore {
+        home,
+        genres: genres.unwrap_or_default(),
+    };
+    let complete = warning.is_none() && !missed_home;
+    if complete && let Ok(path) = explore_path(key) {
+        let _ = write_json(&path, &saved);
+    }
+    let mut feed = ExploreFeed::new(saved.home, saved.genres, language, warning);
+    feed.complete = complete;
+    Ok(feed)
+}
+
+/// The shelf with a page of its own.
+pub const NEW_RELEASES: &str = "New releases";
+
+/// The books in `language`, or all of them when none are.
+fn in_language(
+    mut books: Vec<audible::models::Product>,
+    language: &str,
+) -> Vec<audible::models::Product> {
+    let matches = |book: &audible::models::Product| book.language.as_deref() == Some(language);
+    if books.iter().any(matches) {
+        books.retain(matches);
+    }
+    books
+}
+
+/// Today where the listener is.
+pub fn today() -> chrono::NaiveDate {
+    chrono::Local::now().date_naive()
+}
+
+/// How many books the New releases page asks for by date.
+const NEWEST_RELEASES: u32 = 150;
+
+/// The New releases page's books: all genres, or one.
+pub fn releases(
+    order: crate::releases::Order,
+    genre: Option<audible::models::CategoryId>,
+) -> anyhow::Result<Vec<audible::models::Product>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
+    Ok(match order {
+        crate::releases::Order::Popular => {
+            rt.block_on(client.popular_releases(genre.as_ref(), today()))
+        }
+        crate::releases::Order::Newest => {
+            rt.block_on(client.newest_releases(genre.as_ref(), today(), NEWEST_RELEASES))
+        }
+    }?)
+}
+
+pub fn browse_genre(
+    id: audible::models::CategoryId,
+) -> anyhow::Result<Vec<audible::models::Product>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = Audible::from_store(store()?, PROFILE)?
+        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
+    Ok(rt
+        .block_on(client.search_catalog(&audible::api::catalog::CatalogQuery::category(id)))?
+        .products)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2008,601 +2605,4 @@ mod tests {
         let _new = register_save(&asin);
         assert!(save_position(&"a".repeat(64), &asin, 1200, old).is_ok());
     }
-}
-
-fn chapters_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
-    Ok(account_directory(key)?
-        .join("Chapters")
-        .join(format!("{asin}.json")))
-}
-
-/// The chapters saved the last time this book's were fetched, read from
-/// disk without touching the network, so the player can show them at once.
-pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
-    if crate::local::is_local(asin) {
-        return crate::local::chapter_info(asin);
-    }
-    let bytes = std::fs::read(chapters_path(key, asin).ok()?).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
-    if crate::local::is_local(asin) {
-        return crate::local::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
-    }
-    let path = chapters_path(key, asin)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = signed_in("Sign in to load chapters")?;
-    match rt.block_on(client.chapters(asin)) {
-        Ok(chapters) => {
-            let _ = write_json(&path, &chapters);
-            Ok(chapters)
-        }
-        Err(error) => cached_chapters(key, asin).ok_or_else(|| error.into()),
-    }
-}
-
-/// A book's companion PDF, fetched once to `Accounts/<key>/PDFs/<asin>.pdf`.
-pub fn book_pdf(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
-    let directory = account_directory(key)?.join("PDFs");
-    let path = directory.join(format!("{asin}.pdf"));
-    if path.exists() {
-        return Ok(path);
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to open this PDF"))?;
-    let fetched = directory.join(format!("{asin}.pdf.download"));
-    rt.block_on(client.download_pdf(asin, &fetched))?;
-    let mut start = [0u8; 8];
-    let read = std::io::Read::read(&mut std::fs::File::open(&fetched)?, &mut start)?;
-    if !crate::pdf::looks_like_pdf(&start[..read]) {
-        let _ = std::fs::remove_file(&fetched);
-        anyhow::bail!("Audible didn’t send the PDF. Try again in a moment.");
-    }
-    std::fs::rename(&fetched, &path)?;
-    Ok(path)
-}
-
-/// The text on each page of a book's PDF, read once and kept next to it.
-pub fn book_pdf_text(
-    key: &str,
-    asin: &audible::Asin,
-    pdf: &std::path::Path,
-) -> anyhow::Result<Vec<crate::pdf::PageText>> {
-    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
-    std::fs::create_dir_all(&directory)?;
-    crate::pdf::text(pdf, &directory.join("text.json"))
-}
-
-/// Where you were in a book's PDF: the page, from 0, and the zoom.
-pub fn pdf_place(key: &str, asin: &audible::Asin) -> Option<(usize, f32)> {
-    let path = account_directory(key)
-        .ok()?
-        .join("PDFs")
-        .join(asin.as_str())
-        .join("place.json");
-    let place: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    Some((
-        place.get("page")?.as_u64()? as usize,
-        place.get("zoom")?.as_f64()? as f32,
-    ))
-}
-
-pub fn save_pdf_place(
-    key: &str,
-    asin: &audible::Asin,
-    page: usize,
-    zoom: f32,
-) -> anyhow::Result<()> {
-    let directory = account_directory(key)?.join("PDFs").join(asin.as_str());
-    std::fs::create_dir_all(&directory)?;
-    // Written aside and moved into place, so a save cut short (or two at
-    // once, mid-pinch) never leaves half a file.
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let temporary = directory.join(format!("place.{unique}.tmp"));
-    std::fs::write(
-        &temporary,
-        serde_json::to_vec(&serde_json::json!({ "page": page, "zoom": zoom }))?,
-    )?;
-    std::fs::rename(temporary, directory.join("place.json"))?;
-    Ok(())
-}
-
-/// The drawn pages of a book's PDF, `width` pixels wide, kept next to it.
-pub fn book_pdf_pages(
-    key: &str,
-    asin: &audible::Asin,
-    pdf: &std::path::Path,
-    width: u32,
-) -> anyhow::Result<Vec<crate::pdf::Page>> {
-    let directory = account_directory(key)?
-        .join("PDFs")
-        .join(asin.as_str())
-        .join(width.to_string());
-    crate::pdf::pages(pdf, &directory, width)
-}
-
-static BOOKMARK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn bookmark_path(key: &str, asin: &audible::Asin) -> anyhow::Result<std::path::PathBuf> {
-    record_path(key, "Bookmarks", asin)
-}
-
-fn read_bookmark_positions(path: &std::path::Path) -> anyhow::Result<Vec<u64>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-pub fn bookmarks(key: &str, asins: &[audible::Asin]) -> anyhow::Result<Vec<(audible::Asin, u64)>> {
-    let _guard = BOOKMARK_SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
-    let mut result = Vec::new();
-    for asin in asins {
-        result.extend(
-            read_bookmark_positions(&bookmark_path(key, asin)?)?
-                .into_iter()
-                .map(|position| (asin.clone(), position)),
-        );
-    }
-    Ok(result)
-}
-
-pub fn update_bookmark(
-    key: &str,
-    asin: &audible::Asin,
-    position: u64,
-    add: bool,
-) -> anyhow::Result<()> {
-    let _guard = BOOKMARK_SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
-    let path = bookmark_path(key, asin)?;
-    update_bookmark_file(&path, position, add)
-}
-
-fn update_bookmark_file(path: &std::path::Path, position: u64, add: bool) -> anyhow::Result<()> {
-    let mut positions = read_bookmark_positions(path)?;
-    if add {
-        if !positions.contains(&position) {
-            positions.push(position);
-            positions.sort_unstable();
-        }
-    } else {
-        positions.retain(|saved| *saved != position);
-    }
-    write_json(path, &positions)
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct AppearanceRecord {
-    mode: String,
-    accent: String,
-    tint_with_cover: bool,
-    /// Missing in files saved before the app icon setting existed.
-    #[serde(default)]
-    app_icon: Option<String>,
-    /// Missing in files saved before read along had a text size.
-    #[serde(default)]
-    read_along_step: Option<u8>,
-    /// Missing in files saved before read along could move the spoken line.
-    #[serde(default)]
-    read_along_anchor: Option<String>,
-    /// Saved before read along had a choice of styles: whether lines ahead
-    /// were hidden. Still written, so older builds keep hiding them.
-    #[serde(default)]
-    read_along_hide_ahead: bool,
-    /// Missing in files saved before read along had a choice of styles.
-    #[serde(default)]
-    read_along_ahead: Option<String>,
-    /// Missing in files saved before read along could follow word by word.
-    #[serde(default, alias = "read_along_lyrics")]
-    read_along_word_by_word: bool,
-    /// Missing in files saved before read along had font choices.
-    #[serde(default)]
-    read_along_font: Option<String>,
-}
-
-impl From<ui::ThemeSettings> for AppearanceRecord {
-    fn from(settings: ui::ThemeSettings) -> Self {
-        Self {
-            mode: settings.mode.label().into(),
-            accent: settings.accent.name().into(),
-            tint_with_cover: settings.tint_with_cover,
-            app_icon: Some(settings.app_icon.label().into()),
-            read_along_step: Some(settings.read_along_step),
-            read_along_anchor: Some(settings.read_along_anchor.label().into()),
-            read_along_hide_ahead: settings.read_along_ahead != ui::theme::ReadAlongAhead::Show,
-            read_along_ahead: Some(settings.read_along_ahead.label().into()),
-            read_along_word_by_word: settings.read_along_word_by_word,
-            read_along_font: Some(settings.read_along_font_family().to_string()),
-        }
-    }
-}
-
-impl AppearanceRecord {
-    fn settings(&self) -> ui::ThemeSettings {
-        let mode = ui::theme::Mode::ALL
-            .into_iter()
-            .find(|mode| mode.label() == self.mode)
-            .unwrap_or(ui::theme::Mode::Light);
-        let accent = ui::theme::AccentTheme::ALL
-            .into_iter()
-            .find(|accent| accent.name() == self.accent)
-            .unwrap_or_default();
-        let app_icon = ui::theme::Mode::ALL
-            .into_iter()
-            .find(|mode| Some(mode.label()) == self.app_icon.as_deref())
-            .unwrap_or_default();
-        let read_along_font = self
-            .read_along_font
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(|name| gpui_kit::SharedString::from(name.to_owned()))
-            .unwrap_or_else(|| gpui_kit::SharedString::new_static(ui::typography::family::BOOK));
-        ui::ThemeSettings {
-            mode,
-            accent,
-            tint_with_cover: self.tint_with_cover,
-            app_icon,
-            read_along_step: ui::theme::READ_ALONG_DEFAULT_STEP,
-            read_along_anchor: ui::theme::ReadAlongAnchor::ALL
-                .into_iter()
-                .find(|anchor| Some(anchor.label()) == self.read_along_anchor.as_deref())
-                .unwrap_or_default(),
-            read_along_ahead: ui::theme::ReadAlongAhead::ALL
-                .into_iter()
-                .find(|ahead| Some(ahead.label()) == self.read_along_ahead.as_deref())
-                .unwrap_or(if self.read_along_hide_ahead {
-                    ui::theme::ReadAlongAhead::Dots
-                } else {
-                    ui::theme::ReadAlongAhead::Show
-                }),
-            read_along_word_by_word: self.read_along_word_by_word,
-            read_along_font,
-        }
-        .with_read_along_step(self.read_along_step.map_or(0, |step| {
-            step as i8 - ui::theme::READ_ALONG_DEFAULT_STEP as i8
-        }))
-    }
-}
-
-fn appearance_path() -> anyhow::Result<std::path::PathBuf> {
-    Ok(crate::paths::support()?.join("appearance.json"))
-}
-
-/// Speed, volume and download quality, carried over between launches.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct PlaybackPrefs {
-    pub speed: Option<f32>,
-    pub volume: Option<f32>,
-    #[serde(default)]
-    pub download_quality: DownloadQuality,
-    /// Which speech model read along downloads where it uses Whisper.
-    #[serde(default)]
-    pub speech_model: crate::whisper::Model,
-    /// Which engine read along transcribes with: Automatic, Apple or Whisper.
-    #[serde(default)]
-    pub read_along_engine: crate::transcript::Preference,
-    /// macOS: the Dock icon shows the cover and progress of the book loaded.
-    #[serde(default)]
-    pub dock_cover: bool,
-    /// The version whose What's new was last offered.
-    #[serde(default)]
-    pub whats_new_seen: Option<String>,
-    /// Chose to use only their own files, without an Audible account.
-    #[serde(default)]
-    pub own_files: bool,
-    /// Discord Rich Presence sharing and display preferences.
-    #[serde(default)]
-    pub discord: crate::discord::Prefs,
-    /// How lists of books in the library look.
-    #[serde(default)]
-    pub library_view: crate::library_view::LibraryView,
-}
-
-/// How good, and how big, new downloads are.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum DownloadQuality {
-    /// Audible's highest bitrate, usually about 128 kbps: around 55 MB an hour.
-    #[default]
-    High,
-    /// Audible's lower bitrate, about 64 kbps: half the size, fine for speech.
-    Standard,
-}
-
-impl DownloadQuality {
-    pub const ALL: [Self; 2] = [Self::High, Self::Standard];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::High => "High",
-            Self::Standard => "Standard",
-        }
-    }
-
-    pub(crate) fn audible(self) -> audible::models::Quality {
-        match self {
-            Self::High => audible::models::Quality::High,
-            Self::Standard => audible::models::Quality::Normal,
-        }
-    }
-}
-
-fn playback_path() -> anyhow::Result<std::path::PathBuf> {
-    Ok(appearance_path()?.with_file_name("playback.json"))
-}
-
-/// Whether this Mac has run the app before: an account signed in, or
-/// settings saved here.
-pub fn returning_user() -> bool {
-    [last_account_path(), playback_path(), appearance_path()]
-        .into_iter()
-        .flatten()
-        .any(|path| path.exists())
-}
-
-pub fn load_playback() -> PlaybackPrefs {
-    playback_path()
-        .ok()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-static PLAYBACK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn save_playback(prefs: &PlaybackPrefs) -> anyhow::Result<()> {
-    let _guard = PLAYBACK_SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Could not save playback settings"))?;
-    write_json(&playback_path()?, prefs)
-}
-
-pub fn load_appearance() -> ui::ThemeSettings {
-    let fallback = ui::ThemeSettings {
-        mode: ui::theme::Mode::Light,
-        ..Default::default()
-    };
-    appearance_path()
-        .ok()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<AppearanceRecord>(&bytes).ok())
-        .map(|record| record.settings())
-        .unwrap_or(fallback)
-}
-
-static APPEARANCE_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static APPEARANCE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub fn register_appearance_write() -> u64 {
-    APPEARANCE_VERSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
-}
-
-pub fn save_appearance(settings: ui::ThemeSettings, version: u64) -> anyhow::Result<()> {
-    let _guard = APPEARANCE_SERIAL
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Could not save appearance"))?;
-    if APPEARANCE_VERSION.load(std::sync::atomic::Ordering::SeqCst) != version {
-        return Ok(());
-    }
-    write_json(&appearance_path()?, &AppearanceRecord::from(settings))
-}
-
-/// A row of books in Explore.
-pub struct Shelf {
-    pub title: &'static str,
-    pub books: Vec<audible::models::Product>,
-}
-
-pub struct ExploreFeed {
-    pub genres: Vec<audible::models::Category>,
-    /// The banner's books: Audible's picks for the listener, or the latest
-    /// release in stores without any.
-    pub picks: Vec<audible::api::home::Pick>,
-    /// New releases first, then the rest. None is empty.
-    pub shelves: Vec<Shelf>,
-    /// The store's main language, as Audible names it on products.
-    pub language: &'static str,
-    pub warning: Option<String>,
-    /// Whether everything the store has was fetched.
-    pub complete: bool,
-}
-
-impl ExploreFeed {
-    pub fn new(
-        mut home: audible::api::home::HomeFeed,
-        genres: Vec<audible::models::Category>,
-        language: &'static str,
-        warning: Option<String>,
-    ) -> Self {
-        // New releases from the store's list can repeat books in Audible's rows.
-        let mut seen: std::collections::HashSet<_> = (home.picks.iter())
-            .map(|pick| pick.product.asin.clone())
-            .collect();
-        for books in [
-            &mut home.new_releases,
-            &mut home.popular,
-            &mut home.best_sellers,
-        ] {
-            books.retain(|book| seen.insert(book.asin.clone()));
-        }
-        if home.picks.is_empty() && !home.new_releases.is_empty() {
-            home.picks.push(audible::api::home::Pick {
-                reason: "New release".into(),
-                product: home.new_releases.remove(0),
-            });
-        }
-        let shelves = [
-            (NEW_RELEASES, home.new_releases),
-            ("Most popular", home.popular),
-            ("Bestsellers", home.best_sellers),
-        ];
-        Self {
-            genres,
-            picks: home.picks,
-            shelves: shelves
-                .into_iter()
-                .filter(|(_, books)| !books.is_empty())
-                .map(|(title, books)| Shelf { title, books })
-                .collect(),
-            language,
-            complete: warning.is_none(),
-            warning,
-        }
-    }
-
-    pub fn books(&self) -> impl Iterator<Item = &audible::models::Product> {
-        let shelved = self.shelves.iter().flat_map(|shelf| &shelf.books);
-        self.picks.iter().map(|pick| &pick.product).chain(shelved)
-    }
-}
-
-/// Explore as it's kept between launches.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SavedExplore {
-    home: audible::api::home::HomeFeed,
-    genres: Vec<audible::models::Category>,
-}
-
-fn explore_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
-    Ok(account_directory(key)?.join("explore.json"))
-}
-
-/// Explore as this account last saw it, read from disk only.
-pub fn cached_explore(key: &str) -> Option<ExploreFeed> {
-    let saved = std::fs::read(explore_path(key).ok()?).ok()?;
-    let saved: SavedExplore = serde_json::from_slice(&saved).ok()?;
-    let credentials = store().ok()?.load(PROFILE).ok()??;
-    let language = credentials.marketplace.language();
-    Some(ExploreFeed::new(saved.home, saved.genres, language, None))
-}
-
-/// Whether a request that failed this way may work in a moment, so its failure
-/// says nothing about what the store has.
-fn may_pass(error: &audible::Error) -> bool {
-    match error {
-        audible::Error::Network(_) | audible::Error::RateLimited { .. } => true,
-        audible::Error::Api { status, .. } => *status >= 500,
-        _ => false,
-    }
-}
-
-/// Fetches Explore, and keeps it for [`cached_explore`] when it's complete.
-pub fn explore(key: &str) -> anyhow::Result<ExploreFeed> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
-    // Fetched while the rest is.
-    let genres = rt.spawn({
-        let client = client.clone();
-        async move { client.categories().await }
-    });
-    // Not every store has Audible's home page, and it can change without
-    // notice, so Explore does without it when it must.
-    let home = rt.block_on(client.home_feed());
-    let missed_home = home.as_ref().is_err_and(may_pass);
-    let mut home = home.unwrap_or_default();
-    let language = client.marketplace().language();
-    let mut no_releases = false;
-    if home.new_releases.is_empty() {
-        match rt.block_on(client.newest_releases(None, today(), 20)) {
-            Ok(releases) => home.new_releases = in_language(releases, language),
-            Err(_) => no_releases = true,
-        }
-    }
-    let genres = rt.block_on(genres)?;
-    let warning = match (&genres, no_releases) {
-        (Err(_), true) => {
-            Some("Explore is unavailable right now. Search is still available.".into())
-        }
-        (Err(_), false) => Some("Genres are unavailable right now.".into()),
-        (Ok(_), true) => Some("New releases are unavailable right now.".into()),
-        (Ok(_), false) => None,
-    };
-    let saved = SavedExplore {
-        home,
-        genres: genres.unwrap_or_default(),
-    };
-    let complete = warning.is_none() && !missed_home;
-    if complete && let Ok(path) = explore_path(key) {
-        let _ = write_json(&path, &saved);
-    }
-    let mut feed = ExploreFeed::new(saved.home, saved.genres, language, warning);
-    feed.complete = complete;
-    Ok(feed)
-}
-
-/// The shelf with a page of its own.
-pub const NEW_RELEASES: &str = "New releases";
-
-/// The books in `language`, or all of them when none are.
-fn in_language(
-    mut books: Vec<audible::models::Product>,
-    language: &str,
-) -> Vec<audible::models::Product> {
-    let matches = |book: &audible::models::Product| book.language.as_deref() == Some(language);
-    if books.iter().any(matches) {
-        books.retain(matches);
-    }
-    books
-}
-
-/// Today where the listener is.
-pub fn today() -> chrono::NaiveDate {
-    chrono::Local::now().date_naive()
-}
-
-/// How many books the New releases page asks for by date.
-const NEWEST_RELEASES: u32 = 150;
-
-/// The New releases page's books: all genres, or one.
-pub fn releases(
-    order: crate::releases::Order,
-    genre: Option<audible::models::CategoryId>,
-) -> anyhow::Result<Vec<audible::models::Product>> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
-    Ok(match order {
-        crate::releases::Order::Popular => {
-            rt.block_on(client.popular_releases(genre.as_ref(), today()))
-        }
-        crate::releases::Order::Newest => {
-            rt.block_on(client.newest_releases(genre.as_ref(), today(), NEWEST_RELEASES))
-        }
-    }?)
-}
-
-pub fn browse_genre(
-    id: audible::models::CategoryId,
-) -> anyhow::Result<Vec<audible::models::Product>> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
-    let client = Audible::from_store(store()?, PROFILE)?
-        .ok_or_else(|| anyhow::anyhow!("Sign in to explore Audible"))?;
-    Ok(rt
-        .block_on(client.search_catalog(&audible::api::catalog::CatalogQuery::category(id)))?
-        .products)
 }

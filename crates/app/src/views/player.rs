@@ -1991,7 +1991,7 @@ fn paint_tinted(
     window: &mut Window,
 ) {
     let (bounds, line_height) = (layout.bounds(), layout.line_height());
-    window.paint_layer(bounds, |window| {
+    window.paint_layer(|window| {
         // A phrase has no line breaks of its own, so it is one wrapped line.
         for wrapped in layout.line_layouts() {
             let shaped = &wrapped.unwrapped_layout;

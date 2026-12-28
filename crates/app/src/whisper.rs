@@ -1066,7 +1066,9 @@ fn transcribe_with_request(
                             }
                         }
                         2 => {
-                            for (index, frame) in buffer.samples().chunks_exact(2).enumerate() {
+                            for (index, frame) in
+                                buffer.samples().as_chunks::<2>().0.iter().enumerate()
+                            {
                                 let time = packet_start + index as f64 * inv_rate;
                                 if time >= from && time < to {
                                     samples.push((frame[0] + frame[1]) * 0.5);

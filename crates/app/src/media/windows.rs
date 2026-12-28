@@ -461,7 +461,7 @@ fn make_icon(glyph: Glyph, side: usize, light: bool) -> Option<HICON> {
     unsafe {
         let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), side * side * 4);
-        for (pixel, alpha) in pixels.chunks_exact_mut(4).zip(alpha) {
+        for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
             pixel.copy_from_slice(&[ink, ink, ink, alpha]);
         }
         let mask_bits = vec![0u8; side.div_ceil(16) * 2 * side];

@@ -3,7 +3,7 @@
 use gpui_kit::{
     App, ElementId, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement,
     RenderOnce, Resource, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Window, div, img, px, relative,
+    StyledImage as _, Window, canvas, div, img, px, relative,
 };
 
 use crate::elevation::{Elevation, ElevationExt};
@@ -79,6 +79,7 @@ impl RenderOnce for Cover {
         // Covers on disk go through the cover cache, decoded at the size drawn
         // and freed once off screen; see `cover_cache`.
         let mut opacity = 1.;
+        let mut keep_loaded = None;
         let source = match &self.source {
             ImageSource::Resource(Resource::Path(path)) if !path.as_os_str().is_empty() => {
                 let path = path.clone();
@@ -93,8 +94,19 @@ impl RenderOnce for Cover {
                 if self.fade {
                     opacity = super::cover_cache::opacity(&path, pixels, window, cx);
                 }
+                let shown = path.clone();
+                keep_loaded = Some(
+                    canvas(
+                        move |bounds, window, cx| {
+                            super::cover_cache::keep(&shown, pixels, bounds, window, cx)
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
                 ImageSource::Custom(std::sync::Arc::new(move |window, cx| {
-                    super::cover_cache::load(&path, pixels, window, cx)
+                    super::cover_cache::get(&path, pixels, window, cx)
                 }))
             }
             _ => self.source,
@@ -110,7 +122,8 @@ impl RenderOnce for Cover {
                     .size_full()
                     .rounded(px(self.radius))
                     .object_fit(ObjectFit::Cover),
-            );
+            )
+            .children(keep_loaded);
         if let (Some(id), Some(alt)) = (self.id, self.alt) {
             frame
                 .id(id)

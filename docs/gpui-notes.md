@@ -1,9 +1,8 @@
 # GPUI notes
 
-Verified against the sources in `~/.cargo/registry/src/*/`: `gpui-kit 0.9.1`, which re-exports
-`gpui-pre 0.3.12` (a snapshot of Zed's `gpui`, zed@d2a4fb6), plus `gpui-base` and `gpui-component 0.9.1`.
-Paths below are relative to `gpui-pre-0.3.12/src` unless stated. Nothing here is guessed: each line names
-the file it came from.
+The app uses `gpui-kit 1.1.0`, which re-exports the official `gpui 0.3.0`, plus `gpui-base` and
+`gpui-component 1.1.0`. These notes were first written against `gpui-kit 0.9.1` and `gpui-pre 0.3.12`, and the
+line numbers are from those sources; paths are relative to `gpui-pre-0.3.12/src` unless stated.
 
 ## Crate facade
 
@@ -16,6 +15,10 @@ the file it came from.
 
 ## Windows
 
+- `App::open_window` is asynchronous (gpui 0.3.0 `app.rs`): it returns a `Task`, the window opens a moment
+  later, and dropping the task first cancels it. Until then `cx.windows()` doesn't include it, and Windows and
+  Linux quit the app once that list is empty, so open the new window before closing the last old one
+  (`Shell::close_mini_player`).
 - `WindowOptions` (`platform.rs:2602`): `titlebar: Some(TitlebarOptions { title, appears_transparent: true,
   traffic_light_position: Some(point(px(x), px(y))) })` draws content under the titlebar with the native
   traffic lights repositioned. `window_min_size`, `window_bounds: Some(WindowBounds::Windowed(bounds))`,
@@ -124,6 +127,7 @@ reference them: a macro generates the enum, its `icons/<name>.svg` path and the 
 ## Snapshots
 
 `Window::render_to_image()` (`window.rs:3095`) renders the current scene offscreen through Metal and returns an
-`RgbaImage`. It needs the `test-support` feature on both `gpui-pre` and `gpui-pre-macos`; enabling it through
-`gpui-kit/test-support` fails to resolve (it drags in gpui-fast with a conflicting taffy pin), so the app's
-`snapshot` feature enables those two crates directly. This avoids needing screen-recording permission.
+`RgbaImage`. It needs the `test-support` feature. Without any window, `gpui::HeadlessAppContext::with_platform`
+does the same with `gpui_platform::current_platform(true).text_system()` and
+`gpui_platform::current_headless_renderer()` (`gpui_platform` with `test-support` and `font-kit`). On macOS that
+has to run on the main thread, which the test harness doesn't give tests.

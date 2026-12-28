@@ -6,9 +6,12 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **Any book can be marked as finished.** Marking one failed if it wasn't among the 20 newest in your library, and it went back to In progress. If Audible can't be reached, your mark now stays until it's sent.
-- **Play a finished book again from the start.** Play or Resume on a book you'd heard to the end jumped straight back to the finished screen.
-- **Finished marks are right when you open the app offline.** It could show the mark from before your last change.
+- **Big libraries are more than 2x faster.** Scrolling stays smooth in the list and the grid, however many books you have.
+- **Less than half the memory in a big library.**
+- **Faster with your own audiobook files.** Fixed the app slowing down when you've added a lot of them.
+- **Mark any book as finished.** Fixed issues with marking books as finished, online and offline.
+- **Listen to a finished book again.** Play now starts it from the beginning.
+- **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it.
 
 ## 0.5.1
 

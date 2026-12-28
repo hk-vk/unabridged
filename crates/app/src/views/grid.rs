@@ -21,6 +21,11 @@ const ABOVE_ROWS: f32 = 84.;
 /// A card's title and detail lines, below its cover.
 const CARD_TEXT: f32 = 42.;
 
+/// Between a cover and its title.
+const ABOVE_NAME: f32 = 10.;
+/// Between a card's title and its detail line.
+const ABOVE_DETAIL: f32 = 2.;
+
 /// Covers in a row, and the side of each, filling a row `width` wide with covers
 /// at least `smallest` wide. Each side is whole pixels at the display's `scale`,
 /// since layout rounds covers one by one and a row that rounds up would wrap.
@@ -44,7 +49,7 @@ fn keep_place(scrolled: f32, from: (usize, f32), to: (usize, f32)) -> f32 {
 
 /// Where a card sits among its neighbours, for the arrow keys.
 pub(super) struct CardNav<'a> {
-    pub(super) handles: &'a [FocusHandle],
+    pub(super) handles: &'a Rc<[FocusHandle]>,
     pub(super) index: usize,
     pub(super) direction: NavDirection,
 }
@@ -69,6 +74,16 @@ fn card_text(side: f32) -> (ui::TypeStyle, ui::TypeStyle) {
     } else {
         (ui::text::CAPTION_MEDIUM, ui::text::FOOTNOTE)
     }
+}
+
+/// A cover `side` wide with its two lines of text, as [`Shell::book_card`] lays
+/// them out: a long list has to know before building one.
+fn card_height(side: f32, window: &Window) -> gpui_kit::Pixels {
+    let (name, detail) = card_text(side);
+    let line = |style: ui::TypeStyle| window.pixel_snap(px(style.size * style.leading));
+    // Layout rounds each length to whole pixels at the display's scale.
+    let gap = |length: f32| window.pixel_snap(px(length));
+    px(side) + gap(ABOVE_NAME) + line(name) + gap(ABOVE_DETAIL) + line(detail)
 }
 
 /// One segment of [`segments`].
@@ -351,17 +366,35 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let (columns, side) = self.grid_columns(window);
         let handles = nav_handles((id, self.page as usize), items.len(), window, cx);
-        card_grid()
-            .children(items.iter().enumerate().map(|(index, item)| {
-                let nav = CardNav {
-                    handles: &handles,
-                    index,
-                    direction: NavDirection::Grid { columns },
-                };
-                let play = Some(PlayButton::Always(&library.account_key));
-                self.book_card("grid", item, side, play, nav, cx)
-            }))
-            .into_any_element()
+        let places = super::long_list::places(library, items);
+        let rows = super::long_list::Rows {
+            count: places.len().div_ceil(columns),
+            height: card_height(side, window),
+            gap: window.pixel_snap(px(ROW_GAP)),
+        };
+        self.long_list(
+            id,
+            rows,
+            columns,
+            handles.clone(),
+            cx,
+            move |shell, library, row, cx| {
+                let first = row * columns;
+                let end = (first + columns).min(places.len());
+                card_grid()
+                    .children((first..end).filter_map(|index| {
+                        let item = library.items.get(places[index])?;
+                        let nav = CardNav {
+                            handles: &handles,
+                            index,
+                            direction: NavDirection::Grid { columns },
+                        };
+                        let play = Some(PlayButton::Always(&library.account_key));
+                        Some(shell.book_card("grid", item, side, play, nav, cx))
+                    }))
+                    .into_any_element()
+            },
+        )
     }
 
     /// A library book as a cover with its title and progress below.
@@ -513,7 +546,7 @@ impl Shell {
                 None,
                 nav.handles.get(nav.index),
             )
-            .arrow_nav(nav.handles.to_vec(), nav.index, nav.direction, false);
+            .arrow_nav(nav.handles.clone(), nav.index, nav.direction, false);
         let open_button =
             views::book_menu::on_right_click(card, asin.clone(), cx)
                 .w(px(side))
@@ -553,14 +586,14 @@ impl Shell {
                 )
                 .child(
                     div()
-                        .mt(px(10.))
+                        .mt(px(ABOVE_NAME))
                         .truncate()
                         .type_style(name_style)
                         .child(name),
                 )
                 .child(
                     div()
-                        .mt(px(2.))
+                        .mt(px(ABOVE_DETAIL))
                         .truncate()
                         .type_style(detail_style.tabular())
                         .text_color(theme.colors.ink_secondary)
@@ -620,7 +653,7 @@ impl Shell {
                 None,
                 nav.handles.get(nav.index),
             )
-            .arrow_nav(nav.handles.to_vec(), nav.index, nav.direction, false)
+            .arrow_nav(nav.handles.clone(), nav.index, nav.direction, false)
             .w(px(side))
             .flex_none()
             .cursor_pointer()

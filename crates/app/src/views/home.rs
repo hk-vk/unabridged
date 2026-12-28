@@ -237,7 +237,7 @@ impl Shell {
     pub(crate) fn progress_row(
         &self,
         index: usize,
-        handles: Vec<FocusHandle>,
+        handles: std::rc::Rc<[FocusHandle]>,
         account_key: &str,
         item: &audible::models::LibraryItem,
         cx: &mut Context<Self>,

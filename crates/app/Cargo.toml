@@ -67,7 +67,7 @@ windows = { version = "0.61.3", features = ["Media", "Media_Playback", "Media_Co
 [dev-dependencies]
 # The version gpui-kit uses, with its test windows. gpui-kit's own test-support
 # feature can't be resolved.
-gpui = { package = "gpui-pre", version = "0.3.12", features = ["test-support"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
 
 [features]
 # Lets self_update read a test feed and key from the environment, to rehearse
