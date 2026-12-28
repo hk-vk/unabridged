@@ -18,6 +18,7 @@ import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
+import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
 import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
@@ -62,6 +63,13 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             return QuestionSheet(state, state.question ?: return, colors)
         }
         Sheet.Support -> return SupportSheet(state, pageColors)
+        Sheet.Discord -> {
+            val sharing by app.discord.sharing.collectAsStateWithLifecycle()
+            val speed by app.settings.speed.collectAsStateWithLifecycle()
+            val (choices, status) = sharing ?: return
+            val listening = remember(now?.book?.id, now?.chapterIndex, now?.playing, speed) { now?.let { app.listening(it, speed) } }
+            return DiscordSheet(state, listening, choices, status.user, pageColors, app.discord::choose, app.discord::disconnect)
+        }
         Sheet.Book -> return AboutBook(app, stage, pageColors, actions)
         Sheet.BookmarksOf -> return Bookmarks(app, stage, state.about, pageColors, actions)
         else -> Unit

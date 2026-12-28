@@ -91,7 +91,7 @@ androidComponents {
             ndk = sdkComponents.ndkDirectory
             features = if (variant.buildType == "debug") listOf("mock-server") else emptyList()
             sources.from(
-                listOf("audible", "audible-android").map { root.dir("crates/$it").asFileTree.matching { exclude("target") } },
+                listOf("audible", "audible-android", "discord", "model").map { root.dir("crates/$it").asFileTree.matching { exclude("target") } },
                 listOf("Cargo.toml", "Cargo.lock", "rust-toolchain.toml").map(root::file),
             )
             usesService(cargoTurn)

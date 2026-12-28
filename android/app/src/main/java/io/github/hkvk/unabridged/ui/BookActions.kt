@@ -61,6 +61,13 @@ class BookActions(
         app.shelf.value?.books?.find { it.id == book.bookId }?.let(::showMore)
     }
 
+    /** Keeps a book off the listener's Discord profile, or lets it be shown there. */
+    fun hideOnDiscord(bookId: String, hidden: Boolean) {
+        val choices = app.discord.sharing.value?.choices ?: return
+        val others = choices.hiddenBooks - bookId
+        app.discord.choose(choices.copy(hiddenBooks = if (hidden) others + bookId else others))
+    }
+
     /** Brings up what else can be done with a book. */
     fun showMore(listing: Listing) = stage.sheet.showAbout(listing.id)
 

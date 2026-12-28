@@ -9,7 +9,11 @@ import io.github.hkvk.unabridged.account.DownloadChoices
 import io.github.hkvk.unabridged.account.HeardAgain
 import io.github.hkvk.unabridged.account.StoreBooks
 import io.github.hkvk.unabridged.account.asinOf
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.audible.Discord
+import io.github.hkvk.unabridged.audible.bridge.Listening
+import io.github.hkvk.unabridged.audible.storePage
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Bookmarks
 import io.github.hkvk.unabridged.book.Covers
@@ -18,9 +22,12 @@ import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
+import io.github.hkvk.unabridged.discord.listeningTo
+import io.github.hkvk.unabridged.discord.shareListening
 import io.github.hkvk.unabridged.importing.AudioDocuments
 import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
+import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.ReadAlongs
 import io.github.hkvk.unabridged.sleepalert.LiveUpdateAccess
@@ -86,6 +93,8 @@ class UnabridgedApp : Application() {
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }
 
+    val discord by lazy { Discord(this, scope) }
+
     val readAlong by lazy { ReadAlongs(this, audible, playback, scope) }
 
     override fun onCreate() {
@@ -94,6 +103,7 @@ class UnabridgedApp : Application() {
         sleepAlert.start(scope)
         scope.launch { audible.library.books.filterNotNull().collect { books -> accountPlaces.catchUp(books.map { it.asin }) } }
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
+        scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -104,6 +114,14 @@ class UnabridgedApp : Application() {
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */
     suspend fun findBook(id: String): Book? = withTimeoutOrNull(FIND_BOOK_MS) {
         books.mapNotNull { all -> all.find { it.id == id } }.first()
+    }
+
+    /** What Discord shows of [now]. */
+    fun listening(now: NowPlaying, speed: Float): Listening {
+        val book = audible.library.books.value?.find { it.id == now.book.id }
+        val store = (audible.account.value as? Account.SignedIn)?.store
+        val page = if (book == null || store == null) null else storePage(store, book.asin)
+        return listeningTo(now, playback.positionMs, speed, book?.coverUrl, page)
     }
 
     /** Marks a book finished or not, here and on Audible. Every way to do so ends up here, playing to the end too. */

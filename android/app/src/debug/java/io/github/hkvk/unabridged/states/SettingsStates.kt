@@ -12,14 +12,22 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.Sharing
 import io.github.hkvk.unabridged.audible.SoundQuality
 import io.github.hkvk.unabridged.audible.Store
+import io.github.hkvk.unabridged.audible.bridge.BadgeStyle
+import io.github.hkvk.unabridged.audible.bridge.ButtonStyle
+import io.github.hkvk.unabridged.audible.bridge.DiscordChoices
+import io.github.hkvk.unabridged.audible.bridge.DiscordStatus
+import io.github.hkvk.unabridged.audible.bridge.ProgressMode
+import io.github.hkvk.unabridged.audible.bridge.ThirdLine
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.settings.AboutGroup
 import io.github.hkvk.unabridged.ui.settings.AccountGroup
 import io.github.hkvk.unabridged.ui.settings.AppearanceGroup
+import io.github.hkvk.unabridged.ui.settings.DiscordGroup
 import io.github.hkvk.unabridged.ui.settings.DownloadedBook
 import io.github.hkvk.unabridged.ui.settings.DownloadedBooksPage
 import io.github.hkvk.unabridged.ui.settings.DownloadsGroup
@@ -30,6 +38,7 @@ import io.github.hkvk.unabridged.ui.settings.SettingsTitle
 import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
 import io.github.hkvk.unabridged.ui.settings.speechRow
 import io.github.hkvk.unabridged.ui.settings.summed
+import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
 import io.github.hkvk.unabridged.ui.sheet.QualitySheet
 import io.github.hkvk.unabridged.ui.sheet.QuestionSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -49,6 +58,7 @@ val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
     "downloads-none" to { DownloadedBooksPage(emptyList(), {}, {}, inside) },
     "downloads-remove" to { Removing() },
     "sound-quality" to { ChoosingQuality() },
+    "discord" to { SharingOnDiscord() },
     "whats-new" to { WhatsNewPage(LocalContext.current.app.assets, {}, {}, inside) },
     "feedback" to { FeedbackPage(1f, {}, inside) },
 )
@@ -67,6 +77,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
+        item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }
         item { AboutGroup("0.1.0", {}, {}, {}, {}) }
     }
 }
@@ -76,6 +87,18 @@ private fun ChoosingQuality() {
     var quality by remember { mutableStateOf(SoundQuality.High) }
     MadeUpSettings(signedIn)
     QualitySheet(rememberSheet(Sheet.Quality), quality, LocalPageColors.current.forSheet()) { quality = it }
+}
+
+private val madeUpSharing = Sharing(
+    DiscordChoices(true, BadgeStyle.LIGHT, ProgressMode.CHAPTER, ThirdLine.CHAPTER, ButtonStyle.APP_ONLY, true, emptyList()),
+    DiscordStatus("Sample Listener", signingIn = false, needsSignIn = false, problem = null),
+)
+
+@Composable
+private fun SharingOnDiscord() {
+    var choices by remember { mutableStateOf(madeUpSharing.choices) }
+    MadeUpSettings(signedIn)
+    DiscordSheet(rememberSheet(Sheet.Discord), null, choices, "Sample Listener", LocalPageColors.current.forSheet(), { choices = it }) {}
 }
 
 @Composable

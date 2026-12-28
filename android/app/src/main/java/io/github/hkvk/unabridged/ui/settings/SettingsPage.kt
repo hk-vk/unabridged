@@ -128,6 +128,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             )
         }
         item { Notifications(app) }
+        item { DiscordSettings(app.discord) { sheet.show(Sheet.Discord) } }
         item {
             AboutGroup(
                 BuildConfig.VERSION_NAME,

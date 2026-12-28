@@ -34,6 +34,8 @@ fun BookSheet(
     colors: SheetColors,
     onItsPage: Boolean,
     hasPdf: Boolean,
+    /** Whether Discord never shows it, or null when nothing is shared there. */
+    hiddenOnDiscord: Boolean?,
     actions: BookActions,
 ) = SheetHost(state, if (onItsPage) "More" else book.download?.takeIf { book.book == null }?.let(::downloadNote) ?: "Book", colors) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -51,6 +53,13 @@ fun BookSheet(
             ActionRow(R.drawable.ic_library, "Companion PDF", null, colors) {
                 state.hide()
                 actions.openPdf(book)
+            }
+        }
+        if (hiddenOnDiscord != null) {
+            val label = if (hiddenOnDiscord) "Show on Discord" else "Hide from Discord"
+            ActionRow(R.drawable.ic_discord, label, null, colors) {
+                state.hide()
+                actions.hideOnDiscord(book.id, !hiddenOnDiscord)
             }
         }
         if (!onItsPage) DownloadRow(book, colors, actions)

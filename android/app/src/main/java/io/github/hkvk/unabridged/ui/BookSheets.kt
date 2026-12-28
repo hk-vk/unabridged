@@ -46,7 +46,9 @@ fun AboutBook(app: UnabridgedApp, stage: Stage, colors: SheetColors, actions: Bo
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val book = shelf?.books?.find { it.id == stage.sheet.about } ?: return
     val onItsPage = stage.bookPage.isOpen && stage.bookPage.bookId == book.id
-    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), actions)
+    // As it was when the sheet came up, so its row doesn't change while it goes away.
+    val hidden = remember(book.id) { app.discord.sharing.value?.choices?.takeIf { it.enabled }?.let { book.id in it.hiddenBooks } }
+    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), hidden, actions)
 }
 
 /** Whether a PDF comes with the book. Audible says so a moment after it is asked. */

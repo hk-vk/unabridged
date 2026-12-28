@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -23,17 +24,17 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 
-/** Choices three to a row, with the current one filled in. */
+/** Choices a few to a row, with the current one filled in. */
 @Composable
-fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, onChoose: (Int) -> Unit) =
+fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, across: Int = 3, onChoose: (Int) -> Unit) =
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        val rows = labels.indices.chunked(3)
+        val rows = labels.indices.chunked(across)
         rows.forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { index ->
                     ChoiceButton(labels[index], index == chosen, Modifier.weight(1f), colors.forButtons()) { onChoose(index) }
                 }
-                if (rows.size > 1) repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                if (rows.size > 1) repeat(across - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -64,3 +65,8 @@ fun ActionRow(@DrawableRes icon: Int, label: String, note: String?, colors: Shee
         if (note != null) Text(note, Type.small, color = colors.text.copy(alpha = 0.72f))
     }
 }
+
+/** Names the choices under it. */
+@Composable
+fun GroupName(name: String, colors: SheetColors) =
+    Text(name, Type.small, Modifier.padding(start = 12.dp, top = 16.dp, bottom = 8.dp).semantics { heading() }, colors.text.copy(alpha = 0.76f))
