@@ -6,6 +6,7 @@ import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.account.DownloadChoices
+import io.github.hkvk.unabridged.account.HeardAgain
 import io.github.hkvk.unabridged.account.StoreBooks
 import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.audible.Audible
@@ -74,7 +75,13 @@ class UnabridgedApp : Application() {
     private val books by lazy {
         combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
     }
-    private val accountPlaces by lazy { AccountPlaces(places, audible.listening) }
+    private val accountPlaces by lazy {
+        val heardAgain = HeardAgain(
+            isFinished = { asin -> audible.library.books.value?.find { it.asin == asin }?.finished == true },
+            onAgain = { audible.library.setFinished(it, false) },
+        )
+        AccountPlaces(places, audible.listening, heardAgain)
+    }
     val playback by lazy { Playback(this, audible, covers, books, accountPlaces, settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }

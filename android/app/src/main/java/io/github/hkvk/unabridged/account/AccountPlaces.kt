@@ -6,7 +6,7 @@ import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
 
 /** Where the player starts and leaves each book. Audible's books share their places with the listener's other devices. */
-class AccountPlaces(private val places: Places, private val listening: Listening) {
+class AccountPlaces(private val places: Places, private val listening: Listening, private val heardAgain: HeardAgain) {
     /** Where to start playing. A book never heard on this phone starts where another device left it. */
     fun startOf(book: Book): Long {
         val asin = asinOf(book.id) ?: return places.startOf(book)
@@ -32,7 +32,9 @@ class AccountPlaces(private val places: Places, private val listening: Listening
         // A book that was only opened wasn't listened to, and a finished one isn't started again.
         if (positionMs == places.startOf(book)) return
         places.save(book, positionMs)
-        asinOf(book.id)?.let { listening.heard(it, positionMs, now) }
+        val asin = asinOf(book.id) ?: return
+        listening.heard(asin, positionMs, now)
+        if (!now) heardAgain.heard(asin)
     }
 }
 
