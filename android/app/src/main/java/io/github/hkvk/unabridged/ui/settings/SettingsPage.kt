@@ -41,6 +41,7 @@ import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.BuildConfig
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -147,6 +148,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item { DiscordSettings(app.discord) { sheet.show(Sheet.Discord) } }
         item {
             val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
+            val update by app.updates.state.collectAsStateWithLifecycle()
             AboutGroup(
                 BuildConfig.VERSION_NAME,
                 hasNews,
@@ -157,6 +159,14 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 onFeedback = { motion.open(SettingsScreen.Feedback) },
                 onSupport = { sheet.show(Sheet.Support) },
                 onLicences = { motion.open(SettingsScreen.Licences) },
+                update = update,
+                onUpdate = {
+                    when (update) {
+                        is UpdateState.Available -> app.updates.download()
+                        is UpdateState.Ready -> app.updates.install(context)
+                        else -> app.updates.checkNow()
+                    }
+                },
             )
         }
         item { Colophon(BuildConfig.VERSION_NAME) }

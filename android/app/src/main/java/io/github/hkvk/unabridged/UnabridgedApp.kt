@@ -97,9 +97,12 @@ class UnabridgedApp : Application() {
 
     val readAlong by lazy { ReadAlongs(this, audible, playback, scope) }
 
+    val updates by lazy { AppUpdate(this, scope) }
+
     override fun onCreate() {
         super.onCreate()
         downloadChoices
+        updates
         sleepAlert.start(scope)
         scope.launch { audible.library.books.filterNotNull().collect { books -> accountPlaces.catchUp(books.map { it.asin }) } }
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }

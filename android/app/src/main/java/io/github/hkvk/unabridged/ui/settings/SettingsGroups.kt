@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.SoundQuality
 import io.github.hkvk.unabridged.readalong.READING_SIZES
@@ -178,9 +179,30 @@ fun NotificationsGroup(sleepTimer: Boolean, onSleepTimer: () -> Unit) = Settings
 ))
 
 @Composable
-fun AboutGroup(version: String, hasNews: Boolean, onWhatsNew: () -> Unit, onFeedback: () -> Unit, onSupport: () -> Unit, onLicences: () -> Unit) = SettingsGroup("About", listOf(
+fun AboutGroup(
+    version: String,
+    hasNews: Boolean,
+    onWhatsNew: () -> Unit,
+    onFeedback: () -> Unit,
+    onSupport: () -> Unit,
+    onLicences: () -> Unit,
+    update: UpdateState = UpdateState.Idle,
+    onUpdate: () -> Unit = {},
+) = SettingsGroup("About", listOf(
     { SettingsRow(R.drawable.ic_clock, "What’s new", version, note = if (hasNews) "Updated since you last looked" else null, onClick = onWhatsNew) },
+    { UpdateRow(version, update, onUpdate) },
     { SettingsRow(R.drawable.ic_more, "Send feedback", onClick = onFeedback) },
     { SettingsRow(R.drawable.ic_heart, "Support Unabridged", onClick = onSupport) },
     { SettingsRow(R.drawable.ic_chapters, "Licences", onClick = onLicences) },
 ))
+
+@Composable
+private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) = when (state) {
+    UpdateState.Idle -> SettingsRow(R.drawable.ic_download, "Check for updates", onClick = onClick)
+    UpdateState.Checking -> RowFrame(R.drawable.ic_download, "Checking for updates", null, null) {}
+    UpdateState.UpToDate -> SettingsRow(R.drawable.ic_tick, "Up to date", version, onClick = onClick)
+    is UpdateState.Available -> SettingsRow(R.drawable.ic_download, "Update available", state.info.version, "Tap to download", onClick = onClick)
+    is UpdateState.Downloading -> RowFrame(R.drawable.ic_download, "Downloading ${state.version}", null, "${(state.progress * 100).toInt()}%") {}
+    is UpdateState.Ready -> SettingsRow(R.drawable.ic_download, "Install update", state.version, "Verified · tap to install", onClick = onClick)
+    is UpdateState.Failed -> SettingsRow(R.drawable.ic_download, "Check for updates", note = state.message, onClick = onClick)
+}

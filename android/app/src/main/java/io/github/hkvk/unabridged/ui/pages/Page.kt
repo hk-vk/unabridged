@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -77,14 +78,25 @@ fun PageHeader(
             }
         }
     }
-    val hasNews by LocalContext.current.app.settings.hasNews.collectAsStateWithLifecycle()
+    val app = LocalContext.current.app
+    val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
+    val update by app.updates.state.collectAsStateWithLifecycle()
+    val hasUpdate = update is UpdateState.Available || update is UpdateState.Ready
+    val showDot = hasNews || hasUpdate
     Box {
         IconButton(
-            R.drawable.ic_account, if (hasNews) "Settings, with news about this version" else "Settings", colors.ink, onAccount,
+            R.drawable.ic_account,
+            when {
+                hasUpdate -> "Settings, an update is ready"
+                hasNews -> "Settings, with news about this version"
+                else -> "Settings"
+            },
+            colors.ink,
+            onAccount,
             Modifier.glassBar(glassBehind, colors),
             size = 44.dp, iconSize = 21.dp,
         )
-        if (hasNews) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).background(colors.accent, CircleShape))
+        if (showDot) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).background(colors.accent, CircleShape))
     }
 }
 
