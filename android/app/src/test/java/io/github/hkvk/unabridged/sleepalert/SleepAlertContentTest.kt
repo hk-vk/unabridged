@@ -37,5 +37,13 @@ class SleepAlertContentTest {
     }
 
     @Test
+    fun `a playing book counts down to the end of its chapter`() {
+        val content = playingAlertContent("Snowline", 8 * MINUTE, 32 * MINUTE, clock = 0)
+        assertEquals("Snowline", content.title)
+        assertEquals(8 * MINUTE, content.endsAt)
+        assertEquals(75, content.passed)
+    }
+
+    @Test
     fun `no timer, no alert`() = assertNull(content(Sleep.Off, playing = true))
 }
