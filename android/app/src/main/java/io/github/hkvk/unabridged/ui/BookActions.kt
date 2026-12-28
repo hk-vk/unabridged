@@ -1,9 +1,12 @@
 package io.github.hkvk.unabridged.ui
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -30,6 +33,8 @@ class BookActions(
     private val stage: Stage,
     val chooseFiles: () -> Unit,
     val chooseFolder: () -> Unit,
+    /** Asks to show notifications if Android needs that, so a download's progress is seen. */
+    private val askToNotify: () -> Unit,
 ) {
     /** The id of the book Audible is being asked for, which takes a few seconds. */
     var opening by mutableStateOf<String?>(null)
@@ -100,6 +105,7 @@ class BookActions(
     }
 
     fun download(listing: Listing) {
+        askToNotify()
         listing.audible?.let { app.audible.downloads.start(it) }
     }
 
@@ -150,5 +156,9 @@ fun rememberBookActions(app: UnabridgedApp, stage: Stage): BookActions {
     val folder = rememberLauncherForActivityResult(OpenDocumentTree()) { tree ->
         if (tree != null) app.importer.addFolder(tree)
     }
-    return remember(app, stage) { BookActions(app, stage, { files.launch(audioTypes) }, { folder.launch(null) }) }
+    val notify = rememberLauncherForActivityResult(RequestPermission()) {}
+    val askToNotify = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !app.liveUpdates.notificationsOn) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    return remember(app, stage) { BookActions(app, stage, { files.launch(audioTypes) }, { folder.launch(null) }, askToNotify) }
 }

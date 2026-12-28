@@ -75,7 +75,7 @@ class Playback(
     val sleep = SleepTimer(SystemClock::elapsedRealtime)
     val undo = JumpUndo(scope)
 
-    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))))
+    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))).setLoadErrorHandlingPolicy(Reconnect()))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
             true,
@@ -283,11 +283,14 @@ class Playback(
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_READY) _now.value = _now.value?.copy(problem = null)
             if (state == Player.STATE_ENDED && exo.mediaItemCount > 0) {
-                // Paused, the listener only moved to the end.
-                if (exo.playWhenReady) _ended.value = _now.value?.book
+                // Paused, the listener only moved to the end. That doesn't finish the book, here or on Audible.
+                val heardToTheEnd = exo.playWhenReady
                 exo.pause()
                 sleep.turnOff()
-                _now.value?.let { onFinished(it.book) }
+                if (heardToTheEnd) _now.value?.let {
+                    _ended.value = it.book
+                    onFinished(it.book)
+                }
             }
             update()
         }

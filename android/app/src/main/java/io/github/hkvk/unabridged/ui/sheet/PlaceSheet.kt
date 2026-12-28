@@ -25,14 +25,18 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import kotlinx.coroutines.flow.first
 
-/** Asks where to go on when another device moved the open book. Closed without an answer, it asks again when the app is next opened. */
+/** Goes on from where another device left the open book, or asks when it was heard here too. The player offers the way back. Closed without an answer, it asks again when the app is next opened. */
 @Composable
-fun AskWhichPlace(state: SheetState, listening: Listening, book: Book?) {
+fun AskWhichPlace(state: SheetState, listening: Listening, playback: Playback, book: Book?) {
     val there = placeElsewhere(listening, book)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val inFront = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     LaunchedEffect(book?.id, there?.positionMs, inFront) {
         if (there == null || !inFront) return@LaunchedEffect
+        val asin = book?.let { asinOf(it.id) }
+        if (asin != null && playback.now.value?.playing != true) {
+            listening.follow(asin)?.let { return@LaunchedEffect playback.jumpTo(it.positionMs) }
+        }
         snapshotFlow { state.visible }.first { !it }
         state.show(Sheet.Place)
     }

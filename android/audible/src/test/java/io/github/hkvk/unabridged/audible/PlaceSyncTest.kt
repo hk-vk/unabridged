@@ -143,6 +143,22 @@ class PlaceSyncTest {
     }
 
     @Test
+    fun `follows the other device unless the book was heard here too`() {
+        val places = start()
+        places.listenTo(10 * MINUTE)
+        there = 90 * MINUTE
+        places.check(listOf(BOOK))
+        assertEquals(90 * MINUTE, places.follow(BOOK)?.positionMs)
+        assertTrue(places.elsewhere.value.isEmpty())
+
+        there = 200 * MINUTE
+        places.check(listOf(BOOK))
+        places.heard(BOOK, 95 * MINUTE, now = false)
+        assertNull(places.follow(BOOK))
+        assertEquals(200 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+    }
+
+    @Test
     fun `going there sends nothing back`() {
         val places = start()
         places.listenTo(10 * MINUTE)

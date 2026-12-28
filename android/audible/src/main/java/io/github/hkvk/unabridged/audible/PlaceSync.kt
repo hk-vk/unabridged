@@ -65,6 +65,12 @@ internal class PlaceSync(
     /** Starts from another device's place in a book that was never heard here. Null when there is none. */
     fun takeOver(asin: String): Elsewhere? = if (asin in kept.value) null else goThere(asin)
 
+    /** Goes to the other device's place if the book wasn't heard here since. Otherwise it is null, and the listener's to choose. */
+    fun follow(asin: String): Elsewhere? {
+        val there = _elsewhere.value[asin] ?: return null
+        return if (there.bothMoved || kept.value[asin]?.unsent == true) null else goThere(asin)
+    }
+
     fun goThere(asin: String): Elsewhere? {
         val there = _elsewhere.value[asin] ?: return null
         change(asin) { (it ?: KeptPlace(there.positionMs)).copy(positionMs = there.positionMs).agreeing(there.positionMs) }

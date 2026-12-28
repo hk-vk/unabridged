@@ -88,6 +88,9 @@ class Listening internal constructor(private val scope: CoroutineScope) {
     /** Where to start a book that was never heard on this phone, or null when that isn't known. */
     fun takeOver(asin: String): Elsewhere? = places.value?.takeOver(asin)
 
+    /** Goes on from the other device's place when only that one moved. Null when the listener has to choose. */
+    fun follow(asin: String): Elsewhere? = places.value?.follow(asin)
+
     /** Goes on from the other device's place, which this returns. */
     fun goThere(asin: String): Elsewhere? = places.value?.goThere(asin)
 

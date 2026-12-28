@@ -73,6 +73,7 @@ fun ExploreFront(
         }
         shelf("New releases", store.newReleases, actions) { state.seeReleases(ReleaseOrder.Newest) }
         shelf("Popular now", store.popular, actions) { state.seeReleases(ReleaseOrder.Popular) }
+        shelf("Bestsellers", store.bestSellers, actions)
         if (store.genres.isEmpty()) return@LazyColumn
         item(key = "genres") { ShelfHead("Browse by genre") }
         items(store.genres.chunked(genreColumns), key = { it.first().id }) { row ->
@@ -84,7 +85,7 @@ fun ExploreFront(
     }
 }
 
-private fun LazyListScope.shelf(title: String, books: List<BookDetails>, actions: BookActions, onSeeAll: () -> Unit) {
+private fun LazyListScope.shelf(title: String, books: List<BookDetails>, actions: BookActions, onSeeAll: (() -> Unit)? = null) {
     if (books.isEmpty()) return
     item(key = title) {
         Column {

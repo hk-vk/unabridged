@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -103,7 +104,10 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
     private fun inItsLanguage(wanted: Wanted): Flow<ReadAlongState> = flow {
         emit(ReadAlongState.Reading(TimedText.Empty, "Getting ready"))
         val name = try {
-            withTimeoutOrNull(ASK_FOR_MS) { audible.catalogue.details(wanted.book.id.removePrefix(AUDIBLE)).first().language }
+            withTimeoutOrNull(ASK_FOR_MS) { 
+                // The first answer may be the library's own record, which has no language.
+                audible.catalogue.details(wanted.book.id.removePrefix(AUDIBLE)).firstOrNull { it.language != null }?.language
+            }
         } catch (_: AudibleException) {
             null
         }

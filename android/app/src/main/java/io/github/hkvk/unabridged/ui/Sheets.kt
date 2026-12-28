@@ -35,7 +35,7 @@ import io.github.hkvk.unabridged.ui.sheet.forSheet
 fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, actions: BookActions) {
     val state = stage.sheet
     val onTimerStarted = rememberTimerAlertAccess(app, state)
-    AskWhichPlace(state, app.audible.listening, now?.book)
+    AskWhichPlace(state, app.audible.listening, app.playback, now?.book)
     if (!state.visible) return
     val pageColors = LocalPageColors.current.forSheet()
     when (state.sheet) {
