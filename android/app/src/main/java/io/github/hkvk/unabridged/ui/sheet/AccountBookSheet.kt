@@ -6,10 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -38,14 +34,12 @@ fun AccountBookSheet(state: SheetState, book: Listing, colors: SheetColors, acti
     }
     val about = aboutDownload(book)
     if (about != null) Text(about, Type.body, Modifier.padding(horizontal = 12.dp, vertical = 14.dp), colors.text)
-    var opening by remember(book.id) { mutableStateOf(false) }
-    if (opening) ActionRow(R.drawable.ic_headphones, "Getting ready to play", "This takes a few seconds", colors) {}
+    if (actions.opening == book.id) ActionRow(R.drawable.ic_headphones, "Getting ready to play", "This takes a few seconds", colors) {}
     else if (book.download !is Download.Preparing && book.download !is Download.Done) {
         ActionRow(R.drawable.ic_headphones, "Play now", "Needs a connection while you listen", colors) {
-            opening = true
-            actions.stream(book) {
-                opening = false
+            actions.stream(book) { plays ->
                 state.hide()
+                if (plays) actions.showPlayer()
             }
         }
     }

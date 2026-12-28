@@ -6,7 +6,10 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTre
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Listing
@@ -24,9 +27,13 @@ class BookActions(
     val chooseFiles: () -> Unit,
     val chooseFolder: () -> Unit,
 ) {
-    /** Opens the player, or what can be done to get the book. */
+    /** The id of the book Audible is being asked for, which takes a few seconds. */
+    var opening by mutableStateOf<String?>(null)
+        private set
+
+    /** Opens the player, or what can be done with a book that isn't on this phone. */
     fun open(listing: Listing) {
-        val book = listing.book ?: return stage.sheet.showAbout(listing)
+        val book = playable(listing) ?: return stage.sheet.showAbout(listing)
         app.playback.open(book)
         stage.showPlayer()
     }
@@ -34,21 +41,30 @@ class BookActions(
     fun playOrPause(listing: Listing) {
         val now = app.playback.now.value
         if (now?.book?.id == listing.id && now.playing) return app.playback.pause()
-        app.playback.open(listing.book ?: return)
+        app.playback.open(playable(listing) ?: return stream(listing))
         app.playback.play()
     }
 
-    /** Plays a book that isn't on this phone as it arrives. [then] runs once it plays or can't. */
-    fun stream(listing: Listing, then: () -> Unit) {
-        app.accountWork.stream(app.accountBooks, listing.audible ?: return) { book ->
-            then()
+    /** Plays a book that isn't on this phone as it arrives. [then] gets whether it could. */
+    fun stream(listing: Listing, then: (Boolean) -> Unit = {}) {
+        val wanted = listing.audible ?: return
+        if (opening != null) return
+        opening = listing.id
+        app.accountWork.stream(app.accountBooks, wanted) { book ->
+            opening = null
             if (book != null) {
                 app.playback.open(book)
                 app.playback.play()
-                stage.showPlayer()
             }
+            then(book != null)
         }
     }
+
+    /** The book as the player can open it now: from this phone, or because it is already streaming. */
+    private fun playable(listing: Listing): Book? =
+        listing.book ?: app.playback.now.value?.book?.takeIf { it.id == listing.id }
+
+    fun showPlayer() = stage.showPlayer()
 
     fun download(listing: Listing) {
         listing.audible?.let { app.audible.downloads.start(it) }

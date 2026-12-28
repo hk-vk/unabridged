@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,6 +29,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.timeLeft
@@ -37,6 +41,7 @@ import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.arriving
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.kit.rememberCover
+import io.github.hkvk.unabridged.ui.loading.WorkingArc
 import io.github.hkvk.unabridged.ui.player.PlayButton
 import kotlin.math.abs
 
@@ -54,7 +59,6 @@ fun BookCard(
 ) {
     val colors = rememberBookColors(book)
     val onPhone = book.book != null
-    val downloadable = book.audible?.downloadable == true
     val shape = RoundedCornerShape(32.dp)
     Box(
         modifier
@@ -93,7 +97,7 @@ fun BookCard(
             )
         }
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-            Column(Modifier.padding(end = if (onPhone || downloadable) 72.dp else 0.dp)) {
+            Column(Modifier.padding(end = 72.dp)) {
                 Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
@@ -104,11 +108,16 @@ fun BookCard(
             }
         }
         val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
-        if (onPhone) {
+        if (actions.opening == book.id) {
+            Box(corner.size(60.dp).background(colors.light, CircleShape).semantics { contentDescription = "Getting ${book.title} ready" }, Alignment.Center) {
+                WorkingArc(colors.deep, size = 27.dp)
+            }
+        } else {
             val label = (if (playing) "Pause " else "Play ") + book.title
             PlayButton(playing, colors, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
-        } else if (downloadable) {
-            DownloadButton(book, colors, actions, corner)
+        }
+        if (!onPhone && book.audible?.downloadable == true) {
+            DownloadButton(book, actions, Modifier.align(Alignment.TopEnd).padding(12.dp))
         }
     }
 }
