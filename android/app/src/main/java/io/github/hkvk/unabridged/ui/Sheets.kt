@@ -10,6 +10,7 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
+import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
 import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
@@ -78,6 +79,10 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
         Sheet.More -> MoreSheet(
             state, playing.book, colors, actions.isDownload(playing.book),
+            onReadAlong = if (stage.player.last < READING) null else ({
+                state.hide()
+                stage.player.go(READING)
+            }),
             onAddBookmark = {
                 app.bookmarks.add(playing.book, playback.positionMs)
                 state.show(Sheet.Bookmarks)

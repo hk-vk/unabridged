@@ -35,11 +35,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -67,7 +63,7 @@ private const val OPEN_LINE_TOP = 170
 /** How long the text stays where the listener scrolled it. */
 private const val RESUME_AFTER_MS = 2_200L
 
-/** The book's words, following the voice. Closed, it is a sheet peeking up from the bottom that shows the spoken line. */
+/** The book's words, following the voice. They come up from below the screen as the listener scrolls down. */
 @Composable
 fun ReadAlong(
     state: ReadAlongState,
@@ -103,11 +99,6 @@ fun ReadAlong(
             Modifier.fillMaxSize().graphicsLayer { alpha = (1 - motion.reading * 1.4f).coerceAtLeast(0f) }
                 .background(colors.panel, RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)),
         )
-        Box(
-            Modifier.align(Alignment.TopCenter).padding(top = 9.dp).size(34.dp, 4.dp)
-                .graphicsLayer { alpha = (1 - motion.reading * 3).coerceAtLeast(0f) }
-                .background(Color.White.copy(alpha = 0.45f), CircleShape),
-        )
         // Behind, there is still what was written before to read.
         if (reading != null && reading.text.lines.isNotEmpty() && (hasWords || open)) {
             Lines(reading.text, playback, head, motion, layout, colors)
@@ -116,15 +107,6 @@ fun ReadAlong(
             Offer(
                 state, LocalContext.current.app.readAlong, colors, onLanguage,
                 Modifier.restingIn(motion).padding(start = layout.left.dp, end = layout.left.dp, top = OPEN_LINE_TOP.dp),
-            )
-        }
-        if (!open) {
-            Box(
-                Modifier.fillMaxSize().clickable(null, null) { motion.go(READING) }.clearAndSetSemantics {
-                    contentDescription = "Open read along"
-                    role = Role.Button
-                    onClick { motion.go(READING); true }
-                },
             )
         }
     }

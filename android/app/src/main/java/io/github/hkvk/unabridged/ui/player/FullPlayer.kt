@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -78,7 +79,8 @@ fun FullPlayer(
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
         Heading(now, motion, layout, colors.onField)
-        if (readAlong != null && !layout.sideBySide) {
+        val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
+        if (readAlong != null && showsWords && !layout.sideBySide) {
             ReadAlong(readAlong, playback, head, motion, layout, colors) { sheet.show(Sheet.Language) }
         }
         Scrubber(

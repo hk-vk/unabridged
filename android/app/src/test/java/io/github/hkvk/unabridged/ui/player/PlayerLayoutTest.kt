@@ -7,8 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerLayoutTest {
-    private fun layout(width: Float, height: Float, fontScale: Float = 1f, hasText: Boolean = false) =
-        playerLayout(width, height, topInset = 40f, bottomInset = 24f, fontScale, hasText)
+    private fun layout(width: Float, height: Float, fontScale: Float = 1f) =
+        playerLayout(width, height, topInset = 40f, bottomInset = 24f, fontScale)
 
     @Test
     fun `nothing overlaps or leaves the screen on phones, tablets and large text`() {
@@ -38,8 +38,8 @@ class PlayerLayoutTest {
     }
 
     @Test
-    fun `read along peeks out only when there is text`() {
-        assertTrue(layout(360f, 790f, hasText = true).panelTop < 790 - 90)
-        assertTrue(layout(360f, 790f, hasText = true).readTravel > 0)
+    fun `read along waits below the screen until it is pulled up`() {
+        assertEquals(790f, layout(360f, 790f).panelTop)
+        assertTrue(layout(360f, 790f).readTravel > 0)
     }
 }

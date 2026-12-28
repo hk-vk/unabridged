@@ -16,7 +16,7 @@ data class PlayerLayout(
     val scrubTop: Float,
     val controlsTop: Float,
     val toolsTop: Float,
-    /** The read-along panel: where its top peeks out, and where it ends up. */
+    /** The read-along panel: below the screen until it is pulled up, and where it ends up. */
     val panelTop: Float,
     val panelOpenTop: Float,
     val panelHeight: Float,
@@ -42,16 +42,13 @@ fun playerLayout(
     topInset: Float,
     bottomInset: Float,
     fontScale: Float,
-    hasText: Boolean,
 ): PlayerLayout {
     val text = fontScale.coerceIn(1f, 2f)
     val titleHeight = 44 + 60 * text
     val scrubStep = 44 + 20 * text
     val block = titleHeight + scrubStep + CONTROLS_STEP + TOOLS_HEIGHT
     val coverTop = topInset + 2
-    val peek = if (hasText) 90 + maxOf(8f, bottomInset) + 14 else maxOf(8f, bottomInset) + 20
-
-    val lowestTitle = height - peek - block
+    val lowestTitle = height - maxOf(8f, bottomInset) - 20 - block
     val sideBySide = lowestTitle + COVER_OVERLAP - coverTop < SHORTEST_COVER || width > height && height < 600
     if (sideBySide) return besideCover(width, height, topInset, bottomInset, titleHeight, scrubStep)
 
@@ -62,7 +59,6 @@ fun playerLayout(
     val left = (width - contentWidth) / 2
     val scrub = title + titleHeight + spare * 0.5f
     val controls = scrub + scrubStep + spare * 0.2f
-    val panelTop = height - peek + 14
     val panelOpenTop = topInset + 84
     val readingScrub = height - 146 - maxOf(8f, bottomInset)
     val readingControls = readingScrub + 52
@@ -76,7 +72,7 @@ fun playerLayout(
         scrubTop = scrub,
         controlsTop = controls,
         toolsTop = controls + CONTROLS_STEP + spare * 0.1f,
-        panelTop = panelTop,
+        panelTop = height,
         panelOpenTop = panelOpenTop,
         panelHeight = readingScrub - 10 - panelOpenTop,
         readingCover = Rect(20f, topInset + 14, 76f, topInset + 70),

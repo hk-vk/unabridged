@@ -65,6 +65,8 @@ fun MoreSheet(
     book: Book,
     colors: SheetColors,
     isDownload: Boolean,
+    /** Null where the player has no room for the words. */
+    onReadAlong: (() -> Unit)?,
     onAddBookmark: () -> Unit,
     isFinished: Boolean,
     onFinished: (Boolean) -> Unit,
@@ -72,6 +74,7 @@ fun MoreSheet(
     onRemoved: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
+        if (onReadAlong != null) ActionRow(R.drawable.ic_chapters, "Read along", "Or scroll down in the player", colors, onReadAlong)
         ActionRow(R.drawable.ic_bookmark_add, "Add bookmark", "Saves this moment on this phone", colors, onAddBookmark)
         ActionRow(R.drawable.ic_bookmark, "Bookmarks", "The moments you saved", colors) { state.show(Sheet.Bookmarks) }
         FinishedRow(isFinished, "Takes it off Continue listening", colors) {
