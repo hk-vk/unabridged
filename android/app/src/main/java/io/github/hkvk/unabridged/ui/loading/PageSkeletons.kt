@@ -31,6 +31,7 @@ import io.github.hkvk.unabridged.ui.pages.CARD_WIDTH
 @Composable
 fun HomeSkeleton() = Skeleton(Modifier.fillMaxWidth().clipToBounds()) {
     Column {
+        TextBlock(Type.section, 0.5f, Modifier.padding(start = 20.dp, bottom = 12.dp))
         Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).padding(start = 20.dp, bottom = 34.dp), Arrangement.spacedBy(12.dp)) {
             CardBlock()
             CardBlock(
