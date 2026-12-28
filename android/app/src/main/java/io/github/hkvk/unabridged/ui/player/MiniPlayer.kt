@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.ui.player
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,8 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToInt
+
+private val SlideUnder = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)
 
 /** The player in the dock. Its cover is [PlayerCover], which it shares with the full player. */
 @Composable
@@ -67,19 +70,21 @@ fun MiniPlayer(
             head::positionMs,
             playback::levelAgo,
             Modifier.size(76.dp, 32.dp).graphicsLayer {
-                val m = shrunk()
+                // They drop below the title before they slide under it, so they never cross it.
+                val drop = (shrunk() / 0.35f).coerceAtMost(1f)
+                val slide = SlideUnder.transform(((shrunk() - 0.25f) / 0.75f).coerceAtLeast(0f))
                 transformOrigin = TransformOrigin(0f, 0.5f)
-                translationX = lerp(docked().width - 108, 62f, m) * density
-                translationY = (14 + 12 * m) * density
-                scaleX = 0.74f + 0.3f * m
-                scaleY = 1 - 0.5f * m
+                translationX = lerp(docked().width - 108, 62f, slide) * density
+                translationY = (14 + 12 * drop) * density
+                scaleX = 0.74f + 0.3f * slide
+                scaleY = 1 - 0.5f * drop
             },
         )
         Box(
             Modifier.align(Alignment.CenterEnd).padding(end = 7.dp)
                 .pressable(if (now.playing) "Pause" else "Play", onClick = playback::toggle).size(46.dp),
             Alignment.Center,
-        ) { PlayPauseIcon(now.playing, colors.onField, 23.dp) }
+        ) { PlayPauseIcon(now.playing, now.loading, colors.onField, 23.dp) }
     }
 }
 

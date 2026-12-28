@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -26,6 +27,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Stage
+import io.github.hkvk.unabridged.ui.dock.DockFold
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
@@ -81,7 +83,9 @@ fun Pages(
     Box(Modifier.fillMaxSize().layerBackdrop(colorsBehind)) {
         Ambience(shelf.cards) { cards.currentPage + cards.currentPageOffsetFraction }
     }
-    Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(stage.dock.scrolling)) {
+    val density = LocalDensity.current.density
+    val fold = remember(stage, density) { DockFold(stage.dock, density) }
+    Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(fold)) {
         val dock = stage.dock
         Showing(dock.tab == Tab.Home && !dock.searching) {
             HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)

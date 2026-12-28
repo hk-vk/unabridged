@@ -4,9 +4,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
@@ -58,12 +55,4 @@ class DockMotion(scope: CoroutineScope) {
     fun moveBubble(to: Float) = bubble.go(to, overshoot = true)
 
     fun lift(up: Boolean) = lift.go(if (up) 1f else 0f, overshoot = true)
-
-    /** Folds the dock away as a page scrolls down, and brings it back on the way up. */
-    val scrolling = object : NestedScrollConnection {
-        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (consumed.y < -5) setShrunk(true) else if (consumed.y > 5 || available.y > 0) setShrunk(false)
-            return Offset.Zero
-        }
-    }
 }

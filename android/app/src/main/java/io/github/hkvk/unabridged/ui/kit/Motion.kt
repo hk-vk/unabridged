@@ -62,11 +62,12 @@ class Slide(
     fun go(to: Float, speed: Float = velocity, overshoot: Boolean = false) {
         run?.cancel()
         target = to
-        val range = minOf(value, to)..maxOf(value, to)
+        // Turned around, it first runs on a little the way it was going. Stopping it there would show as a hitch.
+        val fromBelow = value <= to
         moving = true
         run = scope.launch {
             animate(value, to, speed, spec) { at, v ->
-                value = if (overshoot) at else at.coerceIn(range)
+                value = if (overshoot) at else if (fromBelow) at.coerceAtMost(to) else at.coerceAtLeast(to)
                 velocity = v
             }
             velocity = 0f
