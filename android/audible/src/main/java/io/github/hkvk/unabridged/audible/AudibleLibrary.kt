@@ -67,4 +67,7 @@ class AudibleLibrary internal constructor(files: File, private val scope: Corout
 
     /** The cover, about 500 pixels wide, or null when it can't be had now. */
     suspend fun cover(book: AudibleBook): File? = covers.file(book)
+
+    /** The cover for the player and the lock screen, over 1000 pixels wide when Audible has one. */
+    suspend fun largeCover(book: AudibleBook): File? = covers.large(book)
 }

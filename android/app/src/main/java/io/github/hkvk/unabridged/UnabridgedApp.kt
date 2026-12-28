@@ -5,6 +5,8 @@ import android.content.Context
 import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.audible.AudibleBook
+import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
@@ -42,7 +44,7 @@ class UnabridgedApp : Application() {
     val audible by lazy { Audible.get(this) }
     val accountWork by lazy { AccountWork(audible, scope) }
     val covers by lazy {
-        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } }
+        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { accountCover(it) } }
     }
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
@@ -78,6 +80,12 @@ class UnabridgedApp : Application() {
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */
     suspend fun findBook(id: String): Book? = withTimeoutOrNull(FIND_BOOK_MS) {
         books.mapNotNull { all -> all.find { it.id == id } }.first()
+    }
+
+    /** Large for a downloaded book, whose cover is kept for the player and the lock screen. */
+    private suspend fun accountCover(book: AudibleBook): File? {
+        val large = if (audible.downloads.all.value[book.asin] is Download.Done) audible.library.largeCover(book) else null
+        return large ?: audible.library.cover(book)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */

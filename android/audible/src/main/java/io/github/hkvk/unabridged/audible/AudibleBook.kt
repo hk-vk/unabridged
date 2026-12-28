@@ -23,6 +23,7 @@ data class AudibleBook(
     val addedAt: Long,
     /** Audible lets it be kept for listening offline. */
     val downloadable: Boolean,
+    val largeCoverUrl: String? = null,
 ) {
     val id: String get() = "audible:$asin"
 }
@@ -44,6 +45,7 @@ internal fun LibraryBook.toAudibleBook() = AudibleBook(
     finished = finished,
     addedAt = added?.let(::timeOf) ?: 0,
     downloadable = downloadable,
+    largeCoverUrl = largeCoverUrl,
 )
 
 private fun timeOf(text: String): Long? = try {

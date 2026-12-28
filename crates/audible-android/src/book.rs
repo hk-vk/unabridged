@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use audible::Asin;
 use audible::models::{Contributor, LibraryItem, SeriesRef};
 
-/// The cover width asked for, in pixels.
+/// Cover widths, in pixels: for lists, and for the player.
 const COVER_PX: u32 = 500;
+const LARGE_COVER_PX: u32 = 1000;
 
 /// A book the listener owns or may listen to.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -27,6 +28,8 @@ pub struct LibraryBook {
     pub length_min: u32,
     /// The cover's public address.
     pub cover_url: Option<String>,
+    /// The same cover, large enough to fill a phone's width.
+    pub large_cover_url: Option<String>,
     /// How much was heard, from 0 to 100.
     pub percent: f64,
     /// Marked finished.
@@ -62,6 +65,7 @@ impl LibraryBook {
             finished: marks.get(&item.asin).copied().unwrap_or(flagged),
             percent: percent.clamp(0., 100.),
             cover_url: item.cover_url(COVER_PX).map(str::to_owned),
+            large_cover_url: item.cover_url(LARGE_COVER_PX).map(str::to_owned),
             downloadable: item.is_downloadable(),
             asin: item.asin.to_string(),
             added: item
