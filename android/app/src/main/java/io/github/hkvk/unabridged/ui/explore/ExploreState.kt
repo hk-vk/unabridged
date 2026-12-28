@@ -12,6 +12,9 @@ import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Explore
 import io.github.hkvk.unabridged.audible.Genre
 import io.github.hkvk.unabridged.audible.ReleaseOrder
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 
 /** What Explore shows and where it is scrolled to, kept while another page shows. */
 @Stable
@@ -75,3 +78,13 @@ class StoreShelf(choice: StoreChoice, books: Fetched<List<BookDetails>> = Fetche
 /** The [books] in [language], or all of them without one. Audible may send one twice. */
 fun inLanguage(books: List<BookDetails>, language: String?): List<BookDetails> =
     books.filter { language == null || it.language == language }.distinctBy { it.asin }
+
+/** The [books] under headings by age, in the order they came. One still to come out counts as new. */
+fun byWeek(books: List<BookDetails>, today: LocalDate): List<Pair<String?, List<BookDetails>>> = books.groupBy { book ->
+    val days = try {
+        book.releaseDate?.let { ChronoUnit.DAYS.between(LocalDate.parse(it), today) }
+    } catch (_: DateTimeParseException) {
+        null
+    }
+    if (days == null || days >= 14) 2 else if (days >= 7) 1 else 0
+}.toSortedMap().map { (age, group) -> listOf("This week", "Last week", "Earlier")[age] to group }

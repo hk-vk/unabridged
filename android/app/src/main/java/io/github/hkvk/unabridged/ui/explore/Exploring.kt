@@ -35,7 +35,9 @@ fun Exploring(app: UnabridgedApp, state: ExploreState, edges: PageEdges, glassBe
     }
     val shelf = state.shelf
     if (account == Account.SignedOut) return ExploreFront(null, Problem.SignedOut, state, edges, glassBehind, actions) { tries++ }
-    if (shelf == null) return ExploreFront(state.front.value, state.front.problem, state, edges, glassBehind, actions) { tries++ }
+    val books by app.audible.library.books.collectAsStateWithLifecycle()
+    val mine = remember(books) { books.orEmpty().mapTo(HashSet()) { it.asin } }
+    if (shelf == null) return ExploreFront(state.front.value, state.front.problem, state, edges, glassBehind, actions, mine) { tries++ }
 
     LaunchedEffect(shelf.books, signedIn, online, tries) {
         if (!signedIn) return@LaunchedEffect
@@ -43,5 +45,5 @@ fun Exploring(app: UnabridgedApp, state: ExploreState, edges: PageEdges, glassBe
         val answers = if (order != null) catalogue.releases(order, genre) else catalogue.genre(genre ?: return@LaunchedEffect)
         shelf.books.fetch(answers.onEach(app.storeBooks::saw))
     }
-    StorePage(shelf, state.front.value?.genres.orEmpty(), edges, state::closeShelf, actions) { tries++ }
+    StorePage(shelf, state.front.value?.genres.orEmpty(), edges, state::closeShelf, actions, mine) { tries++ }
 }

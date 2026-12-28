@@ -66,7 +66,7 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, s
         when (motion.screen) {
             SettingsScreen.Main -> Main(app, motion, sheet, list, inside)
             SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
-            SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside)
+            SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside) { sheet.show(Sheet.RemoveAllDownloads) }
             SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
             SettingsScreen.Feedback -> {
                 val speed by app.settings.speed.collectAsStateWithLifecycle()

@@ -202,7 +202,7 @@ private fun SearchField(motion: DockMotion, query: TextFieldState) {
     val keyboard = LocalSoftwareKeyboardController.current
     val showsField by remember { derivedStateOf { motion.searching || motion.searchOpen > 0.1f } }
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(R.drawable.ic_search, "Search", colors.ink, motion::openSearch, size = 60.dp, iconSize = 22.dp)
+        IconButton(R.drawable.ic_search, "Search", colors.ink, { motion.openSearch() }, size = 60.dp, iconSize = 22.dp)
         if (showsField) {
             BasicTextField(
                 query,
@@ -219,7 +219,7 @@ private fun SearchField(motion: DockMotion, query: TextFieldState) {
                     field()
                 },
             )
-            LaunchedEffect(motion.searching) { if (motion.searching) focus.requestFocus() }
+            LaunchedEffect(motion.searching) { if (motion.searching && motion.typing) focus.requestFocus() }
         }
     }
 }

@@ -4,6 +4,7 @@ import io.github.hkvk.unabridged.account.Fetched
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Genre
 import io.github.hkvk.unabridged.audible.ReleaseOrder
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -32,6 +33,14 @@ class StoreShelfTest {
         shelf.choose(shelf.choice.copy())
         assertSame(books, shelf.books)
         assertSame(grid, shelf.grid)
+    }
+
+    @Test
+    fun `new books stand under the week they came out`() {
+        fun out(asin: String, date: String?) = book(asin, null).copy(releaseDate = date)
+        val books = listOf(out("soon", "2027-01-02"), out("new", "2026-12-22"), out("week", "2026-12-21"), out("old", "2026-12-14"), out("unknown", null))
+        val weeks = byWeek(books, LocalDate.of(2026, 12, 28)).map { (week, found) -> week to found.map { it.asin } }
+        assertEquals(listOf("This week" to listOf("soon", "new"), "Last week" to listOf("week"), "Earlier" to listOf("old", "unknown")), weeks)
     }
 
     @Test

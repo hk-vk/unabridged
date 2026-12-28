@@ -90,11 +90,13 @@ fun chaptersShown(count: Int, current: Int, all: Boolean): IntRange {
     return first until first + SHORT_LIST
 }
 
+const val SERIES = "Series"
+
 /** What there is to know about a book, by name. */
 fun factsOf(book: PageBook): List<Pair<String, String>> = buildList {
     (book.listing?.lengthMs ?: book.details?.lengthMs)?.takeIf { it > 0 }?.let { add("Length" to spokenTime(it)) }
     val details = book.details ?: return@buildList
-    details.series.firstOrNull()?.let { series -> add("Series" to (series.number?.let { "${series.title}, book $it" } ?: series.title)) }
+    details.series.firstOrNull()?.let { series -> add(SERIES to (series.number?.let { "${series.title}, book $it" } ?: series.title)) }
     details.releaseDate?.let { add("Released" to dayOf(it)) }
     details.publisher?.let { add("Publisher" to it) }
 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -107,7 +106,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val playback = app.playback
     val now by playback.now.collectAsStateWithLifecycle()
     val head = rememberPlayHead(playback) { stage.player.stage == READING || stage.player.reading > 0f }
-    val query = rememberTextFieldState()
+    val query = stage.query
     val pages = rememberPagesState(stage.explore)
     val actions = rememberBookActions(app, stage)
     val welcome = remember { WelcomeState() }

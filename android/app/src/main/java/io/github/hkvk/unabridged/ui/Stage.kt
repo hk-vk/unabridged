@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
@@ -29,6 +30,9 @@ class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
     val sheet = SheetState(scope)
     val bookPage = BookPageMotion(scope)
     val explore = ExploreState()
+
+    /** What is typed in the dock's search. */
+    val query = TextFieldState()
 
     /** Whether something lies over the pages and the book page. */
     val covered: Boolean get() = player.stage != DOCKED || sheet.isUp || settings.isOpen

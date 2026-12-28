@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -17,6 +18,7 @@ import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.bookId
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.BookDetails
+import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
@@ -141,6 +143,20 @@ class BookActions(
     fun openSettings() = stage.settings.open()
 
     fun fetchAgain() = app.accountWork.refresh()
+
+    /** Looks for new books because the listener pulled the page down. */
+    fun lookForBooks() {
+        if (app.audible.account.value is Account.SignedIn) app.accountWork.refresh(asked = true)
+    }
+
+    /** Shows the books with [words] in them, the listener's own and Audible's. */
+    fun search(words: String) {
+        stage.query.setTextAndPlaceCursorAtEnd(words)
+        stage.dock.openSearch(typing = false)
+        stage.bookPage.close()
+    }
+
+    fun removeAllDownloads() = app.shelf.value?.books.orEmpty().filter { it.download is Download.Done }.forEach(::removeDownload)
 
     fun signIn() = if (app.audible.account.value == Account.SignedOut) stage.settings.open(SettingsScreen.SignIn) else signInAgain()
 

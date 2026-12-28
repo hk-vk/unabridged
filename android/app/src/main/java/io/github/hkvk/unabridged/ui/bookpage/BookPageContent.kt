@@ -36,6 +36,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.Ambience
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.fadeUnderStatusBar
@@ -52,6 +53,8 @@ class BookPageActions(
     /** Opens the book's page on Audible, for one the listener doesn't have. */
     val buy: () -> Unit,
     val checkBought: () -> Unit,
+    /** Finds the other books of an author or a series. */
+    val search: (String) -> Unit = {},
 )
 
 /** What changes around the book while its page is open. */
@@ -77,6 +80,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
     val current = book.currentChapter()
     val shown = chaptersShown(book.chapters.size, current, allChapters)
     val facts = factsOf(book)
+    val series = book.details?.series?.firstOrNull()?.title
     LazyColumn(
         Modifier.fillMaxSize().fadeUnderStatusBar(edges.top),
         contentPadding = PaddingValues(top = (edges.top + 4).dp, bottom = edges.bottom.dp),
@@ -89,7 +93,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
                 if (listing != null) IconButton(R.drawable.ic_more, "More", ink, does.more)
             }
         }
-        item(key = "head") { Head(book) }
+        item(key = "head") { Head(book, does.search) }
         item(key = "listen") { if (listing == null) NotYours(moment.buying, does) else Listen(listing, moment, does) }
         if (!book.details?.summary.isNullOrEmpty() || missing != null) {
             item(key = "summary") { Part { Summary(book.details?.summary.orEmpty(), missing, does.tryAgain) } }
@@ -110,7 +114,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
             item(key = "about") {
                 Part {
                     Heading("About this book")
-                    facts.forEachIndexed { index, (name, value) -> FactRow(name, value, last = index == facts.lastIndex) }
+                    facts.forEachIndexed { index, (name, value) -> FactRow(name, value, last = index == facts.lastIndex, onClick = series?.takeIf { name == SERIES }?.let { { does.search(it) } }) }
                 }
             }
         }
@@ -118,7 +122,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
 }
 
 @Composable
-private fun Head(book: PageBook) = Column(
+private fun Head(book: PageBook, onSearch: (String) -> Unit) = Column(
     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 28.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
@@ -130,7 +134,10 @@ private fun Head(book: PageBook) = Column(
     }
     Text(book.title, Type.page.copy(textAlign = TextAlign.Center), Modifier.semantics { heading() })
     book.subtitle?.let { Text(it, middle, Modifier.padding(top = 6.dp), colors.soft) }
-    if (book.author.isNotEmpty()) Text(book.author, middle, Modifier.padding(top = 10.dp))
+    if (book.author.isNotEmpty()) {
+        val search = { onSearch(book.author.substringBefore(",").trim()) }
+        Text(book.author, middle, Modifier.padding(top = 2.dp).pressable(onClick = search).padding(horizontal = 12.dp, vertical = 8.dp), colors.accent)
+    }
     if (book.narrator.isNotEmpty()) Text("Read by ${book.narrator}", middle, color = colors.soft)
 }
 

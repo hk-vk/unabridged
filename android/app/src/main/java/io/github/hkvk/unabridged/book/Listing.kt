@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged.book
 import androidx.compose.runtime.Immutable
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audible.Series
 
 /**
  * A book as the pages list it, whether or not its audio is on this phone. One
@@ -23,6 +24,7 @@ data class Listing(
     val audible: AudibleBook? = null,
     val download: Download? = null,
 ) {
+    val series: List<Series> get() = audible?.series.orEmpty()
     val finished: Boolean get() = place?.finished == true
     val inProgress: Boolean get() = positionMs > 0
 

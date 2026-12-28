@@ -50,16 +50,16 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
         then()
     }
 
-    /** Looks for new books. Without a connection the known ones still show, so that is nothing to report. */
-    fun refresh() = run {
+    /** Looks for new books. Without a connection the known ones still show, so that is only reported when the listener [asked]. */
+    fun refresh(asked: Boolean = false) = run {
         try {
             // The library is asked at most once a minute, which is too seldom for a book just bought.
-            audible.library.refresh(force = _buying.value != null)
+            audible.library.refresh(force = asked || _buying.value != null)
             if (audible.library.books.value.orEmpty().any { it.asin == _buying.value }) _buying.value = null
             _fetchProblem.value = null
         } catch (error: AudibleException) {
             _fetchProblem.value = error.problem
-            if (error.problem != Problem.Offline || audible.library.books.value == null) throw error
+            if (asked || error.problem != Problem.Offline || audible.library.books.value == null) throw error
         }
     }
 

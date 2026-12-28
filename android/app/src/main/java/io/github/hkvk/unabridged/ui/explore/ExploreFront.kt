@@ -55,6 +55,8 @@ fun ExploreFront(
     edges: PageEdges,
     glassBehind: Backdrop,
     actions: BookActions,
+    /** The ASINs of the books the listener has. */
+    mine: Set<String> = emptySet(),
     onTryAgain: () -> Unit,
 ) {
     val genreColumns = if (LocalDensity.current.fontScale > 1.4f) 1 else 2
@@ -71,9 +73,9 @@ fun ExploreFront(
                 }
             }
         }
-        shelf("New releases", store.newReleases, actions) { state.seeReleases(ReleaseOrder.Newest) }
-        shelf("Popular now", store.popular, actions) { state.seeReleases(ReleaseOrder.Popular) }
-        shelf("Bestsellers", store.bestSellers, actions)
+        shelf("New releases", store.newReleases, mine, actions) { state.seeReleases(ReleaseOrder.Newest) }
+        shelf("Popular now", store.popular, mine, actions) { state.seeReleases(ReleaseOrder.Popular) }
+        shelf("Bestsellers", store.bestSellers, mine, actions)
         if (store.genres.isEmpty()) return@LazyColumn
         item(key = "genres") { ShelfHead("Browse by genre") }
         items(store.genres.chunked(genreColumns), key = { it.first().id }) { row ->
@@ -85,13 +87,13 @@ fun ExploreFront(
     }
 }
 
-private fun LazyListScope.shelf(title: String, books: List<BookDetails>, actions: BookActions, onSeeAll: (() -> Unit)? = null) {
+private fun LazyListScope.shelf(title: String, books: List<BookDetails>, mine: Set<String>, actions: BookActions, onSeeAll: (() -> Unit)? = null) {
     if (books.isEmpty()) return
     item(key = title) {
         Column {
             ShelfHead(title, onSeeAll)
             LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(books, key = { it.asin }) { book -> StoreTile(book, actions, Modifier.width(132.dp)) }
+                items(books, key = { it.asin }) { book -> StoreTile(book, book.asin in mine, actions, Modifier.width(132.dp)) }
             }
         }
     }
@@ -99,8 +101,8 @@ private fun LazyListScope.shelf(title: String, books: List<BookDetails>, actions
 
 /** A book of the store. One the listener has already offers what their own books do. */
 @Composable
-fun StoreTile(book: BookDetails, actions: BookActions, modifier: Modifier = Modifier) = CoverTile(
-    book.bookId, book.title, book.authors.joinToString(", "), { actions.open(book) }, modifier, onLongClick = { actions.showMore(book) },
+fun StoreTile(book: BookDetails, isMine: Boolean, actions: BookActions, modifier: Modifier = Modifier) = CoverTile(
+    book.bookId, book.title, if (isMine) "In your library" else book.authors.joinToString(", "), { actions.open(book) }, modifier, onLongClick = { actions.showMore(book) },
 )
 
 @Composable

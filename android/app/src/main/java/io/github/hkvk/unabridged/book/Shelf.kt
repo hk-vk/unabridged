@@ -21,13 +21,16 @@ data class Shelf(val books: List<Listing>) {
     fun upNext(doneId: String): List<Listing> =
         (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
 
-    /** Books with every word of [query] in the title, author or narrator. */
+    /** Books with every word of [query] in the title, author, narrator or series. A series by its whole name comes in its order. */
     fun matching(query: String): List<Listing> {
         val words = query.trim().lowercase().split(Regex("""\s+"""))
-        return books.filter { book ->
-            val about = "${book.title} ${book.author} ${book.narrator}".lowercase()
+        val found = books.filter { book ->
+            val about = "${book.title} ${book.author} ${book.narrator} ${book.series.joinToString(" ") { it.title }}".lowercase()
             words.all { it in about }
         }
+        fun place(book: Listing) = book.series.find { it.title.equals(query.trim(), ignoreCase = true) }
+        val (inSeries, others) = found.partition { place(it) != null }
+        return inSeries.sortedBy { place(it)?.number?.toFloatOrNull() ?: Float.MAX_VALUE } + others
     }
 }
 

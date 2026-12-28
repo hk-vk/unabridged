@@ -17,8 +17,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -40,6 +42,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 private val NO_BOOKS = Shelf(emptyList())
+private const val PULL_DP = 90f
 
 /** Where the pages are scrolled to, kept while another one shows. */
 @Stable
@@ -98,7 +101,14 @@ fun Pages(
     }
     val density = LocalDensity.current.density
     val fold = remember(stage, density) { DockFold(stage.dock, density) }
-    Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(fold)) {
+    val haptics = LocalHapticFeedback.current
+    val pull = remember(stage, density, actions) {
+        PullToRefresh(PULL_DP * density, { stage.dock.tab != Tab.Explore && !stage.dock.searching }) {
+            haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            actions.lookForBooks()
+        }
+    }
+    Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(fold).nestedScroll(pull)) {
         val dock = stage.dock
         Showing(dock.tab == Tab.Home && !dock.searching) {
             HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)

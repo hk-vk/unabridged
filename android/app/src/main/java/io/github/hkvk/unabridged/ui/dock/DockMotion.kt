@@ -22,6 +22,10 @@ class DockMotion(scope: CoroutineScope) {
     var searching by mutableStateOf(false)
         private set
 
+    /** Whether search was opened to type in. */
+    var typing = true
+        private set
+
     /** 1 when scrolling has made room by folding the player into the tab bar. */
     val shrunk: Float get() = (shrink.value * (1 - searchOpen)).coerceIn(0f, 1f)
     val searchOpen: Float get() = search.value.coerceIn(0f, 1f)
@@ -42,7 +46,9 @@ class DockMotion(scope: CoroutineScope) {
         moveBubble(tab.ordinal.toFloat())
     }
 
-    fun openSearch() {
+    /** Brings the keyboard up too, unless there is already something to look for. */
+    fun openSearch(typing: Boolean = true) {
+        this.typing = typing
         searching = true
         search.go(1f)
         shrink.go(0f)

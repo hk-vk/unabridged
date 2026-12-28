@@ -1,6 +1,8 @@
 package io.github.hkvk.unabridged.book
 
 import io.github.hkvk.unabridged.MINUTE
+import io.github.hkvk.unabridged.audible.AudibleBook
+import io.github.hkvk.unabridged.audible.Series
 import io.github.hkvk.unabridged.testBook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,5 +59,14 @@ class ShelfTest {
         val shelf = shelf(listOf(testBook), emptyMap(), listOf(account("other", 0)))
         assertEquals(listOf("test"), shelf.matching(" narrator sample TEST ").map { it.id })
         assertTrue(shelf.matching("nothing like it").isEmpty())
+    }
+
+    @Test
+    fun `a series by its name comes in its own order`() {
+        fun part(asin: String, number: String?) = account(asin, 0).copy(
+            audible = AudibleBook(asin, asin, null, emptyList(), emptyList(), listOf(Series("The Saga", number)), 0, null, 0f, false, 0, true),
+        )
+        val shelf = shelf(emptyList(), emptyMap(), listOf(part("ten", "10"), part("extra", null), part("two", "2")))
+        assertEquals(listOf("two", "ten", "extra"), shelf.matching("the saga").map { it.id })
     }
 }

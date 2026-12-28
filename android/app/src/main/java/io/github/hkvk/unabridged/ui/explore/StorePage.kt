@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -39,13 +40,15 @@ import io.github.hkvk.unabridged.ui.loading.LibrarySkeleton
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.acrossPadding
 import io.github.hkvk.unabridged.ui.settings.SettingsTitle
+import java.time.LocalDate
 
 /** A long list of the store's books, with ways to narrow it. */
 @Composable
-fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: () -> Unit, actions: BookActions, onTryAgain: () -> Unit) {
+fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: () -> Unit, actions: BookActions, mine: Set<String> = emptySet(), onTryAgain: () -> Unit) {
     val all = shelf.books.value
     val choice = shelf.choice
     val shown = remember(all, choice.language) { inLanguage(all.orEmpty(), choice.language) }
+    val weeks = remember(shown, choice.order) { if (choice.order == ReleaseOrder.Newest) byWeek(shown, LocalDate.now()) else listOf(null to shown) }
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val problem = shelf.books.problem
     LazyVerticalGrid(
@@ -87,7 +90,10 @@ fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: 
                 )
             }
         }
-        items(shown, key = { it.asin }) { book -> StoreTile(book, actions) }
+        weeks.forEach { (week, books) ->
+            if (week != null) item(key = week, span = wide) { Text(week, Type.section, Modifier.padding(top = 6.dp).semantics { heading() }) }
+            items(books, key = { it.asin }) { book -> StoreTile(book, book.asin in mine, actions) }
+        }
     }
 }
 

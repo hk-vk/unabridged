@@ -68,7 +68,8 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
                 val asin = asinOf(id)
                 if (store != null && asin != null && openStorePage(context, store, asin)) app.accountWork.buy(asin)
             },
-            checkBought = app.accountWork::refresh,
+            checkBought = { app.accountWork.refresh() },
+            search = actions::search,
         )
     }
     val missing = when {

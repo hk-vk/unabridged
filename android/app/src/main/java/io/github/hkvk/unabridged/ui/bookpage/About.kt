@@ -94,12 +94,13 @@ fun ChapterRow(chapter: Chapter, isCurrent: Boolean, last: Boolean, onClick: () 
 }
 
 @Composable
-fun FactRow(name: String, value: String, last: Boolean) = Row(
-    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.lineBelow(!last).padding(vertical = 13.dp),
+fun FactRow(name: String, value: String, last: Boolean, onClick: (() -> Unit)? = null) = Row(
+    (if (onClick == null) Modifier else Modifier.pressable(pressedScale = 0.98f, onClick = onClick)).fillMaxWidth().semantics(mergeDescendants = true) {}.lineBelow(!last).padding(vertical = 13.dp),
     Arrangement.spacedBy(16.dp),
 ) {
     Text(name, Type.body, color = LocalPageColors.current.soft)
-    Text(value, Type.body.copy(textAlign = TextAlign.End), Modifier.weight(1f))
+    val colors = LocalPageColors.current
+    Text(value, Type.body.copy(textAlign = TextAlign.End), Modifier.weight(1f), if (onClick == null) colors.ink else colors.accent)
 }
 
 @Composable
