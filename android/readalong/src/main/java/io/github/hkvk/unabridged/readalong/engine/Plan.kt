@@ -1,0 +1,41 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+/** How far before the listening place to start, so the sentence being read is caught whole. */
+private const val LEAD_IN_MS = 6_000L
+
+/** The first piece is short, so there is something to read soon. */
+private const val FIRST_PIECE_MS = 20_000L
+private const val PIECE_MS = 30_000L
+
+/** What to transcribe next. [open] when it may end a little earlier, at a pause. */
+internal data class NextPiece(val part: Int, val partStartMs: Long, val fromMs: Long, val toMs: Long, val open: Boolean)
+
+/** How much text to have ready after the listening place, and when to go and make more. */
+internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long) {
+    companion object {
+        /** Work comes in bursts, which costs less than never letting the processor rest. */
+        val OnBattery = Ahead(wantedMs = 30 * 60_000L, refillBelowMs = 10 * 60_000L)
+        val Charging = Ahead(wantedMs = 180 * 60_000L, refillBelowMs = 150 * 60_000L)
+    }
+}
+
+/**
+ * The first stretch without text from [placeMs] on, never across two files. What the listener has already passed is
+ * left out, so falling behind doesn't mean staying behind. Null at the end of the book.
+ */
+internal fun nextPiece(text: TimedText, placeMs: Long, partLengths: List<Long>): NextPiece? {
+    val here = text.covers(placeMs)
+    var from = if (here) placeMs else (placeMs - LEAD_IN_MS).coerceAtLeast(0)
+    var partStart = 0L
+    for ((part, length) in partLengths.withIndex()) {
+        val partEnd = partStart + length
+        from = text.heardUntil(maxOf(from, partStart))
+        if (from < partEnd - TimedText.SMALLEST_GAP_MS) {
+            val limit = minOf(partEnd, text.nextHeard(from) ?: Long.MAX_VALUE)
+            val wanted = from + if (here) PIECE_MS else FIRST_PIECE_MS
+            return NextPiece(part, partStart, from, minOf(limit, wanted), open = wanted < limit)
+        }
+        partStart = partEnd
+    }
+    return null
+}

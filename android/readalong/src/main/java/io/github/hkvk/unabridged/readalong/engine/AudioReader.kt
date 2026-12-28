@@ -1,23 +1,26 @@
 package io.github.hkvk.unabridged.readalong.engine
 
+import android.media.AudioFormat
 import android.media.MediaCodec
-import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
+import androidx.media3.inspector.MediaExtractorCompat
 import java.io.Closeable
-import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Reads pieces of an audio file as the 16 kHz mono samples a [Transcriber] takes. */
-class AudioReader(file: File) : Closeable {
-    private val extractor = MediaExtractor()
+/**
+ * Reads pieces of an audio file as the 16 kHz mono samples a [Transcriber] takes. [extractor] should find its way
+ * around a file as the player does, or the words drift away from the voice.
+ */
+class AudioReader(private val extractor: MediaExtractorCompat, uri: Uri) : Closeable {
     private val format: MediaFormat
     private val mime: String
 
     init {
         try {
-            extractor.setDataSource(file.path)
+            extractor.setDataSource(uri, 0)
             val track = (0 until extractor.trackCount).firstOrNull { mimeOf(it).startsWith("audio/") }
                 ?: throw IOException("No audio in this file")
             extractor.selectTrack(track)
@@ -29,16 +32,17 @@ class AudioReader(file: File) : Closeable {
         }
     }
 
-    val durationMs: Long get() = format.getLong(MediaFormat.KEY_DURATION) / 1000
-
     /** The samples from [fromMs] up to [toMs], fewer when the file ends first. */
+    @Throws(IOException::class)
     fun read(fromMs: Long, toMs: Long): FloatArray {
-        extractor.seekTo(fromMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        extractor.seekTo(fromMs * 1000, MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC)
         val codec = MediaCodec.createDecoderByType(mime)
         try {
             codec.configure(format, null, null, 0)
             codec.start()
             return decode(codec, fromMs * 1000, toMs * 1000)
+        } catch (error: IllegalStateException) {
+            throw IOException("This audio can't be decoded", error)
         } finally {
             codec.release()
         }
@@ -64,6 +68,7 @@ class AudioReader(file: File) : Closeable {
             if (rate == 0) {
                 rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                if (!hasShortSamples(codec.outputFormat)) throw IOException("These samples aren't 16-bit")
                 wanted = ((toUs - fromUs) * rate / 1_000_000).toInt()
                 mono = FloatArray(wanted)
             }
@@ -94,6 +99,9 @@ class AudioReader(file: File) : Closeable {
         }
         return last
     }
+
+    private fun hasShortSamples(output: MediaFormat) = !output.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
+        output.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT
 
     private fun mix(
         buffer: ByteBuffer, offset: Int, skipped: Int, frames: Int, channels: Int, into: FloatArray, at: Int,

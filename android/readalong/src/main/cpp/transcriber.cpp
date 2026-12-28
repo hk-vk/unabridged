@@ -1,8 +1,14 @@
 #include <jni.h>
 
+#include <atomic>
 #include <string>
 
 #include "transcribe.h"
+
+struct Engine {
+    transcribe_session *session;
+    std::atomic<bool> stopped{false};
+};
 
 static void fail(JNIEnv *env, const char *message) {
     env->ThrowNew(env->FindClass("java/io/IOException"), message);
@@ -33,12 +39,23 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_load(JNIEnv *env, jc
         fail(env, transcribe_status_string(status));
         return 0;
     }
-    return reinterpret_cast<jlong>(session);
+    auto engine = new Engine{session};
+    transcribe_set_abort_callback(
+        session, [](void *user) { return static_cast<Engine *>(user)->stopped.load(); }, engine);
+    return reinterpret_cast<jlong>(engine);
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclass, jlong handle) {
-    transcribe_close(reinterpret_cast<transcribe_session *>(handle));
+    auto engine = reinterpret_cast<Engine *>(handle);
+    transcribe_close(engine->session);
+    delete engine;
+}
+
+// From any thread. The run ends as soon as the model next asks.
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_stop(JNIEnv *, jclass, jlong handle) {
+    reinterpret_cast<Engine *>(handle)->stopped.store(true);
 }
 
 static void add_row(std::string &rows, char kind, int64_t start, int64_t end, const char *text) {
@@ -52,17 +69,23 @@ static void add_row(std::string &rows, char kind, int64_t start, int64_t end, co
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
                                                                 jstring language) {
-    auto session = reinterpret_cast<transcribe_session *>(handle);
+    auto engine = reinterpret_cast<Engine *>(handle);
+    auto session = engine->session;
+    engine->stopped.store(false);
     transcribe_run_params params;
     transcribe_run_params_init(&params);
     params.timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
-    const char *spoken = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
+    const char *spoken = env->GetStringUTFChars(language, nullptr);
     params.language = spoken;
     jfloat *pcm = env->GetFloatArrayElements(samples, nullptr);
     const transcribe_status status =
         pcm ? transcribe_run(session, pcm, env->GetArrayLength(samples), &params) : TRANSCRIBE_ERR_OOM;
     if (pcm) env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);
     if (spoken) env->ReleaseStringUTFChars(language, spoken);
+    if (status == TRANSCRIBE_ERR_ABORTED) {
+        env->ThrowNew(env->FindClass("java/util/concurrent/CancellationException"), "Stopped");
+        return nullptr;
+    }
     if (status != TRANSCRIBE_OK) {
         fail(env, transcribe_status_string(status));
         return nullptr;

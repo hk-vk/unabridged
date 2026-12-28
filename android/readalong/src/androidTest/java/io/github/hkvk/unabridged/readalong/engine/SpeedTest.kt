@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.readalong.engine
 
 import android.app.Instrumentation
 import android.app.KeyguardManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -9,9 +10,11 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.inspector.MediaExtractorCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -48,25 +51,31 @@ class SpeedTest {
         val opening = SystemClock.elapsedRealtime()
         Transcriber.open(model, threads, kernels).use { transcriber ->
             report("opened in ${SystemClock.elapsedRealtime() - opening} ms")
-            AudioReader(clip).use { audio ->
-                val pieces = mutableListOf<Piece>()
+            AudioReader(MediaExtractorCompat(context), Uri.fromFile(clip)).use { audio ->
+                val measured = mutableListOf<Measured>()
                 repeat(rounds) {
-                    for (from in 0 until audio.durationMs step PIECE_MS) pieces += transcribe(transcriber, audio, from)
+                    var from = 0L
+                    do {
+                        measured += transcribe(transcriber, audio, from)
+                        from += PIECE_MS
+                    } while (measured.last().audioMs >= PIECE_MS)
                 }
-                report(pieces, before)
+                report(measured.filter { it.audioMs > 0 }, before)
             }
         }
     }
 
-    private class Piece(val audioMs: Long, val decodeMs: Long, val workMs: Long, val cpuMs: Long, val heard: Transcript)
+    private class Measured(val audioMs: Long, val decodeMs: Long, val workMs: Long, val cpuMs: Long, val heard: Transcript)
 
-    private fun transcribe(transcriber: Transcriber, audio: AudioReader, from: Long): Piece {
+    private fun transcribe(transcriber: Transcriber, audio: AudioReader, from: Long): Measured {
         val decoding = SystemClock.elapsedRealtime()
         val samples = audio.read(from, from + PIECE_MS)
         val working = SystemClock.elapsedRealtime()
         val cpu = Process.getElapsedCpuTime()
-        val heard = transcriber.transcribe(samples, language = "en")
-        return Piece(
+        val heard = if (samples.isEmpty()) Transcript(emptyList(), emptyList()) else runBlocking {
+            transcriber.transcribe(samples, SpokenLanguage.English)
+        }
+        return Measured(
             audioMs = samples.size * 1000L / SPEECH_RATE,
             decodeMs = working - decoding,
             workMs = SystemClock.elapsedRealtime() - working,
@@ -75,7 +84,7 @@ class SpeedTest {
         )
     }
 
-    private fun report(pieces: List<Piece>, memoryBefore: Long) {
+    private fun report(pieces: List<Measured>, memoryBefore: Long) {
         val audio = pieces.sumOf { it.audioMs }
         val decode = pieces.sumOf { it.decodeMs }
         val work = pieces.sumOf { it.workMs }
@@ -105,7 +114,7 @@ class SpeedTest {
         )
     }
 
-    private fun inOrder(piece: Piece): Boolean {
+    private fun inOrder(piece: Measured): Boolean {
         val starts = piece.heard.words.map { it.startMs }
         return starts == starts.sorted() && starts.distinct().size > starts.size / 2 && starts.all { it in 0..piece.audioMs }
     }

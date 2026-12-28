@@ -3,6 +3,11 @@ package io.github.hkvk.unabridged.readalong.engine
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /** Something heard, with its place in the audio it was heard in. */
 data class Spoken(val text: String, val startMs: Long, val endMs: Long)
@@ -12,8 +17,24 @@ data class Transcript(val lines: List<Spoken>, val words: List<Spoken>)
 
 /** A speech model held in memory. Use it from one thread at a time, and close it to free the memory. */
 class Transcriber private constructor(private var handle: Long) : Closeable {
-    /** Transcribes 16 kHz mono [samples]. [language] is a code such as "en"; null leaves the model to tell. */
-    fun transcribe(samples: FloatArray, language: String? = null): Transcript {
+    /** Transcribes 16 kHz mono [samples] on this thread. Cancelling stops the model too. */
+    @Throws(IOException::class)
+    suspend fun transcribe(samples: FloatArray, language: SpokenLanguage): Transcript = coroutineScope {
+        val watch = launch(Dispatchers.Default) {
+            try {
+                awaitCancellation()
+            } finally {
+                stop(handle)
+            }
+        }
+        try {
+            read(samples, language.code)
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    private fun read(samples: FloatArray, language: String): Transcript {
         check(handle != 0L) { "Closed" }
         val rows = run(handle, samples, language).decodeToString().lines().filter(String::isNotEmpty).map { it.split('\t') }
         fun spoken(kind: String) = rows.filter { it[0] == kind }.map { Spoken(it[3].trim(), it[1].toLong(), it[2].toLong()) }
@@ -33,7 +54,8 @@ class Transcriber private constructor(private var handle: Long) : Closeable {
         }
 
         @JvmStatic private external fun load(file: String, threads: Int): Long
-        @JvmStatic private external fun run(handle: Long, samples: FloatArray, language: String?): ByteArray
+        @JvmStatic private external fun run(handle: Long, samples: FloatArray, language: String): ByteArray
+        @JvmStatic private external fun stop(handle: Long)
         @JvmStatic private external fun free(handle: Long)
     }
 }
