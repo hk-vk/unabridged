@@ -92,6 +92,15 @@ class Playback(
     /** Goes up on every seek, for those who show the place and would otherwise miss it. */
     val seeks: StateFlow<Int> = _seeks.asStateFlow()
 
+    private val _ended = MutableStateFlow<Book?>(null)
+
+    /** The book that has just played to its end, until [endSeen] or something else plays. */
+    val ended: StateFlow<Book?> = _ended.asStateFlow()
+
+    fun endSeen() {
+        _ended.value = null
+    }
+
     private var watching: Job? = null
     private var savedAt = 0L
 
@@ -117,6 +126,7 @@ class Playback(
 
     fun play() {
         val book = _now.value?.book ?: return
+        endSeen()
         if (positionMs >= book.durationMs || exo.playbackState == Player.STATE_ENDED) seek(0)
         if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
         exo.play()
@@ -267,6 +277,8 @@ class Playback(
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_READY) _now.value = _now.value?.copy(problem = null)
             if (state == Player.STATE_ENDED && exo.mediaItemCount > 0) {
+                // Paused, the listener only moved to the end.
+                if (exo.playWhenReady) _ended.value = _now.value?.book
                 exo.pause()
                 sleep.turnOff()
                 _now.value?.let { onFinished(it.book) }

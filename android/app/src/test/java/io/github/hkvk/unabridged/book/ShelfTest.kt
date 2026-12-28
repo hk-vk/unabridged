@@ -39,6 +39,20 @@ class ShelfTest {
     }
 
     @Test
+    fun `after a book come those in progress, then new ones, never a finished one`() {
+        val shelf = shelf(
+            emptyList(),
+            emptyMap(),
+            listOf(
+                account("new", 9), account("done", 8, Place(0, 9, finished = true)), account("begun", 7, Place(MINUTE, updatedAt = 1)),
+                account("latest", 6, Place(MINUTE, updatedAt = 5)), account("old", 5), account("older", 4),
+            ),
+        )
+        assertEquals(listOf("latest", "begun", "new", "old"), shelf.upNext("done").map { it.id })
+        assertEquals(listOf("begun", "new", "old", "older"), shelf.upNext("latest").map { it.id })
+    }
+
+    @Test
     fun `search finds every word, in any order and place`() {
         val shelf = shelf(listOf(testBook), emptyMap(), listOf(account("other", 0)))
         assertEquals(listOf("test"), shelf.matching(" narrator sample TEST ").map { it.id })

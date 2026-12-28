@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 
 private const val NEW_CARDS = 6
 private const val MOST_CARDS = 12
+private const val NEXT_BOOKS = 4
 
 /** Every book the pages can show, newest first. */
 @Immutable
@@ -15,6 +16,10 @@ data class Shelf(val books: List<Listing>) {
 
     /** The big cards: books in progress, or the newest ones when none is. */
     val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else books.take(NEW_CARDS)
+
+    /** What to go on to after the book [doneId]: books in progress, then ones not started. */
+    fun upNext(doneId: String): List<Listing> =
+        (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
 
     /** Books with every word of [query] in the title, author or narrator. */
     fun matching(query: String): List<Listing> {

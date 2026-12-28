@@ -36,6 +36,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
             return ViewSheet(state, view, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
         }
+        Sheet.Finished -> return Finished(app, stage, actions)
         Sheet.AllBookmarks -> {
             val colors = if (now != null && stage.player.stage != DOCKED) rememberBookColors(now.book).forSheet() else pageColors
             return Bookmarks(app, stage, null, colors, actions)

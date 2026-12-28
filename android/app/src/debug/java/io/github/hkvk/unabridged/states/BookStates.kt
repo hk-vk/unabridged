@@ -19,6 +19,7 @@ import io.github.hkvk.unabridged.ui.pages.Emptiness
 import io.github.hkvk.unabridged.ui.sheet.AllBookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.BookmarkActions
 import io.github.hkvk.unabridged.ui.sheet.BookmarksSheet
+import io.github.hkvk.unabridged.ui.sheet.FinishedSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.ViewSheet
@@ -30,6 +31,7 @@ val bookStates: Map<String, @Composable () -> Unit> = mapOf(
     "library-finished" to { Library(LibraryView(filter = Filter.Finished)) },
     "library-none-kept" to { Library(LibraryView(filter = Filter.OnThisPhone)) },
     "library-view" to { ChoosingView() },
+    "finished" to { Ended() },
     "bookmarks" to { Bookmarked(all = false, madeUpBookmarks { 0 }) },
     "bookmarks-all" to { Bookmarked(all = true, madeUpBookmarks { it }) },
     "bookmarks-none" to { Bookmarked(all = true, emptyList()) },
@@ -56,6 +58,13 @@ private fun ChoosingView() {
     var view by remember { mutableStateOf(LibraryView()) }
     Library(view)
     ViewSheet(rememberSheet(Sheet.View), view, LocalPageColors.current.forSheet(), { view = it }) {}
+}
+
+@Composable
+private fun Ended() {
+    Library(LibraryView())
+    val done = shelf.books.last()
+    FinishedSheet(rememberSheet(Sheet.Finished), done, shelf.upNext(done.id), 1f, null, BookColors.from(Color(0xFF7A3B2E)).forSheet(), {}, {})
 }
 
 private val titlesById = shelf.books.associateBy { it.id }

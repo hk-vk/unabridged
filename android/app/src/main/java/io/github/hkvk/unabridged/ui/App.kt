@@ -101,6 +101,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val actions = rememberBookActions(app, stage)
     val welcome = remember { WelcomeState() }
     FollowSignIn(app, stage, welcome)
+    FollowEnding(app, stage)
 
     val density = LocalDensity.current
     val top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) / density.density
