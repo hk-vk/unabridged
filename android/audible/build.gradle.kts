@@ -110,6 +110,7 @@ dependencies {
     implementation(variantOf(libs.jna) { artifactType("aar") })
 
     testImplementation(libs.junit)
+    testImplementation(libs.coroutines.test)
 
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)

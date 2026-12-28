@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.telephony.TelephonyManager
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
@@ -58,7 +60,8 @@ class Audible internal constructor(
 
     val account: StateFlow<Account> = _account.asStateFlow()
     val signIn: StateFlow<SignIn> = _signIn.asStateFlow()
-    val library = AudibleLibrary(files, scope)
+    val listening = Listening(scope)
+    val library = AudibleLibrary(files, listening, scope)
     val downloads = Downloads(DownloadJobs(phone), scope)
 
     val stores: List<Store> by lazy { bridgeStores().map { it.toStore() } }
@@ -73,6 +76,10 @@ class Audible internal constructor(
 
     init {
         change { restore() }
+        val sendWaiting = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = listening.sendWaiting()
+        }
+        phone.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(sendWaiting)
     }
 
     /** Opens Amazon's sign-in page for [store] in the person's browser. */
@@ -118,6 +125,7 @@ class Audible internal constructor(
             val before = _account.value
             _account.value = Account.Loading
             library.close()
+            listening.close()
             downloads.close()
             try {
                 bridged { leaving.account.signOut() }
@@ -197,6 +205,7 @@ class Audible internal constructor(
     private suspend fun open(shelf: Shelf) {
         signedIn = shelf
         downloads.open(shelf)
+        listening.open(shelf)
         library.open(shelf)
     }
 

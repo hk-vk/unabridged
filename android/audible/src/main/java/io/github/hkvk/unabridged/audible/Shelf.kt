@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import io.github.hkvk.unabridged.audible.bridge.Account as BridgeAccount
 import io.github.hkvk.unabridged.audible.bridge.Contents as BridgeContents
 
@@ -14,6 +16,9 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
     val streams = Streams(account, streamed)
     val library = SavedJson(File(folder, "library.json"), ListSerializer(AudibleBook.serializer()))
     val downloads = SavedJson(File(folder, "downloads.json"), Wanted.serializer)
+    val places = SavedJson(File(folder, "places.json"), placesSerializer)
+    val elsewhere = SavedJson(File(folder, "elsewhere.json"), elsewhereSerializer)
+    val marks = SavedJson(File(folder, "marks.json"), marksSerializer)
 
     /** Where the Rust library puts finished books, as <asin>.m4b, and what they are made from. */
     val books = File(folder, "books")
@@ -47,6 +52,12 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
 
     private fun savedContents(asin: String) =
         SavedJson(File(folder, "contents/$asin.json"), Contents.serializer())
+
+    companion object {
+        val placesSerializer = MapSerializer(String.serializer(), KeptPlace.serializer())
+        val elsewhereSerializer = MapSerializer(String.serializer(), Elsewhere.serializer())
+        val marksSerializer = MapSerializer(String.serializer(), Boolean.serializer())
+    }
 }
 
 @Serializable

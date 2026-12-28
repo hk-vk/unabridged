@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.audible
 
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.hkvk.unabridged.audible.bridge.useMockServer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import mockwebserver3.Dispatcher
@@ -25,6 +26,10 @@ class FakeAudible : Dispatcher(), AutoCloseable {
     /** Answers that replace the usual ones, by path. */
     val answers = HashMap<String, MockResponse>()
 
+    /** Places and finished marks, as every device of the account sees them. By ASIN. */
+    val places = ConcurrentHashMap<String, Long>()
+    val marks = ConcurrentHashMap<String, Boolean>()
+
     init {
         server.dispatcher = this
         server.start()
@@ -40,9 +45,37 @@ class FakeAudible : Dispatcher(), AutoCloseable {
             "/1.0/library" -> ok(fixture("library_page1.json"))
             "/1.0/content/$HOBBIT/licenserequest" -> ok(license())
             "/$HOBBIT.aaxc" -> audio(request.headers["Range"])
-            "/1.0/stats/status/finished" -> ok("""{"mark_as_finished_status_list":[]}""")
+            "/1.0/stats/status/finished" -> ok(finished())
+            "/1.0/stats/events" -> ok(mark(request.body!!.utf8()))
+            "/1.0/annotations/lastpositions" -> ok(lastPositions())
+            "/1.0/lastpositions/$HOBBIT" -> ok(place(request.body!!.utf8()))
+            "/1.0/content/$HOBBIT/metadata" -> ok(fixture("content_metadata.json"))
             else -> MockResponse(code = 404)
         }
+    }
+
+    private fun lastPositions(): String {
+        val all = places.map { (asin, positionMs) ->
+            """{"asin":"$asin","last_position_heard":{"last_updated":"2026-01-02 03:04:05.6","position_ms":$positionMs,"status":"Exists"}}"""
+        }
+        return """{"asin_last_position_heard_annots":$all}"""
+    }
+
+    private fun place(body: String): String {
+        with(JSONObject(body)) { places[getString("asin")] = getLong("position_ms") }
+        return "{}"
+    }
+
+    private fun finished(): String {
+        val all = marks.map { (asin, finished) -> """{"asin":"$asin","is_marked_as_finished":$finished}""" }
+        return """{"mark_as_finished_status_list":$all}"""
+    }
+
+    private fun mark(body: String): String {
+        with(JSONObject(body).getJSONArray("stats").getJSONObject(0)) {
+            marks[getString("asin")] = getString("event_type") == "ManualMarkAsFinished"
+        }
+        return "{}"
     }
 
     /** Slow enough to be stopped halfway. */

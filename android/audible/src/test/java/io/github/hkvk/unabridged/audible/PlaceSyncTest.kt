@@ -1,0 +1,197 @@
+package io.github.hkvk.unabridged.audible
+
+import io.github.hkvk.unabridged.audible.bridge.HeardPlace
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+private const val BOOK = "B002V5D7RU"
+private const val MINUTE = 60_000L
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PlaceSyncTest {
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    /** Audible's place for the book, whichever device it came from. */
+    private var there: Long? = null
+    private val sent = mutableListOf<Long>()
+    private var problem: Problem? = null
+    private var answerLost = false
+    private var time = 0L
+
+    /** The app as it starts, with what an earlier start left on the phone. */
+    private fun start(): PlaceSync {
+        val dispatcher = UnconfinedTestDispatcher()
+        val shelf = folder.root
+        return PlaceSync(
+            SavedJson(shelf.resolve("places.json"), Shelf.placesSerializer),
+            SavedJson(shelf.resolve("elsewhere.json"), Shelf.elsewhereSerializer),
+            CoroutineScope(dispatcher),
+            dispatcher,
+            look = { asins ->
+                fail()
+                asins.mapNotNull { asin -> there?.let { HeardPlace(asin, it.toULong(), 5) } }
+            },
+            send = { _, positionMs ->
+                fail()
+                sent += positionMs
+                there = positionMs
+                if (answerLost) throw AudibleException(Problem.Offline, "")
+            },
+            clock = { time },
+        )
+    }
+
+    private fun fail() {
+        problem?.let { throw AudibleException(it, "") }
+    }
+
+    private fun PlaceSync.listenTo(positionMs: Long) = heard(BOOK, positionMs, now = true)
+
+    @Test
+    fun `a place goes to Audible`() {
+        start().listenTo(5 * MINUTE)
+        assertEquals(listOf(5 * MINUTE), sent)
+    }
+
+    @Test
+    fun `while listening a place goes out every half a minute`() {
+        val places = start()
+        for (second in 0L..60L step 5) {
+            time = second * 1_000
+            places.heard(BOOK, time, now = false)
+        }
+        assertEquals(listOf(0L, 30_000L, 60_000L), sent)
+    }
+
+    @Test
+    fun `a place heard offline survives the app being killed and goes out later`() {
+        problem = Problem.Offline
+        start().listenTo(5 * MINUTE)
+        problem = null
+        start().wake()
+        assertEquals(listOf(5 * MINUTE), sent)
+    }
+
+    @Test
+    fun `no problem loses a place`() {
+        for (any in Problem.entries) {
+            sent.clear()
+            there = null
+            folder.root.listFiles()!!.forEach { it.delete() }
+            problem = any
+            val places = start()
+            places.listenTo(5 * MINUTE)
+            assertTrue(sent.isEmpty())
+            problem = null
+            places.wake()
+            assertEquals("after $any", listOf(5 * MINUTE), sent)
+        }
+    }
+
+    @Test
+    fun `another device's place is never replaced without asking`() {
+        for (other in listOf(90 * MINUTE, 2 * MINUTE)) {
+            sent.clear()
+            val places = start()
+            places.listenTo(10 * MINUTE)
+            sent.clear()
+            there = other
+            places.listenTo(11 * MINUTE)
+            places.listenTo(12 * MINUTE)
+            assertTrue(sent.isEmpty())
+            assertEquals(Elsewhere(other, 5, bothMoved = true), places.elsewhere.value[BOOK])
+            places.stay(BOOK, 12 * MINUTE)
+        }
+    }
+
+    @Test
+    fun `an unsent place and another device's both wait for the answer, even after a restart`() {
+        start().listenTo(10 * MINUTE)
+        problem = Problem.Offline
+        start().listenTo(20 * MINUTE)
+        problem = null
+        there = 90 * MINUTE
+        sent.clear()
+        start().wake()
+        val places = start()
+        assertTrue(sent.isEmpty())
+        assertEquals(90 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        places.stay(BOOK, 20 * MINUTE)
+        assertEquals(listOf(20 * MINUTE), sent)
+    }
+
+    @Test
+    fun `staying has Audible take the place here, and doesn't ask again`() {
+        val places = start()
+        places.listenTo(10 * MINUTE)
+        there = 90 * MINUTE
+        places.check(listOf(BOOK))
+        places.stay(BOOK, 10 * MINUTE)
+        assertEquals(10 * MINUTE, sent.last())
+        assertTrue(places.elsewhere.value.isEmpty())
+        there = 90 * MINUTE
+        places.check(listOf(BOOK))
+        assertTrue("Audible may still answer with the old place", places.elsewhere.value.isEmpty())
+    }
+
+    @Test
+    fun `going there sends nothing back`() {
+        val places = start()
+        places.listenTo(10 * MINUTE)
+        there = 90 * MINUTE
+        places.check(listOf(BOOK))
+        sent.clear()
+        assertEquals(90 * MINUTE, places.goThere(BOOK)?.positionMs)
+        places.wake()
+        assertTrue(sent.isEmpty())
+        places.listenTo(91 * MINUTE)
+        assertEquals(listOf(91 * MINUTE), sent)
+    }
+
+    @Test
+    fun `a few seconds apart isn't worth asking about`() {
+        val places = start()
+        places.listenTo(10 * MINUTE)
+        sent.clear()
+        there = 10 * MINUTE + 20_000
+        places.check(listOf(BOOK))
+        assertTrue(places.elsewhere.value.isEmpty())
+        assertTrue(sent.isEmpty())
+        places.listenTo(15 * MINUTE)
+        assertEquals(listOf(15 * MINUTE), sent)
+    }
+
+    @Test
+    fun `a place that arrived without an answer isn't taken for another device's`() {
+        answerLost = true
+        start().listenTo(10 * MINUTE)
+        answerLost = false
+        val places = start()
+        places.listenTo(15 * MINUTE)
+        assertTrue(places.elsewhere.value.isEmpty())
+        assertEquals(15 * MINUTE, there)
+    }
+
+    @Test
+    fun `only a book never heard here starts from the other device's place by itself`() {
+        there = 40 * MINUTE
+        start().check(listOf(BOOK))
+        problem = Problem.Offline
+        val places = start()
+        assertEquals(40 * MINUTE, places.takeOver(BOOK)?.positionMs)
+        problem = null
+        there = 90 * MINUTE
+        places.check(listOf(BOOK))
+        assertNull(places.takeOver(BOOK))
+        assertEquals(90 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        assertTrue(sent.isEmpty())
+    }
+}

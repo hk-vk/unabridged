@@ -1,0 +1,129 @@
+package io.github.hkvk.unabridged.audible
+
+import io.github.hkvk.unabridged.audible.bridge.HeardPlace
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+private const val SEND_EVERY_MS = 30_000L
+
+/**
+ * Keeps one account's places the same here and on Audible. A place is on the
+ * phone before it is sent, and never replaces one from another device that the
+ * listener hasn't been asked about.
+ */
+internal class PlaceSync(
+    private val keptFile: SavedJson<Map<String, KeptPlace>>,
+    private val elsewhereFile: SavedJson<Map<String, Elsewhere>>,
+    private val scope: CoroutineScope,
+    /** Runs one write at a time, so an older place never lands on a newer one. */
+    private val disk: CoroutineDispatcher,
+    private val look: suspend (asins: List<String>) -> List<HeardPlace>,
+    private val send: suspend (asin: String, positionMs: Long) -> Unit,
+    private val clock: () -> Long,
+) {
+    private val kept = MutableStateFlow(keptFile.read().orEmpty())
+    private val _elsewhere = MutableStateFlow(elsewhereFile.read().orEmpty())
+    private val asked = MutableStateFlow<Set<String>>(emptySet())
+    private val oneRound = Mutex()
+    private val worker = Worker(scope) { round(asked.getAndUpdate { emptySet() }) }
+    private var wokenAt: Long? = null
+
+    /** By ASIN. */
+    val elsewhere: StateFlow<Map<String, Elsewhere>> = _elsewhere.asStateFlow()
+
+    /** Sends what is waiting. */
+    fun wake() = worker.wake()
+
+    fun stop() = worker.stop()
+
+    /** Looks where other devices have got to in these books. */
+    fun check(asins: Collection<String>) {
+        asked.update { it + asins }
+        wake()
+    }
+
+    /** The same, for one book and now. */
+    suspend fun checkNow(asin: String) = round(setOf(asin))
+
+    /** Keeps a place, and sends it [now] or within half a minute. */
+    fun heard(asin: String, positionMs: Long, now: Boolean) {
+        change(asin) { (it ?: KeptPlace(positionMs)).copy(positionMs = positionMs) }
+        val time = clock()
+        if (!now && wokenAt?.let { time - it < SEND_EVERY_MS } == true) return
+        wokenAt = time
+        wake()
+    }
+
+    /** Starts from another device's place in a book that was never heard here. Null when there is none. */
+    fun takeOver(asin: String): Elsewhere? = if (asin in kept.value) null else goThere(asin)
+
+    fun goThere(asin: String): Elsewhere? {
+        val there = _elsewhere.value[asin] ?: return null
+        change(asin) { (it ?: KeptPlace(there.positionMs)).copy(positionMs = there.positionMs).agreeing(there.positionMs) }
+        settled(asin)
+        return there
+    }
+
+    /** Has Audible take the place here, instead of the other device's. */
+    fun stay(asin: String, positionMs: Long) {
+        val there = _elsewhere.value[asin] ?: return
+        change(asin) { (it ?: KeptPlace(positionMs)).copy(positionMs = positionMs).agreeing(there.positionMs) }
+        settled(asin)
+        wake()
+    }
+
+    private suspend fun round(asked: Set<String>) = oneRound.withLock {
+        val asins = kept.value.filterValues { it.unsent }.keys + asked
+        if (asins.isEmpty()) return@withLock
+        try {
+            val there = look(asins.toList()).associateBy { it.asin }
+            asins.forEach { settle(it, there[it]) }
+        } catch (_: AudibleException) {
+            // What wasn't sent is still kept, and goes with the next round.
+            this.asked.update { it + asked }
+        }
+    }
+
+    private suspend fun settle(asin: String, there: HeardPlace?) {
+        val here = kept.value[asin]
+        val placeMs = there?.positionMs?.toLong()
+        if (placeMs != null && here?.movedElsewhere(placeMs) != false) {
+            val place = Elsewhere(placeMs, there.heardAtMs, bothMoved = here?.unsent == true)
+            return changeElsewhere { it + (asin to place) }
+        }
+        settled(asin)
+        if (here == null) return
+        // Before it is sent: an answer that gets lost must not make it look like another device's.
+        change(asin) { place -> listOfNotNull(placeMs, here.positionMs).fold(place ?: here, KeptPlace::seeing) }
+        if (!here.unsent) return
+        try {
+            send(asin, here.positionMs)
+        } catch (error: AudibleException) {
+            if (error.problem.stopsSending) throw error
+            return
+        }
+        change(asin) { (it ?: here).agreeing(here.positionMs) }
+    }
+
+    private fun settled(asin: String) {
+        if (asin in _elsewhere.value) changeElsewhere { it - asin }
+    }
+
+    private fun change(asin: String, edit: (KeptPlace?) -> KeptPlace) {
+        val before = kept.getAndUpdate { it + (asin to edit(it[asin])) }
+        if (before != kept.value) scope.launch(disk) { keptFile.write(kept.value) }
+    }
+
+    private fun changeElsewhere(edit: (Map<String, Elsewhere>) -> Map<String, Elsewhere>) {
+        _elsewhere.update(edit)
+        scope.launch(disk) { elsewhereFile.write(_elsewhere.value) }
+    }
+}

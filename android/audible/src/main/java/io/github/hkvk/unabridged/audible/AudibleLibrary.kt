@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,7 +16,7 @@ import kotlinx.coroutines.withContext
 private const val REFRESH_EVERY_MS = 60_000L
 
 /** The signed-in listener's books. The last list Audible sent is kept, so it opens offline. */
-class AudibleLibrary internal constructor(files: File, private val scope: CoroutineScope) {
+class AudibleLibrary internal constructor(files: File, private val listening: Listening, private val scope: CoroutineScope) {
     private val _books = MutableStateFlow<List<AudibleBook>?>(null)
     private val _refreshing = MutableStateFlow(false)
     private val covers = Covers(File(files, "covers"))
@@ -55,13 +56,30 @@ class AudibleLibrary internal constructor(files: File, private val scope: Corout
         if (!force && refreshedAt?.let { now - it < REFRESH_EVERY_MS } == true) return
         _refreshing.value = true
         try {
-            val books = bridged { shelf.account.library() }.map { it.toAudibleBook() }
-            withContext(Dispatchers.IO) { shelf.library.write(books) }
+            // One that reached Audible while the list was on its way may be missing from it.
+            val marks = listening.waitingMarks
+            val fetched = bridged { shelf.account.library() }.map { it.toAudibleBook() }
             if (this.shelf !== shelf) return
             refreshedAt = now
+            val books = fetched.marked(marks + listening.waitingMarks)
             _books.value = books
+            withContext(Dispatchers.IO) { shelf.library.write(books) }
+            listening.check(books.filter { it.progress > 0 && !it.finished }.map { it.asin })
         } finally {
             _refreshing.value = false
+        }
+    }
+
+    /** Marks a book finished or not, here at once and on Audible when it can be reached. */
+    fun setFinished(asin: String, finished: Boolean) {
+        val shelf = shelf ?: return
+        listening.mark(asin, finished)
+        _books.update { it?.marked(mapOf(asin to finished)) }
+        scope.launch {
+            oneRefresh.withLock {
+                val books = _books.value
+                if (books != null && this@AudibleLibrary.shelf === shelf) withContext(Dispatchers.IO) { shelf.library.write(books) }
+            }
         }
     }
 

@@ -1,0 +1,185 @@
+//! Places and finished marks, which every device of an account shares.
+
+use audible::models::TitlePosition;
+use audible::{Asin, AudibleClient, Error};
+use chrono::{DateTime, NaiveDateTime};
+
+use crate::account::Account;
+use crate::error::BridgeError;
+use crate::runtime::run;
+
+/// Where Audible has a listener in a book.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HeardPlace {
+    /// The book.
+    pub asin: String,
+    /// Milliseconds from the start.
+    pub position_ms: u64,
+    /// When Audible got it, in Unix milliseconds. It doesn't say from which
+    /// device.
+    pub heard_at_ms: Option<i64>,
+}
+
+/// What became of a finished mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MarkSent {
+    /// Audible has it.
+    Saved,
+    /// Audible turned it down, and will again.
+    Refused,
+    /// Audible took it but doesn't show it, which it does now and then.
+    Unsaved,
+}
+
+#[uniffi::export]
+impl Account {
+    /// Audible's places for `asins`. Books never started are missing.
+    pub async fn places(&self, asins: Vec<String>) -> Result<Vec<HeardPlace>, BridgeError> {
+        let client = self.client();
+        run(async move {
+            let asins: Vec<Asin> = asins.into_iter().map(Asin::new).collect::<Result<_, _>>()?;
+            let titles = client.last_positions(&asins).await?;
+            Ok(titles.into_iter().filter_map(heard_place).collect())
+        })
+        .await
+    }
+
+    /// Gives Audible a place in a book, for every device.
+    pub async fn set_place(&self, asin: String, position_ms: u64) -> Result<(), BridgeError> {
+        let client = self.client();
+        run(async move {
+            Ok(client
+                .set_last_position(&Asin::new(asin)?, position_ms)
+                .await?)
+        })
+        .await
+    }
+
+    /// Marks a book finished or not, for every device. An error means it is
+    /// worth sending again later.
+    pub async fn set_finished(
+        &self,
+        asin: String,
+        finished: bool,
+    ) -> Result<MarkSent, BridgeError> {
+        let client = self.client();
+        run(async move {
+            match client.set_finished(&Asin::new(asin)?, finished).await {
+                Ok(()) => Ok(MarkSent::Saved),
+                Err(Error::Api { status: 200, .. }) => Ok(MarkSent::Unsaved),
+                Err(
+                    Error::NotFound { .. }
+                    | Error::Api {
+                        status: 400..=499, ..
+                    },
+                ) => Ok(MarkSent::Refused),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
+}
+
+fn heard_place(title: TitlePosition) -> Option<HeardPlace> {
+    let place = title.last_position_heard;
+    Some(HeardPlace {
+        asin: title.asin.to_string(),
+        position_ms: place.position()?,
+        heard_at_ms: place.last_updated.as_deref().and_then(time_ms),
+    })
+}
+
+/// RFC 3339, or `2024-01-01 12:34:56.789` in UTC.
+fn time_ms(text: &str) -> Option<i64> {
+    if let Ok(time) = DateTime::parse_from_rfc3339(text) {
+        return Some(time.timestamp_millis());
+    }
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
+        .ok()
+        .map(|time| time.and_utc().timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::testing::{MemoryVault, fixture, sign_in};
+
+    const ASIN: &str = "B002V5D7RU";
+
+    #[test]
+    fn reads_both_ways_audible_writes_a_time() {
+        assert_eq!(time_ms("2024-01-01T00:00:00.5Z"), Some(1_704_067_200_500));
+        assert_eq!(time_ms("2024-01-01 00:00:00.5"), Some(1_704_067_200_500));
+        assert_eq!(time_ms("yesterday"), None);
+    }
+
+    #[tokio::test]
+    async fn a_book_never_started_has_no_place() {
+        let server = MockServer::start().await;
+        Mock::given(path("/1.0/annotations/lastpositions"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"asin_last_position_heard_annots":[
+                    {{"asin":"{ASIN}","last_position_heard":{{"last_updated":"2024-01-01 00:00:00.0","position_ms":5000,"status":"Exists"}}}},
+                    {{"asin":"B07PWF7VKB","last_position_heard":{{"status":"DoesNotExist"}}}}]}}"#
+            )))
+            .mount(&server)
+            .await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        let places = account
+            .places(vec![ASIN.into(), "B07PWF7VKB".into()])
+            .await
+            .unwrap();
+        let there = HeardPlace {
+            asin: ASIN.into(),
+            position_ms: 5000,
+            heard_at_ms: Some(1_704_067_200_000),
+        };
+        assert_eq!(places, [there]);
+    }
+
+    #[tokio::test]
+    async fn a_place_goes_to_audible() {
+        let server = MockServer::start().await;
+        Mock::given(path(format!("/1.0/content/{ASIN}/metadata")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(fixture("content_metadata.json")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/1.0/lastpositions/{ASIN}")))
+            .and(body_partial_json(
+                serde_json::json!({ "position_ms": 90_000 }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        account.set_place(ASIN.into(), 90_000).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_mark_audible_refuses_is_not_worth_sending_again() {
+        let server = MockServer::start().await;
+        let refused = Mock::given(path("/1.0/stats/events"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount_as_scoped(&server)
+            .await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        let sent = account.set_finished(ASIN.into(), true).await.unwrap();
+        assert_eq!(sent, MarkSent::Refused);
+        drop(refused);
+        Mock::given(path("/1.0/stats/events"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let later = account.set_finished(ASIN.into(), true).await;
+        assert!(matches!(later, Err(BridgeError::Busy(_))));
+    }
+}

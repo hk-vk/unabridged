@@ -48,6 +48,9 @@ internal fun LibraryBook.toAudibleBook() = AudibleBook(
     largeCoverUrl = largeCoverUrl,
 )
 
+/** These books with the [marks] that were made here, by ASIN. */
+internal fun List<AudibleBook>.marked(marks: Map<String, Boolean>) = map { book -> marks[book.asin]?.let { book.copy(finished = it) } ?: book }
+
 private fun timeOf(text: String): Long? = try {
     Instant.parse(text).toEpochMilli()
 } catch (_: DateTimeException) {

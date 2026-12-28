@@ -85,15 +85,38 @@ still needs a connection.
 A book deleted while it plays can still be read by a player that has it open, so
 stop the player when its download is gone.
 
+## Places and finished marks
+
+`audible.listening` keeps the listener's place the same on all their devices.
+Call `heard(asin, position)` every few seconds while a book plays, and with
+`now = true` on a pause or a jump. It is on the phone at once, and goes to
+Audible every half a minute, as on the desktop. What can't be sent stays on the
+phone and goes out with the next place, when there is a network again, or when
+the app next starts.
+
+Before a place is sent, Audible is asked for its own. One that didn't come from
+here, and is more than 30 seconds away, is another device's. Then nothing is
+sent, and `elsewhere` has the book until `goThere` or `stay`. It doesn't matter
+which place is further or later. Unlike the desktop, which moves a paused book by
+itself, the listener is always asked. The one exception is a book never heard
+here, which `takeOver` starts from the other device's place. Audible says when it
+got a place, but not from which device.
+
+`library.setFinished` marks a book here at once, and on Audible with the same
+kind of queue.
+
+Bookmarks aren't Audible's: the desktop app keeps its own on the computer.
+
 ## What is kept, and where
 
 - The sign-in is one file in `noBackupFilesDir`, encrypted with an AES key from
   the Android Keystore. An attempt still in the browser is kept the same way for
   an hour at most. Signing out deletes both and takes the phone off the
   account's devices.
-- The library, downloads and chapters are in `filesDir/audible/<account>/`, and
+- The library, downloads, chapters, places and marks are in `filesDir/audible/<account>/`, and
   covers in `filesDir/audible/covers/`. They stay after signing out, and
-  downloads are back when the same account signs in.
+  downloads and
+  unsent places are back when the same account signs in.
 
 ## Licences to list in the app
 

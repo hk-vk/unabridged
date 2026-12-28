@@ -137,6 +137,10 @@ impl Account {
 }
 
 impl Account {
+    pub(crate) fn client(&self) -> Audible {
+        self.client.clone()
+    }
+
     pub(crate) fn new(
         credentials: Credentials,
         endpoints: Endpoints,
