@@ -1,0 +1,53 @@
+package io.github.hkvk.unabridged.ui.sheet
+
+import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Composable
+import io.github.hkvk.unabridged.R
+
+/** Asked before anything that can't be taken back. [note] says what is lost and what stays. */
+class Question(
+    val title: String,
+    val yes: String,
+    val note: String,
+    val no: String = "Keep it",
+    @param:DrawableRes val icon: Int = R.drawable.ic_delete,
+    val onYes: () -> Unit,
+)
+
+@Composable
+fun QuestionSheet(state: SheetState, question: Question, colors: SheetColors) = SheetHost(state, question.title, colors) {
+    ActionRow(question.icon, question.yes, question.note, colors) {
+        state.hide()
+        question.onYes()
+    }
+    ActionRow(R.drawable.ic_cancel, question.no, null, colors) { state.hide() }
+}
+
+fun removeDownload(title: String, arrived: Boolean, onYes: () -> Unit) = Question(
+    "Remove this download?", "Remove download",
+    if (arrived) "$title stays in your Audible library, with your place and bookmarks"
+    else "What has arrived so far is deleted. $title stays in your Audible library.",
+    onYes = onYes,
+)
+
+fun removeAllDownloads(onYes: () -> Unit) = Question(
+    "Remove all downloads?", "Remove all", "The books stay in your Audible library, with your places and bookmarks", "Keep them", onYes = onYes,
+)
+
+fun removeFromLibrary(title: String, onYes: () -> Unit) = Question(
+    "Remove from library?", "Remove $title",
+    "Your place, bookmarks and its read along text are deleted. The audio files stay on your phone.",
+    onYes = onYes,
+)
+
+fun markFinished(title: String, percent: Int, onYes: () -> Unit) = Question(
+    "Mark as finished?", "Mark as finished", "You’re $percent% through $title. You’d lose your place in it.", "Keep my place", R.drawable.ic_tick, onYes,
+)
+
+fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
+    "Delete $name?", "Delete", "Frees $megabytes MB. The text it wrote stays, and you can download it again.", onYes = onYes,
+)
+
+fun signOut(onYes: () -> Unit) = Question(
+    "Sign out of Audible?", "Sign out", "Your Audible books leave this app. Books you added yourself stay.", "Stay signed in", R.drawable.ic_account, onYes,
+)

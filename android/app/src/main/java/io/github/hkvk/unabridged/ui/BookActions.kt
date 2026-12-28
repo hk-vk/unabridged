@@ -22,11 +22,19 @@ import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
 import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.markFinished
+import io.github.hkvk.unabridged.ui.sheet.removeAllDownloads
+import io.github.hkvk.unabridged.ui.sheet.removeDownload
+import io.github.hkvk.unabridged.ui.sheet.removeFromLibrary
 
 /** Some file managers don't know M4B and call it plain data. */
 private val audioTypes = arrayOf("audio/*", "video/mp4", "application/ogg", "application/octet-stream")
+
+/** How far in, in percent, a place is worth asking about. Before it there is nothing to lose, and after it only the credits. */
+private val PARTWAY = 1..95
 
 /** What a listener can do with books from any page. */
 @Stable
@@ -93,12 +101,24 @@ class BookActions(
 
     fun isFinished(book: Book): Boolean = listingOf(book)?.finished == true
 
-    fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
-        val isOpen = app.playback.now.value?.book?.id == id
+    /** Asks first when that would lose the listener's place partway through. */
+    fun markFinished(id: String, finished: Boolean) {
+        val listing = listingOf(id) ?: return
+        val positionMs = if (isOpen(id)) app.playback.positionMs else listing.positionMs
+        val percent = (positionMs * 100 / listing.lengthMs.coerceAtLeast(1)).toInt()
+        if (finished && percent in PARTWAY) stage.sheet.ask(markFinished(listing.title, percent) { mark(listing, true) })
+        else mark(listing, finished)
+    }
+
+    private fun mark(listing: Listing, finished: Boolean) {
+        val isOpen = isOpen(listing.id)
+        if (finished) stage.player.go(DOCKED)
         if (isOpen && finished) return app.playback.markFinished()
-        app.markFinished(id, lengthMs, finished)
+        app.markFinished(listing.id, listing.lengthMs, finished)
         if (isOpen) app.playback.startOver()
     }
+
+    private fun isOpen(id: String) = app.playback.now.value?.book?.id == id
 
     fun showPlayer() = stage.showPlayer()
 
@@ -115,7 +135,7 @@ class BookActions(
         listing.audible?.let { app.audible.downloads.pause(it.asin) }
     }
 
-    fun removeDownload(listing: Listing) {
+    private fun removeDownload(listing: Listing) {
         // Or the next start would bring it back to the player as a streamed book.
         if (listing.book != null && app.settings.lastBookId == listing.id) app.settings.lastBookId = null
         listing.audible?.let { app.accountWork.removeDownload(it.asin) }
@@ -126,13 +146,26 @@ class BookActions(
     /** Whether the book came from the account, where it stays. */
     fun isDownload(book: Book): Boolean = listingOf(book)?.audible != null
 
-    /** Takes the open book off the phone, or off the shelf when the listener added it. */
-    fun remove(book: Book) {
-        val listing = listingOf(book)
-        if (listing?.audible != null) removeDownload(listing) else app.remove(book)
+    /** Asks, and then takes the book off the phone, or off the shelf when the listener added it. */
+    fun askToRemove(id: String) {
+        val listing = listingOf(id) ?: return
+        val away = {
+            if (isOpen(id)) stage.player.go(DOCKED)
+            if (listing.audible != null) removeDownload(listing) else listing.book?.let(app::remove)
+        }
+        stage.sheet.ask(
+            if (listing.audible != null) removeDownload(listing.title, arrived = listing.book != null) { away() }
+            else removeFromLibrary(listing.title) { away() },
+        )
     }
 
-    private fun listingOf(book: Book): Listing? = app.shelf.value?.books?.find { it.id == book.id }
+    fun askToRemoveAllDownloads() = stage.sheet.ask(
+        removeAllDownloads { app.shelf.value?.books.orEmpty().filter { it.download is Download.Done }.forEach(::removeDownload) },
+    )
+
+    private fun listingOf(book: Book): Listing? = listingOf(book.id)
+
+    private fun listingOf(id: String): Listing? = app.shelf.value?.books?.find { it.id == id }
 
     fun addBooks() = stage.sheet.show(Sheet.AddBooks)
 
@@ -155,8 +188,6 @@ class BookActions(
         stage.dock.openSearch(typing = false)
         stage.bookPage.close()
     }
-
-    fun removeAllDownloads() = app.shelf.value?.books.orEmpty().filter { it.download is Download.Done }.forEach(::removeDownload)
 
     fun signIn() = if (app.audible.account.value == Account.SignedOut) stage.settings.open(SettingsScreen.SignIn) else signInAgain()
 

@@ -89,7 +89,7 @@ fun MoreSheet(
     isFinished: Boolean,
     onFinished: (Boolean) -> Unit,
     /** Null when there is nothing of the book to remove. */
-    onRemoved: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
         if (onReadAlong != null) ActionRow(R.drawable.ic_read_along, "Read along", null, colors, onReadAlong)
@@ -99,13 +99,10 @@ fun MoreSheet(
             state.hide()
             onFinished(it)
         }
-        if (onRemoved == null) return@SheetHost
+        if (onRemove == null) return@SheetHost
         val (remove, note) = if (isDownload) "Remove download" to "The book stays in your Audible library"
-        else "Remove from library" to "${book.title} stays on your phone"
-        ActionRow(R.drawable.ic_delete, remove, note, colors) {
-            state.hide()
-            onRemoved()
-        }
+        else "Remove from library" to "Its files stay on your phone"
+        ActionRow(R.drawable.ic_delete, remove, note, colors, onRemove)
     }
 
 /** Marks a book finished, or takes the mark back. */

@@ -22,10 +22,8 @@ import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
 import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
 import io.github.hkvk.unabridged.ui.sheet.QualitySheet
-import io.github.hkvk.unabridged.ui.sheet.RemoveAllDownloadsSheet
-import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
+import io.github.hkvk.unabridged.ui.sheet.QuestionSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
-import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
 import io.github.hkvk.unabridged.ui.sheet.SupportSheet
@@ -59,13 +57,11 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
             return QualitySheet(state, quality, pageColors, app.downloadChoices::setQuality)
         }
-        Sheet.RemoveDownload -> {
-            val book = remember(state.about) { app.shelf.value?.books?.find { it.id == state.about } } ?: return
-            return RemoveDownloadSheet(state, book.title, pageColors) { actions.removeDownload(book) }
+        Sheet.Question -> {
+            val colors = if (now != null && stage.player.stage != DOCKED && !stage.settings.isOpen) rememberBookColors(now.book).forSheet() else pageColors
+            return QuestionSheet(state, state.question ?: return, colors)
         }
-        Sheet.RemoveAllDownloads -> return RemoveAllDownloadsSheet(state, pageColors, actions::removeAllDownloads)
         Sheet.Support -> return SupportSheet(state, pageColors)
-        Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
         Sheet.Book -> return AboutBook(app, stage, pageColors, actions)
         Sheet.BookmarksOf -> return Bookmarks(app, stage, state.about, pageColors, actions)
         else -> Unit
@@ -103,13 +99,9 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             },
             isFinished = remember { actions.isFinished(playing.book) },
             onFinished = { finished ->
-                actions.markFinished(playing.book.id, playing.book.durationMs, finished)
-                if (finished) stage.player.go(DOCKED)
+                actions.markFinished(playing.book.id, finished)
             },
-            onRemoved = if (actions.isStreamed(playing.book)) null else ({
-                stage.player.go(DOCKED)
-                actions.remove(playing.book)
-            }),
+            onRemove = if (actions.isStreamed(playing.book)) null else ({ actions.askToRemove(playing.book.id) }),
         )
         else -> Unit
     }

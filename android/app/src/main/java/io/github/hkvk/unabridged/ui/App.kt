@@ -171,7 +171,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
 
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
-    SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet)
+    SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet, actions)
     LifecycleResumeEffect(app) {
         app.accountWork.refresh()
         onPauseOrDispose {}

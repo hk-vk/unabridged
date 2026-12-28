@@ -31,9 +31,10 @@ import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
 import io.github.hkvk.unabridged.ui.settings.speechRow
 import io.github.hkvk.unabridged.ui.settings.summed
 import io.github.hkvk.unabridged.ui.sheet.QualitySheet
-import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
+import io.github.hkvk.unabridged.ui.sheet.QuestionSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.forSheet
+import io.github.hkvk.unabridged.ui.sheet.removeDownload
 
 private val inside = PaddingValues(top = 56.dp, bottom = 48.dp)
 private val signedIn = Account.SignedIn("Sample Listener", Store("in", "India"))
@@ -79,7 +80,7 @@ private fun ChoosingQuality() {
 
 @Composable
 private fun Removing() {
-    val sheet = rememberSheet(Sheet.RemoveDownload)
+    val sheet = rememberSheet(Sheet.Question)
     DownloadedBooksPage(kept, {}, {}, inside)
-    RemoveDownloadSheet(sheet, kept[0].title, LocalPageColors.current.forSheet()) {}
+    QuestionSheet(sheet, removeDownload(kept[0].title, arrived = true) {}, LocalPageColors.current.forSheet())
 }

@@ -36,6 +36,7 @@ import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pageOver
@@ -44,25 +45,26 @@ import io.github.hkvk.unabridged.ui.kit.silentWhen
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
+import io.github.hkvk.unabridged.ui.sheet.signOut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The desktop app's. */
 
 @Composable
-fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, sheet: SheetState) {
+fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, sheet: SheetState, actions: BookActions) {
     val layers = motion.layers
     layers.forEachIndexed { i, layer ->
         key(layer) {
             val gone by remember(layer) { derivedStateOf { layer.shown == 0f && !layer.isOpen } }
             val above = layers.getOrNull(i + 1)
-            if (!gone) Layer(app, motion, layer, above, edges, sheet)
+            if (!gone) Layer(app, motion, layer, above, edges, sheet, actions)
         }
     }
 }
 
 @Composable
-private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLayer, above: SettingsLayer?, edges: PageEdges, sheet: SheetState) = Box(
+private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLayer, above: SettingsLayer?, edges: PageEdges, sheet: SheetState, actions: BookActions) = Box(
     Modifier.fillMaxSize()
         .silentWhen(above?.isOpen == true)
         .pageUnder { above?.shown ?: 0f }
@@ -76,7 +78,7 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
     when (layer.screen) {
         SettingsScreen.Main -> Main(app, motion, sheet, inside)
         SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
-        SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside) { sheet.show(Sheet.RemoveAllDownloads) }
+        SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { actions.askToRemove(it.id) }, inside, actions::askToRemoveAllDownloads)
         SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
         SettingsScreen.Feedback -> {
             val speed by app.settings.speed.collectAsStateWithLifecycle()
@@ -105,7 +107,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             val account by app.audible.account.collectAsStateWithLifecycle()
             val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
             val signIn = { motion.open(SettingsScreen.SignIn) }
-            AccountGroup(account, fetchProblem == Problem.SignedOut, signIn, { app.accountWork.signOut(signIn) }, { sheet.show(Sheet.SignOut) })
+            AccountGroup(account, fetchProblem == Problem.SignedOut, signIn, { app.accountWork.signOut(signIn) }, { sheet.ask(signOut { app.accountWork.signOut() }) })
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()
@@ -114,7 +116,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
-            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models))
+            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, sheet::ask))
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()

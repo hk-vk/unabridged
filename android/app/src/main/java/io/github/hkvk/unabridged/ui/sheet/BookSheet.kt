@@ -45,7 +45,7 @@ fun BookSheet(
         val isFinished = remember { book.finished }
         FinishedRow(isFinished, colors) {
             state.hide()
-            actions.markFinished(book.id, book.lengthMs, it)
+            actions.markFinished(book.id, it)
         }
         if (hasPdf) {
             ActionRow(R.drawable.ic_library, "Companion PDF", null, colors) {
@@ -54,7 +54,7 @@ fun BookSheet(
             }
         }
         if (!onItsPage) DownloadRow(book, colors, actions)
-        RemoveRow(state, book, colors, actions)
+        RemoveRow(book, colors, actions)
     }
 }
 
@@ -99,16 +99,13 @@ private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions
 }
 
 @Composable
-private fun RemoveRow(state: SheetState, book: Listing, colors: SheetColors, actions: BookActions) {
+private fun RemoveRow(book: Listing, colors: SheetColors, actions: BookActions) {
     val (remove, note) = when {
-        book.audible == null -> "Remove from library" to "${book.title} stays on your phone"
+        book.audible == null -> "Remove from library" to "Its files stay on your phone"
         book.book != null || book.download != null -> "Remove download" to "The book stays in your Audible library"
         else -> return
     }
-    ActionRow(R.drawable.ic_delete, remove, note, colors) {
-        state.hide()
-        book.book?.let(actions::remove) ?: actions.removeDownload(book)
-    }
+    ActionRow(R.drawable.ic_delete, remove, note, colors) { actions.askToRemove(book.id) }
 }
 
 private fun aboutDownload(book: Listing): String? {
