@@ -1,0 +1,39 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+
+/** Something heard, with its place in the audio it was heard in. */
+data class Spoken(val text: String, val startMs: Long, val endMs: Long)
+
+/** [words] is empty when the model only gives times for whole lines. */
+data class Transcript(val lines: List<Spoken>, val words: List<Spoken>)
+
+/** A speech model held in memory. Use it from one thread at a time, and close it to free the memory. */
+class Transcriber private constructor(private var handle: Long) : Closeable {
+    /** Transcribes 16 kHz mono [samples]. [language] is a code such as "en"; null leaves the model to tell. */
+    fun transcribe(samples: FloatArray, language: String? = null): Transcript {
+        check(handle != 0L) { "Closed" }
+        val rows = run(handle, samples, language).decodeToString().lines().filter(String::isNotEmpty).map { it.split('\t') }
+        fun spoken(kind: String) = rows.filter { it[0] == kind }.map { Spoken(it[3].trim(), it[1].toLong(), it[2].toLong()) }
+        return Transcript(lines = spoken("l"), words = spoken("w"))
+    }
+
+    override fun close() {
+        if (handle != 0L) free(handle)
+        handle = 0
+    }
+
+    companion object {
+        @Throws(IOException::class)
+        fun open(model: File, threads: Int, kernels: Kernels = Kernels.best()): Transcriber {
+            System.loadLibrary(kernels.library)
+            return Transcriber(load(model.path, threads))
+        }
+
+        @JvmStatic private external fun load(file: String, threads: Int): Long
+        @JvmStatic private external fun run(handle: Long, samples: FloatArray, language: String?): ByteArray
+        @JvmStatic private external fun free(handle: Long)
+    }
+}

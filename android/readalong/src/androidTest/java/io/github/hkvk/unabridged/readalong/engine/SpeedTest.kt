@@ -1,0 +1,110 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Measures one model on one clip. It runs only when given both; README.md has the commands. Each model needs a run of
+ * its own, since the peak memory it reports is the process's.
+ */
+@RunWith(AndroidJUnit4::class)
+class SpeedTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val arguments = InstrumentationRegistry.getArguments()
+
+    @Test
+    fun measure() {
+        val model = arguments.getString("model")
+        val clip = arguments.getString("clip")
+        assumeTrue("Needs a model and a clip", model != null && clip != null)
+        KeepRunning.during(instrumentation.targetContext) { measure(readable(model!!), readable(clip!!)) }
+    }
+
+    private fun measure(model: File, clip: File) {
+        val threads = arguments.getString("threads")?.toInt() ?: 4
+        val kernels = arguments.getString("kernels")?.let(Kernels::valueOf) ?: Kernels.best()
+        val rounds = arguments.getString("rounds")?.toInt() ?: 1
+        val before = memory("VmHWM")
+        report("${model.name}, $kernels, $threads threads, ${Build.MODEL}")
+
+        val opening = SystemClock.elapsedRealtime()
+        Transcriber.open(model, threads, kernels).use { transcriber ->
+            report("opened in ${SystemClock.elapsedRealtime() - opening} ms")
+            AudioReader(clip).use { audio ->
+                val pieces = mutableListOf<Piece>()
+                repeat(rounds) {
+                    for (from in 0 until audio.durationMs step PIECE_MS) pieces += transcribe(transcriber, audio, from)
+                }
+                report(pieces, before)
+            }
+        }
+    }
+
+    private class Piece(val audioMs: Long, val decodeMs: Long, val workMs: Long, val cpuMs: Long, val heard: Transcript)
+
+    private fun transcribe(transcriber: Transcriber, audio: AudioReader, from: Long): Piece {
+        val decoding = SystemClock.elapsedRealtime()
+        val samples = audio.read(from, from + PIECE_MS)
+        val working = SystemClock.elapsedRealtime()
+        val cpu = Process.getElapsedCpuTime()
+        val heard = transcriber.transcribe(samples, language = "en")
+        return Piece(
+            audioMs = samples.size * 1000L / SPEECH_RATE,
+            decodeMs = working - decoding,
+            workMs = SystemClock.elapsedRealtime() - working,
+            cpuMs = Process.getElapsedCpuTime() - cpu,
+            heard = heard,
+        )
+    }
+
+    private fun report(pieces: List<Piece>, memoryBefore: Long) {
+        val audio = pieces.sumOf { it.audioMs }
+        val decode = pieces.sumOf { it.decodeMs }
+        val work = pieces.sumOf { it.workMs }
+        report("speed %.1f seconds of audio per second, decoding the file included".format(audio.toDouble() / (work + decode)))
+        report("audio $audio ms, decoding $decode ms, transcribing $work ms, processor ${pieces.sumOf { it.cpuMs }} ms")
+        report("each piece: ${pieces.joinToString(" ") { it.workMs.toString() }} ms")
+        report("peak memory ${memory("VmHWM") / 1024} MB (${memoryBefore / 1024} before), of it now not a mapped file ${memory("RssAnon") / 1024} MB")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val power = instrumentation.targetContext.getSystemService(PowerManager::class.java)
+            report("thermal status ${power.currentThermalStatus} (0 is cool)")
+        }
+
+        val words = pieces.flatMap { it.heard.words }
+        val first = pieces.first().heard
+        val timed = words.isNotEmpty() && pieces.all { inOrder(it) }
+        report("word times ${if (timed) "yes" else "no"}, ${words.size} words, ${pieces.sumOf { it.heard.lines.size }} lines")
+        report("starts: " + first.words.ifEmpty { first.lines }.take(8).joinToString(" ") { "${it.text}@${it.startMs}" })
+        assertTrue("Heard nothing", pieces.any { it.heard.lines.isNotEmpty() || it.heard.words.isNotEmpty() })
+    }
+
+    private fun inOrder(piece: Piece): Boolean {
+        val starts = piece.heard.words.map { it.startMs }
+        return starts == starts.sorted() && starts.distinct().size > starts.size / 2 && starts.all { it in 0..piece.audioMs }
+    }
+
+    private fun readable(path: String) = File(path).also { assertTrue("Can't read $path", it.canRead()) }
+
+    /** A line of /proc/self/status, in KB. */
+    private fun memory(name: String): Long = File("/proc/self/status").useLines { lines ->
+        lines.first { it.startsWith("$name:") }.filter(Char::isDigit).toLong()
+    }
+
+    private fun report(line: String) {
+        Log.i("ReadAlongSpeed", line)
+    }
+
+    private companion object {
+        const val PIECE_MS = 30_000L
+    }
+}

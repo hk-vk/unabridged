@@ -1,0 +1,115 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Reads pieces of an audio file as the 16 kHz mono samples a [Transcriber] takes. */
+class AudioReader(file: File) : Closeable {
+    private val extractor = MediaExtractor()
+    private val format: MediaFormat
+    private val mime: String
+
+    init {
+        try {
+            extractor.setDataSource(file.path)
+            val track = (0 until extractor.trackCount).firstOrNull { mimeOf(it).startsWith("audio/") }
+                ?: throw IOException("No audio in this file")
+            extractor.selectTrack(track)
+            format = extractor.getTrackFormat(track)
+            mime = mimeOf(track)
+        } catch (error: Exception) {
+            extractor.release()
+            throw error
+        }
+    }
+
+    val durationMs: Long get() = format.getLong(MediaFormat.KEY_DURATION) / 1000
+
+    /** The samples from [fromMs] up to [toMs], fewer when the file ends first. */
+    fun read(fromMs: Long, toMs: Long): FloatArray {
+        extractor.seekTo(fromMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val codec = MediaCodec.createDecoderByType(mime)
+        try {
+            codec.configure(format, null, null, 0)
+            codec.start()
+            return decode(codec, fromMs * 1000, toMs * 1000)
+        } finally {
+            codec.release()
+        }
+    }
+
+    override fun close() = extractor.release()
+
+    private fun mimeOf(track: Int) = extractor.getTrackFormat(track).getString(MediaFormat.KEY_MIME).orEmpty()
+
+    private fun decode(codec: MediaCodec, fromUs: Long, toUs: Long): FloatArray {
+        val info = MediaCodec.BufferInfo()
+        // Known once the first buffer is out: the file's own header can be wrong about both for HE-AAC.
+        var rate = 0
+        var channels = 0
+        var mono = FloatArray(0)
+        var size = 0
+        var wanted = Int.MAX_VALUE
+        var fed = false
+        while (size < wanted) {
+            if (!fed) fed = feed(codec, toUs)
+            val index = codec.dequeueOutputBuffer(info, WAIT_US)
+            if (index < 0) continue
+            if (rate == 0) {
+                rate = codec.outputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                channels = codec.outputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                wanted = ((toUs - fromUs) * rate / 1_000_000).toInt()
+                mono = FloatArray(wanted)
+            }
+            val frames = info.size / 2 / channels
+            val early = ((fromUs - info.presentationTimeUs) * rate / 1_000_000).coerceIn(0, frames.toLong()).toInt()
+            val taken = minOf(frames - early, wanted - size)
+            if (taken > 0) {
+                mix(codec.getOutputBuffer(index)!!, info.offset, early, taken, channels, mono, size)
+                size += taken
+            }
+            codec.releaseOutputBuffer(index, false)
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+        }
+        return if (rate == 0) mono else Resampler(rate).resample(mono.copyOf(size))
+    }
+
+    /** Hands the decoder its next packet. True once it has had the last one. */
+    private fun feed(codec: MediaCodec, toUs: Long): Boolean {
+        val index = codec.dequeueInputBuffer(WAIT_US)
+        if (index < 0) return false
+        val size = extractor.readSampleData(codec.getInputBuffer(index)!!, 0)
+        val last = size < 0 || extractor.sampleTime >= toUs + MARGIN_US
+        if (last) {
+            codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        } else {
+            codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+            extractor.advance()
+        }
+        return last
+    }
+
+    private fun mix(
+        buffer: ByteBuffer, offset: Int, skipped: Int, frames: Int, channels: Int, into: FloatArray, at: Int,
+    ) {
+        val samples = buffer.order(ByteOrder.nativeOrder()).position(offset).let { buffer.asShortBuffer() }
+        for (frame in 0 until frames) {
+            var sum = 0
+            for (channel in 0 until channels) sum += samples.get((skipped + frame) * channels + channel)
+            into[at + frame] = sum / (channels * 32768f)
+        }
+    }
+
+    private companion object {
+        const val WAIT_US = 10_000L
+
+        /** Decoders hold a little back, so they are given slightly more than is wanted. */
+        const val MARGIN_US = 200_000L
+    }
+}
