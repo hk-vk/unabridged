@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.ui.readalong
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +14,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -21,12 +27,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.readalong.AddedFont
+import io.github.hkvk.unabridged.readalong.BookFont
 import io.github.hkvk.unabridged.readalong.LinePlace
 import io.github.hkvk.unabridged.readalong.LineStyle
 import io.github.hkvk.unabridged.readalong.LinesAhead
+import io.github.hkvk.unabridged.readalong.PhoneFont
 import io.github.hkvk.unabridged.readalong.READING_SIZES
 import io.github.hkvk.unabridged.readalong.ReadingChoices
-import io.github.hkvk.unabridged.readalong.ReadingFont
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.theme.Type
@@ -38,10 +46,15 @@ import io.github.hkvk.unabridged.ui.sheet.SheetHost
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.Tiles
 import io.github.hkvk.unabridged.ui.sheet.forButtons
+import io.github.hkvk.unabridged.ui.sheet.removeFont
+import kotlinx.coroutines.launch
 
 /** Whole sentences are longer, so they are smaller. */
 private const val LINE_SP = 27f
 private const val SENTENCE_SP = 22f
+
+/** Many file apps don't know fonts, and call them plain bytes. */
+private val fontTypes = arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "application/vnd.ms-opentype", "application/octet-stream")
 
 /** The book's words in the listener's font and size. */
 fun ReadingLook.textStyle(): TextStyle = Type.readLine.copy(
@@ -55,6 +68,12 @@ fun ReadingLook.textStyle(): TextStyle = Type.readLine.copy(
 fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?, colors: SheetColors) {
     val look by choices.look.collectAsStateWithLifecycle()
     val languages by choices.languages.collectAsStateWithLifecycle()
+    val added by choices.added.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var notAFont by remember { mutableStateOf(false) }
+    val pickFont = rememberLauncherForActivityResult(OpenDocument()) { file ->
+        if (file != null) scope.launch { notAFont = !choices.addFont(file) }
+    }
     SheetHost(state, "Text", colors) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
@@ -77,9 +96,15 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
                     Label("Font", colors)
                 }
             }
-            items(ReadingFont.entries) { font ->
+            items(BookFont.entries + PhoneFont + added, { it.key }) { font ->
                 val style = Type.section.copy(fontFamily = font.family, fontWeight = font.weight)
-                OneOf(font.label, font.note, font == look.font, colors, style) { choices.setLook(look.copy(font = font)) }
+                OneOf(font.label, font.note, font == look.font, colors, style, onLongClick = (font as? AddedFont)?.let { { state.ask(removeFont(it.label) { choices.removeFont(it) }) } }) {
+                    choices.setLook(look.copy(font = font))
+                }
+            }
+            item {
+                val note = if (notAFont) "That file isn’t a font this phone can use" else "Pick a TTF or OTF file on this phone"
+                OneOf("Add a font", note, false, colors, role = Role.Button) { pickFont.launch(fontTypes) }
             }
             if (book != null) item {
                 OneOf("Spoken language", (languages[book.id] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = book.onLanguage)
@@ -120,9 +145,10 @@ private fun OneOf(
     colors: SheetColors,
     style: TextStyle = Type.button,
     role: Role = Role.RadioButton,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) = Column(
-    Modifier.fillMaxWidth().pressable(role = role, pressedScale = 0.98f, onClick = onClick)
+    Modifier.fillMaxWidth().pressable(role = role, pressedScale = 0.98f, onLongClick = onLongClick, onClick = onClick)
         .semantics { if (role == Role.RadioButton) selected = isChosen }
         .then(if (isChosen) Modifier.background(colors.chosen, RoundedCornerShape(20.dp)) else Modifier)
         .heightIn(min = 52.dp)

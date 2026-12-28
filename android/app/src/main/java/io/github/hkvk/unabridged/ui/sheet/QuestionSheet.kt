@@ -57,3 +57,7 @@ fun oneBook(folder: String, count: Int, onYes: () -> Unit) = Question(
     "$count books were added${if (folder.isEmpty()) "" else " from “$folder”"}. Together they play one after another, by name.",
     "Keep $count books", R.drawable.ic_library, onYes,
 )
+
+fun removeFont(name: String, onYes: () -> Unit) = Question(
+    "Remove this font?", "Remove $name", "Read along goes back to Literata if it uses this font. The file you added it from stays.", onYes = onYes,
+)
