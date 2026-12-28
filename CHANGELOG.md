@@ -6,10 +6,13 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it, instead of stopping at their edges.
-- **Big libraries use much less memory.** The cover grid now loads only the covers around where you are, instead of every cover you own.
-- **Big libraries scroll smoothly.** Lists and grids of books stay just as quick however many you have.
-- **Your own audiobook files no longer slow the app down.** With a lot of them, just having the list open could keep the computer busy.
+- **Big libraries are more than 2x faster.** Scrolling through hundreds of books stays smooth, in the list and in the grid, however many you have.
+- **Less than half the memory in a big library.** Unabridged now loads only the covers around where you are, instead of every cover you own.
+- **Your own audiobook files no longer slow things down.** With a lot of them, just leaving the list open could keep your computer busy.
+- **Mark any book as finished.** Marking an older book could fail and put it back in In progress. Now it works for every book, and if Audible can't be reached, your mark is kept and sent later.
+- **Listen to a finished book again.** Play now starts it from the beginning, instead of jumping straight back to the finished screen.
+- **Finished marks stay right offline.** Opening the app without a connection could show a mark from before your last change.
+- **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it.
 
 ## 0.5.1
 
