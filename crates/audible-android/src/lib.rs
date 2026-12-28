@@ -8,6 +8,8 @@ uniffi::setup_scaffolding!();
 
 mod account;
 mod book;
+mod chapters;
+mod download;
 mod error;
 #[cfg(feature = "mock-server")]
 mod mock_server;
@@ -20,6 +22,8 @@ mod vault;
 
 pub use account::{Account, restore_account};
 pub use book::{LibraryBook, Series};
+pub use chapters::{Chapter, Contents};
+pub use download::{DownloadProgress, DownloadStep, remove_download};
 pub use error::BridgeError;
 #[cfg(feature = "mock-server")]
 pub use mock_server::{http_status, use_mock_server};

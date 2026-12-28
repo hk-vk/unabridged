@@ -1,13 +1,16 @@
 //! A signed-in Audible account.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use audible::credentials::{CredentialStore, Credentials};
-use audible::{Audible, AudibleClient, Endpoints};
+use audible::{Asin, Audible, AudibleClient, Endpoints};
 use sha2::{Digest, Sha256};
 
 use crate::book::LibraryBook;
+use crate::chapters::Contents;
+use crate::download::{self, DownloadProgress};
 use crate::error::BridgeError;
 use crate::runtime::run;
 use crate::store::{self, Store};
@@ -75,6 +78,36 @@ impl Account {
         .await
     }
 
+    /// A book's exact length and its chapters.
+    pub async fn contents(&self, asin: String) -> Result<Contents, BridgeError> {
+        let client = self.client.clone();
+        run(async move { Ok(client.chapters(&Asin::new(asin)?).await?.into()) }).await
+    }
+
+    /// Downloads a book to `<directory>/<asin>.m4b`, going on from where an
+    /// earlier try stopped. Dropping the call stops it, and what was fetched
+    /// stays for the next.
+    pub async fn download(
+        &self,
+        asin: String,
+        directory: String,
+        free_bytes: u64,
+        progress: Arc<dyn DownloadProgress>,
+    ) -> Result<Contents, BridgeError> {
+        let client = self.client.clone();
+        run(async move {
+            let asin = Asin::new(asin)?;
+            let directory = PathBuf::from(directory);
+            let license =
+                download::download(&client, &asin, &directory, free_bytes, progress).await?;
+            match license.and_then(|license| license.chapter_info) {
+                Some(chapters) => Ok(chapters.into()),
+                None => Ok(client.chapters(&asin).await?.into()),
+            }
+        })
+        .await
+    }
+
     /// Takes this phone off the account's devices and forgets the sign-in,
     /// which is forgotten here even when Amazon can't be reached.
     pub async fn sign_out(&self) -> Result<(), BridgeError> {
@@ -109,6 +142,17 @@ impl Account {
             key,
             name,
         })
+    }
+}
+
+#[cfg(test)]
+impl Account {
+    pub(crate) async fn license_for_test(&self, asin: &str) -> audible::api::content::License {
+        let asin = Asin::new(asin).unwrap();
+        self.client
+            .license(&asin, Default::default())
+            .await
+            .unwrap()
     }
 }
 

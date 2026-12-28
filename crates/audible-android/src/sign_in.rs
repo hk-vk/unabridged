@@ -34,7 +34,12 @@ impl SignIn {
     #[uniffi::constructor]
     pub fn new(store: String) -> Result<Self, BridgeError> {
         let marketplace = store::marketplace(&store)?;
-        Ok(Self::at(marketplace, store::endpoints(marketplace)))
+        Ok(Self::at(
+            marketplace,
+            store::endpoints(marketplace),
+            DeviceSerial::generate(),
+            CodeVerifier::generate(),
+        ))
     }
 
     /// Goes on with an attempt from [`Self::saved`].
@@ -43,14 +48,12 @@ impl SignIn {
         let saved: Saved = serde_json::from_slice(&saved)
             .map_err(|_| BridgeError::Other("the saved attempt is unreadable".into()))?;
         let marketplace = store::marketplace(&saved.store)?;
-        Ok(Self {
-            session: LoginSession::with_parts(
-                marketplace,
-                store::endpoints(marketplace),
-                saved.serial,
-                CodeVerifier::from_string(saved.verifier),
-            ),
-        })
+        Ok(Self::at(
+            marketplace,
+            store::endpoints(marketplace),
+            saved.serial,
+            CodeVerifier::from_string(saved.verifier),
+        ))
     }
 
     /// The attempt, to keep in a vault until it ends. Secret.
@@ -94,14 +97,14 @@ impl SignIn {
 }
 
 impl SignIn {
-    pub(crate) fn at(marketplace: Marketplace, endpoints: Endpoints) -> Self {
+    pub(crate) fn at(
+        marketplace: Marketplace,
+        endpoints: Endpoints,
+        serial: DeviceSerial,
+        verifier: CodeVerifier,
+    ) -> Self {
         Self {
-            session: LoginSession::with_parts(
-                marketplace,
-                endpoints,
-                DeviceSerial::generate(),
-                CodeVerifier::generate(),
-            ),
+            session: LoginSession::with_parts(marketplace, endpoints, serial, verifier),
         }
     }
 

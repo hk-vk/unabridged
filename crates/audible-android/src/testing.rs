@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use audible::auth::{CodeVerifier, DeviceSerial};
 use audible::{Endpoints, Marketplace};
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -38,20 +39,20 @@ pub(crate) fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{folder}/{name}")).unwrap()
 }
 
+/// An attempt with the serial the recorded answers were made for.
 pub(crate) fn attempt(server: &MockServer) -> SignIn {
-    SignIn::at(Marketplace::UnitedStates, Endpoints::all(&server.uri()))
+    SignIn::at(
+        Marketplace::UnitedStates,
+        Endpoints::all(&server.uri()),
+        DeviceSerial::new("Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f").unwrap(),
+        CodeVerifier::generate(),
+    )
 }
 
 pub(crate) async fn sign_in(server: &MockServer, vault: Arc<MemoryVault>) -> Arc<Account> {
     let attempt = attempt(server);
-    let saved: serde_json::Value = serde_json::from_slice(&attempt.saved().unwrap()).unwrap();
     let key = fixture("test_rsa_key.pem").replace('\n', "\\n");
-    let answer = fixture("register_response.json")
-        .replace("PRIVATE_KEY_PLACEHOLDER", &key)
-        .replace(
-            "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f",
-            saved["serial"].as_str().unwrap(),
-        );
+    let answer = fixture("register_response.json").replace("PRIVATE_KEY_PLACEHOLDER", &key);
     Mock::given(path("/auth/register"))
         .respond_with(ResponseTemplate::new(200).set_body_string(answer))
         .mount(server)
