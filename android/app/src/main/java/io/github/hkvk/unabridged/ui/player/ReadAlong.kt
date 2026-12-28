@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -20,12 +21,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.Sleep
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
@@ -39,6 +42,18 @@ import io.github.hkvk.unabridged.ui.readalong.TextSearch
 
 /** How much before a line starts it lights up, as the desktop app does it. */
 private const val LEAD_MS = 150
+
+/** Keeps the screen awake while reading live text, unless playback is paused or a sleep timer is running. */
+internal fun shouldKeepScreenAwake(
+    stage: Int,
+    sideBySide: Boolean,
+    hasText: Boolean,
+    playing: Boolean,
+    sleep: Sleep,
+): Boolean {
+    val showingReadAlong = stage == READING || (sideBySide && stage == PLAYER)
+    return showingReadAlong && hasText && playing && sleep == Sleep.Off
+}
 
 /** The book's words on a card in its colour, following the voice. It comes up from below as the listener scrolls down. */
 @Composable
@@ -56,6 +71,15 @@ fun ReadAlong(
     val app = LocalContext.current.app
     val look by app.readAlong.choices.look.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
+    val now by playback.now.collectAsStateWithLifecycle()
+    val sleep by playback.sleep.state.collectAsStateWithLifecycle()
+    val hasText = state is ReadAlongState.Reading && state.text.lines.isNotEmpty()
+    val keepAwake = shouldKeepScreenAwake(motion.stage, layout.sideBySide, hasText, now?.playing == true, sleep)
+    val view = LocalView.current
+    DisposableEffect(view, keepAwake) {
+        if (keepAwake) view.keepScreenOn = true
+        onDispose { if (keepAwake) view.keepScreenOn = false }
+    }
     val seen by remember(motion) { derivedStateOf { motion.reading > 0f } }
     Box(
         Modifier
