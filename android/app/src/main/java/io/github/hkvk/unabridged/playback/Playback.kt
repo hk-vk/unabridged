@@ -1,0 +1,284 @@
+package io.github.hkvk.unabridged.playback
+
+import android.content.Context
+import android.os.SystemClock
+import androidx.compose.runtime.Immutable
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import io.github.hkvk.unabridged.Settings
+import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.Covers
+import io.github.hkvk.unabridged.book.Library
+import io.github.hkvk.unabridged.book.Places
+import io.github.hkvk.unabridged.book.chapterIndexAt
+import io.github.hkvk.unabridged.book.partPlaceAt
+import io.github.hkvk.unabridged.book.positionOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
+
+const val SKIP_MS = 30_000L
+private const val SAVE_EVERY_MS = 5_000L
+private const val LOOK_EVERY_MS = 250L
+
+/** Pressing "previous" later than this into a chapter goes to its start instead. */
+private const val RESTART_CHAPTER_AFTER_MS = 4_000L
+
+@Immutable
+data class NowPlaying(
+    val book: Book,
+    val chapterIndex: Int,
+    val playing: Boolean,
+    /** Why the book can't play, in words for the listener. */
+    val problem: String? = null,
+) {
+    val chapter get() = book.chapters[chapterIndex]
+}
+
+/**
+ * Plays one book at a time and keeps its place. The screens, the media session
+ * and the sleep alert all go through here. Main thread only.
+ */
+class Playback(
+    context: Context,
+    covers: Covers,
+    private val library: Library,
+    private val places: Places,
+    private val settings: Settings,
+    private val scope: CoroutineScope,
+) {
+    val levels = SoundLevels()
+    val sleep = SleepTimer(SystemClock::elapsedRealtime)
+    val undo = JumpUndo(scope)
+
+    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context))
+        .setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
+            true,
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .build()
+
+    /** What the system sees: the same playback, one chapter at a time. */
+    val sessionPlayer = ChapterPlayer(exo, this, covers)
+
+    private val _now = MutableStateFlow<NowPlaying?>(null)
+    val now: StateFlow<NowPlaying?> = _now.asStateFlow()
+
+    private val _seeks = MutableStateFlow(0)
+
+    /** Goes up on every seek, for those who show the place and would otherwise miss it. */
+    val seeks: StateFlow<Int> = _seeks.asStateFlow()
+
+    private var watching: Job? = null
+    private var savedAt = 0L
+
+    /** The place in the whole book, exact at any moment. */
+    val positionMs: Long
+        get() = _now.value?.book?.positionOf(exo.currentMediaItemIndex, exo.currentPosition) ?: 0
+
+    /** The loudness [agoMs] before what is heard now. */
+    fun levelAgo(agoMs: Long): Float = levels.at(exo.currentPosition - agoMs)
+
+    init {
+        exo.addListener(ExoEvents())
+        exo.setPlaybackSpeed(settings.speed.value)
+        scope.launch { library.books.filterNotNull().collect(::follow) }
+    }
+
+    /** Loads a book at its saved place. A different book carries on playing if one already was. */
+    fun open(book: Book) {
+        if (_now.value?.book == book) return
+        savePlace()
+        load(book)
+    }
+
+    fun play() {
+        val book = _now.value?.book ?: return
+        if (positionMs >= book.durationMs || exo.playbackState == Player.STATE_ENDED) seek(0)
+        if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
+        exo.play()
+    }
+
+    fun pause() = exo.pause()
+
+    fun toggle() = if (exo.playWhenReady) pause() else play()
+
+    /** A small step, with nothing to undo. */
+    fun skip(byMs: Long) = seek(positionMs + byMs)
+
+    /** Goes anywhere in the book, and offers the way back when it is far. */
+    fun jumpTo(toMs: Long) {
+        val book = _now.value?.book ?: return
+        undo.jumped(book, positionMs, toMs)
+        seek(toMs)
+    }
+
+    fun undoJump() {
+        undo.take()?.let(::seek)
+    }
+
+    fun nextChapter() {
+        val now = _now.value ?: return
+        now.book.chapters.getOrNull(now.chapterIndex + 1)?.let { jumpTo(it.startMs) }
+    }
+
+    fun previousChapter() {
+        val now = _now.value ?: return
+        val restart = now.chapterIndex == 0 || positionMs - now.chapter.startMs > RESTART_CHAPTER_AFTER_MS
+        jumpTo(now.book.chapters[if (restart) now.chapterIndex else now.chapterIndex - 1].startMs)
+    }
+
+    fun setSpeed(speed: Float) {
+        settings.setSpeed(speed)
+        exo.setPlaybackSpeed(speed)
+    }
+
+    fun markFinished() {
+        val book = _now.value?.book ?: return
+        exo.pause()
+        seek(book.durationMs)
+        places.finish(book)
+    }
+
+    /** Keeps the open book in step with the library, and reopens the last one after a restart. */
+    private fun follow(books: List<Book>) {
+        val current = _now.value?.book
+        val fresh = books.find { it.id == (current?.id ?: settings.lastBookId) }
+        when {
+            fresh == null -> close()
+            fresh != current -> load(fresh)
+        }
+    }
+
+    private fun load(book: Book) {
+        val carryOn = exo.playWhenReady
+        val start = places.startOf(book)
+        val place = book.partPlaceAt(start)
+        undo.clear()
+        settings.lastBookId = book.id
+        _now.value = NowPlaying(book, book.chapterIndexAt(start), carryOn)
+        exo.setMediaItems(book.parts.map { MediaItem.fromUri(it.uri) }, place.index, place.offsetMs)
+        if (carryOn) exo.prepare() else exo.stop()
+        sessionPlayer.refresh()
+    }
+
+    private fun close() {
+        if (_now.value == null) return
+        _now.value = null
+        exo.pause()
+        exo.clearMediaItems()
+        sleep.turnOff()
+        undo.clear()
+        sessionPlayer.refresh()
+    }
+
+    private fun seek(toMs: Long) {
+        val book = _now.value?.book ?: return
+        val place = book.partPlaceAt(toMs)
+        exo.seekTo(place.index, place.offsetMs)
+        _seeks.value++
+        update()
+        savePlace()
+    }
+
+    private fun update() {
+        val now = _now.value ?: return
+        _now.value = now.copy(chapterIndex = now.book.chapterIndexAt(positionMs), playing = exo.playWhenReady)
+        sessionPlayer.refresh()
+    }
+
+    private fun savePlace() {
+        val book = _now.value?.book ?: return
+        savedAt = SystemClock.elapsedRealtime()
+        // Opening a finished book must not count as starting it again.
+        val finished = places.all.value[book.id]?.finished == true
+        if (positionMs < book.durationMs && !(finished && positionMs == 0L)) places.save(book, positionMs)
+    }
+
+    private fun watch(playing: Boolean) {
+        watching?.cancel()
+        sleep.setPlaying(playing)
+        if (playing) watching = scope.launch {
+            while (true) {
+                look()
+                delay(untilNextLook())
+            }
+        } else {
+            savePlace()
+        }
+    }
+
+    private fun look() {
+        val now = _now.value ?: return
+        val chapterIndex = now.book.chapterIndexAt(positionMs)
+        if (chapterIndex != now.chapterIndex) {
+            val stop = sleep.state.value == Sleep.EndOfChapter && chapterIndex == now.chapterIndex + 1
+            if (stop) stopForSleep()
+            update()
+        }
+        if (sleep.leftMs() == 0L) stopForSleep()
+        if (SystemClock.elapsedRealtime() - savedAt >= SAVE_EVERY_MS) savePlace()
+    }
+
+    private fun stopForSleep() {
+        sleep.turnOff()
+        pause()
+    }
+
+    /** Looks right when the chapter or the sleep timer runs out, so neither is heard to overrun. */
+    private fun untilNextLook(): Long {
+        val now = _now.value ?: return LOOK_EVERY_MS
+        val chapterLeft = ((now.chapter.endMs - positionMs) / settings.speed.value).toLong() + 1
+        return minOf(LOOK_EVERY_MS, chapterLeft, sleep.leftMs() ?: LOOK_EVERY_MS).coerceAtLeast(10)
+    }
+
+    private inner class ExoEvents : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) = watch(isPlaying)
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = update()
+
+        override fun onPlaybackStateChanged(state: Int) {
+            if (state == Player.STATE_READY) _now.value = _now.value?.copy(problem = null)
+            if (state == Player.STATE_ENDED && exo.mediaItemCount > 0) {
+                exo.pause()
+                sleep.turnOff()
+                _now.value?.let { places.finish(it.book) }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            exo.pause()
+            _now.value = _now.value?.copy(problem = describe(error))
+        }
+    }
+}
+
+private fun describe(error: PlaybackException): String = when (error.errorCode) {
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+    PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+    -> "Can't open this book's file. If it was moved, add it again."
+    else -> "This phone can't play this file."
+}
+
+private fun renderers(context: Context, levels: SoundLevels) = object : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioOutputPlaybackParams: Boolean,
+    ): AudioSink = DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(levels)).build()
+}
