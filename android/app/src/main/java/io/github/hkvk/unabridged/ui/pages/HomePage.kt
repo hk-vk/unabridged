@@ -47,7 +47,7 @@ fun HomePage(
     PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp),
 ) {
     item(key = "header") {
-        PageHeader(if (shelf.started) "Continue listening" else "Your books", glassBehind, actions::openSettings, refreshing = refreshing)
+        PageHeader("Home", glassBehind, actions::openSettings, refreshing = refreshing)
     }
     if (shelf.books.isEmpty()) {
         if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { HomeSkeleton() } }
@@ -55,28 +55,30 @@ fun HomePage(
         return@LazyColumn
     }
     item(key = "cards") {
-        HorizontalPager(
-            cards,
-            Modifier.animateItem(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 34.dp),
-            pageSize = PageSize.Fixed(CARD_WIDTH.dp),
-            pageSpacing = 12.dp,
-            key = { shelf.cards.getOrNull(it)?.id ?: it },
-        ) { page ->
-            val book = shelf.cards.getOrNull(page) ?: return@HorizontalPager
-            BookCard(
-                book,
-                speed,
-                playing = now?.playing == true && now.book.id == book.id,
-                offset = { page - (cards.currentPage + cards.currentPageOffsetFraction) },
-                actions,
-            )
+        Column(Modifier.animateItem()) {
+            SectionName(if (shelf.started) "Continue listening" else "Your books")
+            HorizontalPager(
+                cards,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 34.dp),
+                pageSize = PageSize.Fixed(CARD_WIDTH.dp),
+                pageSpacing = 12.dp,
+                key = { shelf.cards.getOrNull(it)?.id ?: it },
+            ) { page ->
+                val book = shelf.cards.getOrNull(page) ?: return@HorizontalPager
+                BookCard(
+                    book,
+                    speed,
+                    playing = now?.playing == true && now.book.id == book.id,
+                    offset = { page - (cards.currentPage + cards.currentPageOffsetFraction) },
+                    actions,
+                )
+            }
         }
     }
     if (shelf.started) {
         item(key = "recent") {
             Column(Modifier.animateItem()) {
-                Text("Added recently", Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
+                SectionName("Added recently")
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(shelf.books.take(RECENT), key = { it.id }) { book ->
                         BookTile(book, book.author, actions, Modifier.width(132.dp))
@@ -86,3 +88,6 @@ fun HomePage(
         }
     }
 }
+
+@Composable
+private fun SectionName(name: String) = Text(name, Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
