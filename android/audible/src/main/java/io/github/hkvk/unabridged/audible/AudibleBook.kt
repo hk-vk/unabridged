@@ -24,6 +24,8 @@ data class AudibleBook(
     /** Audible lets it be kept for listening offline. */
     val downloadable: Boolean,
     val largeCoverUrl: String? = null,
+    /** When it was last marked finished or unfinished, on any device. */
+    val markedAt: Long? = null,
 ) {
     val id: String get() = "audible:$asin"
 }
@@ -46,10 +48,14 @@ internal fun LibraryBook.toAudibleBook() = AudibleBook(
     addedAt = added?.let(::timeOf) ?: 0,
     downloadable = downloadable,
     largeCoverUrl = largeCoverUrl,
+    markedAt = markedAtMs,
 )
 
-/** These books with the [marks] that were made here, by ASIN. */
-internal fun List<AudibleBook>.marked(marks: Map<String, Boolean>) = map { book -> marks[book.asin]?.let { book.copy(finished = it) } ?: book }
+/** These books, with the marks in [ours] for those whose [marks] Audible may not have yet. */
+internal fun List<AudibleBook>.keepingMarks(marks: Set<String>, ours: List<AudibleBook>): List<AudibleBook> {
+    val made = ours.filter { it.asin in marks }.associateBy { it.asin }
+    return map { book -> made[book.asin]?.let { book.copy(finished = it.finished, markedAt = it.markedAt) } ?: book }
+}
 
 private fun timeOf(text: String): Long? = try {
     Instant.parse(text).toEpochMilli()

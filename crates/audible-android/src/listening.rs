@@ -90,7 +90,7 @@ fn heard_place(title: TitlePosition) -> Option<HeardPlace> {
 }
 
 /// RFC 3339, or `2024-01-01 12:34:56.789` in UTC.
-fn time_ms(text: &str) -> Option<i64> {
+pub(crate) fn time_ms(text: &str) -> Option<i64> {
     if let Ok(time) = DateTime::parse_from_rfc3339(text) {
         return Some(time.timestamp_millis());
     }

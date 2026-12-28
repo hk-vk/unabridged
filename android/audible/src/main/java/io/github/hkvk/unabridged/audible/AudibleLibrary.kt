@@ -60,11 +60,11 @@ class AudibleLibrary internal constructor(
         _refreshing.value = true
         try {
             // One that reached Audible while the list was on its way may be missing from it.
-            val marks = listening.waitingMarks
+            val marks = listening.waitingMarks.keys
             val fetched = bridged { shelf.account.library() }.map { it.toAudibleBook() }
             if (this.shelf !== shelf) return
             refreshedAt = now
-            val books = fetched.marked(marks + listening.waitingMarks)
+            val books = fetched.keepingMarks(marks + listening.waitingMarks.keys, _books.value.orEmpty())
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
             listening.check(books.filter { it.progress > 0 && !it.finished }.map { it.asin })
@@ -77,7 +77,8 @@ class AudibleLibrary internal constructor(
     fun setFinished(asin: String, finished: Boolean) {
         val shelf = shelf ?: return
         listening.mark(asin, finished)
-        _books.update { it?.marked(mapOf(asin to finished)) }
+        val now = System.currentTimeMillis()
+        _books.update { all -> all?.map { if (it.asin == asin) it.copy(finished = finished, markedAt = now) else it } }
         scope.launch {
             oneRefresh.withLock {
                 val books = _books.value

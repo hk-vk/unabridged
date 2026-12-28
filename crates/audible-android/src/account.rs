@@ -69,7 +69,7 @@ impl Account {
                 .await
                 .unwrap_or_default()
                 .into_iter()
-                .map(|status| (status.asin, status.is_marked_as_finished))
+                .map(|status| (status.asin.clone(), status))
                 .collect();
             Ok(items
                 .into_iter()
@@ -206,7 +206,7 @@ mod tests {
             .await;
         Mock::given(path("/1.0/stats/status/finished"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
-                r#"{"mark_as_finished_status_list":[{"asin":"B07PWF7VKB","is_marked_as_finished":false}]}"#,
+                r#"{"mark_as_finished_status_list":[{"asin":"B07PWF7VKB","is_marked_as_finished":false,"event_timestamp":"2024-01-01T00:00:00Z"}]}"#,
             ))
             .mount(&server)
             .await;
@@ -216,6 +216,7 @@ mod tests {
         assert_eq!((books[0].length_min, books[0].percent), (662, 37.5));
         assert!(books[0].cover_url.as_ref().unwrap().contains("SL500"));
         assert!(!books[1].finished, "the mark wins over the library's flag");
+        assert_eq!(books[1].marked_at_ms, Some(1_704_067_200_000));
     }
 
     #[tokio::test]

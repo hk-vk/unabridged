@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use audible::Asin;
-use audible::models::{Contributor, LibraryItem, SeriesRef};
+use audible::models::{Contributor, FinishedStatus, LibraryItem, SeriesRef};
+
+use crate::listening::time_ms;
 
 /// Cover widths, in pixels: for lists, and for the player.
 pub(crate) const COVER_PX: u32 = 500;
@@ -34,6 +36,8 @@ pub struct LibraryBook {
     pub percent: f64,
     /// Marked finished.
     pub finished: bool,
+    /// When it was last marked, finished or not, in Unix milliseconds.
+    pub marked_at_ms: Option<i64>,
     /// When it was added to the library (RFC 3339).
     pub added: Option<String>,
     /// Audible lets it be kept for listening offline.
@@ -52,7 +56,8 @@ pub struct Series {
 impl LibraryBook {
     /// `marks` is Audible's own list of what was marked finished, which the
     /// library's flags can lag behind.
-    pub(crate) fn new(item: LibraryItem, marks: &HashMap<Asin, bool>) -> Self {
+    pub(crate) fn new(item: LibraryItem, marks: &HashMap<Asin, FinishedStatus>) -> Self {
+        let mark = marks.get(&item.asin);
         let status = item.listening_status.as_ref();
         let flagged = item.is_finished == Some(true)
             || status.is_some_and(|status| status.is_finished == Some(true));
@@ -62,7 +67,10 @@ impl LibraryBook {
             .filter(|percent| percent.is_finite())
             .unwrap_or(0.);
         Self {
-            finished: marks.get(&item.asin).copied().unwrap_or(flagged),
+            finished: mark.map_or(flagged, |mark| mark.is_marked_as_finished),
+            marked_at_ms: mark
+                .and_then(|mark| mark.event_timestamp.as_deref())
+                .and_then(time_ms),
             percent: percent.clamp(0., 100.),
             cover_url: item.cover_url(COVER_PX).map(str::to_owned),
             large_cover_url: item.cover_url(LARGE_COVER_PX).map(str::to_owned),
