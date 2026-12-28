@@ -2,6 +2,8 @@ package io.github.hkvk.unabridged.ui.sheet
 
 import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import io.github.hkvk.unabridged.R
 
 /** Asked before anything that can't be taken back. [note] says what is lost and what stays. */
@@ -16,7 +18,9 @@ class Question(
 
 @Composable
 fun QuestionSheet(state: SheetState, question: Question, colors: SheetColors) = SheetHost(state, question.title, colors) {
+    val haptics = LocalHapticFeedback.current
     ActionRow(question.icon, question.yes, question.note, colors) {
+        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         state.hide()
         question.onYes()
     }

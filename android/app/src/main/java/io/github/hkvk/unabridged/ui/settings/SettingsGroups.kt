@@ -16,7 +16,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
@@ -91,6 +93,7 @@ fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit, icon: Ap
 @Composable
 private fun Accents(chosen: Accent, onChoose: (Accent) -> Unit) = Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
     val colors = LocalPageColors.current
+    val haptics = LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth().padding(end = 6.dp), Arrangement.SpaceBetween) {
         Text("Accent", Type.button)
         Text(chosen.name, Type.body, color = colors.soft)
@@ -99,7 +102,10 @@ private fun Accents(chosen: Accent, onChoose: (Accent) -> Unit) = Column(Modifie
         Accent.entries.forEach { accent ->
             val color = colors.wearing(accent).accent
             Box(
-                Modifier.pressable(accent.name, role = Role.RadioButton) { onChoose(accent) }.semantics { selected = accent == chosen }.size(52.dp)
+                Modifier.pressable(accent.name, role = Role.RadioButton) {
+                    if (accent != chosen) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onChoose(accent)
+                }.semantics { selected = accent == chosen }.size(52.dp)
                     .padding(8.dp).then(if (accent == chosen) Modifier.border(2.dp, color, CircleShape) else Modifier).padding(5.dp)
                     .background(color, CircleShape),
             )

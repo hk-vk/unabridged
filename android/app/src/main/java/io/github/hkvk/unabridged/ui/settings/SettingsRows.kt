@@ -26,6 +26,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -72,7 +74,11 @@ fun SettingsRow(@DrawableRes icon: Int, label: String, value: String? = null, no
 /** A row that is on or off. */
 @Composable
 fun SwitchRow(@DrawableRes icon: Int, label: String, on: Boolean, note: String? = null, onClick: () -> Unit) {
-    val touch = Modifier.pressable(role = Role.Switch, pressedScale = 0.98f, onClick = onClick).semantics { toggleableState = ToggleableState(on) }
+    val haptics = LocalHapticFeedback.current
+    val touch = Modifier.pressable(role = Role.Switch, pressedScale = 0.98f) {
+        haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+        onClick()
+    }.semantics { toggleableState = ToggleableState(on) }
     RowFrame(icon, label, note, null, touch) { Switch(on) }
 }
 

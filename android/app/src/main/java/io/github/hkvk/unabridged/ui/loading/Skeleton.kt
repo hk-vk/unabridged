@@ -55,7 +55,7 @@ fun rememberTakingLong(going: Boolean = true, afterMs: Long = TAKING_LONG_MS): B
 @Composable
 fun Skeleton(modifier: Modifier = Modifier, blocks: @Composable () -> Unit) {
     val shown by animateFloatAsState(if (rememberTakingLong()) 1f else 0f, tween(200), label = "skeleton")
-    val seconds = frameClock(running = true)
+    val seconds = frameClock(running = shown > 0f)
     val light = LocalPageColors.current.ink.copy(alpha = 0.07f)
     Box(
         modifier

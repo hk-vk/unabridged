@@ -15,7 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
@@ -82,16 +84,22 @@ fun ChoiceButton(
     /** The room beside the label. A button that isn't given a width needs more. */
     side: Dp = 8.dp,
     onClick: () -> Unit,
-) = Box(
-    modifier.pressable(role = Role.RadioButton, onClick = onClick).semantics { selected = chosen }.pill(if (chosen) colors.solid else colors.fill),
-    Alignment.Center,
 ) {
-    Text(
-        label,
-        Type.button.copy(fontFeatureSettings = "tnum", textAlign = TextAlign.Center),
-        Modifier.padding(horizontal = side, vertical = 8.dp),
-        if (chosen) colors.onSolid else colors.onFill,
-    )
+    val haptics = LocalHapticFeedback.current
+    Box(
+        modifier.pressable(role = Role.RadioButton) {
+            if (!chosen) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+            onClick()
+        }.semantics { selected = chosen }.pill(if (chosen) colors.solid else colors.fill),
+        Alignment.Center,
+    ) {
+        Text(
+            label,
+            Type.button.copy(fontFeatureSettings = "tnum", textAlign = TextAlign.Center),
+            Modifier.padding(horizontal = side, vertical = 8.dp),
+            if (chosen) colors.onSolid else colors.onFill,
+        )
+    }
 }
 
 /** Makes text smaller or larger, and shows which by the size of its letter. */

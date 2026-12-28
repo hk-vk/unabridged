@@ -1,15 +1,19 @@
 package io.github.hkvk.unabridged.ui.settings
 
 import android.content.res.AssetManager
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,8 +27,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -152,7 +159,23 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 onLicences = { motion.open(SettingsScreen.Licences) },
             )
         }
+        item { Colophon(BuildConfig.VERSION_NAME) }
     }
+}
+
+/** Quiet app mark at the foot of Settings, keeping Home content-first. */
+@Composable
+private fun Colophon(version: String) = Column(
+    Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp).clearAndSetSemantics {},
+    Arrangement.spacedBy(4.dp),
+    Alignment.CenterHorizontally,
+) {
+    val tint = LocalPageColors.current.soft
+    Box(Modifier.size(30.dp), Alignment.Center) {
+        // ic_splash fills 60/108 of its viewport, so sizing to 54dp renders the mark cleanly at 30dp.
+        Image(painterResource(R.drawable.ic_splash), null, Modifier.requiredSize(54.dp), colorFilter = ColorFilter.tint(tint.copy(alpha = 0.72f)))
+    }
+    Text("Unabridged $version", Type.caption, color = tint.copy(alpha = 0.72f))
 }
 
 @Composable
