@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.telephony.TelephonyManager
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import io.github.hkvk.unabridged.audible.bridge.BridgeException
 import io.github.hkvk.unabridged.audible.bridge.VaultException
 import io.github.hkvk.unabridged.audible.bridge.restoreAccount
@@ -29,7 +32,12 @@ import io.github.hkvk.unabridged.audible.bridge.SignIn as Attempt
 private const val ATTEMPT_LASTS_MS = 60 * 60_000L
 
 /** The listener's Audible account. One for the whole app; get it with [Audible.get]. */
-class Audible internal constructor(files: File, secrets: File, private val scope: CoroutineScope) {
+class Audible internal constructor(
+    private val phone: Context,
+    private val files: File,
+    secrets: File,
+    private val scope: CoroutineScope,
+) {
     private val saved = SecretFile(File(secrets, "audible-account"))
     private val attemptFile = File(secrets, "audible-sign-in")
     private val savedAttempt = SecretFile(attemptFile)
@@ -39,20 +47,26 @@ class Audible internal constructor(files: File, secrets: File, private val scope
 
     /** Held while the account or the sign-in attempt changes. */
     private val changing = Mutex()
-    private var signedIn: BridgeAccount? = null
+    @Volatile
+    private var signedIn: Shelf? = null
     private var attempt: Attempt? = null
 
     val account: StateFlow<Account> = _account.asStateFlow()
     val signIn: StateFlow<SignIn> = _signIn.asStateFlow()
     val library = AudibleLibrary(files, scope)
+    val downloads = Downloads(DownloadJobs(phone), scope)
 
     val stores: List<Store> by lazy { bridgeStores().map { it.toStore() } }
 
-    /** The store of the country the phone is set to, or the American one. */
+    /** A guess at the listener's store, from the network, the SIM, and then the phone's language. */
     val suggestedStore: Store
         get() {
-            val country = Locale.getDefault().country.lowercase().let { if (it == "gb") "uk" else it }
-            return stores.find { it.code == country } ?: stores.first()
+            val telephony = phone.getSystemService(TelephonyManager::class.java)
+            val countries = listOf(telephony?.networkCountryIso, telephony?.simCountryIso, Locale.getDefault().country)
+            return countries.firstNotNullOfOrNull { country ->
+                val code = country?.lowercase().let { if (it == "gb") "uk" else it }
+                stores.find { it.code == code }
+            } ?: stores.first()
         }
 
     init {
@@ -94,10 +108,11 @@ class Audible internal constructor(files: File, secrets: File, private val scope
             val before = _account.value
             _account.value = Account.Loading
             library.close()
+            downloads.close()
             try {
-                bridged { leaving.signOut() }
+                bridged { leaving.account.signOut() }
             } catch (error: AudibleException) {
-                library.open(leaving)
+                open(leaving)
                 _account.value = before
                 throw error
             }
@@ -112,6 +127,18 @@ class Audible internal constructor(files: File, secrets: File, private val scope
             keep(it)
         }
     }
+
+    /** What a player needs for [book]. Comes from the phone when it was asked for or downloaded before. */
+    suspend fun playable(book: AudibleBook): Playable {
+        val shelf = signedIn ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
+        val contents = shelf.contents(book.asin)
+        val chapters = contents.chapters.ifEmpty { listOf(AudibleChapter(book.title, 0, contents.lengthMs)) }
+        return Playable(uriOf(book.asin), contents.lengthMs, chapters)
+    }
+
+    /** Plays [Playable.uri], and leaves every other address to [others]. */
+    @UnstableApi
+    fun dataSources(others: DataSource.Factory): DataSource.Factory = bookSources(others, downloads::file)
 
     private fun change(work: suspend () -> Unit): Job = scope.launch { changing.withLock { work() } }
 
@@ -130,9 +157,14 @@ class Audible internal constructor(files: File, secrets: File, private val scope
     }
 
     private suspend fun enter(account: BridgeAccount) {
-        signedIn = account
-        library.open(account)
+        open(Shelf(account, File(files, account.key())))
         _account.value = Account.SignedIn(account.name(), account.store().toStore())
+    }
+
+    private suspend fun open(shelf: Shelf) {
+        signedIn = shelf
+        downloads.open(shelf)
+        library.open(shelf)
     }
 
     private fun show(attempt: Attempt, activity: Activity) {
@@ -182,7 +214,7 @@ class Audible internal constructor(files: File, secrets: File, private val scope
 
         fun get(context: Context): Audible = instance ?: synchronized(this) {
             instance ?: with(context.applicationContext) {
-                Audible(File(filesDir, "audible"), noBackupFilesDir, MainScope())
+                Audible(this, File(filesDir, "audible"), noBackupFilesDir, MainScope())
             }.also { instance = it }
         }
     }

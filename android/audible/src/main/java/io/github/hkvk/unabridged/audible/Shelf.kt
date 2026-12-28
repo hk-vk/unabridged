@@ -1,0 +1,37 @@
+package io.github.hkvk.unabridged.audible
+
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import io.github.hkvk.unabridged.audible.bridge.Account as BridgeAccount
+import io.github.hkvk.unabridged.audible.bridge.Contents as BridgeContents
+
+/** One account and everything of its that is on the phone. */
+internal class Shelf(val account: BridgeAccount, private val folder: File) {
+    val library = SavedJson(File(folder, "library.json"), ListSerializer(AudibleBook.serializer()))
+    val downloads = SavedJson(File(folder, "downloads.json"), Wanted.serializer)
+
+    /** Where the Rust library puts finished books, as <asin>.m4b, and what they are made from. */
+    val books = File(folder, "books")
+
+    fun file(asin: String) = File(books, "$asin.m4b")
+
+    /** From the phone when it was asked for before, as the chapters of a book don't change. */
+    suspend fun contents(asin: String): Contents = withContext(Dispatchers.IO) {
+        savedContents(asin).read() ?: keep(asin, bridged { account.contents(asin) })
+    }
+
+    fun keep(asin: String, contents: BridgeContents): Contents =
+        Contents(
+            contents.lengthMs.toLong(),
+            contents.chapters.map { AudibleChapter(it.title, it.startMs.toLong(), it.lengthMs.toLong()) },
+        ).also(savedContents(asin)::write)
+
+    private fun savedContents(asin: String) =
+        SavedJson(File(folder, "contents/$asin.json"), Contents.serializer())
+}
+
+@Serializable
+internal data class Contents(val lengthMs: Long, val chapters: List<AudibleChapter>)

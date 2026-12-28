@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <queries>
         <intent>
@@ -15,5 +17,14 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
+
+        <service
+            android:name=".DownloadJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".PauseDownload"
+            android:exported="false" />
     </application>
 </manifest>

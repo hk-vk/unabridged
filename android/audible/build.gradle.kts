@@ -19,7 +19,8 @@ android {
     }
 
     // The answers recorded for the Rust client's own tests.
-    sourceSets["androidTest"].assets.directories += "../../crates/audible/tests/fixtures"
+    sourceSets["androidTest"].assets.directories +=
+        listOf("../../crates/audible/tests/fixtures", "../../crates/audible-android/tests/fixtures")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -104,6 +105,7 @@ dependencies {
     implementation(libs.browser)
     implementation(libs.core.ktx)
     implementation(libs.coroutines.android)
+    implementation(libs.media3.datasource)
     implementation(libs.serialization.json)
     implementation(variantOf(libs.jna) { artifactType("aar") })
 

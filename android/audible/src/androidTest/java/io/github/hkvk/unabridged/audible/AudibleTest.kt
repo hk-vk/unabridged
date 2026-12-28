@@ -18,8 +18,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudibleTest {
-    private val folder = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "audible-test")
-        .apply { deleteRecursively() }
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val folder = File(context.cacheDir, "audible-test").apply { deleteRecursively() }
     private val secrets = File(folder, "secrets").apply { mkdirs() }
     private val fake = FakeAudible()
     private var scope = CoroutineScope(SupervisorJob())
@@ -36,7 +36,7 @@ class AudibleTest {
     private fun start(): Audible {
         scope.cancel()
         scope = CoroutineScope(SupervisorJob())
-        return Audible(File(folder, "files"), secrets, scope)
+        return Audible(context, File(folder, "files"), secrets, scope)
     }
 
     private fun test(work: suspend () -> Unit) = runBlocking { withTimeout(30_000) { work() } }

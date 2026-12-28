@@ -1,0 +1,50 @@
+package io.github.hkvk.unabridged.audible
+
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
+
+internal const val ASIN = "asin"
+internal const val TITLE = "title"
+
+/** Audible's usual 128 kbit/s. */
+private const val BYTES_PER_MS = 16
+
+/** Asks Android to run downloads, one job for each book. */
+internal class DownloadJobs(private val context: Context) {
+    private val scheduler = context.getSystemService(JobScheduler::class.java)
+
+    fun isScheduled(asin: String) = scheduler.getPendingJob(idOf(asin)) != null
+
+    fun cancel(asin: String) = scheduler.cancel(idOf(asin))
+
+    /**
+     * From Android 14 on, a transfer the person asked for runs until it is done.
+     * Before that, or when Android won't have it, an ordinary job is stopped
+     * every ten minutes and goes on where it was.
+     */
+    fun schedule(book: AudibleBook, wifiOnly: Boolean): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            scheduler.schedule(job(book, wifiOnly).setUserInitiated(true).build()) == JobScheduler.RESULT_SUCCESS ||
+            scheduler.schedule(job(book, wifiOnly).build()) == JobScheduler.RESULT_SUCCESS
+
+    private fun job(book: AudibleBook, wifiOnly: Boolean): JobInfo.Builder {
+        val about = PersistableBundle().apply {
+            putString(ASIN, book.asin)
+            putString(TITLE, book.title)
+        }
+        val job = JobInfo.Builder(idOf(book.asin), ComponentName(context, DownloadJob::class.java))
+            .setExtras(about)
+            .setRequiredNetworkType(if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            job.setEstimatedNetworkBytes(book.lengthMs * BYTES_PER_MS, 0)
+        }
+        return job
+    }
+}
+
+/** The number Android knows a book's job and its notification by. */
+internal fun idOf(asin: String) = asin.hashCode()
