@@ -1,0 +1,28 @@
+//! The Audible client as the Android app calls it.
+//!
+//! Every call runs on the bridge's own threads, returns a [`BridgeError`] a
+//! screen can act on, and never lets a panic reach the app. The rules about
+//! books, places and downloads that aren't Audible's own live in Kotlin.
+
+uniffi::setup_scaffolding!();
+
+mod account;
+mod book;
+mod error;
+#[cfg(feature = "mock-server")]
+mod mock_server;
+mod runtime;
+mod sign_in;
+mod store;
+#[cfg(test)]
+mod testing;
+mod vault;
+
+pub use account::{Account, restore_account};
+pub use book::{LibraryBook, Series};
+pub use error::BridgeError;
+#[cfg(feature = "mock-server")]
+pub use mock_server::{http_status, use_mock_server};
+pub use sign_in::SignIn;
+pub use store::{Store, stores};
+pub use vault::{Vault, VaultError};

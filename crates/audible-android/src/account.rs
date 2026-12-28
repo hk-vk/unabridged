@@ -1,0 +1,209 @@
+//! A signed-in Audible account.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use audible::credentials::{CredentialStore, Credentials};
+use audible::{Audible, AudibleClient, Endpoints};
+use sha2::{Digest, Sha256};
+
+use crate::book::LibraryBook;
+use crate::error::BridgeError;
+use crate::runtime::run;
+use crate::store::{self, Store};
+use crate::vault::{PROFILE, Vault, VaultStore};
+
+/// How long signing out waits for Amazon before it only happens here.
+const SIGN_OUT_PATIENCE: Duration = Duration::from_secs(15);
+
+/// A signed-in Audible account.
+#[derive(uniffi::Object)]
+pub struct Account {
+    client: Audible,
+    saved: Arc<dyn CredentialStore>,
+    key: String,
+    name: Option<String>,
+}
+
+/// The account kept in `vault`, or nothing when nobody is signed in. Reads
+/// from the phone only.
+#[uniffi::export]
+pub fn restore_account(vault: Arc<dyn Vault>) -> Result<Option<Arc<Account>>, BridgeError> {
+    let store: Arc<dyn CredentialStore> = Arc::new(VaultStore::new(vault));
+    let Some(credentials) = store.load(PROFILE)? else {
+        return Ok(None);
+    };
+    let endpoints = store::endpoints(credentials.marketplace);
+    Ok(Some(Arc::new(Account::new(credentials, endpoints, store)?)))
+}
+
+#[uniffi::export]
+impl Account {
+    /// Names this account's files. Says nothing about whose it is.
+    pub fn key(&self) -> String {
+        self.key.clone()
+    }
+
+    /// The name on the account.
+    pub fn name(&self) -> Option<String> {
+        self.name.clone()
+    }
+
+    /// The store the account belongs to.
+    pub fn store(&self) -> Store {
+        self.client.marketplace().into()
+    }
+
+    /// Every book, the latest added first.
+    pub async fn library(&self) -> Result<Vec<LibraryBook>, BridgeError> {
+        let client = self.client.clone();
+        run(async move {
+            let items = client.library(&Default::default()).await?;
+            // Without the marks, the library's own flags stand.
+            let marks = client
+                .finished_statuses()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|status| (status.asin, status.is_marked_as_finished))
+                .collect();
+            Ok(items
+                .into_iter()
+                .map(|item| LibraryBook::new(item, &marks))
+                .collect())
+        })
+        .await
+    }
+
+    /// Takes this phone off the account's devices and forgets the sign-in,
+    /// which is forgotten here even when Amazon can't be reached.
+    pub async fn sign_out(&self) -> Result<(), BridgeError> {
+        let client = self.client.clone();
+        let saved = self.saved.clone();
+        run(async move {
+            let asked = tokio::time::timeout(SIGN_OUT_PATIENCE, client.sign_out(true)).await;
+            if !matches!(asked, Ok(Ok(()))) {
+                saved.delete(PROFILE)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Account {
+    pub(crate) fn new(
+        credentials: Credentials,
+        endpoints: Endpoints,
+        saved: Arc<dyn CredentialStore>,
+    ) -> Result<Self, BridgeError> {
+        let key = hex::encode(Sha256::digest(credentials.customer_id.as_bytes()));
+        let name = credentials.customer_name.clone();
+        let client = Audible::builder(credentials)
+            .endpoints(endpoints)
+            .store(saved.clone(), PROFILE)
+            .build()?;
+        Ok(Self {
+            client,
+            saved,
+            key,
+            name,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::testing::{MemoryVault, fixture, sign_in};
+
+    #[tokio::test]
+    async fn stays_signed_in_after_a_restart() {
+        let server = MockServer::start().await;
+        let vault = Arc::new(MemoryVault::default());
+        let account = sign_in(&server, vault.clone()).await;
+        let again = restore_account(vault).unwrap().unwrap();
+        assert_eq!(again.key(), account.key());
+        assert_eq!(again.name().as_deref(), Some("Example Owner"));
+        assert_eq!(again.store().code, "us");
+        assert!(!account.key().contains("AEXAMPLE"));
+    }
+
+    #[tokio::test]
+    async fn lists_the_library_with_audibles_own_finished_marks() {
+        let server = MockServer::start().await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        Mock::given(path("/1.0/library"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("total-count", "2")
+                    .set_body_string(fixture("library_page1.json")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/1.0/stats/status/finished"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"mark_as_finished_status_list":[{"asin":"B07PWF7VKB","is_marked_as_finished":false}]}"#,
+            ))
+            .mount(&server)
+            .await;
+        let books = account.library().await.unwrap();
+        assert_eq!(books[0].title, "The Hobbit");
+        assert_eq!(books[0].authors, ["J. R. R. Tolkien"]);
+        assert_eq!((books[0].length_min, books[0].percent), (662, 37.5));
+        assert!(books[0].cover_url.as_ref().unwrap().contains("SL500"));
+        assert!(!books[1].finished, "the mark wins over the library's flag");
+    }
+
+    #[tokio::test]
+    async fn signing_out_takes_the_phone_off_the_account() {
+        let server = MockServer::start().await;
+        let vault = Arc::new(MemoryVault::default());
+        let account = sign_in(&server, vault.clone()).await;
+        Mock::given(method("POST"))
+            .and(path("/auth/deregister"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        account.sign_out().await.unwrap();
+        assert!(restore_account(vault).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn signing_out_forgets_the_sign_in_even_when_amazon_refuses() {
+        let server = MockServer::start().await;
+        let vault = Arc::new(MemoryVault::default());
+        let account = sign_in(&server, vault.clone()).await;
+        account.sign_out().await.unwrap();
+        assert!(restore_account(vault.clone()).unwrap().is_none());
+
+        let credentials = account.client.credentials().await;
+        account.saved.save(PROFILE, &credentials).unwrap();
+        assert!(
+            restore_account(vault).unwrap().is_none(),
+            "work still running can't put the sign-in back"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_keeps_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(path("/auth/register"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_string(fixture("register_error.json")),
+            )
+            .mount(&server)
+            .await;
+        let vault = Arc::new(MemoryVault::default());
+        let attempt = crate::testing::attempt(&server);
+        let refused = attempt
+            .finish(crate::testing::ADDRESS.into(), vault.clone())
+            .await;
+        assert!(matches!(refused, Err(BridgeError::Other(_))));
+        assert!(restore_account(vault).unwrap().is_none());
+    }
+}
