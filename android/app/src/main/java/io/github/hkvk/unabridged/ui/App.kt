@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -53,7 +55,9 @@ import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.dock.dockLayout
 import io.github.hkvk.unabridged.ui.dock.fadeUnderDock
 import io.github.hkvk.unabridged.ui.kit.LocalPlainSurfaces
+import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.kit.pageUnder
+import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.kit.rememberPlainSurfaces
 import io.github.hkvk.unabridged.ui.kit.silentWhen
@@ -66,6 +70,7 @@ import io.github.hkvk.unabridged.ui.player.PLAYER
 import io.github.hkvk.unabridged.ui.player.PlayerMotion
 import io.github.hkvk.unabridged.ui.player.PlayerTravel
 import io.github.hkvk.unabridged.ui.player.READING
+import io.github.hkvk.unabridged.ui.player.placedWhile
 import io.github.hkvk.unabridged.ui.player.playerLayout
 import io.github.hkvk.unabridged.ui.player.rememberPlayHead
 import io.github.hkvk.unabridged.ui.settings.SettingsMotion
@@ -160,7 +165,14 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
             stage.player.last = if (layout.sideBySide) PLAYER else READING
         }
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color(0xFF120E18), alpha = stage.player.open * 0.5f) })
-        Box(Modifier.silentWhen(stage.sheet.isUp || stage.settings.isOpen)) {
+        // Out of the way of the welcome, and of what is typed in search.
+        val dockedShows = !welcome.open && !(stage.dock.searching && keyboard > 0)
+        val seen by animateFloatAsState(if (dockedShows) 1f else 0f, tween(200, easing = SoftOut), label = "docked player")
+        Box(
+            Modifier.silentWhen(stage.sheet.isUp || stage.settings.isOpen)
+                .placedWhile { seen > 0f || stage.player.open > 0f }
+                .graphicsLayer { alpha = maxOf(seen, part(stage.player.open, 0f, 0.1f)) },
+        ) {
             NowPlayingScreen(
                 playing, readAlong, playback, head, stage.player, layout, rememberBookColors(playing.book),
                 docked = { lerp(dock.player(stage.dock.shrunk), lowPlayer, stage.bookPage.shown) },
