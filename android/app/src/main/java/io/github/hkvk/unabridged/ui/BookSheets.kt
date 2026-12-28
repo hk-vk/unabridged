@@ -8,12 +8,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.Fetched
 import io.github.hkvk.unabridged.audible.BookDetails
+import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.sheet.AllBookmarksSheet
-import io.github.hkvk.unabridged.ui.sheet.BookmarkActions
 import io.github.hkvk.unabridged.ui.sheet.BookSheet
+import io.github.hkvk.unabridged.ui.sheet.BookmarkActions
 import io.github.hkvk.unabridged.ui.sheet.BookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.FinishedSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -44,10 +45,16 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
 fun AboutBook(app: UnabridgedApp, stage: Stage, colors: SheetColors, actions: BookActions) {
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val book = shelf?.books?.find { it.id == stage.sheet.about } ?: return
+    val onItsPage = stage.bookPage.isOpen && stage.bookPage.bookId == book.id
+    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), actions)
+}
+
+/** Whether a PDF comes with the book. Audible says so a moment after it is asked. */
+@Composable
+fun hasPdf(app: UnabridgedApp, book: Listing): Boolean {
     val details = remember(book.id) { Fetched<BookDetails>() }
     LaunchedEffect(book.id) { book.audible?.let { details.fetch(app.audible.catalogue.details(it.asin)) } }
-    val onItsPage = stage.bookPage.isOpen && stage.bookPage.bookId == book.id
-    BookSheet(stage.sheet, book, colors, onItsPage, details.value?.hasPdf == true, actions)
+    return details.value?.hasPdf == true
 }
 
 /** Shows the finished moment once a book has ended and no other sheet is in the way. */

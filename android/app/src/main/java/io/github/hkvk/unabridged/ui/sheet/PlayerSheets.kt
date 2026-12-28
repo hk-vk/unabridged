@@ -9,6 +9,8 @@ import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.clockTime
+import io.github.hkvk.unabridged.book.timeOfDay
+import io.github.hkvk.unabridged.book.untilChapterEnds
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.SLEEP_MINUTES
 import io.github.hkvk.unabridged.playback.SPEEDS
@@ -42,10 +44,20 @@ fun SpeedSheet(state: SheetState, playback: Playback, colors: SheetColors) {
 @Composable
 fun SleepSheet(state: SheetState, playback: Playback, colors: SheetColors, onStarted: () -> Unit) {
     val sleep by playback.sleep.state.collectAsStateWithLifecycle()
-    val left by produceState("", sleep) {
-        while (sleep is Sleep.Countdown) {
-            value = clockTime(playback.sleep.leftMs() ?: 0) + " left"
-            delay(250)
+    val now by playback.now.collectAsStateWithLifecycle()
+    val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val note by produceState("", sleep, now, speed) {
+        while (sleep != Sleep.Off) {
+            val leftMs = playback.sleep.leftMs() ?: untilChapterEnds(sleep, now, playback.positionMs, speed)
+            // Paused, the time it stops moves on with the clock.
+            value = when {
+                leftMs == null -> ""
+                now?.playing == true -> "Stops at ${timeOfDay(context, leftMs)}"
+                sleep is Sleep.Countdown -> "${clockTime(leftMs)} left"
+                else -> ""
+            }
+            delay(1_000)
         }
         value = ""
     }
@@ -54,9 +66,8 @@ fun SleepSheet(state: SheetState, playback: Playback, colors: SheetColors, onSta
         is Sleep.EndOfChapter -> CHAPTER
         is Sleep.Countdown -> -1
     }
-    SheetHost(state, "Sleep timer", colors, note = left) {
+    SheetHost(state, "Sleep timer", colors, note = note) {
         (sleep as? Sleep.EndOfChapter)?.let { chapters ->
-            val now by playback.now.collectAsStateWithLifecycle()
             val most = now?.let { it.book.chapters.size - it.chapterIndex } ?: 1
             Stepper(
                 if (chapters.left == 1) "After this chapter" else "After ${chapters.left} chapters", colors, "One chapter less", "One chapter more",
@@ -86,6 +97,8 @@ fun MoreSheet(
     /** Null where the player has no room for the words. */
     onReadAlong: (() -> Unit)?,
     onAddBookmark: () -> Unit,
+    /** Null when no PDF comes with the book. */
+    onPdf: (() -> Unit)?,
     isFinished: Boolean,
     onFinished: (Boolean) -> Unit,
     /** Null when there is nothing of the book to remove. */
@@ -95,6 +108,7 @@ fun MoreSheet(
         if (onReadAlong != null) ActionRow(R.drawable.ic_read_along, "Read along", null, colors, onReadAlong)
         ActionRow(R.drawable.ic_bookmark_add, "Add bookmark", null, colors, onAddBookmark)
         ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors) { state.show(Sheet.Bookmarks) }
+        if (onPdf != null) ActionRow(R.drawable.ic_library, "Companion PDF", null, colors, onPdf)
         FinishedRow(isFinished, colors) {
             state.hide()
             onFinished(it)

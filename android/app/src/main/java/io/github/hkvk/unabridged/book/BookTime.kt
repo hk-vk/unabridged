@@ -1,5 +1,10 @@
 package io.github.hkvk.unabridged.book
 
+import android.content.Context
+import android.text.format.DateFormat
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.playback.Sleep
+import java.util.Date
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -26,6 +31,16 @@ fun Chapter.fractionAt(positionMs: Long): Float =
     if (lengthMs <= 0) 0f else ((positionMs - startMs).toFloat() / lengthMs).coerceIn(0f, 1f)
 
 fun percent(positionMs: Long, lengthMs: Long): String = "${(positionMs * 100f / lengthMs.coerceAtLeast(1)).roundToInt()}%"
+
+/** How long the voice takes to get to the end of the chapter the sleep timer waits for. */
+fun untilChapterEnds(sleep: Sleep, now: NowPlaying?, positionMs: Long, speed: Float): Long? {
+    if (sleep !is Sleep.EndOfChapter || now == null) return null
+    val last = now.book.chapters.getOrNull(now.chapterIndex + sleep.left - 1) ?: return null
+    return ((last.endMs - positionMs) / speed).roundToLong()
+}
+
+/** The clock [inMs] from now, as the listener has it on their phone. */
+fun timeOfDay(context: Context, inMs: Long): String = DateFormat.getTimeFormat(context).format(Date(System.currentTimeMillis() + inMs))
 
 fun timeLeft(positionMs: Long, lengthMs: Long, speed: Float): String =
     "${spokenTime(((lengthMs - positionMs) / speed).roundToLong())} left"

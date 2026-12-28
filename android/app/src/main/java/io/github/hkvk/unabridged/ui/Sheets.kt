@@ -81,22 +81,26 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
         Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
-        Sheet.More -> MoreSheet(
-            state, playing.book, colors, actions.isDownload(playing.book),
-            onReadAlong = if (stage.player.last < READING) null else ({
-                state.hide()
-                stage.player.go(READING)
-            }),
-            onAddBookmark = {
-                app.bookmarks.add(playing.book, playback.positionMs)
-                state.show(Sheet.Bookmarks)
-            },
-            isFinished = remember { actions.isFinished(playing.book) },
-            onFinished = { finished ->
-                actions.markFinished(playing.book.id, finished)
-            },
-            onRemove = if (actions.isStreamed(playing.book)) null else ({ actions.askToRemove(playing.book.id) }),
-        )
+        Sheet.More -> {
+            val listing = remember(playing.book.id) { app.shelf.value?.books?.find { it.id == playing.book.id } }
+            MoreSheet(
+                state, playing.book, colors, actions.isDownload(playing.book),
+                onReadAlong = if (stage.player.last < READING) null else ({
+                    state.hide()
+                    stage.player.go(READING)
+                }),
+                onAddBookmark = {
+                    app.bookmarks.add(playing.book, playback.positionMs)
+                    state.show(Sheet.Bookmarks)
+                },
+                onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },
+                isFinished = remember { actions.isFinished(playing.book) },
+                onFinished = { finished ->
+                    actions.markFinished(playing.book.id, finished)
+                },
+                onRemove = if (actions.isStreamed(playing.book)) null else ({ actions.askToRemove(playing.book.id) }),
+            )
+        }
         else -> Unit
     }
 }

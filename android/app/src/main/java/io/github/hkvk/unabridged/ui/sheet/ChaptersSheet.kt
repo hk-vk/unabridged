@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -35,12 +36,16 @@ import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.book.percent
 import io.github.hkvk.unabridged.book.timeLeft
+import io.github.hkvk.unabridged.book.timeOfDay
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.ProgressLine
 import io.github.hkvk.unabridged.ui.player.PlayHead
+
+/** The time a book ends says little when that is days away. */
+private const val DAY_MS = 24 * 60 * 60_000L
 
 @Composable
 fun ChaptersSheet(state: SheetState, now: NowPlaying, head: PlayHead, speed: Float, colors: SheetColors, onChoose: (Chapter) -> Unit) {
@@ -54,6 +59,10 @@ fun ChaptersSheet(state: SheetState, now: NowPlaying, head: PlayHead, speed: Flo
                 val place = "${percent(head.positionMs, book.durationMs)}, chapter ${now.chapterIndex + 1} of ${book.chapters.size}"
                 Text(place, Type.time, color = colors.text)
                 Text(timeLeft(head.positionMs, book.durationMs, speed), Type.time, color = colors.text)
+            }
+            val leftMs = ((book.durationMs - head.positionMs) / speed).toLong()
+            if (now.playing && leftMs < DAY_MS) {
+                Text("Ends at ${timeOfDay(LocalContext.current, leftMs)}", Type.time, Modifier.align(Alignment.End).padding(top = 2.dp), colors.text.copy(alpha = 0.72f))
             }
         }
         LazyColumn(state = list) {
