@@ -155,6 +155,11 @@ impl Shell {
                 } else if let Err(error) = &result {
                     this.download_notice = Some(if crate::local::is_local(&asin_for_result) {
                         format!("Could not save that: {error}")
+                    } else if error
+                        .downcast_ref::<audible::Error>()
+                        .is_some_and(backend::mark_refused)
+                    {
+                        format!("Audible didn’t accept that: {error}")
                     } else {
                         format!("Could not update Audible yet, will try again: {error}")
                     });

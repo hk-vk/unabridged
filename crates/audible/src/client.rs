@@ -360,18 +360,9 @@ impl Audible {
         crate::api::finished::statuses(&self.http).await
     }
 
-    /// Mark a title finished or unfinished on Audible, as the website's
-    /// "Mark as Finished" button does.
+    /// Mark a title finished or unfinished on Audible.
     pub async fn set_finished(&self, asin: &Asin, finished: bool) -> Result<()> {
-        let refresh_token = self.credentials.lock().await.refresh_token.clone();
-        crate::api::finished::set(
-            &self.http,
-            self.marketplace.domain(),
-            &refresh_token,
-            asin,
-            finished,
-        )
-        .await
+        crate::api::finished::set(&self.http, asin, finished).await
     }
 
     /// Activation bytes for AAX files: cached in the credentials, fetched

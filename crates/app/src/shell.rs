@@ -357,10 +357,7 @@ impl Shell {
                                 .player
                                 .as_ref()
                                 .filter(|p| p.player.error().is_none())
-                                .filter(|p| {
-                                    let duration = p.player.duration();
-                                    duration > 0. && p.player.position() >= duration - 2.
-                                })
+                                .filter(|p| p.player.at_end())
                                 .map(|p| p.asin.clone());
                             if let Some(asin) = reached_end {
                                 this.book_completed(asin, cx);

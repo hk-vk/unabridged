@@ -6,12 +6,11 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **Big libraries are more than 2x faster.** Scrolling through hundreds of books stays smooth, in the list and in the grid, however many you have.
-- **Less than half the memory in a big library.** Unabridged now loads only the covers around where you are, instead of every cover you own.
-- **Your own audiobook files no longer slow things down.** With a lot of them, just leaving the list open could keep your computer busy.
-- **Mark any book as finished.** Marking an older book could fail and put it back in In progress. Now it works for every book, and if Audible can't be reached, your mark is kept and sent later.
-- **Listen to a finished book again.** Play now starts it from the beginning, instead of jumping straight back to the finished screen.
-- **Finished marks stay right offline.** Opening the app without a connection could show a mark from before your last change.
+- **Big libraries are more than 2x faster.** Scrolling stays smooth in the list and the grid, however many books you have.
+- **Less than half the memory in a big library.**
+- **Faster with your own audiobook files.** Fixed the app slowing down when you've added a lot of them.
+- **Mark any book as finished.** Fixed issues with marking books as finished, online and offline.
+- **Listen to a finished book again.** Play now starts it from the beginning.
 - **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it.
 
 ## 0.5.1

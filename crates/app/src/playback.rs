@@ -309,10 +309,11 @@ impl Shell {
         });
         if retry.is_none() && self.player.as_ref().is_some_and(|p| p.asin == asin) {
             if let Some(active) = &mut self.player {
-                if let Some(position) = start_at {
+                let start_over = start_at.is_none() && active.player.at_end();
+                if let Some(position) = start_at.or(start_over.then_some(0)) {
                     active.player.seek(position as f64 / 1000.);
                 }
-                let resumed = !active.player.is_playing();
+                let resumed = !active.player.is_playing() && !start_over;
                 if let Err(error) = active.player.play() {
                     self.download_notice = Some(format!("Could not resume playback: {error}"));
                 } else {
@@ -353,7 +354,9 @@ impl Shell {
             Some(millis) => millis as f64 / 1000.,
             None => item
                 .and_then(book_progress)
-                .map_or(0., |percent| duration * percent / 100.),
+                .map(|percent| duration * percent / 100.)
+                .filter(|place| !at_end(*place, duration))
+                .unwrap_or(0.),
         };
         let cancelled_timer = matches!(&self.sleep, SleepTimer::EndOfChapter { asin: timer_asin, .. } if timer_asin != &asin);
         if cancelled_timer {
@@ -413,6 +416,17 @@ impl Shell {
                             }
                             Some(path) => Source::File(path),
                             None => Source::Stream(streaming::Stream::open(&key, &asin, quality)?),
+                        };
+                        let length = match &stream {
+                            Source::Stream(stream) => stream.duration(),
+                            _ => backend::cached_chapters(&key, &asin)
+                                .and_then(|info| info.runtime_length_ms)
+                                .map(|millis| millis as f64 / 1000.),
+                        };
+                        let position = if start_at.is_none() {
+                            position.map(|place| resume_from(place, length))
+                        } else {
+                            position
                         };
                         anyhow::Ok((position, stream))
                     }
@@ -520,11 +534,21 @@ impl Shell {
                 );
                 self.start_player(key, asin, title, cx);
                 return;
-            } else if let Err(error) = active.player.play() {
-                self.download_notice = Some(format!("Could not resume playback: {error}"));
             } else {
-                active.was_playing = true;
-                self.catch_up(cx);
+                let start_over = active.player.at_end();
+                if start_over {
+                    active.player.seek(0.);
+                }
+                if let Err(error) = active.player.play() {
+                    self.download_notice = Some(format!("Could not resume playback: {error}"));
+                } else {
+                    active.was_playing = true;
+                    if start_over {
+                        self.completed = None;
+                    } else {
+                        self.catch_up(cx);
+                    }
+                }
             }
             cx.notify();
         }
@@ -800,6 +824,22 @@ impl Shell {
     }
 }
 
+/// Whether `position` is the end of a book `duration` seconds long, where
+/// playing on would only finish it again.
+pub(crate) fn at_end(position: f64, duration: f64) -> bool {
+    duration > 0. && position >= duration - 2.
+}
+
+/// Where a book saved at `place` (milliseconds) goes on from: there, or the
+/// start when it was played to its end.
+fn resume_from(place: u64, length: Option<f64>) -> u64 {
+    if length.is_some_and(|length| at_end(place as f64 / 1000., length)) {
+        0
+    } else {
+        place
+    }
+}
+
 /// The book in the player: its audio once it's connected, and until then
 /// the place, speed, volume and play/pause the listener has chosen, which
 /// carry over when it connects. Its methods mirror [`player::Player`].
@@ -920,6 +960,11 @@ impl PlayerSlot {
         self.audio
             .as_ref()
             .map_or(self.duration, player::Player::duration)
+    }
+
+    /// The audio is at the end of the book.
+    pub(crate) fn at_end(&self) -> bool {
+        self.is_ready() && at_end(self.position(), self.duration())
     }
 
     pub(crate) fn seek(&self, seconds: f64) {
@@ -1801,6 +1846,16 @@ mod tests {
         let slot = PlayerSlot::loading(10., 600., 1., 1.);
         slot.skip(-30.);
         assert_eq!(slot.start(Some(5.)), 0.);
+    }
+
+    #[test]
+    fn a_book_played_to_its_end_starts_over() {
+        let hour = Some(3600.);
+        assert_eq!(resume_from(3_600_000, hour), 0);
+        // The place a book finishes at, a little before its length.
+        assert_eq!(resume_from(3_598_500, hour), 0);
+        assert_eq!(resume_from(3_590_000, hour), 3_590_000);
+        assert_eq!(resume_from(3_600_000, None), 3_600_000);
     }
 
     #[test]
