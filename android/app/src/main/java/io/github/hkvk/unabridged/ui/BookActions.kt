@@ -42,21 +42,30 @@ class BookActions(
     fun playOrPause(listing: Listing) {
         val now = app.playback.now.value
         if (now?.book?.id == listing.id && now.playing) return app.playback.pause()
-        app.playback.open(playable(listing) ?: return stream(listing))
+        play(listing)
+    }
+
+    /** Plays a book from where it was left, or from [atMs]. [then] gets whether it could. */
+    fun play(listing: Listing, atMs: Long? = null, then: (Boolean) -> Unit = {}) {
+        val book = playable(listing) ?: return stream(listing, atMs, then)
+        start(book, atMs)
+        then(true)
+    }
+
+    private fun start(book: Book, atMs: Long?) {
+        app.playback.open(book)
+        if (atMs != null) app.playback.jumpTo(atMs)
         app.playback.play()
     }
 
-    /** Plays a book that isn't on this phone as it arrives. [then] gets whether it could. */
-    fun stream(listing: Listing, then: (Boolean) -> Unit = {}) {
+    /** Plays a book that isn't on this phone as it arrives. */
+    private fun stream(listing: Listing, atMs: Long?, then: (Boolean) -> Unit) {
         val wanted = listing.audible ?: return
         if (opening != null) return
         opening = listing.id
         app.accountWork.stream(app.accountBooks, wanted) { book ->
             opening = null
-            if (book != null) {
-                app.playback.open(book)
-                app.playback.play()
-            }
+            if (book != null) start(book, atMs)
             then(book != null)
         }
     }

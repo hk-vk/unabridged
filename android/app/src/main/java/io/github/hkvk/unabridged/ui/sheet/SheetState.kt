@@ -9,7 +9,7 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class Sheet { Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, AccountBook, SignOut, View }
+enum class Sheet { Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, AccountBook, SignOut, View, Bookmarks, AllBookmarks }
 
 /** Whether a release leaves the sheet closed: it was past the middle, or heading there. */
 fun sheetCloses(open: Float, downPxPerSecond: Float, heightPx: Float): Boolean =

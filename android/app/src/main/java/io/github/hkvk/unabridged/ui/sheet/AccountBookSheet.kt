@@ -38,7 +38,7 @@ fun AccountBookSheet(state: SheetState, book: Listing, colors: SheetColors, acti
     if (actions.opening == book.id) ActionRow(R.drawable.ic_headphones, "Getting ready to play", "This takes a few seconds", colors) {}
     else if (book.download !is Download.Preparing && book.download !is Download.Done) {
         ActionRow(R.drawable.ic_headphones, "Play now", "Needs a connection while you listen", colors) {
-            actions.stream(book) { plays ->
+            actions.play(book) { plays ->
                 state.hide()
                 if (plays) actions.showPlayer()
             }

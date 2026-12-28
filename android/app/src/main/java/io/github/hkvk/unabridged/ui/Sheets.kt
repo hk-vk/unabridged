@@ -34,7 +34,11 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
         Sheet.View -> {
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
-            return ViewSheet(state, view, pageColors, app.settings::setLibraryView)
+            return ViewSheet(state, view, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
+        }
+        Sheet.AllBookmarks -> {
+            val colors = if (now != null && stage.player.stage != DOCKED) rememberBookColors(now.book).forSheet() else pageColors
+            return Bookmarks(app, stage, null, colors, actions)
         }
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
         Sheet.AccountBook -> {
@@ -57,8 +61,13 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.Speed -> SpeedSheet(state, playback, colors)
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
+        Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
         Sheet.More -> MoreSheet(
             state, playing.book, colors, actions.isDownload(playing.book),
+            onAddBookmark = {
+                app.bookmarks.add(playing.book, playback.positionMs)
+                state.show(Sheet.Bookmarks)
+            },
             isFinished = remember { actions.isFinished(playing.book) },
             onFinished = { finished ->
                 actions.markFinished(playing.book.id, playing.book.durationMs, finished)

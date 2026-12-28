@@ -6,6 +6,7 @@ import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.Bookmarks
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
@@ -48,6 +49,7 @@ class UnabridgedApp : Application() {
     private val disk = Dispatchers.IO.limitedParallelism(1)
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
+    val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
 
@@ -92,6 +94,7 @@ class UnabridgedApp : Application() {
     fun remove(book: Book) {
         library.remove(book.id)
         places.forget(book.id)
+        bookmarks.forget(book.id)
         covers.delete(book.id)
     }
 }

@@ -65,12 +65,15 @@ fun MoreSheet(
     book: Book,
     colors: SheetColors,
     isDownload: Boolean,
+    onAddBookmark: () -> Unit,
     isFinished: Boolean,
     onFinished: (Boolean) -> Unit,
     /** Null when there is nothing of the book to remove. */
     onRemoved: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
+        ActionRow(R.drawable.ic_bookmark_add, "Add bookmark", "Saves this moment on this phone", colors, onAddBookmark)
+        ActionRow(R.drawable.ic_bookmark, "Bookmarks", "The moments you saved", colors) { state.show(Sheet.Bookmarks) }
         FinishedRow(isFinished, "Takes it off Continue listening", colors) {
             state.hide()
             onFinished(it)
