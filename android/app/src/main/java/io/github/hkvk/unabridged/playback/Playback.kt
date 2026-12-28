@@ -14,13 +14,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.hkvk.unabridged.Settings
+import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
-import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.chapterIndexAt
 import io.github.hkvk.unabridged.book.partPlaceAt
 import io.github.hkvk.unabridged.book.positionOf
@@ -62,7 +62,7 @@ class Playback(
     audible: Audible,
     covers: Covers,
     books: Flow<List<Book>>,
-    private val places: Places,
+    private val places: AccountPlaces,
     private val settings: Settings,
     private val scope: CoroutineScope,
     /** Keeps the finished mark of a book that ended or was marked here. */
@@ -222,14 +222,12 @@ class Playback(
         sessionPlayer.refresh()
     }
 
-    private fun savePlace() {
+    private fun savePlace(now: Boolean = true) {
         val book = _now.value?.book ?: return
         // The sound may end a moment before the listed length. That is still the end.
         if (exo.playbackState == Player.STATE_ENDED) return
         savedAt = SystemClock.elapsedRealtime()
-        // Opening a finished book must not count as starting it again.
-        val finished = places.all.value[book.id]?.finished == true
-        if (positionMs < book.durationMs && !(finished && positionMs == 0L)) places.save(book, positionMs)
+        if (positionMs < book.durationMs) places.save(book, positionMs, now)
     }
 
     private fun watch(playing: Boolean) {
@@ -254,7 +252,7 @@ class Playback(
             update()
         }
         if (sleep.leftMs() == 0L) stopForSleep()
-        if (SystemClock.elapsedRealtime() - savedAt >= SAVE_EVERY_MS) savePlace()
+        if (SystemClock.elapsedRealtime() - savedAt >= SAVE_EVERY_MS) savePlace(now = false)
     }
 
     private fun stopForSleep() {

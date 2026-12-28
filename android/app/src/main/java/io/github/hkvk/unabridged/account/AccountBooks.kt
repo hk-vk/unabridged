@@ -13,6 +13,7 @@ import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -40,9 +41,9 @@ class AccountBooks(
     }
 
     val listings: Flow<List<Listing>> =
-        combine(audible.library.books, audible.downloads.all, places.all, onPhone) { books, downloads, places, onPhone ->
+        combine(audible.library.books, audible.downloads.all, places.all, audible.listening.elsewhere, onPhone) { books, downloads, places, elsewhere, onPhone ->
             val playable = onPhone.associateBy { it.id }
-            books.orEmpty().map { it.listed(playable[it.id], places[it.id], downloads[it.asin]) }
+            books.orEmpty().map { it.listed(playable[it.id], places[it.id], elsewhere[it.asin], downloads[it.asin]) }
         }
 
     init {
@@ -60,13 +61,20 @@ class AccountBooks(
 
     /** Gets a book that isn't on this phone ready to play as it arrives. */
     suspend fun stream(book: AudibleBook): Book {
-        audible.openStream(book)
+        coroutineScope {
+            if (startsFromAccount(book)) launch { audible.listening.look(book.asin) }
+            audible.openStream(book)
+        }
         return try {
             opened(book).also(::keepStreamed)
         } catch (error: IOException) {
             throw AudibleException(Problem.NoSpace, error.message.orEmpty())
         }
     }
+
+    /** Whether the book was only heard on other devices, and exactly where isn't known yet. */
+    private fun startsFromAccount(book: AudibleBook) =
+        book.progress > 0 && !book.finished && places.all.value[book.id] == null && book.asin !in audible.listening.elsewhere.value
 
     /** The player had this book when the app closed. Its chapters are on the phone, so it needs no connection to show. */
     private suspend fun reopenLast() {

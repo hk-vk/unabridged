@@ -15,9 +15,11 @@ import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
 import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
 import io.github.hkvk.unabridged.ui.sheet.AccountBookSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
+import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
+import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
@@ -30,6 +32,7 @@ import io.github.hkvk.unabridged.ui.sheet.forSheet
 fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, actions: BookActions) {
     val state = stage.sheet
     val onTimerStarted = rememberTimerAlertAccess(app, state)
+    AskWhichPlace(state, app.audible.listening, now?.book)
     if (!state.visible) return
     val pageColors = LocalPageColors.current.forSheet()
     when (state.sheet) {
@@ -63,6 +66,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, playing.book.id, colors) { state.show(Sheet.Language) }
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
+        Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)

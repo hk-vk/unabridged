@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.account
 
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audible.Elsewhere
 import io.github.hkvk.unabridged.audible.Playable
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.AudioPart
@@ -10,15 +11,18 @@ import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Place
 
-/** The book as the pages list it. [book] is the same one once it is on this phone, and [place] is where it was left here. */
-fun AudibleBook.listed(book: Book?, place: Place?, download: Download?) = Listing(
+/**
+ * The book as the pages list it. [book] is the same one once it is on this phone, [place] is where it was left here,
+ * and [there] is where another device left it.
+ */
+fun AudibleBook.listed(book: Book?, place: Place?, there: Elsewhere?, download: Download?) = Listing(
     id = id,
     title = title,
     author = author,
     narrator = narrators.joinToString(", "),
     lengthMs = book?.durationMs ?: lengthMs,
     addedAt = addedAt,
-    place = place ?: placeInAccount(book?.durationMs ?: lengthMs),
+    place = latestPlace(place, there, book?.durationMs ?: lengthMs),
     book = book,
     audible = this,
     download = download,
@@ -39,6 +43,22 @@ fun AudibleBook.playedFrom(audio: Playable, coverColor: Int) = Book(
 /** Where Audible says the listener is. It doesn't say when, so these sort behind the books played here. */
 fun AudibleBook.placeInAccount(lengthMs: Long): Place? =
     if (finished || progress > 0) Place((lengthMs * progress.toDouble()).toLong(), updatedAt = 0, finished) else null
+
+/** Where the listener is, whichever device that was on. */
+private fun AudibleBook.latestPlace(here: Place?, there: Elsewhere?, lengthMs: Long): Place? {
+    val heardHere = here?.updatedAt ?: 0
+    if (finished) {
+        val listeningAgain = here != null && !here.finished && markedAt.let { it != null && heardHere > it }
+        return if (listeningAgain) here else Place(lengthMs, maxOf(heardHere, markedAt ?: 0), finished = true)
+    }
+    val heardThere = there?.heardAt ?: 0
+    return when {
+        there != null && !there.bothMoved && heardThere > heardHere -> Place(there.positionMs, heardThere)
+        // The finished mark was taken back on another device.
+        here == null || here.finished || heardHere == 0L -> placeInAccount(lengthMs)
+        else -> here
+    }
+}
 
 private val AudibleBook.author: String get() = authors.joinToString(", ").ifEmpty { "Unknown author" }
 

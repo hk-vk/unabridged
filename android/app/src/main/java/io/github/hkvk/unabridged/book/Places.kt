@@ -40,7 +40,7 @@ class Places(
 
     /** Begins a book at a [place] reached somewhere else, unless it was played here. */
     fun startFrom(book: Book, place: Place) {
-        if (book.id !in _all.value) put(book.id, place)
+        if ((_all.value[book.id]?.updatedAt ?: 0L) == 0L) put(book.id, place)
     }
 
     fun forget(id: String) = change { it - id }

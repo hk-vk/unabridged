@@ -55,6 +55,17 @@ class PlacesTest {
     }
 
     @Test
+    fun `only a place that was heard here holds against one from elsewhere`() {
+        val places = places()
+        places.startFrom(testBook, Place(3 * MINUTE, updatedAt = 0))
+        places.startFrom(testBook, Place(5 * MINUTE, updatedAt = 0))
+        assertEquals(5 * MINUTE, places.startOf(testBook))
+        places.save(testBook, 2 * MINUTE)
+        places.startFrom(testBook, Place(5 * MINUTE, updatedAt = 9))
+        assertEquals(2 * MINUTE, places.startOf(testBook))
+    }
+
+    @Test
     fun `a damaged file starts empty`() {
         folder.root.resolve("places.json").writeText("{ not json")
         assertEquals(emptyMap<String, Place>(), places().all.value)

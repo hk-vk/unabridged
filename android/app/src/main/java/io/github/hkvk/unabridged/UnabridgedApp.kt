@@ -3,7 +3,9 @@ package io.github.hkvk.unabridged
 import android.app.Application
 import android.content.Context
 import io.github.hkvk.unabridged.account.AccountBooks
+import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.AccountWork
+import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Bookmarks
@@ -64,7 +66,7 @@ class UnabridgedApp : Application() {
     private val books by lazy {
         combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
     }
-    val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) { markFinished(it.id, it.durationMs, true) } }
+    val playback by lazy { Playback(this, audible, covers, books, AccountPlaces(places, audible.listening), settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }
 
@@ -81,12 +83,10 @@ class UnabridgedApp : Application() {
         books.mapNotNull { all -> all.find { it.id == id } }.first()
     }
 
-    /**
-     * Marks a book finished or not. Every way to do so ends up here, playing to
-     * the end too, so this is the place to tell Audible.
-     */
+    /** Marks a book finished or not, here and on Audible. Every way to do so ends up here, playing to the end too. */
     fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
         if (finished) places.finish(id, lengthMs) else places.startOver(id)
+        asinOf(id)?.let { audible.library.setFinished(it, finished) }
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */
