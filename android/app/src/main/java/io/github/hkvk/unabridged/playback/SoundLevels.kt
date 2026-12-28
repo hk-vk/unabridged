@@ -47,6 +47,8 @@ class SoundLevels : BaseAudioProcessor() {
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        // The player often sends nothing, in a shared buffer that can't be copied onto itself.
+        if (!inputBuffer.hasRemaining()) return
         measure(inputBuffer.duplicate().order(inputBuffer.order()))
         replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
     }
