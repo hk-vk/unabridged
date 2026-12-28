@@ -10,24 +10,22 @@ import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.SLEEP_MINUTES
 import io.github.hkvk.unabridged.playback.Sleep
+import io.github.hkvk.unabridged.playback.Speed
+import io.github.hkvk.unabridged.playback.speedName
 import kotlinx.coroutines.delay
 
-private val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f)
-private val sleepMinutes = listOf(15, 30, 45, 60)
 private val sleepLabels = listOf("15 min", "30 min", "45 min", "1 hour", "Chapter", "Off")
 private const val CHAPTER = 4
 private const val OFF = 5
-
-/** "1.25×", without needless zeros. */
-fun speedName(speed: Float): String = speed.toString().removeSuffix(".0") + "×"
 
 @Composable
 fun SpeedSheet(state: SheetState, playback: Playback, colors: SheetColors) {
     val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
     SheetHost(state, "Speed", colors) {
-        Tiles(speeds.map(::speedName), speeds.indexOf(speed), colors) {
-            playback.setSpeed(speeds[it])
+        Tiles(Speed.entries.map { speedName(it.value) }, Speed.of(speed).ordinal, colors) {
+            playback.setSpeed(Speed.entries[it].value)
             state.hide()
         }
     }
@@ -53,7 +51,7 @@ fun SleepSheet(state: SheetState, playback: Playback, colors: SheetColors, onSta
             when (it) {
                 OFF -> playback.sleep.turnOff()
                 CHAPTER -> playback.sleep.startEndOfChapter()
-                else -> playback.sleep.startMinutes(sleepMinutes[it])
+                else -> playback.sleep.startMinutes(SLEEP_MINUTES[it])
             }
             state.hide()
             if (it != OFF) onStarted()

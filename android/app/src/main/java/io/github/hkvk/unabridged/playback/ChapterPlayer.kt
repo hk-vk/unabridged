@@ -94,12 +94,12 @@ private val seekCommands = intArrayOf(
     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
 )
 
-/** A chapter as system surfaces show it: the book first, then who wrote it. */
+/** A chapter as system surfaces show it: the book first, then the chapter and who wrote the book. */
 fun chapterItem(book: Book, index: Int, artwork: MediaMetadata.Builder.() -> Unit): MediaItem {
     val chapter = book.chapters[index]
     val about = MediaMetadata.Builder()
         .setTitle(book.title)
-        .setArtist(book.author)
+        .setArtist(listOf(chapter.title, book.author).filter { it.isNotEmpty() && it != book.title }.joinToString(", "))
         .setAlbumTitle(chapter.title)
         .setSubtitle(chapter.title)
         .setDurationMs(chapter.lengthMs)

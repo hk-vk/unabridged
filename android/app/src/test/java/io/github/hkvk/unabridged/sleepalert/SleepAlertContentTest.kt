@@ -1,0 +1,35 @@
+package io.github.hkvk.unabridged.sleepalert
+
+import io.github.hkvk.unabridged.MINUTE
+import io.github.hkvk.unabridged.playback.Sleep
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SleepAlertContentTest {
+    private fun content(sleep: Sleep, playing: Boolean, clock: Long = 0) =
+        sleepAlertContent(sleep, 15 * MINUTE, playing, clock) { "at ${it / MINUTE}" }
+
+    private val countdown = Sleep.Countdown(15 * MINUTE, 0)
+
+    @Test
+    fun `counts down to the moment it pauses`() {
+        val content = content(countdown, playing = true)
+        assertEquals("Pauses at at 15", content?.text)
+        assertEquals(15 * MINUTE, content?.endsAt)
+    }
+
+    @Test
+    fun `a little drift doesn't change it`() =
+        assertEquals(content(countdown, playing = true), content(countdown, playing = true, clock = 400))
+
+    @Test
+    fun `a paused book counts nothing down`() {
+        val content = content(countdown, playing = false)
+        assertNull(content?.endsAt)
+        assertEquals("15 min", content?.chip)
+    }
+
+    @Test
+    fun `no timer, no alert`() = assertNull(content(Sleep.Off, playing = true))
+}

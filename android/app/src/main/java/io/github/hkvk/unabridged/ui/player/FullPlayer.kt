@@ -40,6 +40,7 @@ import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.Sleep
+import io.github.hkvk.unabridged.playback.speedName
 import io.github.hkvk.unabridged.readalong.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
@@ -47,7 +48,6 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
-import io.github.hkvk.unabridged.ui.sheet.speedName
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 

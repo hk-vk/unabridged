@@ -4,6 +4,7 @@ import android.app.Activity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -70,22 +72,24 @@ fun SignInPage(audible: Audible, inside: PaddingValues, onBack: () -> Unit, onSi
 @Composable
 private fun ChooseStore(audible: Audible, activity: Activity, inside: PaddingValues, onBack: () -> Unit) {
     var code by rememberSaveable { mutableStateOf(audible.suggestedStore.code) }
-    LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
-        item { SettingsTitle("Sign in to Audible", onBack) }
-        item {
-            Text("Which Audible store do you buy from?", Type.section, Modifier.padding(horizontal = 20.dp))
-        }
-        item { Column(Modifier.padding(vertical = 8.dp)) { audible.stores.forEach { StoreRow(it, it.code == code) { code = it.code } } } }
-        item {
-            Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
+    val top = PaddingValues(top = inside.calculateTopPadding(), bottom = 12.dp)
+    Column(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f), contentPadding = top) {
+            item { SettingsTitle("Sign in to Audible", onBack) }
+            item {
                 Text(
                     "You sign in on Amazon's own page in your browser. Unabridged never sees your password.",
                     Type.body,
-                    color = LocalPageColors.current.soft,
+                    Modifier.padding(horizontal = 20.dp),
+                    LocalPageColors.current.soft,
                 )
-                SolidButton("Open Amazon to sign in") {
-                    audible.stores.find { it.code == code }?.let { audible.startSignIn(activity, it) }
-                }
+            }
+            item { Text("Your Audible store", Type.section, Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp)) }
+            items(audible.stores, key = { it.code }) { StoreRow(it, it.code == code) { code = it.code } }
+        }
+        Box(Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = inside.calculateBottomPadding())) {
+            SolidButton("Open Amazon to sign in") {
+                audible.stores.find { it.code == code }?.let { audible.startSignIn(activity, it) }
             }
         }
     }

@@ -4,6 +4,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+val SLEEP_MINUTES = listOf(15, 30, 45, 60)
+
+/** A timer that has only just started still counts as its full length. */
+private const val JUST_STARTED_MS = 60_000L
+
 sealed interface Sleep {
     data object Off : Sleep
 
@@ -31,6 +36,13 @@ class SleepTimer(private val now: () -> Long) {
     fun addMinutes(minutes: Int) {
         val countdown = _state.value as? Sleep.Countdown ?: return
         count(countdown.leftAt(now()) + minutes * 60_000L)
+    }
+
+    /** The next longer timer, then off: what one button can do. */
+    fun step() {
+        val left = leftMs() ?: 0
+        val longer = SLEEP_MINUTES.firstOrNull { it * 60_000L > left + JUST_STARTED_MS }
+        if (_state.value == Sleep.EndOfChapter || longer == null) turnOff() else startMinutes(longer)
     }
 
     fun turnOff() {
