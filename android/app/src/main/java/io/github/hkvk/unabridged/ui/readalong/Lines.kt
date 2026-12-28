@@ -27,13 +27,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
@@ -152,12 +156,31 @@ private suspend fun LazyListState.bring(index: Int, centre: Boolean, glides: Boo
     }
 }
 
-private fun Modifier.fadingEdges() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-    drawContent()
-    drawRect(
-        Brush.verticalGradient(0f to Color.Transparent, 0.1f to Color.Black, 0.84f to Color.Black, 1f to Color.Transparent),
-        blendMode = BlendMode.DstIn,
-    )
+/** Fades only the top and bottom edges in offscreen strips, leaving the middle drawn directly. */
+private fun Modifier.fadingEdges() = drawWithCache {
+    val topH = size.height * 0.1f
+    val bottomY = size.height * 0.84f
+    val bottomH = size.height - bottomY
+    val paint = Paint()
+    val topRect = Rect(0f, 0f, size.width, topH)
+    val bottomRect = Rect(0f, bottomY, size.width, size.height)
+    val topFade = Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = topH)
+    val bottomFade = Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = bottomY, endY = size.height)
+    onDrawWithContent {
+        if (topH > 0f) {
+            drawContext.canvas.withSaveLayer(topRect, paint) {
+                clipRect(bottom = topH) { this@onDrawWithContent.drawContent() }
+                drawRect(topFade, Offset.Zero, Size(size.width, topH), blendMode = BlendMode.DstIn)
+            }
+        }
+        clipRect(top = topH, bottom = bottomY) { this@onDrawWithContent.drawContent() }
+        if (bottomH > 0f) {
+            drawContext.canvas.withSaveLayer(bottomRect, paint) {
+                clipRect(top = bottomY) { this@onDrawWithContent.drawContent() }
+                drawRect(bottomFade, Offset(0f, bottomY), Size(size.width, bottomH), blendMode = BlendMode.DstIn)
+            }
+        }
+    }
 }
 
 /** Each line by its time, so the list stays put when text arrives above it. Two lines at one moment still differ. */
