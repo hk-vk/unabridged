@@ -74,8 +74,8 @@ fun NowPlayingScreen(
                     shape = Window(docked().inPx(density), motion.open, density)
                 }
                 .drawBehind {
-                    // See-through in the dock, where the page behind it is blurred.
-                    val solid = minOf(1f, 0.72f + motion.open * 0.9f)
+                    // See-through only over the dock's glass. Past its edge the page isn't blurred.
+                    val solid = minOf(1f, 0.72f + motion.open * 5.6f)
                     val top = colors.field.copy(alpha = solid)
                     val bottom = lerp(colors.field, colors.deep, motion.open).copy(alpha = solid)
                     drawRect(Brush.verticalGradient(0.45f to top, 1f to bottom))
