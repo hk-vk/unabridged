@@ -9,13 +9,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.hkvk.unabridged.Settings
+import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
-import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.chapterIndexAt
 import io.github.hkvk.unabridged.book.partPlaceAt
@@ -23,10 +24,10 @@ import io.github.hkvk.unabridged.book.positionOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
 const val SKIP_MS = 30_000L
@@ -53,8 +54,9 @@ data class NowPlaying(
  */
 class Playback(
     context: Context,
+    audible: Audible,
     covers: Covers,
-    private val library: Library,
+    books: Flow<List<Book>>,
     private val places: Places,
     private val settings: Settings,
     private val scope: CoroutineScope,
@@ -63,7 +65,7 @@ class Playback(
     val sleep = SleepTimer(SystemClock::elapsedRealtime)
     val undo = JumpUndo(scope)
 
-    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context))
+    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
             true,
@@ -96,7 +98,7 @@ class Playback(
     init {
         exo.addListener(ExoEvents())
         exo.setPlaybackSpeed(settings.speed.value)
-        scope.launch { library.books.filterNotNull().collect(::follow) }
+        scope.launch { books.collect(::follow) }
     }
 
     /** Loads a book at its saved place. A different book carries on playing if one already was. */
@@ -154,7 +156,7 @@ class Playback(
         places.finish(book)
     }
 
-    /** Keeps the open book in step with the library, and reopens the last one after a restart. */
+    /** Keeps the open book in step with the shelf, and reopens the last one after a restart. */
     private fun follow(books: List<Book>) {
         val current = _now.value?.book
         val fresh = books.find { it.id == (current?.id ?: settings.lastBookId) }

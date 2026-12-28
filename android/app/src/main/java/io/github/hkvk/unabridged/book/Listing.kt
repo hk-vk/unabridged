@@ -1,6 +1,8 @@
 package io.github.hkvk.unabridged.book
 
 import androidx.compose.runtime.Immutable
+import io.github.hkvk.unabridged.audible.AudibleBook
+import io.github.hkvk.unabridged.audible.Download
 
 /**
  * A book as the pages list it, whether or not its audio is on this phone. One
@@ -17,6 +19,9 @@ data class Listing(
     /** Null for a book that hasn't been started. */
     val place: Place?,
     val book: Book?,
+    /** The same book in the listener's Audible account, for those that come from there. */
+    val audible: AudibleBook? = null,
+    val download: Download? = null,
 ) {
     val inProgress: Boolean get() = place != null && !place.finished
 

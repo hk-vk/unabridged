@@ -14,7 +14,7 @@ import kotlinx.serialization.builtins.serializer
 @Serializable
 data class Place(val positionMs: Long, val updatedAt: Long, val finished: Boolean = false)
 
-/** Where the listener is in each book. */
+/** Where the listener is in each book, on this phone. */
 class Places(
     private val file: JsonFile<Map<String, Place>>,
     private val scope: CoroutineScope,
@@ -34,6 +34,11 @@ class Places(
         put(book.id, Place(positionMs.coerceIn(0, book.durationMs), now()))
 
     fun finish(book: Book) = put(book.id, Place(book.durationMs, now(), finished = true))
+
+    /** Begins a book at a [place] reached somewhere else, unless it was played here. */
+    fun startFrom(book: Book, place: Place) {
+        if (book.id !in _all.value) put(book.id, place)
+    }
 
     fun forget(id: String) = change { it - id }
 

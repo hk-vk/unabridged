@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -23,7 +24,7 @@ class BookActions(
     val chooseFiles: () -> Unit,
     val chooseFolder: () -> Unit,
 ) {
-    /** Opens the player, or says why the book can't be played yet. */
+    /** Opens the player, or what can be done to get the book. */
     fun open(listing: Listing) {
         val book = listing.book ?: return stage.sheet.showAbout(listing)
         app.playback.open(book)
@@ -36,6 +37,29 @@ class BookActions(
         app.playback.open(listing.book ?: return)
         app.playback.play()
     }
+
+    fun download(listing: Listing) {
+        listing.audible?.let { app.audible.downloads.start(it) }
+    }
+
+    fun pauseDownload(listing: Listing) {
+        listing.audible?.let { app.audible.downloads.pause(it.asin) }
+    }
+
+    fun removeDownload(listing: Listing) {
+        listing.audible?.let { app.accountWork.removeDownload(it.asin) }
+    }
+
+    /** Whether the book came from the account, where it stays. */
+    fun isDownload(book: Book): Boolean = listingOf(book)?.audible != null
+
+    /** Takes the open book off the phone, or off the shelf when the listener added it. */
+    fun remove(book: Book) {
+        val listing = listingOf(book)
+        if (listing?.audible != null) removeDownload(listing) else app.remove(book)
+    }
+
+    private fun listingOf(book: Book): Listing? = app.shelf.value?.books?.find { it.id == book.id }
 
     fun addBooks() = stage.sheet.show(Sheet.AddBooks)
 

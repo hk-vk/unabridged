@@ -1,6 +1,7 @@
 package io.github.hkvk.unabridged.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
@@ -9,11 +10,11 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
+import io.github.hkvk.unabridged.ui.sheet.AccountBookSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
-import io.github.hkvk.unabridged.ui.sheet.NotOnPhoneSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
@@ -30,7 +31,13 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
     when (state.sheet) {
         Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
-        Sheet.NotOnPhone -> return NotOnPhoneSheet(state, state.about ?: return, pageColors)
+        Sheet.AccountBook -> {
+            val shelf by app.shelf.collectAsStateWithLifecycle()
+            val book = shelf?.books?.find { it.id == state.about } ?: return
+            // Once it is here there is nothing left to choose.
+            LaunchedEffect(book.book) { if (book.book != null) state.hide() }
+            return AccountBookSheet(state, book, pageColors, actions)
+        }
         else -> Unit
     }
     val playing = now ?: return
@@ -45,14 +52,14 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
         Sheet.More -> MoreSheet(
-            state, playing.book, colors,
+            state, playing.book, colors, actions.isDownload(playing.book),
             onFinished = {
                 playback.markFinished()
                 stage.player.go(DOCKED)
             },
             onRemoved = {
                 stage.player.go(DOCKED)
-                app.remove(playing.book.id)
+                actions.remove(playing.book)
             },
         )
         else -> Unit

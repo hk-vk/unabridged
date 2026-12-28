@@ -21,7 +21,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.UnabridgedApp
-import io.github.hkvk.unabridged.account.listed
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -59,14 +58,11 @@ fun Pages(
     edges: PageEdges,
     actions: BookActions,
 ) {
-    val books by app.library.books.collectAsStateWithLifecycle()
-    val places by app.places.all.collectAsStateWithLifecycle()
+    val shelved by app.shelf.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
     val account by app.audible.account.collectAsStateWithLifecycle()
     val accountBooks by app.audible.library.books.collectAsStateWithLifecycle()
-    // Nothing to show for the blink it takes to read the library.
-    val onPhone = books ?: return
-    val shelf = remember(onPhone, places, accountBooks) { shelf(onPhone, places, accountBooks.orEmpty().map { it.listed() }) }
+    val shelf = shelved ?: return
     val whyEmpty = when {
         account !is Account.SignedIn -> Emptiness.SignedOut
         accountBooks == null -> Emptiness.FetchingAccount

@@ -2,12 +2,16 @@ package io.github.hkvk.unabridged
 
 import android.app.Application
 import android.content.Context
+import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Places
+import io.github.hkvk.unabridged.book.Shelf
+import io.github.hkvk.unabridged.book.shelf
 import io.github.hkvk.unabridged.importing.AudioDocuments
 import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
@@ -18,7 +22,18 @@ import io.github.hkvk.unabridged.sleepalert.SleepAlert
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val FIND_BOOK_MS = 5_000L
 
 /** Builds the parts of the app once and hands them out. */
 class UnabridgedApp : Application() {
@@ -34,7 +49,20 @@ class UnabridgedApp : Application() {
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
-    val playback by lazy { Playback(this, covers, library, places, settings, scope) }
+    val accountBooks by lazy { AccountBooks(audible, covers, places, scope) }
+
+    /** Everything the pages show. Null for the blink it takes to read the library. */
+    val shelf: StateFlow<Shelf?> by lazy {
+        combine(library.books, places.all, accountBooks.listings) { onPhone, places, account ->
+            onPhone?.let { shelf(it, places, account) }
+        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, null)
+    }
+
+    /** Everything that can be played. */
+    private val books by lazy {
+        combine(library.books.filterNotNull(), accountBooks.onPhone) { added, downloaded -> added + downloaded }
+    }
+    val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings) }
 
@@ -47,11 +75,16 @@ class UnabridgedApp : Application() {
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
     }
 
-    /** Takes a book off the shelf. Its files stay on the phone. */
-    fun remove(bookId: String) {
-        library.remove(bookId)
-        places.forget(bookId)
-        covers.delete(bookId)
+    /** Finds a book to play. One from the account takes a moment to turn up after a start. */
+    suspend fun findBook(id: String): Book? = withTimeoutOrNull(FIND_BOOK_MS) {
+        books.mapNotNull { all -> all.find { it.id == id } }.first()
+    }
+
+    /** Takes a book the listener added off the shelf. Its files stay on the phone. */
+    fun remove(book: Book) {
+        library.remove(book.id)
+        places.forget(book.id)
+        covers.delete(book.id)
     }
 }
 

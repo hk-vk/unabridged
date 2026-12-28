@@ -76,7 +76,7 @@ class PlayerService : MediaLibraryService() {
             controller: ControllerInfo,
             isForPlayback: Boolean,
         ): ListenableFuture<MediaItemsWithStartPosition> = app.scope.future {
-            val book = checkNotNull(app.settings.lastBookId?.let { app.library.find(it) }) { "No last book" }
+            val book = checkNotNull(app.settings.lastBookId?.let { app.findBook(it) }) { "No last book" }
             if (isForPlayback) app.playback.open(book)
             val position = app.places.startOf(book)
             val index = book.chapterIndexAt(position)

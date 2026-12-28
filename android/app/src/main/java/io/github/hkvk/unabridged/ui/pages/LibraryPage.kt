@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.ui.BookActions
 
 @Composable

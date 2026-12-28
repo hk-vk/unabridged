@@ -23,7 +23,7 @@ class MainActivity : ComponentActivity() {
     private var connection: ListenableFuture<MediaController>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen().setKeepOnScreenCondition { app.library.books.value == null }
+        installSplashScreen().setKeepOnScreenCondition { app.shelf.value == null }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) follow(intent)

@@ -43,11 +43,9 @@ fun BookRow(book: Listing, onClick: () -> Unit) = Row(
     }
 }
 
-const val NOT_ON_PHONE = "Not on this phone"
-
 /** "44%, 6 hr 12 min left", or the length of a book not started. */
 fun progressNote(book: Listing, speed: Float): String = when {
-    book.book == null -> NOT_ON_PHONE
+    book.book == null -> downloadNote(book.download)
     book.place == null -> spokenTime((book.lengthMs / speed).roundToLong())
     book.place.finished -> "Finished"
     else -> "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"

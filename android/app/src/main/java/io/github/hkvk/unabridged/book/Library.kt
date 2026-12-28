@@ -11,10 +11,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 
-/**
- * Every book the listener has, newest first. The screens and the player only
- * know [Book], so another source, such as Audible, joins by adding its books here.
- */
+/** The books the listener added from this phone, newest first. */
 class Library(
     private val file: JsonFile<List<Book>>,
     private val scope: CoroutineScope,
@@ -31,8 +28,6 @@ class Library(
     }
 
     suspend fun loaded(): List<Book> = books.filterNotNull().first()
-
-    suspend fun find(id: String): Book? = loaded().find { it.id == id }
 
     /** Adds books, replacing any that are already here so their files are found again. */
     suspend fun add(added: List<Book>) {

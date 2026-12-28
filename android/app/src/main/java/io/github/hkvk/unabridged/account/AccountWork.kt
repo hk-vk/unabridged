@@ -22,6 +22,8 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     /** Looks for new books. Without a connection the known ones still show, so that is nothing to report. */
     fun refresh() = run(quietly = Problem.Offline) { audible.library.refresh() }
 
+    fun removeDownload(asin: String) = run { audible.downloads.delete(asin) }
+
     private fun run(quietly: Problem? = null, work: suspend () -> Unit) {
         scope.launch {
             try {

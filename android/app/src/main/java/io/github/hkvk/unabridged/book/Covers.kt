@@ -68,6 +68,12 @@ class Covers(
         picture(id)?.let { decode(it, 64) }?.let(::colorOf)?.also { colors[id] = it }
     }
 
+    /** Saves a fetched cover for the media controls, which can't ask for one, and returns its characteristic colour. */
+    suspend fun keep(id: String): Int = withContext(Dispatchers.IO) {
+        if (!file(id).exists()) fetch(id)?.copyTo(file(id), overwrite = true)
+        color(id) ?: Color.Gray.toArgb()
+    }
+
     fun delete(id: String) {
         file(id).delete()
     }

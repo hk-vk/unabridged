@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.timeLeft
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
@@ -47,12 +48,12 @@ fun BookCard(
     speed: Float,
     playing: Boolean,
     offset: () -> Float,
-    onOpen: () -> Unit,
-    onPlay: () -> Unit,
+    actions: BookActions,
     modifier: Modifier = Modifier,
 ) {
     val colors = rememberBookColors(book)
     val onPhone = book.book != null
+    val downloadable = book.audible?.downloadable == true
     val shape = RoundedCornerShape(32.dp)
     Box(
         modifier
@@ -67,7 +68,7 @@ fun BookCard(
             .clip(shape)
             .background(Brush.verticalGradient(0.4f to colors.field, 1f to colors.deep))
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
-            .clickable(onClickLabel = "Open ${book.title}", onClick = onOpen),
+            .clickable(onClickLabel = "Open ${book.title}", onClick = { actions.open(book) }),
     ) {
         rememberCover(book.id, LARGE_COVER)?.let { cover ->
             Image(
@@ -89,20 +90,22 @@ fun BookCard(
             )
         }
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-            Column(Modifier.padding(end = if (onPhone) 72.dp else 0.dp)) {
+            Column(Modifier.padding(end = if (onPhone || downloadable) 72.dp else 0.dp)) {
                 Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
             ChapterBar(book.chapters, { book.positionMs }, colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp))
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.onField, maxLines = 1)
-                if (!onPhone) Text(NOT_ON_PHONE, Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1)
+                if (!onPhone) Text(downloadNote(book.download), Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
         }
-        if (onPhone) PlayButton(
-            playing, colors, onPlay, buttonSize = 60, iconSize = 27,
-            Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp),
-            label = (if (playing) "Pause " else "Play ") + book.title,
-        )
+        val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
+        if (onPhone) {
+            val label = (if (playing) "Pause " else "Play ") + book.title
+            PlayButton(playing, colors, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
+        } else if (downloadable) {
+            DownloadButton(book, colors, actions, corner)
+        }
     }
 }

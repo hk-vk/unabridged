@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
@@ -60,8 +61,7 @@ fun HomePage(
                 speed,
                 playing = now?.playing == true && now.book.id == book.id,
                 offset = { page - (cards.currentPage + cards.currentPageOffsetFraction) },
-                onOpen = { actions.open(book) },
-                onPlay = { actions.playOrPause(book) },
+                actions,
             )
         }
     }

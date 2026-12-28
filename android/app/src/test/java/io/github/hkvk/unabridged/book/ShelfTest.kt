@@ -1,8 +1,6 @@
-package io.github.hkvk.unabridged.ui.pages
+package io.github.hkvk.unabridged.book
 
 import io.github.hkvk.unabridged.MINUTE
-import io.github.hkvk.unabridged.book.Listing
-import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.testBook
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

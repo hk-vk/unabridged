@@ -1,10 +1,6 @@
-package io.github.hkvk.unabridged.ui.pages
+package io.github.hkvk.unabridged.book
 
 import androidx.compose.runtime.Immutable
-import io.github.hkvk.unabridged.book.Book
-import io.github.hkvk.unabridged.book.Listing
-import io.github.hkvk.unabridged.book.Place
-import io.github.hkvk.unabridged.book.listed
 
 private const val NEW_CARDS = 6
 private const val MOST_CARDS = 12
