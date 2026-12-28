@@ -1,22 +1,17 @@
 package io.github.hkvk.unabridged.ui.readalong
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.audible.Download
@@ -29,8 +24,10 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.QuietButton
+import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.kit.pressable
+import io.github.hkvk.unabridged.ui.kit.forButtons
 import io.github.hkvk.unabridged.ui.loading.Skeleton
 import io.github.hkvk.unabridged.ui.loading.TextBlock
 
@@ -51,11 +48,11 @@ fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, colors: Book
             is ReadAlongState.NeedsSpeech -> NeedsSpeech(state, does, colors)
             is ReadAlongState.NotInLanguage -> {
                 Line("Read along isn’t available for books in ${state.language} yet", colors)
-                Choice("This book isn’t in ${state.language}", colors, main = false, does.chooseLanguage)
+                QuietButton("This book isn’t in ${state.language}", colors = colors.forButtons(), onClick = does.chooseLanguage)
             }
             is ReadAlongState.Reading -> {
                 Line(state.note ?: "Transcribing this chapter", colors)
-                if (state.stuck) Choice("Try again", colors, main = true, does.tryAgain)
+                if (state.stuck) SolidButton("Try again", colors = colors.forButtons(), onClick = does.tryAgain)
                 if (state.note == null && seen) LinesToCome(colors)
             }
         }
@@ -83,7 +80,7 @@ private fun NeedsBook(download: Download?, colors: BookColors, onDownload: () ->
         Progress(coming, colors)
     } else {
         Line("Audible only sends this book as a download", colors)
-        Choice(if (download == null) "Download the book" else "Go on with the download", colors, main = true, onDownload)
+        SolidButton(if (download == null) "Download the book" else "Go on with the download", colors = colors.forButtons(), onClick = onDownload)
     }
 }
 
@@ -99,8 +96,8 @@ private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, c
             Line(problemInWords(state.problem) ?: "Your phone writes the words down as you listen. Nothing leaves it.", colors)
             val left = ((1 - state.fraction) * model.megabytes).toInt()
             val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
-            Choice(add, colors, main = true) { does.addSpeech(model) }
-            Choice("This book isn’t in ${needs.language}", colors, main = false, does.chooseLanguage)
+            SolidButton(add, colors = colors.forButtons()) { does.addSpeech(model) }
+            QuietButton("This book isn’t in ${needs.language}", colors = colors.forButtons(), onClick = does.chooseLanguage)
         }
         ModelState.Ready -> Unit
     }
@@ -115,15 +112,6 @@ private fun problemInWords(problem: ModelProblem?): String? = when (problem) {
 
 @Composable
 private fun Line(text: String, colors: BookColors) = Text(text, Type.section, color = colors.onField)
-
-@Composable
-private fun Choice(label: String, colors: BookColors, main: Boolean, onClick: () -> Unit) = Box(
-    Modifier.pressable(onClick = onClick)
-        .background(if (main) colors.light else Color.White.copy(alpha = 0.1f), CircleShape)
-        .heightIn(min = 48.dp)
-        .padding(horizontal = 22.dp, vertical = 10.dp),
-    Alignment.Center,
-) { Text(label, Type.button, color = if (main) colors.deep else colors.onField) }
 
 @Composable
 private fun Progress(fraction: Float, colors: BookColors) = Box(

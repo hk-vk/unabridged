@@ -1,6 +1,7 @@
 package io.github.hkvk.unabridged.ui.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -149,7 +151,7 @@ fun Scrubber(
             AnimatedContent(
                 middle,
                 Modifier.weight(1f).padding(horizontal = 8.dp),
-                { fadeIn(tween(160)) togetherWith fadeOut(tween(80)) },
+                { fadeIn(tween(160)) togetherWith fadeOut(tween(80)) using SizeTransform(clip = false) },
                 Alignment.Center,
                 label = "under the wave",
             ) { shown ->
@@ -176,11 +178,13 @@ private fun Label(text: String, color: Color) = Text(text, Type.time, color = co
 private fun BackTo(now: NowPlaying, from: Long, color: Color, onUndo: () -> Unit) {
     val chapter = now.book.chapters.last { it.startMs <= from }
     val place = if (chapter == now.chapter) clockTime(from - chapter.startMs) else chapter.title
-    Box(
-        Modifier.pressable(onClick = onUndo).background(Color.White.copy(alpha = 0.18f), CircleShape)
-            .heightIn(min = 26.dp).padding(horizontal = 11.dp),
-        Alignment.Center,
-    ) { Text("Back to $place", Type.time, color = color, maxLines = 1) }
+    // Easier to hit than it looks.
+    Box(Modifier.requiredHeight(48.dp).pressable(onClick = onUndo), Alignment.Center) {
+        Box(
+            Modifier.background(Color.White.copy(alpha = 0.18f), CircleShape).heightIn(min = 26.dp).padding(horizontal = 11.dp),
+            Alignment.Center,
+        ) { Text("Back to $place", Type.time, color = color, maxLines = 1) }
+    }
 }
 
 @Composable

@@ -45,12 +45,12 @@ import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
+import io.github.hkvk.unabridged.ui.kit.QuietButton
 import io.github.hkvk.unabridged.ui.kit.SoftOut
+import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Swap
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.pages.PageEdges
-import io.github.hkvk.unabridged.ui.pages.QuietButton
-import io.github.hkvk.unabridged.ui.pages.SolidButton
 import io.github.hkvk.unabridged.ui.pages.fadeUnderStatusBar
 import io.github.hkvk.unabridged.ui.settings.SettingsTitle
 
@@ -152,8 +152,8 @@ private fun FirstChoice(
                 if (importing != null) {
                     Text(importing, Type.body, Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
                 }
-                SolidButton("Sign in to Audible", onSignIn)
-                QuietButton("Add books from this phone", onAddFiles)
+                SolidButton("Sign in to Audible", onClick = onSignIn)
+                QuietButton("Add books from this phone", onClick = onAddFiles)
             }
         }
     }

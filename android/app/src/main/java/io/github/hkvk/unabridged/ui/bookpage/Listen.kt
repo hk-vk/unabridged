@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -31,12 +30,14 @@ import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.BUTTON_HEIGHT
 import io.github.hkvk.unabridged.ui.kit.Icon
+import io.github.hkvk.unabridged.ui.kit.QuietButton
+import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pill
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
-import io.github.hkvk.unabridged.ui.pages.QuietButton
-import io.github.hkvk.unabridged.ui.pages.SolidButton
 
 /** The main button, the download beside it, and where the listener is. */
 @Composable
@@ -65,19 +66,20 @@ fun Listen(book: Listing, moment: BookMoment, does: BookPageActions) = Column(
 
 @Composable
 private fun MainButton(book: Listing, moment: BookMoment, does: BookPageActions, modifier: Modifier) {
-    val colors = LocalPageColors.current
-    val shape = Modifier.background(colors.solid, CircleShape).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
-    val inside = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally)
-    if (moment.gettingReady) {
-        Row(modifier.semantics { liveRegion = LiveRegionMode.Polite }.then(shape), inside, Alignment.CenterVertically) {
-            WorkingArc(colors.onSolid, size = 20.dp)
-            Text("Getting ready", Type.button, color = colors.onSolid)
+    if (!moment.gettingReady) {
+        val label = if (moment.playing) "Pause" else playLabel(book)
+        return SolidButton(label, modifier, icon = if (moment.playing) R.drawable.ic_pause else R.drawable.ic_play) {
+            if (moment.playing) does.pause() else does.play(null)
         }
-        return
     }
-    Row(modifier.pressable { if (moment.playing) does.pause() else does.play(null) }.then(shape), inside, Alignment.CenterVertically) {
-        Icon(if (moment.playing) R.drawable.ic_pause else R.drawable.ic_play, colors.onSolid, 20.dp)
-        Text(if (moment.playing) "Pause" else playLabel(book), Type.button, color = colors.onSolid)
+    val colors = LocalPageColors.current
+    Row(
+        modifier.semantics { liveRegion = LiveRegionMode.Polite }.pill(colors.solid),
+        Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+        Alignment.CenterVertically,
+    ) {
+        WorkingArc(colors.onSolid, size = 20.dp)
+        Text("Getting ready", Type.button, color = colors.onSolid)
     }
 }
 
@@ -94,7 +96,7 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
         download is Download.Paused -> Modifier.pressable("Carry on downloading", onClick = does.download)
         else -> Modifier.pressable("Download", onClick = does.download)
     }
-    Box(press.size(56.dp).background(colors.fill, CircleShape), Alignment.Center) {
+    Box(press.size(BUTTON_HEIGHT).background(colors.fill, CircleShape), Alignment.Center) {
         val fraction = when (download) {
             is Download.Waiting -> download.fraction
             is Download.Running -> download.fraction
@@ -118,10 +120,10 @@ fun NotYours(buying: Buying, does: BookPageActions) = Column(
     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
     Arrangement.spacedBy(10.dp),
 ) {
-    SolidButton("Buy on Audible", does.buy)
+    SolidButton("Buy on Audible", onClick = does.buy)
     when (buying) {
         Buying.No -> Unit
-        Buying.Went -> QuietButton("I bought it", does.checkBought)
+        Buying.Went -> QuietButton("I bought it", onClick = does.checkBought)
         Buying.Checking -> QuietButton("Checking…") {}
     }
 }

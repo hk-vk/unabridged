@@ -21,9 +21,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.QuietButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
-import io.github.hkvk.unabridged.ui.pages.QuietButton
 import kotlinx.coroutines.launch
 
 /** The way back from a browser that has no button for it. Reads the clipboard only when asked to. */

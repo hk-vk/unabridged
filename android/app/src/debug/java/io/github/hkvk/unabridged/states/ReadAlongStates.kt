@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
@@ -16,7 +14,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -135,5 +132,5 @@ private fun Searched(words: String) = Card {
 @Composable
 private fun Options() {
     Voiced(ReadingLook())
-    ReadingSheet(rememberSheet(Sheet.Reading), LocalContext.current.app.readAlong.choices, ReadingBook("made-up", {}, {}), colors.forSheet())
+    ReadingSheet(rememberSheet(Sheet.Reading), LocalContext.current.app.readAlong.choices, ReadingBook("made-up") {}, colors.forSheet())
 }

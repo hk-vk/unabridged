@@ -1,12 +1,10 @@
 package io.github.hkvk.unabridged.ui.explore
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -15,16 +13,12 @@ import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.audible.Genre
@@ -34,8 +28,8 @@ import io.github.hkvk.unabridged.audible.languagesOf
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
+import io.github.hkvk.unabridged.ui.kit.ChoiceButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.LibrarySkeleton
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.acrossPadding
@@ -100,17 +94,9 @@ fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: 
 /** One choice out of a few, in a row that scrolls when they don't fit. */
 @Composable
 private fun <T> Chips(choices: List<T>, chosen: T, name: (T) -> String, onChoose: (T) -> Unit) {
-    val colors = LocalPageColors.current
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(choices) { choice ->
-            val isChosen = choice == chosen
-            Box(
-                Modifier.pressable(role = Role.RadioButton) { onChoose(choice) }
-                    .semantics { selected = isChosen }
-                    .background(if (isChosen) colors.solid else colors.fill, CircleShape)
-                    .heightIn(min = 48.dp).padding(horizontal = 18.dp),
-                Alignment.Center,
-            ) { Text(name(choice), Type.button, color = if (isChosen) colors.onSolid else colors.ink, maxLines = 1) }
+            ChoiceButton(name(choice), choice == chosen, side = 20.dp) { onChoose(choice) }
         }
     }
 }

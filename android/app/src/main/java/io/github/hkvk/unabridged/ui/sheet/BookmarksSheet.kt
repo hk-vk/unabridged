@@ -1,7 +1,6 @@
 package io.github.hkvk.unabridged.ui.sheet
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +23,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
 
 /** What the bookmark sheets can do with a bookmark. */
@@ -108,5 +108,5 @@ private fun BookmarkRow(bookmark: Bookmark, colors: SheetColors, onPlay: () -> U
 private fun RemovedRow(colors: SheetColors, onUndo: () -> Unit) =
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Text("Bookmark removed", Type.row, color = colors.text.copy(alpha = 0.72f))
-        Box(Modifier.pressable(onClick = onUndo).size(64.dp, 48.dp), Alignment.CenterEnd) { Text("Undo", Type.button, color = colors.text) }
+        TextButton("Undo", color = colors.text, onClick = onUndo)
     }

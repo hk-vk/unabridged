@@ -1,7 +1,6 @@
 package io.github.hkvk.unabridged.ui.bookpage
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +32,7 @@ import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.Skeleton
 import io.github.hkvk.unabridged.ui.loading.TextBlock
@@ -53,7 +53,7 @@ fun Summary(paragraphs: List<String>, missing: Missing?, onTryAgain: () -> Unit)
         is Missing.NotFetched -> {
             val why = missing.problem?.inWords() ?: "The summary shows once you have a connection."
             Text(why, Type.body, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, LocalPageColors.current.soft)
-            if (missing.problem != null) MoreButton("Try again", onTryAgain)
+            if (missing.problem != null) TextButton("Try again", onClick = onTryAgain)
         }
         null -> Unit
     }
@@ -70,12 +70,7 @@ private fun SummaryText(text: String) {
         overflow = TextOverflow.Ellipsis,
         maxLines = if (whole) Int.MAX_VALUE else SHORT_SUMMARY,
     )
-    if (isLong) MoreButton(if (whole) "Show less" else "Read more") { whole = !whole }
-}
-
-@Composable
-fun MoreButton(label: String, onClick: () -> Unit) = Box(Modifier.pressable(onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) {
-    Text(label, Type.button, color = LocalPageColors.current.accent)
+    if (isLong) TextButton(if (whole) "Show less" else "Read more") { whole = !whole }
 }
 
 @Composable

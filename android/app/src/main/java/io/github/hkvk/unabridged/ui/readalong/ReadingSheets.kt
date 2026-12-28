@@ -2,7 +2,6 @@ package io.github.hkvk.unabridged.ui.readalong
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,11 +12,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -35,7 +31,9 @@ import io.github.hkvk.unabridged.readalong.ReadingFont
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.LetterButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.sheet.forButtons
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.SheetColors
 import io.github.hkvk.unabridged.ui.sheet.SheetHost
@@ -53,7 +51,7 @@ fun ReadingLook.textStyle(): TextStyle = Type.readLine.copy(
     fontSize = (READING_SIZES[size] * if (style == LineStyle.Sentences) SENTENCE_SP else LINE_SP).sp,
 )
 
-/** Without a [book] in the player there is nothing to search and no spoken language to ask about. */
+/** Without a [book] in the player there is no spoken language to ask about. */
 @Composable
 fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?, colors: SheetColors) {
     val look by choices.look.collectAsStateWithLifecycle()
@@ -62,10 +60,10 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item {
                 Row(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
-                    SizeButton("Smaller text", 17f, look.size > 0, colors, Modifier.weight(1f)) {
+                    LetterButton("Smaller text", 17f, look.size > 0, Modifier.weight(1f), colors.forButtons()) {
                         choices.setLook(look.copy(size = look.size - 1))
                     }
-                    SizeButton("Larger text", 27f, look.size < READING_SIZES.lastIndex, colors, Modifier.weight(1f)) {
+                    LetterButton("Larger text", 27f, look.size < READING_SIZES.lastIndex, Modifier.weight(1f), colors.forButtons()) {
                         choices.setLook(look.copy(size = look.size + 1))
                     }
                 }
@@ -85,7 +83,6 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
                 OneOf(font.label, font.note, font == look.font, colors, style) { choices.setLook(look.copy(font = font)) }
             }
             if (book != null) item {
-                OneOf("Search the text", null, false, colors, role = Role.Button, onClick = book.onSearch)
                 OneOf("Spoken language", (languages[book.id] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = book.onLanguage)
             }
         }
@@ -93,7 +90,7 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
 }
 
 /** What the listener can do with the text of the book in the player. */
-class ReadingBook(val id: String, val onSearch: () -> Unit, val onLanguage: () -> Unit)
+class ReadingBook(val id: String, val onLanguage: () -> Unit)
 
 @Composable
 private fun Label(text: String, colors: SheetColors) =
@@ -115,15 +112,6 @@ fun LanguageSheet(state: SheetState, choices: ReadingChoices, bookId: String, co
         }
     }
 }
-
-@Composable
-private fun SizeButton(label: String, size: Float, enabled: Boolean, colors: SheetColors, modifier: Modifier, onClick: () -> Unit) = Box(
-    (if (enabled) modifier.pressable(label, onClick = onClick) else modifier.semantics { contentDescription = label })
-        .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-        .background(colors.fill, RoundedCornerShape(20.dp))
-        .heightIn(min = 60.dp),
-    Alignment.Center,
-) { Text("A", Type.section.copy(fontSize = size.sp), color = colors.text) }
 
 @Composable
 private fun OneOf(

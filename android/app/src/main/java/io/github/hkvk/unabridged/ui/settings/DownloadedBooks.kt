@@ -3,7 +3,6 @@ package io.github.hkvk.unabridged.ui.settings
 import android.content.Context
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,10 +23,10 @@ import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
-import io.github.hkvk.unabridged.ui.bookpage.MoreButton
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.TextButton
 
 /** An Audible book that is whole on this phone. */
 data class DownloadedBook(val id: String, val title: String, val bytes: Long)
@@ -56,7 +55,7 @@ fun DownloadedBooksPage(books: List<DownloadedBook>, onBack: () -> Unit, onRemov
                 Type.body, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp), soft,
             )
         }
-        if (books.size > 1) item { Box(Modifier.padding(horizontal = 20.dp)) { MoreButton("Remove all downloads", onRemoveAll) } }
+        if (books.size > 1) item { TextButton("Remove all downloads", Modifier.padding(horizontal = 20.dp), onClick = onRemoveAll) }
         items(books, key = { it.id }) { book ->
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),

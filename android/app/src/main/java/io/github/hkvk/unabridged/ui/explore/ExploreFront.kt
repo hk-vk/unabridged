@@ -37,14 +37,15 @@ import io.github.hkvk.unabridged.audible.ReleaseOrder
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
+import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.ExploreSkeleton
 import io.github.hkvk.unabridged.ui.pages.CoverTile
 import io.github.hkvk.unabridged.ui.pages.Explained
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.PageHeader
-import io.github.hkvk.unabridged.ui.pages.SolidButton
 
 /** The store's front page: a pick, what is new, what is popular, and the genres. */
 @Composable
@@ -113,9 +114,7 @@ private fun ShelfHead(title: String, onSeeAll: (() -> Unit)? = null) = Row(
 ) {
     Text(title, Type.section, Modifier.weight(1f).semantics { heading() })
     if (onSeeAll != null) {
-        Box(Modifier.pressable("See all, $title", onClick = onSeeAll).heightIn(min = 48.dp).padding(horizontal = 12.dp), Alignment.Center) {
-            Text("See all", Type.button, color = LocalPageColors.current.accent)
-        }
+        TextButton("See all", Modifier.padding(horizontal = 12.dp), says = "See all, $title", onClick = onSeeAll)
     }
 }
 
@@ -135,9 +134,9 @@ private fun GenreButton(genre: Genre, modifier: Modifier, onClick: () -> Unit) {
 fun NoStore(problem: Problem, actions: BookActions, onTryAgain: () -> Unit) {
     if (problem == Problem.SignedOut) {
         Explained("Sign in to explore", "New releases, popular books and genres come from your Audible account.") {
-            SolidButton("Sign in to Audible", actions::signIn)
+            SolidButton("Sign in to Audible", onClick = actions::signIn)
         }
     } else {
-        Explained("Explore isn’t here yet", problem.inWords()) { SolidButton("Try again", onTryAgain) }
+        Explained("Explore isn’t here yet", problem.inWords()) { SolidButton("Try again", onClick = onTryAgain) }
     }
 }

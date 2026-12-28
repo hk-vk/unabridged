@@ -36,6 +36,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.Ambience
 import io.github.hkvk.unabridged.ui.pages.PageEdges
@@ -106,7 +107,7 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
             }
             if (allChapters || shown.count() < book.chapters.size) {
                 item(key = "all chapters") {
-                    Line { MoreButton(if (allChapters) "Show fewer" else "All ${book.chapters.size} chapters") { allChapters = !allChapters } }
+                    Line { TextButton(if (allChapters) "Show fewer" else "All ${book.chapters.size} chapters") { allChapters = !allChapters } }
                 }
             }
         }

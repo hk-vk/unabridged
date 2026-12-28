@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
@@ -27,7 +26,7 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.kit.pressable
+import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.loading.LibrarySkeleton
 
 @Composable
@@ -98,7 +97,7 @@ private fun FilterNote(filter: Filter, count: Int, onShowAll: () -> Unit) = Row(
 ) {
     val colors = LocalPageColors.current
     Text("${filter.label}, $count ${if (count == 1) "book" else "books"}", Type.body, Modifier.weight(1f), colors.soft)
-    Box(Modifier.pressable(onClick = onShowAll).heightIn(min = 48.dp), Alignment.Center) { Text("Show all", Type.button, color = colors.accent) }
+    TextButton("Show all", onClick = onShowAll)
 }
 
 /** Reaches over the grid's side padding, for rows that bring their own. */

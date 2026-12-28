@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.playback.Playback
@@ -27,6 +28,7 @@ import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.readalong.Lines
 import io.github.hkvk.unabridged.ui.readalong.Offer
@@ -71,6 +73,9 @@ fun ReadAlong(
                 )
                 val hasWords by remember(reading.text) { derivedStateOf { reading.text.covers(head.positionMs) } }
                 if (!hasWords) Waiting(reading.note ?: "Catching up…", colors, Modifier.align(Alignment.BottomCenter))
+                Box(Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 14.dp).background(colors.field, CircleShape)) {
+                    IconButton(R.drawable.ic_search, "Search the text", colors.onField, { motion.searching = true }, iconSize = 21.dp)
+                }
             } else {
                 val does = with(app.readAlong) { OfferActions(::downloadBook, models::download, onLanguage, ::tryAgain) }
                 Offer(state, does, seen, colors, Modifier.padding(start = layout.left.dp, end = layout.left.dp, top = 34.dp))

@@ -20,9 +20,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.QuietButton
+import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.pages.QuietButton
-import io.github.hkvk.unabridged.ui.pages.SolidButton
 
 /** How long the last step stays when the books take their time. After that the library shows them coming. */
 const val SIGN_IN_HOLD_MS = 2_500L
@@ -94,7 +94,7 @@ fun SignInSteps(progress: SignInProgress, actions: SignInActions, modifier: Modi
                         }
                     }
                 }
-                if (wayOn != WayOn.ChooseStore) QuietButton("Cancel", actions.cancel)
+                if (wayOn != WayOn.ChooseStore) QuietButton("Cancel", onClick = actions.cancel)
             }
         }
     }

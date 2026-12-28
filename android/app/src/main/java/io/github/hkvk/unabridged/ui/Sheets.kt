@@ -74,13 +74,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val speed by app.settings.speed.collectAsStateWithLifecycle()
             ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
         }
-        Sheet.Reading -> {
-            val search = {
-                state.hide()
-                stage.player.searching = true
-            }
-            ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id, search) { state.show(Sheet.Language) }, colors)
-        }
+        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)
