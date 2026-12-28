@@ -41,8 +41,13 @@ fun rememberBookColors(book: Book): BookColors = remember(book.coverColor) { Boo
 @Composable
 fun rememberBookColors(listing: Listing): BookColors {
     listing.book?.let { return rememberBookColors(it) }
+    return rememberBookColors(listing.id)
+}
+
+@Composable
+fun rememberBookColors(bookId: String): BookColors {
     val covers = LocalContext.current.app.covers
-    val known by produceState(covers.knownColor(listing.id), listing.id) { value = covers.color(listing.id) }
+    val known by produceState(covers.knownColor(bookId), bookId) { value = covers.color(bookId) }
     val arrived by animateFloatAsState(if (known == null) 0f else 1f, tween(COVER_FADE_MS), label = "book colours")
     val own = remember(known) { known?.let { BookColors.from(Color(it)) } } ?: return unknownColors
     return if (arrived == 1f) own else mix(unknownColors, own, arrived)

@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.account.bookId
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -30,6 +31,8 @@ import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Stage
 import io.github.hkvk.unabridged.ui.dock.DockFold
 import io.github.hkvk.unabridged.ui.dock.Tab
+import io.github.hkvk.unabridged.ui.explore.ExploreState
+import io.github.hkvk.unabridged.ui.explore.Exploring
 import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 import kotlinx.coroutines.CoroutineScope
@@ -40,19 +43,22 @@ private val NO_BOOKS = Shelf(emptyList())
 
 /** Where the pages are scrolled to, kept while another one shows. */
 @Stable
-class PagesState(val home: LazyListState, val library: LazyGridState, private val scope: CoroutineScope) {
+class PagesState(val home: LazyListState, val library: LazyGridState, private val explore: ExploreState, private val scope: CoroutineScope) {
+    /** Takes the pages back to where they begin. */
     fun scrollToTop() {
+        explore.closeShelf()
+        scope.launch { explore.list.animateScrollToItem(0) }
         scope.launch { home.animateScrollToItem(0) }
         scope.launch { library.animateScrollToItem(0) }
     }
 }
 
 @Composable
-fun rememberPagesState(): PagesState {
+fun rememberPagesState(explore: ExploreState): PagesState {
     val home = rememberLazyListState()
     val library = rememberLazyGridState()
     val scope = rememberCoroutineScope()
-    return remember { PagesState(home, library, scope) }
+    return remember { PagesState(home, library, explore, scope) }
 }
 
 @Composable
@@ -86,7 +92,9 @@ fun Pages(
         drawContent()
     }
     Box(Modifier.fillMaxSize().layerBackdrop(colorsBehind)) {
-        Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }
+        val pick = stage.explore.front.value?.picks?.firstOrNull()?.book?.bookId
+        if (stage.dock.tab == Tab.Explore && pick != null) Ambience(remember(pick) { listOf(pick) }) { 0f }
+        else Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }
     }
     val density = LocalDensity.current.density
     val fold = remember(stage, density) { DockFold(stage.dock, density) }
@@ -98,6 +106,7 @@ fun Pages(
         Showing(dock.tab == Tab.Library && !dock.searching) {
             LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh)
         }
+        Showing(dock.tab == Tab.Explore && !dock.searching) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
         Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, edges, colorsBehind, actions, showsRefresh) }
     }
 }

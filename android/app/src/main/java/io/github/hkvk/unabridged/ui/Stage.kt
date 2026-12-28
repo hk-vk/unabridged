@@ -12,6 +12,7 @@ import androidx.core.view.WindowCompat
 import io.github.hkvk.unabridged.ui.bookpage.BookPageMotion
 import io.github.hkvk.unabridged.ui.dock.DockMotion
 import io.github.hkvk.unabridged.ui.dock.Tab
+import io.github.hkvk.unabridged.ui.explore.ExploreState
 import io.github.hkvk.unabridged.ui.kit.FollowBack
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PLAYER
@@ -27,6 +28,7 @@ class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
     val player = PlayerMotion(scope)
     val sheet = SheetState(scope)
     val bookPage = BookPageMotion(scope)
+    val explore = ExploreState()
 
     /** Whether something lies over the pages and the book page. */
     val covered: Boolean get() = player.stage != DOCKED || sheet.isUp || settings.isOpen
@@ -43,6 +45,7 @@ class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
 fun BackSteps(stage: Stage) {
     val dock = stage.dock
     BackHandler(dock.tab != Tab.Home && !dock.searching) { dock.choose(Tab.Home) }
+    BackHandler(dock.tab == Tab.Explore && !dock.searching && stage.explore.shelf != null) { stage.explore.closeShelf() }
     BackHandler(dock.searching) { dock.choose(dock.tab) }
     FollowBack(stage.bookPage.isOpen, stage.bookPage::leanBack, stage.bookPage::close, stage.bookPage::stay)
     FollowBack(stage.player.stage != DOCKED, stage.player::leanBack, stage.player::back, stage.player::stay)

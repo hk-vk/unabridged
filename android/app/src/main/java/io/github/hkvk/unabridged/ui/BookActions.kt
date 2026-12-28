@@ -11,6 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.account.bookId
+import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
@@ -34,6 +37,14 @@ class BookActions(
 
     /** Opens the book's own page. */
     fun open(listing: Listing) = stage.bookPage.open(listing.id)
+
+    /** Opens the page of a book from the store, which is the listener's own page of it if they have it. */
+    fun open(book: BookDetails) = stage.bookPage.open(book)
+
+    /** Only a book the listener has can be more than looked at. */
+    fun showMore(book: BookDetails) {
+        app.shelf.value?.books?.find { it.id == book.bookId }?.let(::showMore)
+    }
 
     /** Brings up what else can be done with a book. */
     fun showMore(listing: Listing) = stage.sheet.showAbout(listing.id)
@@ -124,6 +135,8 @@ class BookActions(
     fun openSettings() = stage.settings.open()
 
     fun fetchAgain() = app.accountWork.refresh()
+
+    fun signIn() = if (app.audible.account.value == Account.SignedOut) stage.settings.open(SettingsScreen.SignIn) else signInAgain()
 
     /** Audible takes no new sign-in while it still holds the old one. */
     fun signInAgain() = app.accountWork.signOut { stage.settings.open(SettingsScreen.SignIn) }

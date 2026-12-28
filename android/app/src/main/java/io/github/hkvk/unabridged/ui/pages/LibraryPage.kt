@@ -102,7 +102,7 @@ private fun FilterNote(filter: Filter, count: Int, onShowAll: () -> Unit) = Row(
 }
 
 /** Reaches over the grid's side padding, for rows that bring their own. */
-private fun Modifier.acrossPadding(padding: Int) = layout { measurable, constraints ->
+fun Modifier.acrossPadding(padding: Int) = layout { measurable, constraints ->
     val extra = padding.dp.roundToPx()
     val placed = measurable.measure(constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth + 2 * extra))
     layout(constraints.maxWidth, placed.height) { placed.place(-extra, 0) }

@@ -69,6 +69,20 @@ private fun TileBlock(modifier: Modifier = Modifier) = Column(modifier) {
     TextBlock(Type.caption, 0.55f)
 }
 
+/** The shapes of ExploreFront. */
+@Composable
+fun ExploreSkeleton() = Skeleton(Modifier.fillMaxWidth().clipToBounds()) {
+    Column {
+        Box(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(300.dp).background(blockColor, RoundedCornerShape(32.dp)))
+        repeat(2) {
+            Box(Modifier.padding(start = 20.dp, top = 24.dp).height(48.dp), Alignment.CenterStart) { TextBlock(Type.section, 0.4f) }
+            Row(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).padding(start = 20.dp), Arrangement.spacedBy(12.dp)) {
+                repeat(6) { TileBlock(Modifier.width(132.dp)) }
+            }
+        }
+    }
+}
+
 /** Fills columns the way LibraryPage's grid does, inside the grid's own side padding. */
 @Composable
 fun LibrarySkeleton() = Skeleton(Modifier.fillMaxWidth()) {

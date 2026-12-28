@@ -22,6 +22,8 @@ import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.Stage
 import io.github.hkvk.unabridged.ui.dock.Tab
+import io.github.hkvk.unabridged.ui.explore.ExploreFront
+import io.github.hkvk.unabridged.ui.explore.ExploreState
 import io.github.hkvk.unabridged.ui.pages.Emptiness
 import io.github.hkvk.unabridged.ui.pages.HomePage
 import io.github.hkvk.unabridged.ui.pages.LibraryPage
@@ -73,6 +75,7 @@ fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolea
                 shelf, whyEmpty, null, 1f, edges, rememberLazyListState(), rememberPagerState { shelf.cards.size }, behind, actions, refreshing,
             )
             Tab.Library -> LibraryPage(shelf, whyEmpty, view, 1f, edges, rememberLazyGridState(), behind, actions, refreshing)
+            Tab.Explore -> ExploreFront(null, null, remember { ExploreState() }, edges, behind, actions) {}
             null -> SearchPage(shelf, whyEmpty, "", edges, behind, actions, refreshing)
         }
         Box(Modifier.fillMaxSize().pointerInput(Unit) {})

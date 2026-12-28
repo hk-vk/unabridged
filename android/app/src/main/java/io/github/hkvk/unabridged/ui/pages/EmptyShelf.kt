@@ -94,7 +94,7 @@ fun NothingKept(filter: Filter, actions: BookActions) {
 }
 
 @Composable
-private fun Explained(title: String, text: String, action: @Composable () -> Unit) =
+fun Explained(title: String, text: String, action: @Composable () -> Unit) =
     Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp), Arrangement.spacedBy(10.dp)) {
         Text(title, Type.section, Modifier.semantics { heading() })
         Text(text, Type.body, Modifier.padding(bottom = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, LocalPageColors.current.soft)

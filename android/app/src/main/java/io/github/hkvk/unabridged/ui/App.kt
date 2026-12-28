@@ -100,7 +100,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val now by playback.now.collectAsStateWithLifecycle()
     val head = rememberPlayHead(playback)
     val query = rememberTextFieldState()
-    val pages = rememberPagesState()
+    val pages = rememberPagesState(stage.explore)
     val actions = rememberBookActions(app, stage)
     val welcome = remember { WelcomeState() }
     FollowSignIn(app, stage, welcome)
@@ -145,7 +145,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     now?.let { playing ->
         val readAlong by app.readAlong.state.collectAsStateWithLifecycle()
         val layout = remember(width, height, top, bottom, density) {
-            playerLayout(width, height, top, bottom, density.fontScale, hasText = true)
+            playerLayout(width, height, top, bottom, density.fontScale)
         }
         remember(layout, dock) {
             stage.player.travel = PlayerTravel(dock.player(0f).top * density.density, layout.readTravel.coerceAtLeast(1f) * density.density)

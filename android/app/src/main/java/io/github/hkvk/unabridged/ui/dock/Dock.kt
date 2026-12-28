@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,7 +70,11 @@ private class TabLook(val name: String, @param:DrawableRes val icon: Int, @param
 private val looks = mapOf(
     Tab.Home to TabLook("Home", R.drawable.ic_home, R.drawable.ic_home_selected),
     Tab.Library to TabLook("Library", R.drawable.ic_library, R.drawable.ic_library_selected),
+    Tab.Explore to TabLook("Explore", R.drawable.ic_explore, R.drawable.ic_explore_selected),
 )
+
+/** Three names have to fit side by side on the narrowest phone, however large its text is. */
+private val LARGEST_NAME = 17.dp
 
 /** The floating tab bar and search, which share the bottom edge and trade width. */
 @Composable
@@ -176,7 +181,10 @@ private fun TabItem(tab: Tab, chosen: Boolean, tabWidth: Float, motion: DockMoti
         )
         Text(
             look.name,
-            Type.tab.copy(fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium),
+            Type.tab.copy(
+                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = with(LocalDensity.current) { minOf(Type.tab.fontSize.toDp(), LARGEST_NAME).toSp() },
+            ),
             Modifier.padding(top = 1.dp).graphicsLayer { alpha = (1 - motion.small * 3).coerceAtLeast(0f) },
             tint,
             maxLines = 1,

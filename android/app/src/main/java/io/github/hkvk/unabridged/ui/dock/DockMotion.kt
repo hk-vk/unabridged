@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class Tab { Home, Library }
+enum class Tab { Home, Library, Explore }
 
 /** The chosen tab, whether search is open, and how the dock moves between its shapes. */
 @Stable
