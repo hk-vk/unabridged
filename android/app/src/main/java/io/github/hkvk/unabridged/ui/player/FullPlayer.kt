@@ -19,7 +19,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
@@ -32,7 +31,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +49,6 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.lerp
 import io.github.hkvk.unabridged.ui.kit.part
-import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import kotlin.math.abs
@@ -143,29 +140,24 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
     }
     if (motion.stage == READING) {
         Row(
-            Modifier.fillMaxWidth().offset(y = (if (layout.sideBySide) layout.iconsTop else layout.readingCover.top + 4).dp).padding(end = 8.dp)
+            Modifier.fillMaxWidth().offset(y = (if (layout.sideBySide) layout.iconsTop else layout.readingCover.top - 8).dp).padding(end = 8.dp)
                 .graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
             Arrangement.End,
         ) {
-            Box(Modifier.pressable("Text options") { sheet.show(Sheet.Reading) }.size(48.dp), Alignment.Center) {
-                Text("Aa", Type.button, Modifier.clearAndSetSemantics {}, color)
-            }
             IconButton(R.drawable.ic_chevron_down, "Close read along", color, { motion.go(PLAYER) }, iconSize = 21.dp)
         }
     }
 }
 
-/** Where the title starts in read along, beside the small cover, and what the two buttons after it take. */
+/** Where the title starts in read along, beside the small cover. */
 private const val READING_TITLE_LEFT = 86f
-private const val READING_BUTTONS = 112f
 
 @Composable
 private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout, color: Color) {
     // Beside the cover it stays as it is.
     val reading = { if (layout.sideBySide) 0f else motion.reading }
-    // Read along puts its buttons at the end of this line. The words shrink on the way, so they get more of their own size.
-    val room = layout.left * 2 + layout.width - READING_TITLE_LEFT - READING_BUTTONS
-    fun edge(size: Float) = lerp(layout.width, room / size, reading())
+    // The words shrink on the way to read along, so more of them fit. Only the title has the close button beside it.
+    fun edge(size: Float, spare: Float) = lerp(layout.width, (layout.left * 2 + layout.width - READING_TITLE_LEFT - spare) / size, reading())
     Column(
         Modifier.offset(layout.left.dp, layout.titleTop.dp).width(layout.width.dp).graphicsLayer {
             if (layout.sideBySide) return@graphicsLayer
@@ -175,7 +167,7 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
     ) {
         BasicText(
             now.book.title,
-            Modifier.shrinking { 1 - reading() * 0.36f }.fadedPast { edge(0.64f) },
+            Modifier.shrinking { 1 - reading() * 0.36f }.fadedPast { edge(0.64f, spare = 56f) },
             Type.playerTitle.copy(color = color),
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
@@ -183,8 +175,8 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
         )
         val quiet = color.copy(alpha = 0.84f)
         Column(
-            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }.fadedPast { edge(0.87f) }
-                .graphicsLayer { translationY = reading() * -11 * density },
+            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }
+                .graphicsLayer { translationY = reading() * -11 * density }.fadedPast { edge(0.87f, spare = 20f) },
         ) {
             Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
             val second = now.problem ?: now.book.narrator.ifEmpty { null }?.let { "Read by $it" }

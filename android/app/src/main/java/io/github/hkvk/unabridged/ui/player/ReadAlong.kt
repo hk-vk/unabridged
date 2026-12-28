@@ -3,11 +3,13 @@ package io.github.hkvk.unabridged.ui.player
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.R
@@ -35,6 +38,7 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.readalong.Lines
 import io.github.hkvk.unabridged.ui.readalong.Offer
 import io.github.hkvk.unabridged.ui.readalong.OfferActions
@@ -99,9 +103,12 @@ fun ReadAlong(
                     layout.panelSide.dp, layout.panelHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
                 )
                 val hasWords by remember(reading.text) { derivedStateOf { reading.text.covers(head.positionMs) } }
-                if (!hasWords) Waiting(reading.note ?: "Catching up…", colors, Modifier.align(Alignment.BottomCenter))
-                // In the panel's own colour, so it only keeps the text from running through the icon.
-                Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp).background(colors.panel, CircleShape)) {
+                if (!hasWords) Waiting(reading.note ?: "Catching up…", colors, Modifier.align(Alignment.BottomStart))
+                // In the panel's own colour, so it only keeps the text from running through the buttons.
+                Row(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 14.dp).background(colors.panel, CircleShape)) {
+                    Box(Modifier.pressable("Text options", onClick = onLook).size(48.dp), Alignment.Center) {
+                        Text("Aa", Type.button, Modifier.clearAndSetSemantics {}, colors.onField)
+                    }
                     IconButton(R.drawable.ic_search, "Search the text", colors.onField, { motion.searching = true }, iconSize = 21.dp)
                 }
             } else {
@@ -117,6 +124,6 @@ fun ReadAlong(
 private fun Waiting(note: String, colors: BookColors, modifier: Modifier) = Text(
     note,
     Type.small,
-    modifier.padding(start = 72.dp, end = 72.dp, bottom = 22.dp).background(colors.field, CircleShape).padding(horizontal = 16.dp, vertical = 8.dp),
+    modifier.padding(start = 20.dp, end = 124.dp, bottom = 22.dp).background(colors.field, CircleShape).padding(horizontal = 16.dp, vertical = 8.dp),
     colors.onField,
 )
