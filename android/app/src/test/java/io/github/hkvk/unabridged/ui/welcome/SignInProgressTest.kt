@@ -25,6 +25,9 @@ class SignInProgressTest {
             signInProgress(Account.SignedOut, SignIn.Waiting(india, Problem.WrongPage)),
         )
         assertEquals(WayOn.OpenAgain, wayOn(null))
+        assertEquals(WayOn.OpenAgain, wayOn(Problem.NoBrowser))
+        assertEquals(WayOn.TryAgain, wayOn(Problem.Offline))
+        assertEquals(WayOn.TryAgain, wayOn(Problem.Busy))
         assertEquals(WayOn.ChooseStore, wayOn(Problem.WrongStore))
         assertEquals(WayOn.StartOver, wayOn(Problem.Other))
     }

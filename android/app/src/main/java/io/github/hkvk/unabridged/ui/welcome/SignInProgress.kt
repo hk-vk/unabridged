@@ -25,21 +25,24 @@ fun signInProgress(account: Account, signIn: SignIn): SignInProgress = when {
 
 /** The button that gets on from where a sign-in stands. */
 enum class WayOn(val label: String) {
+    TryAgain("Try again"),
     OpenAgain("Open Amazon again"),
     StartOver("Start again"),
     ChooseStore("Choose another store"),
 }
 
 fun wayOn(problem: Problem?): WayOn = when (problem) {
-    null, Problem.Offline, Problem.Busy, Problem.WrongPage -> WayOn.OpenAgain
+    Problem.Offline, Problem.Busy -> WayOn.TryAgain
+    null, Problem.WrongPage, Problem.NoBrowser -> WayOn.OpenAgain
     Problem.WrongStore -> WayOn.ChooseStore
     else -> WayOn.StartOver
 }
 
 fun signInWords(problem: Problem): String = when (problem) {
-    Problem.Offline -> "The connection was lost before Audible could finish. Open Amazon again when you are online."
-    Problem.Busy -> "Audible is busy. Open Amazon again in a minute."
+    Problem.Offline -> "The connection was lost before Audible could finish. Try again when you are online."
+    Problem.Busy -> "Audible is busy. Try again in a minute."
     Problem.WrongPage -> "That isn't the page Amazon ends on. Sign in first, then come back from the page that can't be found."
     Problem.WrongStore -> "Your account belongs to another Audible store."
+    Problem.NoBrowser -> "This phone has no web browser to open Amazon's page in. Install one, then open Amazon again."
     else -> "That sign-in didn't work. It may have taken too long. Start again for a fresh page."
 }

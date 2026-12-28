@@ -41,6 +41,10 @@ finish signing in" and a tick at the top; pressing either has the browser hand
 over the page's address. Browsers without such buttons leave one way: copy the
 address and paste it into the app, which calls `finishSignIn`.
 
+After `Problem.Offline` or `Problem.Busy`, `retrySignIn` finishes with the same
+address, which is held in memory only. `Problem.NoBrowser` means nothing on the
+phone can open the page.
+
 When a call fails with `Problem.SignedOut`, Audible no longer accepts the
 sign-in: offer signing in again, which is `signOut()` and then `startSignIn`.
 

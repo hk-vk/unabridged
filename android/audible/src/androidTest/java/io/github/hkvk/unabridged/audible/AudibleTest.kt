@@ -82,6 +82,19 @@ class AudibleTest {
     }
 
     @Test
+    fun aBusyAudibleCanBeAskedAgainWithTheSameAddress() = test {
+        val audible = start()
+        audible.account.first { it == Account.SignedOut }
+        audible.begin(america)
+        fake.answers["/auth/register"] = MockResponse(code = 503)
+        audible.finishSignIn(REDIRECT).join()
+        assertEquals(SignIn.Waiting(america, Problem.Busy), audible.signIn.value)
+        fake.answers.remove("/auth/register")
+        audible.retrySignIn().join()
+        assertEquals(Account.SignedIn("Example Owner", america), audible.account.value)
+    }
+
+    @Test
     fun anAttemptGoesOnAfterAndroidClosedTheApp() = test {
         val before = start()
         before.account.first { it == Account.SignedOut }

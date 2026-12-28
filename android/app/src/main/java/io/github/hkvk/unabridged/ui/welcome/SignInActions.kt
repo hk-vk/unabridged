@@ -13,6 +13,7 @@ class SignInActions(
     val suggested: Store,
     val open: (Store) -> Unit,
     val openAgain: () -> Unit,
+    val tryAgain: () -> Unit,
     val startOver: (Store) -> Unit,
     val cancel: () -> Unit,
     val finish: (address: String) -> Unit,
@@ -25,6 +26,7 @@ fun rememberSignInActions(audible: Audible, activity: Activity): SignInActions =
         audible.suggestedStore,
         open = { audible.startSignIn(activity, it) },
         openAgain = { audible.reopenSignIn(activity) },
+        tryAgain = { audible.retrySignIn() },
         startOver = {
             audible.cancelSignIn()
             audible.startSignIn(activity, it)

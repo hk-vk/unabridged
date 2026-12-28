@@ -85,6 +85,7 @@ fun SignInSteps(progress: SignInProgress, actions: SignInActions, modifier: Modi
                 val wayOn = wayOn(inBrowser.problem)
                 SolidButton(wayOn.label) {
                     when (wayOn) {
+                        WayOn.TryAgain -> actions.tryAgain()
                         WayOn.OpenAgain -> actions.openAgain()
                         WayOn.StartOver -> actions.startOver(inBrowser.store)
                         WayOn.ChooseStore -> {

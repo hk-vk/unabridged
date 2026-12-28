@@ -23,6 +23,9 @@ enum class Problem {
 
     /** The sign-in is for another country's store. */
     WrongStore,
+
+    /** Nothing on the phone can open the sign-in page. */
+    NoBrowser,
     Other,
 }
 

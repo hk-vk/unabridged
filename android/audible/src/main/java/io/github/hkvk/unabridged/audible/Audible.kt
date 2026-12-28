@@ -52,6 +52,9 @@ class Audible internal constructor(
     private var signedIn: Shelf? = null
     private var attempt: Attempt? = null
 
+    /** Amazon's address, while it is only Audible that couldn't be reached with it. It is never saved. */
+    private var unusedAddress: String? = null
+
     val account: StateFlow<Account> = _account.asStateFlow()
     val signIn: StateFlow<SignIn> = _signIn.asStateFlow()
     val library = AudibleLibrary(files, scope)
@@ -82,15 +85,23 @@ class Audible internal constructor(
     }
 
     /** Finishes with the address of the page Amazon ended on. */
-    fun finishSignIn(address: String): Job = change {
-        val attempt = attempt ?: return@change
+    fun finishSignIn(address: String): Job = change { finish(address) }
+
+    /** Finishes with the same address again, after [Problem.Offline] or [Problem.Busy]. */
+    fun retrySignIn(): Job = change { unusedAddress?.let { finish(it) } }
+
+    private suspend fun finish(address: String) {
+        val attempt = attempt ?: return
+        unusedAddress = null
         val store = attempt.store().toStore()
         _signIn.value = SignIn.Connecting(store)
         try {
             enter(attempt.finish(address, saved))
             endAttempt()
         } catch (error: BridgeException) {
-            _signIn.value = SignIn.Waiting(store, problemOf(error))
+            val problem = problemOf(error)
+            if (problem == Problem.Offline || problem == Problem.Busy) unusedAddress = address
+            _signIn.value = SignIn.Waiting(store, problem)
         }
     }
 
@@ -174,11 +185,12 @@ class Audible internal constructor(
     }
 
     private fun show(attempt: Attempt, activity: Activity) {
+        unusedAddress = null
         val problem = try {
             openSignInPage(activity, attempt.page())
             null
         } catch (_: ActivityNotFoundException) {
-            Problem.Other
+            Problem.NoBrowser
         }
         _signIn.value = SignIn.Waiting(attempt.store().toStore(), problem)
     }
@@ -202,6 +214,7 @@ class Audible internal constructor(
 
     private suspend fun endAttempt() {
         attempt = null
+        unusedAddress = null
         _signIn.value = SignIn.Idle
         withContext(Dispatchers.IO) {
             try {

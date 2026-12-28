@@ -51,5 +51,6 @@ fun Problem.inWords(): String = when (this) {
     Problem.NoSpace -> "Your phone is out of space."
     Problem.WrongPage -> "That isn't the page Amazon ends on. Copy the address after you have signed in."
     Problem.WrongStore -> "Your account belongs to another Audible store. Cancel and choose that one."
+    Problem.NoBrowser -> "Signing in needs a web browser on this phone."
     Problem.Other -> "Something went wrong with Audible. Try again."
 }

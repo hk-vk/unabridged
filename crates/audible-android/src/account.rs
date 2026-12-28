@@ -246,6 +246,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_busy_amazon_is_worth_asking_again() {
+        let server = MockServer::start().await;
+        Mock::given(path("/auth/register"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let busy = crate::testing::attempt(&server)
+            .finish(
+                crate::testing::ADDRESS.into(),
+                Arc::new(MemoryVault::default()),
+            )
+            .await;
+        assert!(matches!(busy, Err(BridgeError::Busy(_))));
+    }
+
+    #[tokio::test]
     async fn a_refused_sign_in_keeps_nothing() {
         let server = MockServer::start().await;
         Mock::given(path("/auth/register"))

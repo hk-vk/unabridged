@@ -46,6 +46,8 @@ val states: Map<String, @Composable () -> Unit> = mapOf(
     "store" to { Steps(SignInProgress.NotStarted) },
     "browser" to { Steps(SignInProgress.InBrowser(india)) },
     "offline" to { Steps(SignInProgress.InBrowser(india, Problem.Offline)) },
+    "busy" to { Steps(SignInProgress.InBrowser(india, Problem.Busy)) },
+    "no-browser" to { Steps(SignInProgress.InBrowser(india, Problem.NoBrowser)) },
     "wrong-page" to { Steps(SignInProgress.InBrowser(india, Problem.WrongPage)) },
     "wrong-store" to { Steps(SignInProgress.InBrowser(india, Problem.WrongStore)) },
     "expired" to { Steps(SignInProgress.InBrowser(india, Problem.Other)) },
@@ -70,7 +72,7 @@ private fun pretend(
     open: () -> Unit = {},
     cancel: () -> Unit = {},
     finish: () -> Unit = {},
-) = SignInActions(stores, india, open = { open() }, openAgain = finish, startOver = { open() }, cancel, finish = { finish() })
+) = SignInActions(stores, india, open = { open() }, openAgain = finish, tryAgain = finish, startOver = { open() }, cancel, finish = { finish() })
 
 @Composable
 private fun Welcoming(progress: SignInProgress, importing: String? = null, fromSplash: Boolean = false) =
