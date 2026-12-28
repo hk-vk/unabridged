@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class SettingsScreen { Main, SignIn, Licences }
+enum class SettingsScreen { Main, SignIn, WhatsNew, Feedback, Licences }
 
 /** Slides the settings in over the pages, and the screens they lead to in their place. */
 @Stable

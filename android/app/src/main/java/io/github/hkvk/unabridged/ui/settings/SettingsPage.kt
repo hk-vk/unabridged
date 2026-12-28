@@ -67,6 +67,11 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, o
         when (motion.screen) {
             SettingsScreen.Main -> Main(app, motion, onSignOut, inside)
             SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
+            SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
+            SettingsScreen.Feedback -> {
+                val speed by app.settings.speed.collectAsStateWithLifecycle()
+                FeedbackPage(speed, motion::back, inside)
+            }
             SettingsScreen.Licences -> Licences(app.assets, motion, inside)
         }
     }
@@ -97,6 +102,8 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Un
         item { AccountRows(app, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
         item { SpeechRows(app.readAlong.models) }
         item { LiveUpdatesRow(app) }
+        item { SettingsRow("What’s new", "What changed in this version") { motion.open(SettingsScreen.WhatsNew) } }
+        item { SettingsRow("Send feedback", "Tell the developer what works and what doesn’t") { motion.open(SettingsScreen.Feedback) } }
         item { SettingsRow("Licences", "The fonts, icons and code this app uses") { motion.open(SettingsScreen.Licences) } }
         item {
             Text(
