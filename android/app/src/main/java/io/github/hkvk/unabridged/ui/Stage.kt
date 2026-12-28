@@ -62,10 +62,12 @@ fun BackSteps(stage: Stage) {
 fun SystemBars(dark: Boolean, stage: Stage) {
     val window = LocalActivity.current?.window ?: return
     val overPlayer by remember(stage) { derivedStateOf { stage.player.open > 0.95f && !stage.settings.isOpen } }
+    // Read out here: a read inside the effect wouldn't run it again when the player opens.
+    val darkIcons = !dark && !overPlayer
     SideEffect {
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark && !overPlayer
-            isAppearanceLightNavigationBars = !dark && !overPlayer
+            isAppearanceLightStatusBars = darkIcons
+            isAppearanceLightNavigationBars = darkIcons
         }
     }
 }
