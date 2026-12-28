@@ -1,0 +1,9 @@
+Speech models read along downloads when asked
+
+English: Parakeet TDT-CTC 110M by NVIDIA, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). https://huggingface.co/nvidia/parakeet-tdt_ctc-110m
+
+It was converted to GGUF and made smaller with eight-bit numbers by the transcribe.cpp authors. https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf
+
+Other languages: Whisper small by OpenAI, licensed under the Apache License 2.0. https://huggingface.co/openai/whisper-small
+
+It was converted in the same way. https://huggingface.co/handy-computer/whisper-small-gguf

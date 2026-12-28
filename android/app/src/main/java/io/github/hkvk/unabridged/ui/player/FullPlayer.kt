@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
@@ -30,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,11 +43,12 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.Sleep
 import io.github.hkvk.unabridged.playback.speedName
-import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import kotlin.math.abs
@@ -54,7 +57,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun FullPlayer(
     now: NowPlaying,
-    text: TimedText?,
+    readAlong: ReadAlongState?,
     playback: Playback,
     head: PlayHead,
     motion: PlayerMotion,
@@ -74,7 +77,9 @@ fun FullPlayer(
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
         Heading(now, motion, layout, colors.onField)
-        if (text != null && !layout.sideBySide) ReadAlong(text, playback, head, motion, layout, colors)
+        if (readAlong != null && !layout.sideBySide) {
+            ReadAlong(readAlong, playback, head, motion, layout, colors) { sheet.show(Sheet.Language) }
+        }
         Scrubber(
             now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump,
             Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
@@ -126,12 +131,15 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
         }
     }
     if (motion.stage == READING) {
-        Box(Modifier.fillMaxWidth().offset(y = (layout.readingCover.top + 4).dp), Alignment.TopEnd) {
-            IconButton(
-                R.drawable.ic_chevron_down, "Close read along", color, { motion.go(PLAYER) },
-                Modifier.padding(end = 8.dp).graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
-                iconSize = 21.dp,
-            )
+        Row(
+            Modifier.fillMaxWidth().offset(y = (layout.readingCover.top + 4).dp).padding(end = 8.dp)
+                .graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
+            Arrangement.End,
+        ) {
+            Box(Modifier.pressable("Text size, font and language") { sheet.show(Sheet.Reading) }.size(48.dp), Alignment.Center) {
+                Text("Aa", Type.button, Modifier.clearAndSetSemantics {}, color)
+            }
+            IconButton(R.drawable.ic_chevron_down, "Close read along", color, { motion.go(PLAYER) }, iconSize = 21.dp)
         }
     }
 }

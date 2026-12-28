@@ -34,20 +34,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.playback.Playback
-import io.github.hkvk.unabridged.readalong.TimedLine
-import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.readalong.ReadAlongState
+import io.github.hkvk.unabridged.readalong.engine.TimedLine
+import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.readalong.Offer
+import io.github.hkvk.unabridged.ui.readalong.textStyle
+import io.github.hkvk.unabridged.ui.readalong.whyNoText
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
@@ -61,28 +70,17 @@ private const val RESUME_AFTER_MS = 2_200L
 /** The book's words, following the voice. Closed, it is a sheet peeking up from the bottom that shows the spoken line. */
 @Composable
 fun ReadAlong(
-    text: TimedText,
+    state: ReadAlongState,
     playback: Playback,
     head: PlayHead,
     motion: PlayerMotion,
     layout: PlayerLayout,
     colors: BookColors,
+    onLanguage: () -> Unit,
 ) {
-    val list = rememberLazyListState()
-    val current by remember(text) { derivedStateOf { text.lineAt(head.positionMs) } }
-    val held by list.interactionSource.collectIsDraggedAsState()
     val open = motion.stage == READING
-
-    var resumeAt by remember { mutableLongStateOf(0) }
-    LaunchedEffect(current, held) {
-        if (held) {
-            resumeAt = SystemClock.uptimeMillis() + RESUME_AFTER_MS
-            awaitCancellation()
-        }
-        delay(resumeAt - SystemClock.uptimeMillis())
-        list.animateScrollToItem(current)
-    }
-
+    val reading = state as? ReadAlongState.Reading
+    val hasWords by remember(reading?.text) { derivedStateOf { reading?.text?.covers(head.positionMs) == true } }
     Box(
         Modifier
             .offset(y = layout.panelTop.dp)
@@ -110,21 +108,15 @@ fun ReadAlong(
                 .graphicsLayer { alpha = (1 - motion.reading * 3).coerceAtLeast(0f) }
                 .background(Color.White.copy(alpha = 0.45f), CircleShape),
         )
-        LazyColumn(
-            Modifier.fillMaxSize().graphicsLayer {
-                val size = 0.78f + 0.22f * motion.reading
-                transformOrigin = TransformOrigin(0f, OPEN_LINE_TOP.dp.toPx() / this.size.height)
-                scaleX = size
-                scaleY = size
-                translationY = (1 - motion.reading) * (CLOSED_LINE_TOP - OPEN_LINE_TOP) * density
-            },
-            list,
-            PaddingValues(layout.left.dp, OPEN_LINE_TOP.dp, layout.left.dp, layout.panelHeight.dp),
-            userScrollEnabled = open,
-        ) {
-            itemsIndexed(text.lines) { index, line ->
-                Line(line, index - current, head, motion, colors) { if (open) playback.jumpTo(line.startMs) }
-            }
+        // Behind, there is still what was written before to read.
+        if (reading != null && reading.text.lines.isNotEmpty() && (hasWords || open)) {
+            Lines(reading.text, playback, head, motion, layout, colors)
+            if (!hasWords) Waiting(whyNoText(reading.rest), colors, Modifier.align(Alignment.BottomCenter))
+        } else {
+            Offer(
+                state, LocalContext.current.app.readAlong, colors, onLanguage,
+                Modifier.restingIn(motion).padding(start = layout.left.dp, end = layout.left.dp, top = OPEN_LINE_TOP.dp),
+            )
         }
         if (!open) {
             Box(
@@ -138,8 +130,61 @@ fun ReadAlong(
     }
 }
 
+/** Moves what rests at the reading line up to the panel's top, and makes it smaller, as the panel closes. */
+private fun Modifier.restingIn(motion: PlayerMotion) = fillMaxSize().graphicsLayer {
+    val shown = 0.78f + 0.22f * motion.reading
+    transformOrigin = TransformOrigin(0f, OPEN_LINE_TOP.dp.toPx() / size.height)
+    scaleX = shown
+    scaleY = shown
+    translationY = (1 - motion.reading) * (CLOSED_LINE_TOP - OPEN_LINE_TOP) * density
+}
+
 @Composable
-private fun Line(line: TimedLine, fromCurrent: Int, head: PlayHead, motion: PlayerMotion, colors: BookColors, onClick: () -> Unit) {
+private fun Lines(text: TimedText, playback: Playback, head: PlayHead, motion: PlayerMotion, layout: PlayerLayout, colors: BookColors) {
+    val list = rememberLazyListState()
+    val current by remember(text) { derivedStateOf { text.lineAt(head.positionMs) } }
+    val held by list.interactionSource.collectIsDraggedAsState()
+    val look by LocalContext.current.app.readAlong.choices.look.collectAsStateWithLifecycle()
+    val style = remember(look) { look.textStyle() }
+    val keys = remember(text) { keysOf(text) }
+
+    var resumeAt by remember { mutableLongStateOf(0) }
+    LaunchedEffect(current, held, look) {
+        if (held) {
+            resumeAt = SystemClock.uptimeMillis() + RESUME_AFTER_MS
+            awaitCancellation()
+        }
+        delay(resumeAt - SystemClock.uptimeMillis())
+        list.animateScrollToItem(current)
+    }
+    LazyColumn(
+        Modifier.restingIn(motion),
+        list,
+        PaddingValues(layout.left.dp, OPEN_LINE_TOP.dp, layout.left.dp, layout.panelHeight.dp),
+        userScrollEnabled = motion.stage == READING,
+    ) {
+        itemsIndexed(text.lines, { index, _ -> keys[index] }) { index, line ->
+            Line(line, index - current, head, motion, colors, style) { if (motion.stage == READING) playback.jumpTo(line.startMs) }
+        }
+    }
+}
+
+/** Each line by its time, so the list stays put when text arrives above it. Two lines at one moment still differ. */
+private fun keysOf(text: TimedText): LongArray {
+    var last = -1L
+    return LongArray(text.lines.size) { index -> maxOf(text.lines[index].startMs, last + 1).also { last = it } }
+}
+
+@Composable
+private fun Waiting(note: String, colors: BookColors, modifier: Modifier) = Text(
+    note,
+    Type.small,
+    modifier.padding(bottom = 64.dp).background(colors.panel, CircleShape).padding(horizontal = 16.dp, vertical = 8.dp),
+    colors.onField,
+)
+
+@Composable
+private fun Line(line: TimedLine, fromCurrent: Int, head: PlayHead, motion: PlayerMotion, colors: BookColors, style: TextStyle, onClick: () -> Unit) {
     val word by remember(line, fromCurrent) {
         derivedStateOf { if (fromCurrent == 0) line.wordAt(head.positionMs) else -1 }
     }
@@ -163,6 +208,6 @@ private fun Line(line: TimedLine, fromCurrent: Int, head: PlayHead, motion: Play
                 else -> motion.reading * 0.62f
             }
         },
-        Type.readLine,
+        style,
     )
 }

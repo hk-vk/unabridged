@@ -95,6 +95,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Un
             }
         }
         item { AccountRows(app, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
+        item { SpeechRows(app.readAlong.models) }
         item { LiveUpdatesRow(app) }
         item { SettingsRow("Licences", "The fonts, icons and code this app uses") { motion.open(SettingsScreen.Licences) } }
         item {
@@ -163,7 +164,7 @@ private fun LiveUpdatesRow(app: UnabridgedApp) {
 }
 
 @Composable
-private fun SettingsRow(label: String, note: String, onClick: () -> Unit) = Column(
+fun SettingsRow(label: String, note: String, onClick: () -> Unit) = Column(
     Modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 12.dp),
 ) {
     Text(label, Type.button)

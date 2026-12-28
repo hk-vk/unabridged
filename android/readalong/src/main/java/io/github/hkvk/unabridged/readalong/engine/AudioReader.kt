@@ -36,7 +36,11 @@ class AudioReader(private val extractor: MediaExtractorCompat, uri: Uri) : Close
     @Throws(IOException::class)
     fun read(fromMs: Long, toMs: Long): FloatArray {
         extractor.seekTo(fromMs * 1000, MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC)
-        val codec = MediaCodec.createDecoderByType(mime)
+        val codec = try {
+            MediaCodec.createDecoderByType(mime)
+        } catch (error: IllegalArgumentException) {
+            throw IOException("This phone has no decoder for $mime", error)
+        }
         try {
             codec.configure(format, null, null, 0)
             codec.start()

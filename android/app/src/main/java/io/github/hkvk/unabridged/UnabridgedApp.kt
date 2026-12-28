@@ -17,7 +17,7 @@ import io.github.hkvk.unabridged.importing.AudioDocuments
 import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
 import io.github.hkvk.unabridged.playback.Playback
-import io.github.hkvk.unabridged.readalong.TimedTextSource
+import io.github.hkvk.unabridged.readalong.ReadAlongs
 import io.github.hkvk.unabridged.sleepalert.LiveUpdateAccess
 import io.github.hkvk.unabridged.sleepalert.SleepAlert
 import java.io.File
@@ -68,8 +68,7 @@ class UnabridgedApp : Application() {
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings) }
 
-    /** Files on the phone come without text. A source that has some, such as Audible, goes here. */
-    val timedText = TimedTextSource { null }
+    val readAlong by lazy { ReadAlongs(this, audible, playback, scope) }
 
     override fun onCreate() {
         super.onCreate()
@@ -96,6 +95,7 @@ class UnabridgedApp : Application() {
         places.forget(book.id)
         bookmarks.forget(book.id)
         covers.delete(book.id)
+        readAlong.forget(book.id)
     }
 }
 

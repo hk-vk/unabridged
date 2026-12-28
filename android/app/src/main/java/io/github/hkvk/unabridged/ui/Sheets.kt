@@ -11,6 +11,8 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
+import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
+import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
 import io.github.hkvk.unabridged.ui.sheet.AccountBookSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
@@ -59,6 +61,8 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val speed by app.settings.speed.collectAsStateWithLifecycle()
             ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
         }
+        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, playing.book.id, colors) { state.show(Sheet.Language) }
+        Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)

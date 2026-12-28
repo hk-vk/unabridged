@@ -17,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +34,6 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.SignIn
-import io.github.hkvk.unabridged.readalong.TimedText
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -129,18 +127,18 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
 
     now?.let { playing ->
-        val text by produceState<TimedText?>(null, playing.book) { value = app.timedText.textFor(playing.book) }
-        val layout = remember(width, height, top, bottom, density, text != null) {
-            playerLayout(width, height, top, bottom, density.fontScale, text != null)
+        val readAlong by app.readAlong.state.collectAsStateWithLifecycle()
+        val layout = remember(width, height, top, bottom, density) {
+            playerLayout(width, height, top, bottom, density.fontScale, hasText = true)
         }
         remember(layout, dock) {
             stage.player.travel = PlayerTravel(dock.player(0f).top * density.density, layout.readTravel.coerceAtLeast(1f) * density.density)
-            stage.player.last = if (text == null || layout.sideBySide) PLAYER else READING
+            stage.player.last = if (layout.sideBySide) PLAYER else READING
         }
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color(0xFF120E18), alpha = stage.player.open * 0.5f) })
         Box(Modifier.silentWhen(stage.sheet.isUp || stage.settings.isOpen)) {
             NowPlayingScreen(
-                playing, text, playback, head, stage.player, layout, rememberBookColors(playing.book),
+                playing, readAlong, playback, head, stage.player, layout, rememberBookColors(playing.book),
                 docked = { dock.player(stage.dock.shrunk) },
                 shrunk = { stage.dock.shrunk },
                 backdrop, stage.sheet,

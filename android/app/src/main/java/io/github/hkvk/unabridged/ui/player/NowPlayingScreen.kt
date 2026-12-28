@@ -30,7 +30,7 @@ import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
-import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.kit.bookGlass
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -42,7 +42,7 @@ import io.github.hkvk.unabridged.ui.sheet.SheetState
 @Composable
 fun NowPlayingScreen(
     now: NowPlaying,
-    text: TimedText?,
+    readAlong: ReadAlongState?,
     playback: Playback,
     head: PlayHead,
     motion: PlayerMotion,
@@ -90,7 +90,7 @@ fun NowPlayingScreen(
         ) {
             PlayerCover(now.book, motion, layout, docked)
             if (showsMini) MiniPlayer(now, playback, head, colors, docked, shrunk, motion)
-            if (showsFull) FullPlayer(now, text, playback, head, motion, layout, colors, docked, sheet)
+            if (showsFull) FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)
         }
     }
 }
