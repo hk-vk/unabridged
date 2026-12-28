@@ -3,31 +3,35 @@ package io.github.hkvk.unabridged.readalong
 import android.content.Context
 import androidx.core.net.toUri
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.inspector.MediaExtractorCompat
+import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.audibleProblem
 import io.github.hkvk.unabridged.playback.audioExtractors
+import io.github.hkvk.unabridged.readalong.engine.Following
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.Narration
 import io.github.hkvk.unabridged.readalong.engine.ReadAlongEngine
 import io.github.hkvk.unabridged.readalong.engine.Rest
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedText
-import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -36,18 +40,17 @@ import kotlinx.coroutines.withContext
 
 /** What read along has to show for the book in the player. */
 sealed interface ReadAlongState {
-    /** An Audible book that is only streamed. [download] says how far it is on its way here. */
+    /** Audible can't send this book as it plays, so it has to be on the phone. [download] says how far that is. */
     data class NeedsBook(val download: Download?) : ReadAlongState
 
     data class NeedsSpeech(val language: SpokenLanguage, val state: ModelState) : ReadAlongState
 
-    /** [rest] says why the text isn't growing, unless there is enough of it already. */
-    data class Reading(val text: TimedText, val rest: Rest?) : ReadAlongState
-
-    data object Failed : ReadAlongState
+    /** [note] is for when the voice is where no text is yet. With [stuck] the listener can have it try again. */
+    data class Reading(val text: TimedText, val note: String, val stuck: Boolean) : ReadAlongState
 }
 
 private const val AUDIBLE = "audible:"
+private const val LOOK_EVERY_MS = 250L
 
 /** Keeps the text of the book in the player ahead of the listener. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -55,27 +58,23 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
     val choices = ReadingChoices(context)
 
     // Opens files as the player does, so the times agree.
-    private val sources = audible.dataSources(DefaultDataSource.Factory(context))
-    private val engine = ReadAlongEngine(context, scope, playback.now.map { it?.loading == true }) { MediaExtractorCompat(audioExtractors(), sources) }
+    private val engine = ReadAlongEngine(context, scope, audioExtractors(), audible.quietDataSources(DefaultDataSource.Factory(context)))
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
 
-    private data class Wanted(val book: Book, val isHere: Boolean, val download: Download?, val language: SpokenLanguage, val tries: Int)
+    private data class Wanted(val book: Book, val streamed: Boolean, val language: SpokenLanguage, val tries: Int)
 
     /** Null while nothing is in the player. */
     val state: StateFlow<ReadAlongState?> = combine(
         playback.now.map { it?.book }.distinctUntilChanged(), audible.downloads.all, choices.languages, tries,
     ) { book, downloads, languages, tries ->
         if (book == null) return@combine null
-        val download = if (book.id.startsWith(AUDIBLE)) downloads[book.id.removePrefix(AUDIBLE)] else null
-        val isHere = !book.id.startsWith(AUDIBLE) || download is Download.Done
-        Wanted(book, isHere, download, languages[book.id] ?: SpokenLanguage.English, tries)
+        val streamed = book.id.startsWith(AUDIBLE) && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done
+        Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English, tries)
     }.distinctUntilChanged().flatMapLatest { wanted ->
-        when {
-            wanted == null -> flowOf(null)
-            wanted.isHere -> read(wanted.book, wanted.language)
-            else -> flowOf(ReadAlongState.NeedsBook(wanted.download))
+        if (wanted == null) flowOf(null) else models.state(wanted.language.model).flatMapLatest { model ->
+            if (model == ModelState.Ready) read(wanted) else flowOf(ReadAlongState.NeedsSpeech(wanted.language, model))
         }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
@@ -92,12 +91,42 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
         scope.launch { engine.forget(bookId) }
     }
 
-    private fun read(book: Book, language: SpokenLanguage): Flow<ReadAlongState> =
-        models.state(language.model).flatMapLatest { model ->
-            if (model != ModelState.Ready) return@flatMapLatest flowOf(ReadAlongState.NeedsSpeech(language, model))
-            val narration = Narration(book.id, language, book.parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) })
-            engine.follow(narration) { withContext(Dispatchers.Main.immediate) { playback.positionMs } }
-                .map<_, ReadAlongState> { ReadAlongState.Reading(it.text, it.rest) }
-                .catch { error -> if (error is IOException) emit(ReadAlongState.Failed) else throw error }
+    private fun read(wanted: Wanted): Flow<ReadAlongState> {
+        val (book, streamed, language) = wanted
+        // Opening a stream costs data, so that waits until the listener plays the book.
+        var played = !streamed
+        val needsPhone = flow {
+            while (true) {
+                if (playback.now.value?.playing == true) played = true
+                emit(!played || playback.isFilling)
+                delay(LOOK_EVERY_MS)
+            }
+        }.flowOn(Dispatchers.Main.immediate)
+        val narration = Narration(book.id, language, book.parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }, streamed)
+        val following = engine.follow(narration, needsPhone) { withContext(Dispatchers.Main.immediate) { playback.positionMs } }
+        return combine(following, playback.now.map { it?.playing == true }.distinctUntilChanged(), audible.downloads.all) { now, playing, downloads ->
+            val problem = now.problem?.let(::audibleProblem)
+            if (streamed && now.text.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {
+                ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
+            } else {
+                ReadAlongState.Reading(now.text, noteOn(now, waitsForPlay = !played && !playing), stuck = now.problem != null)
+            }
+        }.distinctUntilChanged()
+    }
+}
+
+/** Says what the listener is waiting for when the voice is where no text is yet. */
+private fun noteOn(now: Following, waitsForPlay: Boolean): String {
+    val problem = now.problem
+    return when {
+        problem != null -> when (val audible = audibleProblem(problem)) {
+            Problem.Offline -> "No connection. The words go on when you're online."
+            null -> "This part of the book couldn't be read."
+            else -> audible.inWords()
         }
+        now.rest == Rest.LowBattery -> "Paused to save battery. Charge your phone to go on."
+        now.rest == Rest.TooHot -> "Paused until your phone cools down."
+        waitsForPlay -> "Press play, and the words appear here."
+        else -> "Listening for the words…"
+    }
 }

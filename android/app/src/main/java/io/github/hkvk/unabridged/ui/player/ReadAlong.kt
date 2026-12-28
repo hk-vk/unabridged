@@ -52,7 +52,6 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.readalong.Offer
 import io.github.hkvk.unabridged.ui.readalong.textStyle
-import io.github.hkvk.unabridged.ui.readalong.whyNoText
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
@@ -102,7 +101,7 @@ fun ReadAlong(
         // Behind, there is still what was written before to read.
         if (reading != null && reading.text.lines.isNotEmpty() && (hasWords || open)) {
             Lines(reading.text, playback, head, motion, layout, colors)
-            if (!hasWords) Waiting(whyNoText(reading.rest), colors, Modifier.align(Alignment.BottomCenter))
+            if (!hasWords) Waiting(reading.note, colors, Modifier.align(Alignment.BottomCenter))
         } else {
             Offer(
                 state, LocalContext.current.app.readAlong, colors, onLanguage,

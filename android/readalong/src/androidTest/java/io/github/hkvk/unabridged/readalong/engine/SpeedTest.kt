@@ -10,7 +10,8 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import androidx.media3.inspector.MediaExtractorCompat
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -51,7 +52,7 @@ class SpeedTest {
         val opening = SystemClock.elapsedRealtime()
         Transcriber.open(model, threads, kernels).use { transcriber ->
             report("opened in ${SystemClock.elapsedRealtime() - opening} ms")
-            AudioReader(MediaExtractorCompat(context), Uri.fromFile(clip)).use { audio ->
+            AudioReader(DefaultExtractorsFactory(), DefaultDataSource.Factory(context), Uri.fromFile(clip)).use { audio ->
                 val measured = mutableListOf<Measured>()
                 repeat(rounds) {
                     var from = 0L

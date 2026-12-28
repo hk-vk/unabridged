@@ -4,6 +4,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import kotlin.math.abs
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
@@ -32,6 +33,20 @@ internal class SavedText(private val file: File) {
         FileOutputStream(file, true).use { output ->
             output.write((before + json.encodeToString(piece) + "\n").encodeToByteArray())
             output.fd.sync()
+        }
+    }
+
+    companion object {
+        /** Lengths this close are the same recording: a stream and a download of it can differ a little. */
+        private const val SAME_LENGTH_MS = 2_000L
+
+        /** The text in [folder] of the recording that [kind] was made from, or where to keep it. */
+        fun of(folder: File, kind: String, lengthMs: Long): SavedText {
+            val before = folder.listFiles().orEmpty().find { file ->
+                val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
+                length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+            }
+            return SavedText(before ?: File(folder, "$kind-$lengthMs.jsonl"))
         }
     }
 

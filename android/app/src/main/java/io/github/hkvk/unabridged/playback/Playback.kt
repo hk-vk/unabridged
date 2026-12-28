@@ -37,6 +37,9 @@ const val SKIP_MS = 30_000L
 private const val SAVE_EVERY_MS = 5_000L
 private const val LOOK_EVERY_MS = 250L
 
+/** With this much sound in hand the player can spare the connection. */
+private const val ENOUGH_BUFFERED_MS = 15_000L
+
 /** Pressing "previous" later than this into a chapter goes to its start instead. */
 private const val RESTART_CHAPTER_AFTER_MS = 4_000L
 
@@ -103,6 +106,10 @@ class Playback(
 
     private var watching: Job? = null
     private var savedAt = 0L
+
+    /** Whether the player is still getting the sound it needs next, so nothing else should use the connection or the processor. */
+    val isFilling: Boolean
+        get() = _now.value?.loading == true || exo.isLoading && exo.totalBufferedDuration < ENOUGH_BUFFERED_MS
 
     /** The place in the whole book, exact at any moment. */
     val positionMs: Long
@@ -300,7 +307,8 @@ private fun describe(error: PlaybackException): String = audibleProblem(error)?.
     else -> "This phone can't play this file."
 }
 
-private fun audibleProblem(error: PlaybackException): Problem? =
+/** What went wrong with Audible, when that is why something couldn't be played or read. */
+fun audibleProblem(error: Throwable): Problem? =
     generateSequence<Throwable>(error) { it.cause }.filterIsInstance<AudibleException>().firstOrNull()?.problem
 
 private fun renderers(context: Context, levels: SoundLevels) = object : DefaultRenderersFactory(context) {

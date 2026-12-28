@@ -10,12 +10,15 @@ private const val PIECE_MS = 30_000L
 /** What to transcribe next. [open] when it may end a little earlier, at a pause. */
 internal data class NextPiece(val part: Int, val partStartMs: Long, val fromMs: Long, val toMs: Long, val open: Boolean)
 
-/** How much text to have ready after the listening place, and when to go and make more. */
+/** How much text to have ready after the listening place, and when to go and make more. A streamed book is fetched as far. */
 internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long) {
     companion object {
         /** Work comes in bursts, which costs less than never letting the processor rest. */
         val OnBattery = Ahead(wantedMs = 30 * 60_000L, refillBelowMs = 10 * 60_000L)
         val Charging = Ahead(wantedMs = 180 * 60_000L, refillBelowMs = 150 * 60_000L)
+
+        /** Where data costs money, hardly more is fetched than the player fetches for itself. */
+        val OnMeteredData = Ahead(wantedMs = 2 * 60_000L, refillBelowMs = 60_000L)
     }
 }
 

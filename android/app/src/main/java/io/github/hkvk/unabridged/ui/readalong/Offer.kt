@@ -22,7 +22,6 @@ import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.ReadAlongs
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
-import io.github.hkvk.unabridged.readalong.engine.Rest
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -35,20 +34,12 @@ fun Offer(state: ReadAlongState, readAlongs: ReadAlongs, colors: BookColors, onL
         when (state) {
             is ReadAlongState.NeedsBook -> NeedsBook(state.download, colors, readAlongs::downloadBook)
             is ReadAlongState.NeedsSpeech -> NeedsSpeech(state, readAlongs, colors, onLanguage)
-            is ReadAlongState.Reading -> Words(whyNoText(state.rest), "", colors)
-            ReadAlongState.Failed -> {
-                Words("Read along stopped", "This book's audio or the speech model couldn't be read. The text so far is kept.", colors)
-                Choice("Try again", colors, main = true, readAlongs::tryAgain)
+            is ReadAlongState.Reading -> {
+                Words(state.note, "", colors)
+                if (state.stuck) Choice("Try again", colors, main = true, readAlongs::tryAgain)
             }
         }
     }
-
-/** Says what the listener is waiting for when the voice is where no text is yet. */
-fun whyNoText(rest: Rest?): String = when (rest) {
-    Rest.LowBattery -> "Paused to save battery. Charge your phone to go on."
-    Rest.TooHot -> "Paused until your phone cools down."
-    Rest.ScreenOff, null -> "Listening for the words…"
-}
 
 @Composable
 private fun NeedsBook(download: Download?, colors: BookColors, onDownload: () -> Unit) {
@@ -62,7 +53,7 @@ private fun NeedsBook(download: Download?, colors: BookColors, onDownload: () ->
         Words("Downloading this book", "Read along starts when it's on this phone.", colors)
         Progress(coming, colors)
     } else {
-        Words("Read along", "It works for books downloaded to this phone. This one is streamed.", colors)
+        Words("Read along", "Audible can't send this book as you listen. It works once the book is on this phone.", colors)
         Choice(if (download == null) "Download the book" else "Go on with the download", colors, main = true, onDownload)
     }
 }

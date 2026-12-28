@@ -1,6 +1,7 @@
 package io.github.hkvk.unabridged.readalong.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -12,8 +13,15 @@ enum class Rest { LowBattery, TooHot, ScreenOff }
 internal class Phone(context: Context) {
     private val power = context.getSystemService(PowerManager::class.java)
     private val battery = context.getSystemService(BatteryManager::class.java)
+    private val network = context.getSystemService(ConnectivityManager::class.java)
 
-    val charging: Boolean get() = battery.isCharging
+    private val charging: Boolean get() = battery.isCharging
+
+    fun ahead(streamed: Boolean): Ahead = when {
+        streamed && network.isActiveNetworkMetered -> Ahead.OnMeteredData
+        charging -> Ahead.Charging
+        else -> Ahead.OnBattery
+    }
 
     fun rest(): Rest? = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> Rest.TooHot

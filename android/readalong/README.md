@@ -3,28 +3,30 @@ Turns a book's narration into text with times, on the phone. No audio leaves it.
 
 ## Using it
 ```kotlin
-val engine = ReadAlongEngine(context, scope, isBuffering) { MediaExtractorCompat(extractors, dataSources) }
+val engine = ReadAlongEngine(context, scope, extractors, dataSources)
 
 engine.models.state(language.model)     // Missing, Downloading or Ready
 engine.models.download(language.model)  // goes on where it stopped, and checks the file
 engine.models.delete(language.model)
 
 val narration = Narration(book.id, SpokenLanguage.English, listOf(Narration.Part(uri, lengthMs)))
-engine.follow(narration) { withContext(Dispatchers.Main) { player.positionMs } }.collect { (text, rest) -> … }
+engine.follow(narration, needsPhone) { withContext(Dispatchers.Main) { player.positionMs } }.collect { (text, rest, problem) -> … }
 
 engine.forget(book.id)                  // deletes a book's text
 ```
 
-- **Give it the player's extractors and data sources.** The times then agree with the player's, and downloaded Audible books open too. It needs files on the phone, so don't pass it a streamed book.
-- **`follow` works only while it is collected,** and only once the model is `Ready`. It throws an `IOException` when the audio or the model can't be read. What it wrote is kept.
-- **`isBuffering` is a flow that says when the player waits for audio.** The engine then stops at once, and does that piece again later. It also runs at low priority with two threads, because a test with four made a stream stall.
+- **Give it the player's extractors, and sources that open what it plays.** The times then agree with the player's. For Audible books use `quietDataSources`: it shares the player's open stream and kept audio, and leaves the player's own fetching alone.
+- **Mark a streamed book as `streamed`.** On metered data its text then stays only 2 minutes ahead. A later download has the same text, as long as the ID and the length are the same.
+- **`follow` works only while it is collected,** and only once the model is `Ready`.
+- **`problem` is set when the audio or the model can't be read,** for example without a connection. The text so far stays, and it tries again by itself after 5 seconds, then less often, up to once a minute.
+- **`needsPhone` is a flow that says when the player needs the connection or the processor.** The engine then stops at once, and does that piece again later. It also runs at low priority with two threads, because a test with four made a stream stall.
 - **Text can have gaps.** It starts at the listener's place and doesn't go back for what was skipped. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
 - **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone or a dark screen.
 
 In the app, `readalong/ReadAlongs.kt` does all of this.
 
 ## How it works
-It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 30 minutes ahead, then rests until 10 are left; while charging it writes 3 hours ahead. `Plan.kt` has the numbers.
+It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 30 minutes ahead, then rests until 10 are left; while charging it writes 3 hours ahead. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
 
 ## What can do it
 Checked on 2026-12-28 against each project's own documentation.

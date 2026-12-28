@@ -4,6 +4,9 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.net.Uri
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.inspector.MediaExtractorCompat
 import java.io.Closeable
 import java.io.IOException
@@ -11,10 +14,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Reads pieces of an audio file as the 16 kHz mono samples a [Transcriber] takes. [extractor] should find its way
- * around a file as the player does, or the words drift away from the voice.
+ * Reads pieces of an audio file as the 16 kHz mono samples a [Transcriber] takes. Its extractors should be the player's,
+ * or the words drift away from the voice.
  */
-class AudioReader(private val extractor: MediaExtractorCompat, uri: Uri) : Closeable {
+@UnstableApi
+class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, uri: Uri) : Closeable {
+    private val sources = WatchedSources(sources)
+    private val extractor = MediaExtractorCompat(extractors, this.sources)
     private val format: MediaFormat
     private val mime: String
 
@@ -35,6 +41,7 @@ class AudioReader(private val extractor: MediaExtractorCompat, uri: Uri) : Close
     /** The samples from [fromMs] up to [toMs], fewer when the file ends first. */
     @Throws(IOException::class)
     fun read(fromMs: Long, toMs: Long): FloatArray {
+        sources.failure = null
         extractor.seekTo(fromMs * 1000, MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC)
         val codec = try {
             MediaCodec.createDecoderByType(mime)
@@ -44,7 +51,9 @@ class AudioReader(private val extractor: MediaExtractorCompat, uri: Uri) : Close
         try {
             codec.configure(format, null, null, 0)
             codec.start()
-            return decode(codec, fromMs * 1000, toMs * 1000)
+            val samples = decode(codec, fromMs * 1000, toMs * 1000)
+            sources.failure?.let { throw it }
+            return samples
         } catch (error: IllegalStateException) {
             throw IOException("This audio can't be decoded", error)
         } finally {

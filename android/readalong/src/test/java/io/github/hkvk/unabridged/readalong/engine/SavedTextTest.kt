@@ -31,5 +31,13 @@ class SavedTextTest {
     }
 
     @Test
+    fun `a stream and a later download share their text`() {
+        SavedText.of(folder.root, "English", 3_600_000).add(first)
+        assertEquals(listOf(first), SavedText.of(folder.root, "English", 3_600_900).read())
+        assertEquals("another recording", emptyList<Piece>(), SavedText.of(folder.root, "English", 3_700_000).read())
+        assertEquals("another language", emptyList<Piece>(), SavedText.of(folder.root, "French", 3_600_000).read())
+    }
+
+    @Test
     fun `a new book has no text`() = assertEquals(emptyList<Piece>(), SavedText(file).read())
 }

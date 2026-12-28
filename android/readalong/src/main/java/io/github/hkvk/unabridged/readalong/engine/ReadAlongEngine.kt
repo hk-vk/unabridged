@@ -2,29 +2,35 @@ package io.github.hkvk.unabridged.readalong.engine
 
 import android.content.Context
 import android.os.Process
-import androidx.media3.inspector.MediaExtractorCompat
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.extractor.ExtractorsFactory
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
-/** The text so far. [rest] says why it isn't growing, unless there is enough of it already. */
-data class Following(val text: TimedText, val rest: Rest?)
-
-/** Writes down what a narrator says, on the phone, a little ahead of the listener. Stops while the player [isBuffering]. */
+/**
+ * Writes down what a narrator says, on the phone, a little ahead of the listener. The [extractors] should be the
+ * player's, and [sources] should open what it plays.
+ */
+@UnstableApi
 class ReadAlongEngine(
     context: Context,
     scope: CoroutineScope,
-    private val isBuffering: Flow<Boolean>,
-    private val newExtractor: () -> MediaExtractorCompat,
+    private val extractors: ExtractorsFactory,
+    private val sources: DataSource.Factory,
 ) {
     val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope)
 
@@ -36,35 +42,13 @@ class ReadAlongEngine(
 
     /**
      * Gives the text saved before, then keeps it ahead of [place] for as long as it is collected. Needs the model of
-     * the narration's language. Fails with an [IOException] when the audio or the model can't be read.
+     * the narration's language. Stops whatever it is doing while the player [needsPhone].
      */
-    fun follow(narration: Narration, place: suspend () -> Long): Flow<Following> = flow {
-        val saved = SavedText(File(folderOf(narration.id), "${narration.language}-${narration.language.model.id}-${narration.lengthMs}.jsonl"))
-        val pieces = saved.read().toMutableList()
-        var text = TimedText.of(pieces)
-        var filling = true
+    fun follow(narration: Narration, needsPhone: Flow<Boolean>, place: suspend () -> Long): Flow<Following> = flow {
         Work(narration).use { work ->
-            while (true) {
-                val rest = phone.rest()
-                val next = if (rest != null) null else {
-                    val at = place()
-                    val ready = text.heardUntil(at) - at
-                    val ahead = if (phone.charging) Ahead.Charging else Ahead.OnBattery
-                    if (ready >= ahead.wantedMs) filling = false
-                    if (ready < ahead.refillBelowMs) filling = true
-                    if (filling) nextPiece(text, at, narration.parts.map { it.lengthMs }) else null
-                }
-                emit(Following(text, rest))
-                if (next == null) {
-                    work.close()
-                    delay(LOOK_EVERY_MS)
-                } else {
-                    val piece = givingWay(isBuffering) { quietly { work.transcribe(next) } } ?: continue
-                    saved.add(piece)
-                    pieces += piece
-                    text = TimedText.of(pieces)
-                }
-            }
+            val saved = SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
+            val lengths = narration.parts.map { it.lengthMs }
+            emitAll(keepAhead(saved, lengths, phone::rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
         }
     }.distinctUntilChanged().flowOn(worker)
 
@@ -76,26 +60,42 @@ class ReadAlongEngine(
     private fun folderOf(id: String) = File(folder, UUID.nameUUIDFromBytes(id.encodeToByteArray()).toString())
 
     /** What is held in memory while there is something to do. */
-    private inner class Work(private val narration: Narration) : Closeable {
+    private inner class Work(private val narration: Narration) : Scribe, Closeable {
         private var transcriber: Transcriber? = null
         private var reader: AudioReader? = null
         private var readerPart = -1
 
-        suspend fun transcribe(next: NextPiece): Piece {
-            val heard = readerOf(next.part).read(next.fromMs - next.partStartMs, next.toMs - next.partStartMs)
+        override suspend fun write(next: NextPiece): Piece = quietly {
+            val heard = read(next)
             val samples = if (next.open) heard.copyOf(quietestEnd(heard)) else heard
             val toMs = if (samples.size < heard.size) next.fromMs + samples.size * 1000L / SPEECH_RATE else next.toMs
-            if (samples.size < SHORTEST || isSilent(samples)) return Piece(next.fromMs, toMs, emptyList())
+            if (samples.size < SHORTEST || isSilent(samples)) return@quietly Piece(next.fromMs, toMs, emptyList())
             val transcriber = transcriber ?: Transcriber.open(models.file(narration.language.model), THREADS).also { transcriber = it }
             val transcript = transcriber.transcribe(samples, narration.language)
-            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
+            Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
+        }
+
+        /** The model takes the most memory. An open book stays open, as finding the way around it again costs more. */
+        override fun pause() {
+            transcriber?.close()
+            transcriber = null
+        }
+
+        /** Interrupted when it is no longer wanted, as it may be waiting for the network. */
+        private suspend fun read(next: NextPiece): FloatArray = try {
+            runInterruptible { readerOf(next.part).read(next.fromMs - next.partStartMs, next.toMs - next.partStartMs) }
+        } catch (error: IOException) {
+            reader?.close()
+            reader = null
+            currentCoroutineContext().ensureActive()
+            throw error
         }
 
         private fun readerOf(part: Int): AudioReader {
             reader?.let { if (readerPart == part) return it }
             reader?.close()
             reader = null
-            return AudioReader(newExtractor(), narration.parts[part].uri).also {
+            return AudioReader(extractors, sources, narration.parts[part].uri).also {
                 reader = it
                 readerPart = part
             }
@@ -104,8 +104,7 @@ class ReadAlongEngine(
         override fun close() {
             reader?.close()
             reader = null
-            transcriber?.close()
-            transcriber = null
+            pause()
         }
     }
 
@@ -122,8 +121,6 @@ class ReadAlongEngine(
     }
 
     private companion object {
-        const val LOOK_EVERY_MS = 1_000L
-
         /** The lowest that isn't confined to the slowest cores. */
         const val LOW = Process.THREAD_PRIORITY_BACKGROUND - 1
 

@@ -1,0 +1,94 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+import java.io.IOException
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+
+/** The text so far. Unless there is enough of it already, [rest] or [problem] says why it isn't growing. */
+data class Following(val text: TimedText, val rest: Rest?, val problem: IOException? = null)
+
+/** Turns stretches of a book into text. */
+internal interface Scribe {
+    @Throws(IOException::class)
+    suspend fun write(next: NextPiece): Piece
+
+    /** Lets go of what it holds in memory, until the next stretch. */
+    fun pause()
+}
+
+private const val LOOK_EVERY_MS = 1_000L
+
+/** After a problem it tries again this soon, then waits twice as long each time. */
+private const val FIRST_RETRY_MS = 5_000L
+private const val LAST_RETRY_MS = 60_000L
+
+/** Keeps the text of a book ahead of [place]. While the player [needsPhone] it does nothing. */
+internal fun keepAhead(
+    saved: SavedText,
+    partLengths: List<Long>,
+    rest: () -> Rest?,
+    ahead: () -> Ahead,
+    place: suspend () -> Long,
+    needsPhone: Flow<Boolean>,
+    scribe: Scribe,
+    elsewhere: CoroutineContext,
+): Flow<Following> = flow {
+    val pieces = saved.read().toMutableList()
+    var text = TimedText.of(pieces)
+    var problem: IOException? = null
+    var retryMs = FIRST_RETRY_MS
+    var filling = true
+    while (true) {
+        val resting = rest()
+        emit(Following(text, resting, problem))
+        // Planned only once there is room for it, as the listener may be somewhere else by then.
+        needsPhone.first { !it }
+        val at = place()
+        val ready = text.heardUntil(at) - at
+        val goal = ahead()
+        if (ready >= goal.wantedMs) filling = false
+        if (ready < goal.refillBelowMs) filling = true
+        val next = if (filling && resting == null) nextPiece(text, at, partLengths) else null
+        if (next == null) {
+            problem = null
+            scribe.pause()
+            delay(LOOK_EVERY_MS)
+            continue
+        }
+        try {
+            val piece = givingWay(elsewhere, { needsPhone.first { it } }, { untilJump(place) { nextPiece(text, it, partLengths) != next } }) {
+                scribe.write(next)
+            } ?: continue
+            saved.add(piece)
+            pieces += piece
+            text = TimedText.of(pieces)
+            problem = null
+            retryMs = FIRST_RETRY_MS
+        } catch (error: IOException) {
+            problem = error
+            scribe.pause()
+            emit(Following(text, null, error))
+            delay(retryMs)
+            retryMs = minOf(retryMs * 2, LAST_RETRY_MS)
+        }
+    }
+}
+
+private const val WATCH_EVERY_MS = 500L
+
+/** The furthest playback gets between two looks, at any speed and with some delay. */
+private const val FURTHEST_MS = 5_000L
+
+/** Returns once the listener has gone to a place that something else [matters] for. */
+private suspend fun untilJump(place: suspend () -> Long, matters: (Long) -> Boolean) {
+    var last = place()
+    while (true) {
+        delay(WATCH_EVERY_MS)
+        val at = place()
+        if (at - last !in -FURTHEST_MS..FURTHEST_MS && matters(at)) return
+        last = at
+    }
+}
