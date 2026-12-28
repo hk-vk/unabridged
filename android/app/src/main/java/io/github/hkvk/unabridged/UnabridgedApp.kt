@@ -74,7 +74,8 @@ class UnabridgedApp : Application() {
     private val books by lazy {
         combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
     }
-    val playback by lazy { Playback(this, audible, covers, books, AccountPlaces(places, audible.listening), settings, scope) { markFinished(it.id, it.durationMs, true) } }
+    private val accountPlaces by lazy { AccountPlaces(places, audible.listening) }
+    val playback by lazy { Playback(this, audible, covers, books, accountPlaces, settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }
 
@@ -84,6 +85,7 @@ class UnabridgedApp : Application() {
         super.onCreate()
         downloadChoices
         sleepAlert.start(scope)
+        scope.launch { audible.library.books.filterNotNull().collect { books -> accountPlaces.catchUp(books.map { it.asin }) } }
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
     }
 

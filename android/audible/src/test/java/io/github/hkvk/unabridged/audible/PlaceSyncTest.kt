@@ -72,6 +72,25 @@ class PlaceSyncTest {
     }
 
     @Test
+    fun `a place heard before it could be kept goes to Audible`() {
+        start().adopt(mapOf(BOOK to 7 * MINUTE))
+        assertEquals(listOf(7 * MINUTE), sent)
+        start().adopt(mapOf(BOOK to 3 * MINUTE))
+        assertEquals("what is kept stays", listOf(7 * MINUTE), sent)
+    }
+
+    @Test
+    fun `a place heard before it could be kept doesn't give way to another device's`() {
+        there = 90 * MINUTE
+        start().check(listOf(BOOK))
+        val places = start()
+        places.adopt(mapOf(BOOK to 7 * MINUTE))
+        assertNull(places.follow(BOOK))
+        assertEquals(Elsewhere(90 * MINUTE, 5, bothMoved = true), places.elsewhere.value[BOOK])
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `a place heard offline survives the app being killed and goes out later`() {
         problem = Problem.Offline
         start().listenTo(5 * MINUTE)

@@ -62,6 +62,14 @@ internal class PlaceSync(
         wake()
     }
 
+    /** Takes in places heard before they could be kept here. What is kept already stays as it is. */
+    fun adopt(heard: Map<String, Long>) {
+        val missed = heard - kept.value.keys
+        if (missed.isEmpty()) return
+        missed.forEach { (asin, positionMs) -> change(asin) { it ?: KeptPlace(positionMs) } }
+        wake()
+    }
+
     /** Starts from another device's place in a book that was never heard here. Null when there is none. */
     fun takeOver(asin: String): Elsewhere? = if (asin in kept.value) null else goThere(asin)
 

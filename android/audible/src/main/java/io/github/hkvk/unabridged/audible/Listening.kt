@@ -75,6 +75,11 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         places.value?.heard(asin, positionMs, now)
     }
 
+    /** Takes in places that were heard on this phone without Audible being told, by ASIN. */
+    fun adopt(heard: Map<String, Long>) {
+        places.value?.adopt(heard)
+    }
+
     /** Looks where other devices have got to. [elsewhere] has the answer. */
     fun check(asins: Collection<String>) {
         places.value?.check(asins)

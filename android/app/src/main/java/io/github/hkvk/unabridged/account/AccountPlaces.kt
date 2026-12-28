@@ -19,6 +19,14 @@ class AccountPlaces(private val places: Places, private val listening: Listening
         return places.startOf(book)
     }
 
+    /** Tells Audible of places in [asins] that were heard here before it could be told. */
+    fun catchUp(asins: List<String>) {
+        val here = places.all.value
+        listening.adopt(asins.mapNotNull { asin ->
+            here["audible:$asin"]?.takeIf { it.updatedAt > 0 && it.positionMs > 0 && !it.finished }?.let { asin to it.positionMs }
+        }.toMap())
+    }
+
     /** Keeps where the listener got to. Audible hears of it within half a minute, or at once with [now]. */
     fun save(book: Book, positionMs: Long, now: Boolean) {
         // A book that was only opened wasn't listened to, and a finished one isn't started again.
