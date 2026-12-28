@@ -1,6 +1,5 @@
 package io.github.hkvk.unabridged.ui.player
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,25 +9,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.dock.playerInset
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToInt
 
-private val SlideUnder = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)
+// What the cover, the sound bars and the button take from the docked player's width.
+private const val TEXT_LEFT = 62f
+private const val BUTTON_ROOM = 53f
+private const val BARS_ROOM = 66f
 
 /** The player in the dock. Its cover is [PlayerCover], which it shares with the full player. */
 @Composable
@@ -43,22 +51,29 @@ fun MiniPlayer(
 ) {
     val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
     Box(
-        Modifier.placeAt(docked).graphicsLayer { alpha = (1 - motion.open * 5).coerceAtLeast(0f) }
+        Modifier.placeAt(docked)
+            .graphicsLayer {
+                // Rises with the cover, and is gone before the cover grows into it.
+                translationY = -motion.open * docked().top * density
+                alpha = 1 - part(motion.open, 0f, 0.14f)
+            }
             .clickable(null, null, onClickLabel = "Open player") { motion.go(PLAYER) },
     ) {
         Column(
-            Modifier.align(Alignment.CenterStart).layout { measurable, constraints ->
-                // Leaves room for the sound bars until they slide under the title.
-                val room = 62 + 53 + lerp(66f, 0f, shrunk())
-                val placed = measurable.measure(Constraints(maxWidth = (constraints.maxWidth - room.dp.roundToPx()).coerceAtLeast(0)))
-                layout(placed.width, placed.height) { placed.place(62.dp.roundToPx(), 0) }
-            },
+            Modifier.align(Alignment.CenterStart)
+                .layout { measurable, _ ->
+                    // As wide as unfolded, all the way. Measuring it narrower would move the "…" at every step.
+                    val room = docked().width + 2 * playerInset(shrunk()) - TEXT_LEFT - BARS_ROOM - BUTTON_ROOM
+                    val placed = measurable.measure(Constraints(maxWidth = room.coerceAtLeast(0f).dp.roundToPx()))
+                    layout(placed.width, placed.height) { placed.place(TEXT_LEFT.dp.roundToPx(), 0) }
+                }
+                .fadedPast { docked().width - TEXT_LEFT - BUTTON_ROOM },
         ) {
             Text(now.book.title, Type.miniTitle, color = colors.onField, maxLines = 1)
             Text(
                 now.problem ?: now.chapter.title,
                 Type.caption,
-                Modifier.graphicsLayer { alpha = (0.76f - shrunk() * 2).coerceAtLeast(0f) },
+                Modifier.graphicsLayer { alpha = 0.76f },
                 colors.onField,
                 maxLines = 1,
             )
@@ -70,14 +85,11 @@ fun MiniPlayer(
             head::positionMs,
             playback::levelAgo,
             Modifier.size(76.dp, 32.dp).graphicsLayer {
-                // They drop below the title before they slide under it, so they never cross it.
-                val drop = (shrunk() / 0.35f).coerceAtMost(1f)
-                val slide = SlideUnder.transform(((shrunk() - 0.25f) / 0.75f).coerceAtLeast(0f))
+                alpha = 1 - part(shrunk(), 0f, 0.25f)
                 transformOrigin = TransformOrigin(0f, 0.5f)
-                translationX = lerp(docked().width - 108, 62f, slide) * density
-                translationY = (14 + 12 * drop) * density
-                scaleX = 0.74f + 0.3f * slide
-                scaleY = 1 - 0.5f * drop
+                translationX = (docked().width - 108) * density
+                translationY = 14 * density
+                scaleX = 0.74f
             },
         )
         Box(
@@ -85,6 +97,15 @@ fun MiniPlayer(
                 .pressable(if (now.playing) "Pause" else "Play", onClick = playback::toggle).size(46.dp),
             Alignment.Center,
         ) { PlayPauseIcon(now.playing, now.loading, colors.onField, 23.dp) }
+    }
+}
+
+/** Fades out over the last bit before [edge], in dp, when there is more than fits. */
+private fun Modifier.fadedPast(edge: () -> Float) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    drawContent()
+    val end = edge() * density
+    if (size.width > end) {
+        drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), end - 20 * density, end), blendMode = BlendMode.DstIn)
     }
 }
 

@@ -2,18 +2,25 @@ package io.github.hkvk.unabridged.ui.dock
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.util.lerp
+import io.github.hkvk.unabridged.ui.kit.part
 
 const val DOCK_HEIGHT = 60f
 private const val GAP = 8f
 private const val STEP = DOCK_HEIGHT + GAP
 private const val WIDEST = 480f
 
+/** How far the tab bar has shrunk when the dock has folded by [shrunk]. */
+fun makesRoom(shrunk: Float): Float = part(shrunk, 0f, 0.5f)
+
+/** What folding takes off each end of the docked player. */
+fun playerInset(shrunk: Float): Float = STEP * makesRoom(shrunk)
+
 /** Where the dock's three pieces sit, in dp: the tab bar, search, and the player above them. */
 data class DockLayout(val left: Float, val width: Float, val barTop: Float) {
-    /** The docked player, which slides between the tab bar and search as they shrink. */
+    /** The docked player. It narrows as the tab bar makes room, and only then drops in beside it. */
     fun player(shrunk: Float): Rect {
-        val inset = STEP * shrunk
-        val top = barTop - STEP * (1 - shrunk)
+        val inset = playerInset(shrunk)
+        val top = barTop - STEP * (1 - part(shrunk, 0.35f, 1f))
         return Rect(left + inset, top, left + width - inset, top + DOCK_HEIGHT)
     }
 

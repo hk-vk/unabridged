@@ -25,6 +25,12 @@ val Swap = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 fun lerp(from: Float, to: Float, amount: Float): Float = from + (to - from) * amount
 
+/** The part of a movement from [start] to [end], as 0 to 1, starting and stopping softly. */
+fun part(amount: Float, start: Float, end: Float): Float {
+    val at = ((amount - start) / (end - start)).coerceIn(0f, 1f)
+    return at * at * (3 - 2 * at)
+}
+
 /**
  * A value that can follow a finger and then spring on from wherever it is with
  * the speed it had, so it can be caught and turned around at any point.

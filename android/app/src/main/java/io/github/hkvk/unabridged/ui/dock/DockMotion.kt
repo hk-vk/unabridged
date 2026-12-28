@@ -12,7 +12,7 @@ enum class Tab { Home, Library }
 /** The chosen tab, whether search is open, and how the dock moves between its shapes. */
 @Stable
 class DockMotion(scope: CoroutineScope) {
-    private val shrink = Slide(0f, scope, response = 0.42f)
+    private val shrink = Slide(0f, scope, response = 0.55f)
     private val search = Slide(0f, scope, response = 0.42f)
     private val bubble = Slide(0f, scope, response = 0.36f, damping = 0.78f)
     private val lift = Slide(0f, scope, response = 0.24f, damping = 0.8f)
@@ -27,7 +27,7 @@ class DockMotion(scope: CoroutineScope) {
     val searchOpen: Float get() = search.value.coerceIn(0f, 1f)
 
     /** 1 when the tab bar is one round button, for either reason. */
-    val small: Float get() = maxOf(shrunk, searchOpen)
+    val small: Float get() = maxOf(makesRoom(shrunk), searchOpen)
 
     /** Where the bubble is, counted in tabs. It may swing a little past one. */
     val bubbleAt: Float get() = bubble.value
