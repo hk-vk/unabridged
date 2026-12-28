@@ -1,10 +1,32 @@
 # Read along, the engine
 Turns a book's narration into text with times, on the phone. No audio leaves it.
 
-So far this holds the parts needed to measure speed: `AudioReader` decodes a piece of a file, `Transcriber` turns it into lines and words. Whether the rest gets built depends on what the phone manages.
+## Using it
+```kotlin
+val engine = ReadAlongEngine(context, scope) { MediaExtractorCompat(extractors, dataSources) }
+
+engine.models.state(language.model)     // Missing, Downloading or Ready
+engine.models.download(language.model)  // goes on where it stopped, and checks the file
+engine.models.delete(language.model)
+
+val narration = Narration(book.id, SpokenLanguage.English, listOf(Narration.Part(uri, lengthMs)))
+engine.follow(narration) { withContext(Dispatchers.Main) { player.positionMs } }.collect { (text, rest) -> … }
+
+engine.forget(book.id)                  // deletes a book's text
+```
+
+- **Give it the player's extractors and data sources.** The times then agree with the player's, and downloaded Audible books open too. It needs files on the phone, so don't pass it a streamed book.
+- **`follow` works only while it is collected,** and only once the model is `Ready`. It throws an `IOException` when the audio or the model can't be read. What it wrote is kept.
+- **Text can have gaps.** It starts at the listener's place and doesn't go back for what was skipped. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
+- **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone or a dark screen.
+
+In the app, `readalong/ReadAlongs.kt` does all of this.
+
+## How it works
+It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 30 minutes ahead, then rests until 10 are left; while charging it writes 3 hours ahead. `Plan.kt` has the numbers.
 
 ## What can do it
-Checked on 2026-12-28 against each project's own documentation. Speeds are still to be measured.
+Checked on 2026-12-28 against each project's own documentation.
 
 | | From a file | Times | Languages | Android | Download |
 |---|---|---|---|---|---|
@@ -19,7 +41,21 @@ Checked on 2026-12-28 against each project's own documentation. Speeds are still
 - **The first three** run through [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), so one library covers them. It is MIT, as is ggml inside it. Desktop runs Whisper through whisper.cpp, which is built on ggml too. Whisper's lines are enough for read along: desktop shares a line's time out over its words.
 - **Weights:** both Parakeets are CC BY 4.0, so the app must credit NVIDIA, and Moondream for Ultra. Whisper's are MIT from OpenAI; the converted file says Apache 2.0.
 
-The likely choice is Parakeet 110M for English and one of the other two for the rest. The idea of Parakeet through transcribe.cpp comes from [Hex](https://github.com/anomalyco/hex) (MIT); no code was copied.
+**Chosen:** Parakeet 110M with 2 threads for English, Whisper small for the 15 other languages desktop offers. Ultra is left out: it was slower and is a much larger download.
+
+Totals from the first runs on one phone, for a clip of 273 seconds read by a computer voice, with loading and decoding included:
+
+| | Threads | Seconds |
+|---|---|---|
+| Parakeet 110M | 2 | 21 |
+| Parakeet 110M, `Plain` | 4 | 26 |
+| Parakeet Ultra | 4 | 62 |
+| Whisper small | 4 | 120 |
+| Parakeet 110M | 4 | 223, with the phone locked for at least part of it |
+
+Whether a locked phone really is that slow is still being measured.
+
+The idea of Parakeet through transcribe.cpp comes from [Hex](https://github.com/anomalyco/hex) (MIT); no code was copied.
 
 The engine is built twice: `Plain` for any arm64 processor and `DotProduct` for those with faster eight-bit arithmetic. There is no third build for i8mm, because ggml leaves out tinyBLAS there and transcribe.cpp measured that as slower.
 
