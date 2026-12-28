@@ -7,6 +7,7 @@ import androidx.core.content.edit
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.LibraryView
 import io.github.hkvk.unabridged.book.Sort
+import io.github.hkvk.unabridged.theme.Accent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +27,21 @@ class Settings(private val context: Context) {
         Appearance.entries.find { it.name == saved.getString("appIcon", null) } ?: Appearance.Auto,
     )
     val appIcon: StateFlow<Appearance> = _appIcon.asStateFlow()
+
+    private val _accent = MutableStateFlow(
+        Accent.entries.find { it.name == saved.getString("accent", null) } ?: Accent.Ember,
+    )
+    val accent: StateFlow<Accent> = _accent.asStateFlow()
+
+    private val _hasNews = MutableStateFlow(saved.getString("newsSeen", null).let { it != null && it != BuildConfig.VERSION_NAME })
+
+    /** The app was updated, and the listener hasn't looked at what is new. */
+    val hasNews: StateFlow<Boolean> = _hasNews.asStateFlow()
+
+    init {
+        // Everything is new to someone who just got the app, so there is nothing to point out.
+        if (saved.getString("newsSeen", null) == null) newsSeen()
+    }
 
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
@@ -61,6 +77,17 @@ class Settings(private val context: Context) {
                 },
             )
         }
+    }
+
+    fun setAccent(accent: Accent) {
+        _accent.value = accent
+        saved.edit { putString("accent", accent.name) }
+    }
+
+    /** The listener has looked at what is new. */
+    fun newsSeen() {
+        _hasNews.value = false
+        saved.edit { putString("newsSeen", BuildConfig.VERSION_NAME) }
     }
 
     fun setAppIcon(icon: Appearance) {

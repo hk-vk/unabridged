@@ -1,12 +1,14 @@
 package io.github.hkvk.unabridged.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -15,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -28,12 +32,15 @@ import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.SoundQuality
 import io.github.hkvk.unabridged.readalong.READING_SIZES
 import io.github.hkvk.unabridged.readalong.ReadingLook
+import io.github.hkvk.unabridged.theme.Accent
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.theme.wearing
 import io.github.hkvk.unabridged.ui.kit.ChoiceButton
 import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.LetterButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.readalong.textStyle
 
 @Composable
@@ -75,10 +82,30 @@ private fun Who(account: Account.SignedIn) = Row(
 }
 
 @Composable
-fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit, icon: Appearance, onIcon: (Appearance) -> Unit) = SettingsGroup("Appearance", listOf(
+fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit, icon: Appearance, onIcon: (Appearance) -> Unit, accent: Accent, onAccent: (Accent) -> Unit) = SettingsGroup("Appearance", listOf(
     { LightOrDark("Pages", chosen, onChoose) },
     { LightOrDark("App icon", icon, onIcon) },
+    { Accents(accent, onAccent) },
 ))
+
+@Composable
+private fun Accents(chosen: Accent, onChoose: (Accent) -> Unit) = Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
+    val colors = LocalPageColors.current
+    Row(Modifier.fillMaxWidth().padding(end = 6.dp), Arrangement.SpaceBetween) {
+        Text("Accent", Type.button)
+        Text(chosen.name, Type.body, color = colors.soft)
+    }
+    Row(Modifier.offset(x = (-8).dp)) {
+        Accent.entries.forEach { accent ->
+            val color = colors.wearing(accent).accent
+            Box(
+                Modifier.pressable(accent.name, role = Role.RadioButton) { onChoose(accent) }.semantics { selected = accent == chosen }.size(52.dp)
+                    .padding(8.dp).then(if (accent == chosen) Modifier.border(2.dp, color, CircleShape) else Modifier).padding(5.dp)
+                    .background(color, CircleShape),
+            )
+        }
+    }
+}
 
 @Composable
 private fun LightOrDark(label: String, chosen: Appearance, onChoose: (Appearance) -> Unit) =
@@ -145,8 +172,8 @@ fun NotificationsGroup(sleepTimer: Boolean, onSleepTimer: () -> Unit) = Settings
 ))
 
 @Composable
-fun AboutGroup(version: String, onWhatsNew: () -> Unit, onFeedback: () -> Unit, onSupport: () -> Unit, onLicences: () -> Unit) = SettingsGroup("About", listOf(
-    { SettingsRow(R.drawable.ic_clock, "What’s new", version, onClick = onWhatsNew) },
+fun AboutGroup(version: String, hasNews: Boolean, onWhatsNew: () -> Unit, onFeedback: () -> Unit, onSupport: () -> Unit, onLicences: () -> Unit) = SettingsGroup("About", listOf(
+    { SettingsRow(R.drawable.ic_clock, "What’s new", version, note = if (hasNews) "Updated since you last looked" else null, onClick = onWhatsNew) },
     { SettingsRow(R.drawable.ic_more, "Send feedback", onClick = onFeedback) },
     { SettingsRow(R.drawable.ic_heart, "Support Unabridged", onClick = onSupport) },
     { SettingsRow(R.drawable.ic_chapters, "Licences", onClick = onLicences) },

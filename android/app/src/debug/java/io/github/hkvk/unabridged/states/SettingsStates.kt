@@ -23,6 +23,7 @@ import io.github.hkvk.unabridged.audible.bridge.ProgressMode
 import io.github.hkvk.unabridged.audible.bridge.ThirdLine
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
+import io.github.hkvk.unabridged.theme.Accent
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.settings.AboutGroup
 import io.github.hkvk.unabridged.ui.settings.AccountGroup
@@ -73,12 +74,12 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
     LazyColumn(contentPadding = inside) {
         item { SettingsTitle("Settings") {} }
         item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
-        item { AppearanceGroup(appearance, { appearance = it }, Appearance.Auto) {} }
+        item { AppearanceGroup(appearance, { appearance = it }, Appearance.Auto, {}, Accent.Ember) {} }
         item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }
-        item { AboutGroup("0.1.0", {}, {}, {}, {}) }
+        item { AboutGroup("0.1.0", true, {}, {}, {}, {}) }
     }
 }
 

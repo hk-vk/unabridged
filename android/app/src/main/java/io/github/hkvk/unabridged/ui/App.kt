@@ -48,6 +48,7 @@ import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.theme.wearing
 import io.github.hkvk.unabridged.ui.bookpage.BookPage
 import io.github.hkvk.unabridged.ui.dock.DOCK_HEIGHT
 import io.github.hkvk.unabridged.ui.dock.Dock
@@ -86,6 +87,7 @@ import kotlinx.coroutines.flow.first
 @Composable
 fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
     val appearance by app.settings.appearance.collectAsStateWithLifecycle()
+    val accent by app.settings.accent.collectAsStateWithLifecycle()
     val dark = when (appearance) {
         Appearance.Auto -> isSystemInDarkTheme()
         Appearance.Light -> false
@@ -99,7 +101,7 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
         if (requests > 0) stage.showPlayer()
     }
     CompositionLocalProvider(
-        LocalPageColors provides if (dark) DarkPage else LightPage,
+        LocalPageColors provides remember(dark, accent) { (if (dark) DarkPage else LightPage).wearing(accent) },
         LocalPlainSurfaces provides rememberPlainSurfaces(),
     ) {
         Screen(app, stage)

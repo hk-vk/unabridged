@@ -111,8 +111,9 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()
+            val accent by app.settings.accent.collectAsStateWithLifecycle()
             val icon by app.settings.appIcon.collectAsStateWithLifecycle()
-            AppearanceGroup(appearance, app.settings::setAppearance, icon, app.settings::setAppIcon)
+            AppearanceGroup(appearance, app.settings::setAppearance, icon, app.settings::setAppIcon, accent, app.settings::setAccent)
         }
         item {
             val choices = app.readAlong.choices
@@ -130,9 +131,14 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item { Notifications(app) }
         item { DiscordSettings(app.discord) { sheet.show(Sheet.Discord) } }
         item {
+            val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
             AboutGroup(
                 BuildConfig.VERSION_NAME,
-                onWhatsNew = { motion.open(SettingsScreen.WhatsNew) },
+                hasNews,
+                onWhatsNew = {
+                    app.settings.newsSeen()
+                    motion.open(SettingsScreen.WhatsNew)
+                },
                 onFeedback = { motion.open(SettingsScreen.Feedback) },
                 onSupport = { sheet.show(Sheet.Support) },
                 onLicences = { motion.open(SettingsScreen.Licences) },

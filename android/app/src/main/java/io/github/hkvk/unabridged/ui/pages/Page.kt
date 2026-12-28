@@ -4,13 +4,18 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -19,12 +24,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
@@ -61,11 +69,15 @@ fun PageHeader(
         IconButton(R.drawable.ic_sort, "Sort and filter", if (filtered) colors.accent else colors.ink, onView, size = 48.dp, iconSize = 22.dp)
     }
     if (onAdd != null) IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 48.dp, iconSize = 22.dp)
-    IconButton(
-        R.drawable.ic_account, "Settings", colors.ink, onAccount,
-        Modifier.glass(glassBehind, colors, RoundedCornerShape(22.dp), edge = 17.dp, blur = 2.dp),
-        size = 44.dp, iconSize = 21.dp,
-    )
+    val hasNews by LocalContext.current.app.settings.hasNews.collectAsStateWithLifecycle()
+    Box {
+        IconButton(
+            R.drawable.ic_account, if (hasNews) "Settings, with news about this version" else "Settings", colors.ink, onAccount,
+            Modifier.glass(glassBehind, colors, RoundedCornerShape(22.dp), edge = 17.dp, blur = 2.dp),
+            size = 44.dp, iconSize = 21.dp,
+        )
+        if (hasNews) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).background(colors.accent, CircleShape))
+    }
 }
 
 /** Fades a page out as it scrolls under the status bar. */
