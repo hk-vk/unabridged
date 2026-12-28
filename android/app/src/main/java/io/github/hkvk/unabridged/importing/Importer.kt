@@ -54,24 +54,25 @@ class Importer(
     }
 
     private suspend fun import(all: List<AudioDocument>): ImportState {
-        val (lists, found) = all.partition { it.mayListChapters }
-        if (found.isEmpty()) return ImportState.Notice("No audio files there.")
-        var failed = 0
+        val (lists, others) = all.partition { it.mayListChapters }
+        val skipped = others.mapNotNull { file -> file.skip?.let { file.name to it } }.toMutableList()
+        val found = others.filter { it.skip == null }
         val files = found.mapIndexedNotNull { i, document ->
             _state.value = ImportState.Reading(i, found.size)
             try {
                 reader.read(document)
             } catch (_: IOException) {
-                null.also { failed++ }
+                null.also { skipped += document.name to Skip.Damaged }
             } catch (_: ExecutionException) {
-                null.also { failed++ }
+                null.also { skipped += document.name to Skip.Damaged }
             }
         }
         library.add(draftBooks(files) { folder -> chapterFiles(lists.filter { it.folder == folder }) }.map(::toBook))
+        val note = skippedInWords(skipped, anyAdded = files.isNotEmpty())
         return when {
-            failed == 0 -> ImportState.Idle
-            failed == 1 && found.size == 1 -> ImportState.Notice("Couldn't read ${found[0].name}. It may be damaged or locked to another app.")
-            else -> ImportState.Notice("Couldn't read $failed of ${found.size} files. They may be damaged or locked to another app.")
+            note != null -> ImportState.Notice(note)
+            files.isEmpty() -> ImportState.Notice("No audio files there.")
+            else -> ImportState.Idle
         }
     }
 

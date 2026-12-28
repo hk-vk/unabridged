@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -35,6 +36,18 @@ class Listening internal constructor(private val scope: CoroutineScope) {
     val elsewhere: StateFlow<Map<String, Elsewhere>> =
         places.flatMapLatest { it?.elsewhere ?: flowOf(emptyMap()) }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
+    private val _refused = MutableStateFlow<String?>(null)
+
+    /** Books whose place was said to be turned down. Once each is enough, as it is sent again and again. */
+    private val said = mutableSetOf<String>()
+
+    /** The book, by ASIN, whose place Audible turned down, until [refusalSeen]. */
+    val refused: StateFlow<String?> = _refused.asStateFlow()
+
+    fun refusalSeen() {
+        _refused.value = null
+    }
+
     internal val waitingMarks: Map<String, Boolean> get() = marks?.waiting.orEmpty()
 
     internal suspend fun open(shelf: Shelf) {
@@ -46,6 +59,7 @@ class Listening internal constructor(private val scope: CoroutineScope) {
                 shelf.places, shelf.elsewhere, scope, disk,
                 look = { asins -> bridged { account.places(asins) } },
                 send = { asin, positionMs -> bridged { account.setPlace(asin, positionMs.toULong()) } },
+                refused = { asin -> if (synchronized(said) { said.add(asin) }) _refused.value = asin },
                 clock = SystemClock::elapsedRealtime,
             )
         }

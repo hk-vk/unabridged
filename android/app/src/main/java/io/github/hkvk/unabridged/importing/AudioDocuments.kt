@@ -12,6 +12,7 @@ import java.io.IOException
 /** A file the listener picked, or one found in a folder they picked. */
 class AudioDocument(val uri: Uri, val name: String, val size: Long, val folder: String) {
     val mayListChapters: Boolean get() = name.substringAfterLast('.').lowercase() in chapterFileTypes
+    val skip: Skip? get() = Skip.of(name)
 }
 
 private val audioExtensions =
@@ -20,7 +21,8 @@ private val audioExtensions =
 /** The largest file that is looked at for chapters. */
 private const val LONGEST_LIST = 16L * 1024 * 1024
 
-private fun document(name: String) = name.substringAfterLast('.').lowercase().let { it in audioExtensions || it in chapterFileTypes }
+/** Files that can't be added are found too, to say why. */
+private fun document(name: String) = name.substringAfterLast('.').lowercase().let { it in audioExtensions || it in chapterFileTypes } || Skip.of(name) != null
 
 /** Finds picked audio and keeps the right to read it after a restart. */
 class AudioDocuments(context: Context) {

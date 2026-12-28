@@ -36,12 +36,21 @@ fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
     val firstFetch = rememberTakingLong(refreshing && accountBooks == null && fetchProblem == null, FIRST_FETCH_MS)
     // A page without books already says why it couldn't fetch them.
     val saidOnPage = shelf?.books.isNullOrEmpty() && accountProblem == fetchProblem
-    val text = importing.inWords() ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem
+    val refused by app.audible.listening.refused.collectAsStateWithLifecycle()
+    val notTaken = refused?.let { asin -> accountBooks?.find { it.asin == asin } }
+        ?.let { "Audible didn’t take your place in ${it.title}. It’s kept on this phone." }
+    val text = importing.inWords() ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
         ?: if (firstFetch) "Getting your Audible books. The first time can take a minute." else null
     Notice(text, modifier)
+    LaunchedEffect(refused) {
+        if (refused == null) return@LaunchedEffect
+        delay(SHOWN_MS)
+        app.audible.listening.refusalSeen()
+    }
     LaunchedEffect(importing) {
         if (importing is ImportState.Notice) {
-            delay(SHOWN_MS)
+            // A line for each reason, and each takes time to read.
+            delay(SHOWN_MS * (importing.inWords().orEmpty().count { it == '\n' } + 1))
             app.importer.dismissNotice()
         }
     }

@@ -27,6 +27,8 @@ internal class PlaceSync(
     private val disk: CoroutineDispatcher,
     private val look: suspend (asins: List<String>) -> List<HeardPlace>,
     private val send: suspend (asin: String, positionMs: Long) -> Unit,
+    /** Told when Audible turns a place down. It is still kept here. */
+    private val refused: (asin: String) -> Unit,
     private val clock: () -> Long,
 ) {
     private val kept = MutableStateFlow(keptFile.read().orEmpty())
@@ -122,7 +124,7 @@ internal class PlaceSync(
             send(asin, here.positionMs)
         } catch (error: AudibleException) {
             if (error.problem.stopsSending) throw error
-            return
+            return refused(asin)
         }
         change(asin) { (it ?: here).agreeing(here.positionMs) }
     }

@@ -22,7 +22,9 @@ class PlaceSyncTest {
     /** Audible's place for the book, whichever device it came from. */
     private var there: Long? = null
     private val sent = mutableListOf<Long>()
+    private val refused = mutableListOf<String>()
     private var problem: Problem? = null
+    private var sendProblem: Problem? = null
     private var answerLost = false
     private var time = 0L
 
@@ -41,10 +43,12 @@ class PlaceSyncTest {
             },
             send = { _, positionMs ->
                 fail()
+                sendProblem?.let { throw AudibleException(it, "") }
                 sent += positionMs
                 there = positionMs
                 if (answerLost) throw AudibleException(Problem.Offline, "")
             },
+            refused = { refused += it },
             clock = { time },
         )
     }
@@ -69,6 +73,17 @@ class PlaceSyncTest {
             places.heard(BOOK, time, now = false)
         }
         assertEquals(listOf(0L, 30_000L, 60_000L), sent)
+    }
+
+    @Test
+    fun `says when Audible turns a place down, and keeps it to send again`() {
+        sendProblem = Problem.NotAvailable
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        assertEquals(listOf(BOOK), refused)
+        sendProblem = null
+        places.wake()
+        assertEquals(listOf(5 * MINUTE), sent)
     }
 
     @Test
