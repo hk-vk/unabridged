@@ -38,10 +38,10 @@ fun PasteAddress(onAddress: (String) -> Unit) = Column {
         Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { open = !open }
             .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }.heightIn(min = 48.dp),
         Alignment.CenterStart,
-    ) { Text("Don't see “Page not found?”", Type.button, color = colors.accent) }
+    ) { Text("Don’t see “Page not found?”", Type.button, color = colors.accent) }
     Unfolding(open) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Copy the address of the page that can't be found, then paste it here.", Type.body, color = colors.soft)
+            Text("Copy the address of the page that can’t be found, then paste it here.", Type.body, color = colors.soft)
             QuietButton("Paste address") {
                 scope.launch {
                     val copied = clipboard.getClipEntry()?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)

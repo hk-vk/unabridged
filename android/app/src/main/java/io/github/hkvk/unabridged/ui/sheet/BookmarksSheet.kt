@@ -89,7 +89,7 @@ private fun BookmarkList(
                 RemovedRow(colors) { actions.bringBack(bookmark) }
             }
         }
-        if (onAll != null) item { ActionRow(R.drawable.ic_bookmark, "All bookmarks", "From every book", colors, onAll) }
+        if (onAll != null) item { ActionRow(R.drawable.ic_bookmark, "All bookmarks", null, colors, onAll) }
     }
 }
 

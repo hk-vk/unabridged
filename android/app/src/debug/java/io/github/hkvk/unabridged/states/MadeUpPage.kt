@@ -29,6 +29,7 @@ import io.github.hkvk.unabridged.ui.pages.HomePage
 import io.github.hkvk.unabridged.ui.pages.LibraryPage
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.SearchPage
+import io.github.hkvk.unabridged.ui.pages.StoreSearch
 import io.github.hkvk.unabridged.ui.rememberBookActions
 import io.github.hkvk.unabridged.ui.settings.SettingsMotion
 
@@ -76,7 +77,7 @@ fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolea
             )
             Tab.Library -> LibraryPage(shelf, whyEmpty, view, 1f, edges, rememberLazyGridState(), behind, actions, refreshing)
             Tab.Explore -> ExploreFront(null, null, remember { ExploreState() }, edges, behind, actions) {}
-            null -> SearchPage(shelf, whyEmpty, "", edges, behind, actions, refreshing)
+            null -> SearchPage(shelf, whyEmpty, "", StoreSearch.Off, edges, behind, actions, refreshing)
         }
         Box(Modifier.fillMaxSize().pointerInput(Unit) {})
     }

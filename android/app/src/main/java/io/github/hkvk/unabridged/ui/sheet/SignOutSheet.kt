@@ -9,5 +9,5 @@ fun SignOutSheet(state: SheetState, colors: SheetColors, onSignOut: () -> Unit) 
         state.hide()
         onSignOut()
     }
-    ActionRow(R.drawable.ic_cancel, "Stay signed in", "Keep everything as it is", colors) { state.hide() }
+    ActionRow(R.drawable.ic_cancel, "Stay signed in", null, colors) { state.hide() }
 }

@@ -159,8 +159,8 @@ private fun noteOn(now: Following, waitsForPlay: Boolean): String? {
     val problem = now.problem
     return when {
         problem != null -> when (val audible = audibleProblem(problem)) {
-            Problem.Offline -> "You're offline"
-            null -> "Couldn't read this part of the book"
+            Problem.Offline -> "You’re offline"
+            null -> "Couldn’t read this part of the book"
             else -> audible.inWords()
         }
         now.rest == Rest.LowBattery -> "Paused to save battery"

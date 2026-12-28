@@ -49,7 +49,7 @@ fun PlaceSheet(state: SheetState, playback: Playback, listening: Listening, book
         val message = remember { whereElse(book, asked.positionMs, playback.positionMs) }
         Text(message, Type.body, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 14.dp), colors.text)
         val heard = remember { asked.heardAt?.let { "Heard there " + DateUtils.getRelativeTimeSpanString(it).toString().replaceFirstChar(Char::lowercase) } }
-        ActionRow(R.drawable.ic_next, "Go there", heard ?: "Carry on from that place", colors) {
+        ActionRow(R.drawable.ic_next, "Go there", heard, colors) {
             state.hide()
             listening.goThere(asin)?.let { playback.jumpTo(it.positionMs) }
         }

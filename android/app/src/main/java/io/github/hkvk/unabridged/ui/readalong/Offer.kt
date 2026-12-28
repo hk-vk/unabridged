@@ -50,8 +50,8 @@ fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, colors: Book
             is ReadAlongState.NeedsBook -> NeedsBook(state.download, colors, does.downloadBook)
             is ReadAlongState.NeedsSpeech -> NeedsSpeech(state, does, colors)
             is ReadAlongState.NotInLanguage -> {
-                Line("Read along isn't available for books in ${state.language} yet", colors)
-                Choice("This book isn't in ${state.language}", colors, main = false, does.chooseLanguage)
+                Line("Read along isn’t available for books in ${state.language} yet", colors)
+                Choice("This book isn’t in ${state.language}", colors, main = false, does.chooseLanguage)
             }
             is ReadAlongState.Reading -> {
                 Line(state.note ?: "Transcribing this chapter", colors)
@@ -100,14 +100,14 @@ private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, c
             val left = ((1 - state.fraction) * model.megabytes).toInt()
             val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
             Choice(add, colors, main = true) { does.addSpeech(model) }
-            Choice("This book isn't in ${needs.language}", colors, main = false, does.chooseLanguage)
+            Choice("This book isn’t in ${needs.language}", colors, main = false, does.chooseLanguage)
         }
         ModelState.Ready -> Unit
     }
 }
 
 private fun problemInWords(problem: ModelProblem?): String? = when (problem) {
-    ModelProblem.Offline -> "You're offline"
+    ModelProblem.Offline -> "You’re offline"
     ModelProblem.NoSpace -> "Your phone is too full for the speech model"
     ModelProblem.Damaged -> "The download was damaged"
     null -> null

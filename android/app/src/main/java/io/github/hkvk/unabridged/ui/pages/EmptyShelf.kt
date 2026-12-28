@@ -67,7 +67,7 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
             SolidButton("Sign in again", actions::signInAgain)
         }
     } else {
-        Explained("Your books aren't here yet", why.problem.inWords()) {
+        Explained("Your books aren’t here yet", why.problem.inWords()) {
             SolidButton(if (why.trying) "Trying again" else "Try again", actions::fetchAgain)
         }
     }

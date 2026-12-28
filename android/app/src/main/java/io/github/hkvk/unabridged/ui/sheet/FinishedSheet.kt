@@ -48,8 +48,8 @@ fun FinishedSheet(
                 Text("Marked as finished", Type.small, color = quiet)
             }
         }
-        ActionRow(R.drawable.ic_headphones, "Listen again", if (opening == book.id) GETTING_READY else "From the beginning", colors) { onPlay(book) }
-        ActionRow(R.drawable.ic_library, "Back to library", "Choose another book", colors, onLibrary)
+        ActionRow(R.drawable.ic_headphones, "Listen again", GETTING_READY.takeIf { opening == book.id }, colors) { onPlay(book) }
+        ActionRow(R.drawable.ic_library, "Back to library", null, colors, onLibrary)
         if (next.isEmpty()) return@Column
         Text("Up next from your library", Type.section, Modifier.padding(start = 12.dp, top = 18.dp, bottom = 6.dp).semantics { heading() }, colors.text)
         next.forEach { NextBook(it, speed, opening == it.id, colors) { onPlay(it) } }
@@ -70,7 +70,7 @@ private fun NextBook(book: Listing, speed: Float, opening: Boolean, colors: Shee
         val note = when {
             opening -> GETTING_READY
             book.inProgress -> "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"
-            else -> "Not started, ${spokenTime((book.lengthMs / speed).roundToLong())}"
+            else -> "${spokenTime((book.lengthMs / speed).roundToLong())}"
         }
         Text(note, Type.small, color = colors.text.copy(alpha = 0.76f), maxLines = 1)
     }

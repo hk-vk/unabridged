@@ -114,7 +114,7 @@ private fun RemoveRow(state: SheetState, book: Listing, colors: SheetColors, act
 private fun aboutDownload(book: Listing): String? {
     val stopped = (book.download as? Download.Paused)?.problem
     return when {
-        book.audible?.downloadable == false -> "Audible doesn't let this one be downloaded."
+        book.audible?.downloadable == false -> "Audible doesn’t let this one be downloaded."
         stopped != null -> stopped.inWords()
         else -> null
     }

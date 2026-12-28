@@ -47,13 +47,13 @@ fun SignInSteps(progress: SignInProgress, actions: SignInActions, modifier: Modi
                 1,
                 if (progress == SignInProgress.NotStarted) StepState.Now else StepState.Done,
                 "Open Amazon",
-                "You sign in on Amazon's own page, in your browser. Unabridged never sees your password.",
+                "You sign in on Amazon’s own page, in your browser. Unabridged never sees your password.",
             ) { StoreLine(actions.stores, store, choosing, { choosing = it }) { code = it.code } }
             Step(
                 2,
                 if (inBrowser != null) StepState.Now else if (finishing) StepState.Done else StepState.Later,
                 "Sign in and come back",
-                "Amazon ends on a page that can't be found. That is expected. Tap “Page not found?” at the edge of it to come back here.",
+                "Amazon ends on a page that can’t be found. That is expected. Tap “Page not found?” at the edge of it to come back here.",
             ) {
                 Column {
                     inBrowser?.problem?.let {
@@ -73,7 +73,7 @@ fun SignInSteps(progress: SignInProgress, actions: SignInActions, modifier: Modi
                 "Get your books",
                 when (progress) {
                     is SignInProgress.Connecting -> "Connecting to Audible in ${progress.store.name}."
-                    SignInProgress.GettingBooks -> "You're signed in. The first time can take a minute."
+                    SignInProgress.GettingBooks -> "You’re signed in. The first time can take a minute."
                     else -> null
                 },
                 working = finishing,

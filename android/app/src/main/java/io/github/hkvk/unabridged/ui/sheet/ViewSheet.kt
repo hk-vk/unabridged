@@ -29,7 +29,7 @@ fun ViewSheet(state: SheetState, view: LibraryView, colors: SheetColors, onChang
         Group("View as", colors)
         Tiles(listOf("Grid", "List"), if (view.asList) 1 else 0, colors) { onChange(view.copy(asList = it == 1)) }
         Spacer(Modifier.height(12.dp))
-        ActionRow(R.drawable.ic_bookmark, "Bookmarks", "The moments you saved, from every book", colors, onBookmarks)
+        ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors, onBookmarks)
     }
 }
 

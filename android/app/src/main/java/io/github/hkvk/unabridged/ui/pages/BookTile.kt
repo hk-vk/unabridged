@@ -36,15 +36,27 @@ fun CoverTile(id: String, title: String, note: String, onClick: () -> Unit, modi
     }
 
 @Composable
-fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) = Row(
-    modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onLongClick = { actions.showMore(book) }) { actions.open(book) }.padding(horizontal = 20.dp, vertical = 7.dp),
+fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) =
+    CoverRow(book.id, book.title, book.author, { actions.open(book) }, modifier, note) { actions.showMore(book) }
+
+@Composable
+fun CoverRow(
+    id: String,
+    title: String,
+    author: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+    onLongClick: (() -> Unit)? = null,
+) = Row(
+    modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onLongClick = onLongClick, onClick = onClick).padding(horizontal = 20.dp, vertical = 7.dp),
     Arrangement.spacedBy(14.dp),
     Alignment.CenterVertically,
 ) {
-    BookCover(book.id, 12.dp, Modifier.size(64.dp))
+    BookCover(id, 12.dp, Modifier.size(64.dp))
     Column {
-        Text(book.title, Type.rowTitle, maxLines = 2)
-        Text(book.author, Type.small, color = LocalPageColors.current.soft, maxLines = 1)
+        Text(title, Type.rowTitle, maxLines = 2)
+        Text(author, Type.small, color = LocalPageColors.current.soft, maxLines = 1)
         if (note != null) Text(note, Type.caption, color = LocalPageColors.current.soft, maxLines = 1)
     }
 }

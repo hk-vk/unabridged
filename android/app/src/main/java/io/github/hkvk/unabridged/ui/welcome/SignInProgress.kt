@@ -41,8 +41,8 @@ fun wayOn(problem: Problem?): WayOn = when (problem) {
 fun signInWords(problem: Problem): String = when (problem) {
     Problem.Offline -> "The connection was lost before Audible could finish. Try again when you are online."
     Problem.Busy -> "Audible is busy. Try again in a minute."
-    Problem.WrongPage -> "That isn't the page Amazon ends on. Sign in first, then come back from the page that can't be found."
+    Problem.WrongPage -> "That isn’t the page Amazon ends on. Sign in first, then come back from the page that can’t be found."
     Problem.WrongStore -> "Your account belongs to another Audible store."
-    Problem.NoBrowser -> "This phone has no web browser to open Amazon's page in. Install one, then open Amazon again."
-    else -> "That sign-in didn't work. It may have taken too long. Start again for a fresh page."
+    Problem.NoBrowser -> "This phone has no web browser to open Amazon’s page in. Install one, then open Amazon again."
+    else -> "That sign-in didn’t work. It may have taken too long. Start again for a fresh page."
 }

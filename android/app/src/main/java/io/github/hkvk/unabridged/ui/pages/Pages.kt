@@ -107,7 +107,7 @@ fun Pages(
             LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh)
         }
         Showing(dock.tab == Tab.Explore && !dock.searching) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
-        Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, edges, colorsBehind, actions, showsRefresh) }
+        Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh) }
     }
 }
 

@@ -99,7 +99,7 @@ fun FinishedRow(isFinished: Boolean, colors: SheetColors, onMark: (Boolean) -> U
 @Composable
 fun LiveUpdatesOffSheet(state: SheetState, colors: SheetColors, onOpenSettings: () -> Unit) =
     SheetHost(state, "Sleep timer is on", colors) {
-        ActionRow(R.drawable.ic_moon, "Turn on live updates", "They are off, so the time left won't show in the status bar", colors) {
+        ActionRow(R.drawable.ic_moon, "Turn on live updates", "They are off, so the time left won’t show in the status bar", colors) {
             state.hide()
             onOpenSettings()
         }
@@ -112,7 +112,7 @@ fun AddBooksSheet(state: SheetState, colors: SheetColors, onFiles: () -> Unit, o
             state.hide()
             onFiles()
         }
-        ActionRow(R.drawable.ic_folder, "Choose a folder", "Adds every audiobook inside it", colors) {
+        ActionRow(R.drawable.ic_folder, "Choose a folder", null, colors) {
             state.hide()
             onFolder()
         }

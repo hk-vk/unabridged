@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -44,6 +45,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -51,6 +53,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
@@ -196,6 +199,7 @@ private fun TabItem(tab: Tab, chosen: Boolean, tabWidth: Float, motion: DockMoti
 private fun SearchField(motion: DockMotion, query: TextFieldState) {
     val colors = LocalPageColors.current
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val showsField by remember { derivedStateOf { motion.searching || motion.searchOpen > 0.1f } }
     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
         IconButton(R.drawable.ic_search, "Search", colors.ink, motion::openSearch, size = 60.dp, iconSize = 22.dp)
@@ -204,12 +208,14 @@ private fun SearchField(motion: DockMotion, query: TextFieldState) {
                 query,
                 Modifier.fillMaxWidth().offset(x = (-6).dp).padding(end = 10.dp).focusRequester(focus)
                     .graphicsLayer { alpha = (motion.searchOpen * 3 - 2).coerceAtLeast(0f) }
-                    .semantics { contentDescription = "Search your books" },
+                    .semantics { contentDescription = "Search books" },
                 textStyle = Type.button.copy(color = colors.ink),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                onKeyboardAction = { keyboard?.hide() },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(colors.accent),
                 decorator = { field ->
-                    if (query.text.isEmpty()) Text("Your books", Type.button, color = colors.ink.copy(alpha = 0.8f), maxLines = 1)
+                    if (query.text.isEmpty()) Text("Title or author", Type.button, color = colors.ink.copy(alpha = 0.8f), maxLines = 1)
                     field()
                 },
             )

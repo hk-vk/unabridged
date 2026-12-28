@@ -9,5 +9,5 @@ fun RemoveDownloadSheet(state: SheetState, title: String, colors: SheetColors, o
         state.hide()
         onRemove()
     }
-    ActionRow(R.drawable.ic_cancel, "Keep it", "It goes on playing without a connection", colors) { state.hide() }
+    ActionRow(R.drawable.ic_cancel, "Keep it", null, colors) { state.hide() }
 }
