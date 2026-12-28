@@ -24,6 +24,7 @@ import kotlin.math.PI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val SoftOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
@@ -111,19 +112,36 @@ fun Modifier.pageUnder(covered: () -> Float): Modifier = graphicsLayer { transla
 
 private val MovingPage = RoundedCornerShape(28.dp)
 
-/** Seconds that pass while [running], one step a frame. Stands still when the phone's animations are off. */
+/**
+ * Seconds that pass while [running], one step a frame, or a [calm] 30 a second for what moves as long as a book plays.
+ * Stands still when the phone's animations are off.
+ */
 @Composable
-fun frameClock(running: Boolean): State<Float> {
+fun frameClock(running: Boolean, calm: Boolean = false): State<Float> {
     val seconds = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(running) {
         if (!running || !animationsOn()) return@LaunchedEffect
         var last = withFrameNanos { it }
-        while (true) withFrameNanos {
-            seconds.floatValue += (it - last) / 1e9f
-            last = it
+        while (true) {
+            val time = if (calm) calmFrame(last) else withFrameNanos { it }
+            seconds.floatValue += (time - last) / 1e9f
+            last = time
         }
     }
     return seconds
 }
+
+private const val CALM_STEP_NS = 1_000_000_000L / 30
+
+/**
+ * The frame to draw next for what moves all the while a book plays, after the one at [lastNs]. A phone may show 120
+ * frames a second, and drawing each of them warms it. Everything that waits here shares the same 30 a second.
+ */
+suspend fun calmFrame(lastNs: Long): Long {
+    delay(msToCalmStep(lastNs))
+    return withFrameNanos { it }
+}
+
+internal fun msToCalmStep(frameNs: Long): Long = (CALM_STEP_NS - frameNs % CALM_STEP_NS) / 1_000_000 + 1
 
 suspend fun animationsOn(): Boolean = currentCoroutineContext()[MotionDurationScale]?.scaleFactor != 0f

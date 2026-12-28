@@ -1,11 +1,5 @@
 package io.github.hkvk.unabridged.ui.sheet
 
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.StartOffset
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,9 +34,11 @@ import io.github.hkvk.unabridged.book.timeOfDay
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.frameClock
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.ProgressLine
 import io.github.hkvk.unabridged.ui.player.PlayHead
+import kotlin.math.sin
 
 /** The time a book ends says little when that is days away. */
 private const val DAY_MS = 24 * 60 * 60_000L
@@ -97,15 +93,12 @@ private fun ChapterRow(chapter: Chapter, order: Int, playing: Boolean, colors: S
 
 @Composable
 private fun Equalizer(playing: Boolean, color: Color) {
-    val dance = rememberInfiniteTransition(label = "equalizer")
-    val bars = listOf(0, 500, 250).map { offset ->
-        dance.animateFloat(0.4f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse, StartOffset(offset)), label = "bar")
-    }
+    val seconds by frameClock(playing, calm = true)
     Canvas(
         Modifier.size(11.5.dp, 10.dp),
     ) {
-        bars.forEachIndexed { index, bar ->
-            val height = size.height * if (playing) bar.value else 0.4f
+        repeat(3) { index ->
+            val height = size.height * if (playing) 0.7f + 0.3f * sin(seconds * 3.5f + index * 2f) else 0.4f
             drawRoundRect(color, Offset(index * 4.5.dp.toPx(), size.height - height), Size(2.5.dp.toPx(), height), CornerRadius(1.dp.toPx()))
         }
     }

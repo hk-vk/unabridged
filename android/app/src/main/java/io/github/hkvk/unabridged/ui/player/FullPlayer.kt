@@ -77,6 +77,7 @@ fun FullPlayer(
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
         Heading(now, motion, layout, colors.onField)
+        val isShown by remember(motion) { derivedStateOf { motion.open > 0f } }
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
         if (isUp && layout.canRead) Box(Modifier.placedWhile { showsWords }) {
@@ -87,7 +88,7 @@ fun FullPlayer(
             )
         }
         Scrubber(
-            now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump,
+            now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump, isShown,
             Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
                 .graphicsLayer { if (!layout.sideBySide) hop(motion.reading, layout.readingScrubShift) },
         )
@@ -175,8 +176,8 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
         )
         val quiet = color.copy(alpha = 0.84f)
         Column(
-            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.13f }
-                .graphicsLayer { translationY = reading() * -11 * density }.fadedPast { edge(0.87f, spare = 20f) },
+            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.17f }
+                .graphicsLayer { translationY = reading() * -11 * density }.fadedPast { edge(0.83f, spare = 12f) },
         ) {
             Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
             val second = now.problem ?: now.book.narrator.ifEmpty { null }?.let { "Read by $it" }

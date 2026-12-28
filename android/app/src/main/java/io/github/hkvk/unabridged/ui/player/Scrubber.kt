@@ -76,6 +76,8 @@ fun Scrubber(
     onColor: Color,
     onJump: (Long) -> Unit,
     onUndo: () -> Unit,
+    /** The player is kept ready while it is closed, where nothing should move. */
+    shown: Boolean,
     modifier: Modifier = Modifier,
 ) {
     var dragged by remember { mutableStateOf<Float?>(null) }
@@ -87,7 +89,7 @@ fun Scrubber(
         val length = now.chapter.lengthMs
         Wave(
             fraction,
-            moving = now.playing && dragged == null,
+            moving = shown && now.playing && dragged == null,
             held = dragged != null,
             color = onColor,
             modifier = Modifier
@@ -189,7 +191,7 @@ private fun BackTo(now: NowPlaying, from: Long, color: Color, onUndo: () -> Unit
 
 @Composable
 private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: Color, modifier: Modifier) {
-    val clock by frameClock(moving)
+    val clock by frameClock(moving, calm = true)
     val swell by animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
     val grip by animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
     val line = remember { Path() }

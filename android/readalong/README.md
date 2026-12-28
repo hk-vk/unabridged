@@ -26,7 +26,7 @@ engine.forget(book.id)                  // deletes a book's text
 In the app, `readalong/ReadAlongs.kt` does all of this, and only while the listener has read along open on the screen.
 
 ## How it works
-It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 30 minutes ahead, then rests until 10 are left; while charging it writes 3 hours ahead. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
+It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 10 minutes ahead, then rests until 3 are left, and once a minute is ready it rests as long as it works. While charging it writes 30 minutes ahead. A phone that is getting warm gets 2. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
 
 ## What can do it
 Checked on 2026-12-28 against each project's own documentation.
