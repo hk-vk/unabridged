@@ -8,6 +8,7 @@
 //! folder, apart from any Audible account.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -188,12 +189,33 @@ fn store_path() -> anyhow::Result<PathBuf> {
 
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub fn books() -> Vec<LocalBook> {
-    store_path()
+/// The list as last read, with the time and size its file had then.
+type Read = (std::time::SystemTime, u64, Arc<Vec<LocalBook>>);
+static READ: std::sync::Mutex<Option<Read>> = std::sync::Mutex::new(None);
+
+/// The listener's own books. Every row of a list asks for its book each time it
+/// is drawn, so the file is only read again once it has changed.
+pub fn books() -> Arc<Vec<LocalBook>> {
+    let Ok(path) = store_path() else {
+        return Arc::default();
+    };
+    let Ok((changed, size)) =
+        std::fs::metadata(&path).and_then(|file| Ok((file.modified()?, file.len())))
+    else {
+        return Arc::default();
+    };
+    let mut read = READ.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((at, length, books)) = read.as_ref()
+        && (*at, *length) == (changed, size)
+    {
+        return books.clone();
+    }
+    let books: Arc<Vec<LocalBook>> = std::fs::read(path)
         .ok()
-        .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    *read = Some((changed, size, books.clone()));
+    books
 }
 
 fn save(books: &[LocalBook]) -> anyhow::Result<()> {
@@ -202,6 +224,8 @@ fn save(books: &[LocalBook]) -> anyhow::Result<()> {
     let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&temporary, serde_json::to_vec_pretty(books)?)?;
     std::fs::rename(temporary, path)?;
+    // Two saves can land within one tick of the file's clock.
+    *READ.lock().unwrap_or_else(|error| error.into_inner()) = None;
     Ok(())
 }
 
@@ -220,7 +244,10 @@ fn update<T>(change: impl FnOnce(&mut Vec<LocalBook>) -> T) -> anyhow::Result<T>
 }
 
 fn book(asin: &audible::Asin) -> Option<LocalBook> {
-    books().into_iter().find(|book| book.asin == asin.as_str())
+    books()
+        .iter()
+        .find(|book| book.asin == asin.as_str())
+        .cloned()
 }
 
 /// The book's file, if it is still there.
@@ -302,7 +329,7 @@ pub fn chapter_info(asin: &audible::Asin) -> Option<audible::models::ChapterInfo
 
 /// The imported books as library items, newest first like Audible's.
 pub fn library_items() -> Vec<audible::models::LibraryItem> {
-    let mut books = books();
+    let mut books = books().to_vec();
     books.sort_by_key(|book| std::cmp::Reverse(book.added));
     books
         .iter()
@@ -658,6 +685,7 @@ pub fn set_split(asin: &str, split: bool) -> anyhow::Result<()> {
 /// Their files stay where they are.
 pub fn combine(asins: &[String]) -> anyhow::Result<Found> {
     let paths: Vec<PathBuf> = books()
+        .to_vec()
         .into_iter()
         .filter(|book| asins.contains(&book.asin))
         .flat_map(|book| {
@@ -1137,7 +1165,7 @@ fn is_square(cover: &Path) -> bool {
 fn square_old_covers(now: i64) -> anyhow::Result<bool> {
     let covers = directory()?.join("Covers");
     let mut squared = Vec::new();
-    for book in books() {
+    for book in books().to_vec() {
         let Some(old) = book.cover.filter(|path| path.is_file() && !is_square(path)) else {
             continue;
         };
@@ -1165,6 +1193,7 @@ fn fill_covers_inner() -> anyhow::Result<bool> {
     let now = chrono::Utc::now().timestamp();
     let squared = square_old_covers(now)?;
     let wanted: Vec<LocalBook> = books()
+        .to_vec()
         .into_iter()
         .filter(|b| wants_cover(b, now))
         .collect();
@@ -1642,6 +1671,36 @@ mod tests {
         assert!(audible::Asin::new(id.clone()).is_ok());
         assert!(is_local(&audible::Asin::new(id).unwrap()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_change_to_the_list_is_seen_at_once() {
+        let asin = audible::Asin::new("LOCAL00000000CAFE").unwrap();
+        let sample: LocalBook = serde_json::from_value(serde_json::json!({
+            "asin": asin.as_str(), "path": "/a.m4b", "title": "A", "duration_ms": 1, "added": 0,
+        }))
+        .unwrap();
+        update(|list| list.push(sample)).unwrap();
+        // Quicker than the file's clock, and marks of the same length.
+        for title in ["B", "C", "D", "E"] {
+            update(|list| {
+                let book = list.iter_mut().find(|book| book.asin == asin.as_str());
+                book.unwrap().title = title.into();
+            })
+            .unwrap();
+            assert_eq!(book(&asin).unwrap().title, title);
+        }
+        // Another copy of the app writes the same file.
+        {
+            let _guard = LOCK.lock().unwrap();
+            let mut list = books().to_vec();
+            let book = list.iter_mut().find(|book| book.asin == asin.as_str());
+            book.unwrap().title = "From elsewhere".into();
+            std::fs::write(store_path().unwrap(), serde_json::to_vec(&list).unwrap()).unwrap();
+        }
+        assert_eq!(book(&asin).unwrap().title, "From elsewhere");
+        remove(&asin).unwrap();
+        assert!(book(&asin).is_none());
     }
 
     #[test]
