@@ -120,6 +120,7 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
             // The book can be whole even so, when only its chapters didn't come.
             if (!shelf.file(asin).exists()) return failed(asin, error.problem)
         }
+        shelf.streams.forget(asin)
         remember { it - asin }
         set(asin, Download.Done(shelf.file(asin).length()))
         return false

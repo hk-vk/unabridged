@@ -66,13 +66,15 @@ fun MoreSheet(
     colors: SheetColors,
     isDownload: Boolean,
     onFinished: () -> Unit,
-    onRemoved: () -> Unit,
+    /** Null when there is nothing of the book to remove. */
+    onRemoved: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
         ActionRow(R.drawable.ic_tick, "Mark as finished", "Takes it off Continue listening", colors) {
             state.hide()
             onFinished()
         }
+        if (onRemoved == null) return@SheetHost
         val (remove, note) = if (isDownload) "Remove download" to "The book stays in your Audible library"
         else "Remove from library" to "${book.title} stays on your phone"
         ActionRow(R.drawable.ic_delete, remove, note, colors) {

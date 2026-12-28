@@ -8,6 +8,7 @@ import android.telephony.TelephonyManager
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
+import io.github.hkvk.unabridged.audible.bridge.BookStream
 import io.github.hkvk.unabridged.audible.bridge.BridgeException
 import io.github.hkvk.unabridged.audible.bridge.VaultException
 import io.github.hkvk.unabridged.audible.bridge.restoreAccount
@@ -153,9 +154,24 @@ class Audible internal constructor(
         return Playable(uriOf(book.asin), contents.lengthMs, chapters)
     }
 
-    /** Plays [Playable.uri], and leaves every other address to [others]. */
+    /**
+     * Gets a book that isn't on the phone ready to play as it arrives. Throws
+     * when it can't: Audible only says so when it is asked for the book.
+     */
+    suspend fun openStream(book: AudibleBook) {
+        streamOf(book.asin)
+    }
+
+    /**
+     * Plays [Playable.uri], from the phone or else as it arrives, and leaves
+     * every other address to [others]. When Audible can't deliver, the player's
+     * error has an [AudibleException] among its causes.
+     */
     @UnstableApi
-    fun dataSources(others: DataSource.Factory): DataSource.Factory = bookSources(others, downloads::file)
+    fun dataSources(others: DataSource.Factory): DataSource.Factory = bookSources(others, downloads::file, ::streamOf)
+
+    private suspend fun streamOf(asin: String): BookStream =
+        (signedIn ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")).streams.of(asin)
 
     private fun change(work: suspend () -> Unit): Job = scope.launch { changing.withLock { work() } }
 
@@ -174,7 +190,7 @@ class Audible internal constructor(
     }
 
     private suspend fun enter(account: BridgeAccount) {
-        open(Shelf(account, File(files, account.key())))
+        open(Shelf(account, File(files, account.key()), File(phone.cacheDir, "audible/${account.key()}")))
         _account.value = Account.SignedIn(account.name(), account.store().toStore())
     }
 

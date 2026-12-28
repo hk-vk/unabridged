@@ -1,9 +1,11 @@
 package io.github.hkvk.unabridged.account
 
+import io.github.hkvk.unabridged.Settings
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.Listing
@@ -13,23 +15,29 @@ import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** The account's books, for the pages, and the downloaded ones as books the player can open. */
+/** The account's books, for the pages, and those the player can open. */
 class AccountBooks(
     private val audible: Audible,
     private val covers: Covers,
     private val places: Places,
+    private val settings: Settings,
     scope: CoroutineScope,
 ) {
-    private val _onPhone = MutableStateFlow<List<Book>>(emptyList())
-    val onPhone: StateFlow<List<Book>> = _onPhone.asStateFlow()
+    private val onPhone = MutableStateFlow<List<Book>>(emptyList())
+
+    /** Books played as they arrive. The pages don't list them as being on this phone. */
+    private val streamed = MutableStateFlow<List<Book>>(emptyList())
+
+    val playable: Flow<List<Book>> = combine(onPhone, streamed) { onPhone, streamed ->
+        onPhone + streamed.filterNot { book -> onPhone.any { it.id == book.id } }
+    }
 
     val listings: Flow<List<Listing>> =
         combine(audible.library.books, audible.downloads.all, places.all, onPhone) { books, downloads, places, onPhone ->
@@ -43,25 +51,53 @@ class AccountBooks(
                 books.orEmpty().filter { downloads[it.asin] is Download.Done }
             }.distinctUntilChanged().collectLatest(::prepare)
         }
+        scope.launch {
+            audible.library.books.map { it != null }.distinctUntilChanged().collectLatest { known ->
+                if (known) reopenLast() else streamed.value = emptyList()
+            }
+        }
     }
+
+    /** Gets a book that isn't on this phone ready to play as it arrives. */
+    suspend fun stream(book: AudibleBook): Book {
+        audible.openStream(book)
+        return try {
+            opened(book).also(::keepStreamed)
+        } catch (error: IOException) {
+            throw AudibleException(Problem.NoSpace, error.message.orEmpty())
+        }
+    }
+
+    /** The player had this book when the app closed. Its chapters are on the phone, so it needs no connection to show. */
+    private suspend fun reopenLast() {
+        val last = audible.library.books.value?.find { it.id == settings.lastBookId } ?: return
+        if (audible.downloads.all.value[last.asin] !is Download.Done) open(last)?.let(::keepStreamed)
+    }
+
+    private fun keepStreamed(book: Book) = streamed.update { all -> all.filterNot { it.id == book.id } + book }
 
     /** Each book can be played as soon as it is ready, as another's chapters or cover may still have to come from Audible. */
     private suspend fun prepare(downloaded: List<AudibleBook>) {
-        _onPhone.update { ready -> ready.filter { book -> downloaded.any { it.id == book.id } } }
+        onPhone.update { ready -> ready.filter { book -> downloaded.any { it.id == book.id } } }
         for (book in downloaded) {
             if (onPhone.value.any { it.id == book.id }) continue
-            open(book)?.let { opened -> _onPhone.update { it + opened } }
+            open(book)?.let { opened -> onPhone.update { it + opened } }
         }
     }
 
     private suspend fun open(book: AudibleBook): Book? = try {
-        val audio = audible.playable(book)
-        book.playedFrom(audio, covers.keep(book.id)).also { opened ->
-            book.placeInAccount(audio.lengthMs)?.let { places.startFrom(opened, it) }
-        }
+        opened(book)
     } catch (_: AudibleException) {
         null
     } catch (_: IOException) {
         null // The phone has no room for the cover.
+    }
+
+    private suspend fun opened(book: AudibleBook): Book {
+        val audio = audible.playable(book)
+        val color = covers.keep(book.id) { audible.library.largeCover(book) ?: audible.library.cover(book) }
+        return book.playedFrom(audio, color).also { opened ->
+            book.placeInAccount(audio.lengthMs)?.let { places.startFrom(opened, it) }
+        }
     }
 }

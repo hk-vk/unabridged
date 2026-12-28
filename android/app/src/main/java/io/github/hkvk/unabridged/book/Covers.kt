@@ -72,8 +72,8 @@ class Covers(
     fun knownColor(id: String): Int? = colors[id]
 
     /** Saves a fetched cover for the media controls, which can't ask for one, and returns its characteristic colour. */
-    suspend fun keep(id: String): Int = withContext(Dispatchers.IO) {
-        if (!file(id).exists()) fetch(id)?.copyTo(file(id), overwrite = true)
+    suspend fun keep(id: String, fetch: suspend () -> File?): Int = withContext(Dispatchers.IO) {
+        if (!file(id).exists()) fetch()?.copyTo(file(id), overwrite = true)
         color(id) ?: Color.Gray.toArgb()
     }
 

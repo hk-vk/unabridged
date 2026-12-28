@@ -5,7 +5,6 @@ import android.app.job.JobScheduler
 import android.content.Intent
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
@@ -19,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,14 +89,33 @@ class DownloadTest {
         assertEquals(listOf("Opening Credits", "Chapter 1"), playable.chapters.map { it.title })
         assertEquals(3_205_481, playable.lengthMs)
 
-        val source = audible.dataSources(DefaultDataSource.Factory(context)).createDataSource()
-        val start = DataSourceInputStream(source, DataSpec(Uri.parse(playable.uri))).use { it.readNBytes(12) }
-        assertEquals("ftypM4B ", String(start, 4, 8))
+        assertEquals("ftypM4B ", String(read(playable, 0), 4, 8))
         assertDecodes(audible.downloads.file(HOBBIT)!!)
 
         audible.downloads.delete(HOBBIT)
         assertFalse(HOBBIT in audible.downloads.all.value)
         assertEquals(null, audible.downloads.file(HOBBIT))
+    }
+
+    @Test
+    fun aBookPlaysAsItArrivesAndIsTheSameOnceDownloaded() = test {
+        audible.openStream(book)
+        val playable = audible.playable(book)
+        val streamed = read(playable, 0)
+        assertEquals("ftypM4B ", String(streamed, 4, 8))
+        assertArrayEquals(streamed.copyOfRange(5_000, streamed.size), read(playable, 5_000))
+
+        audible.downloads.start(book)
+        reaches { it is Download.Done }
+        assertArrayEquals(audible.downloads.file(HOBBIT)!!.readBytes(), streamed)
+        assertArrayEquals(streamed, read(playable, 0))
+    }
+
+    /** Everything from [position] on, the way a player reads it. */
+    private fun read(playable: Playable, position: Long): ByteArray {
+        val source = audible.dataSources(DefaultDataSource.Factory(context)).createDataSource()
+        val spec = DataSpec.Builder().setUri(playable.uri).setPosition(position).build()
+        return DataSourceInputStream(source, spec).use { it.readBytes() }
     }
 
     @Test

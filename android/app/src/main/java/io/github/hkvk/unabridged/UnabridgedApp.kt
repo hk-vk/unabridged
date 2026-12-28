@@ -5,8 +5,6 @@ import android.content.Context
 import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.audible.Audible
-import io.github.hkvk.unabridged.audible.AudibleBook
-import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
@@ -44,14 +42,14 @@ class UnabridgedApp : Application() {
     val audible by lazy { Audible.get(this) }
     val accountWork by lazy { AccountWork(audible, scope) }
     val covers by lazy {
-        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { accountCover(it) } }
+        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } }
     }
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
-    val accountBooks by lazy { AccountBooks(audible, covers, places, scope) }
+    val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
 
     /** Everything the pages show. Null for the blink it takes to read the library. */
     val shelf: StateFlow<Shelf?> by lazy {
@@ -62,7 +60,7 @@ class UnabridgedApp : Application() {
 
     /** Everything that can be played. */
     private val books by lazy {
-        combine(library.books.filterNotNull(), accountBooks.onPhone) { added, downloaded -> added + downloaded }
+        combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
     }
     val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
@@ -80,12 +78,6 @@ class UnabridgedApp : Application() {
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */
     suspend fun findBook(id: String): Book? = withTimeoutOrNull(FIND_BOOK_MS) {
         books.mapNotNull { all -> all.find { it.id == id } }.first()
-    }
-
-    /** Large for a downloaded book, whose cover is kept for the player and the lock screen. */
-    private suspend fun accountCover(book: AudibleBook): File? {
-        val large = if (audible.downloads.all.value[book.asin] is Download.Done) audible.library.largeCover(book) else null
-        return large ?: audible.library.cover(book)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */

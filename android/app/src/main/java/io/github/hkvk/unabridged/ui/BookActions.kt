@@ -38,6 +38,18 @@ class BookActions(
         app.playback.play()
     }
 
+    /** Plays a book that isn't on this phone as it arrives. [then] runs once it plays or can't. */
+    fun stream(listing: Listing, then: () -> Unit) {
+        app.accountWork.stream(app.accountBooks, listing.audible ?: return) { book ->
+            then()
+            if (book != null) {
+                app.playback.open(book)
+                app.playback.play()
+                stage.showPlayer()
+            }
+        }
+    }
+
     fun download(listing: Listing) {
         listing.audible?.let { app.audible.downloads.start(it) }
     }
@@ -47,8 +59,12 @@ class BookActions(
     }
 
     fun removeDownload(listing: Listing) {
+        // Or the next start would bring it back to the player as a streamed book.
+        if (listing.book != null && app.settings.lastBookId == listing.id) app.settings.lastBookId = null
         listing.audible?.let { app.accountWork.removeDownload(it.asin) }
     }
+
+    fun isStreamed(book: Book): Boolean = listingOf(book).let { it?.audible != null && it.book == null }
 
     /** Whether the book came from the account, where it stays. */
     fun isDownload(book: Book): Boolean = listingOf(book)?.audible != null

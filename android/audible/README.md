@@ -69,11 +69,18 @@ up again. A restart of the phone leaves a download paused.
 
 ## Playing
 
-`playable(book)` gives the address, the exact length and the chapters. The
+Every book can be played, downloaded or not. `playable(book)` gives the address, the exact length and the chapters. The
 address is `audible:<asin>` and never changes; give the player
 `dataSources(others)` to open it. The length and chapters are kept with the
 download, so this works offline. When they can't be had, a downloaded book is one
 long chapter until the app starts again and asks for them.
+
+A book that isn't on the phone is read from Audible as it plays. Call
+`openStream(book)` first: nothing in the library says that Audible will refuse a
+book, so this asks, and throws the `Problem` to show. A problem later on is an
+`AudibleException` among the causes of the player's error. What was heard of the
+last three books is kept in `cacheDir/audible/<account>/`, but starting to stream
+still needs a connection.
 
 A book deleted while it plays can still be read by a player that has it open, so
 stop the player when its download is gone.

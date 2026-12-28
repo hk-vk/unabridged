@@ -2,8 +2,10 @@ package io.github.hkvk.unabridged.account
 
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.book.Book
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +48,16 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
         } catch (error: AudibleException) {
             _fetchProblem.value = error.problem
             if (error.problem != Problem.Offline || audible.library.books.value == null) throw error
+        }
+    }
+
+    /** [then] gets the book when it is ready to play, or null when it can't be. */
+    fun stream(books: AccountBooks, book: AudibleBook, then: (Book?) -> Unit) = run {
+        var ready: Book? = null
+        try {
+            ready = books.stream(book)
+        } finally {
+            then(ready)
         }
     }
 

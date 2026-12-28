@@ -14,7 +14,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import io.github.hkvk.unabridged.Settings
+import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.audible.AudibleException
+import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.Places
@@ -71,7 +74,7 @@ class Playback(
             true,
         )
         .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
     /** What the system sees: the same playback, one chapter at a time. */
@@ -269,13 +272,16 @@ class Playback(
     }
 }
 
-private fun describe(error: PlaybackException): String = when (error.errorCode) {
+private fun describe(error: PlaybackException): String = audibleProblem(error)?.inWords() ?: when (error.errorCode) {
     PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
     PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
     PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
     -> "Can't open this book's file. If it was moved, add it again."
     else -> "This phone can't play this file."
 }
+
+private fun audibleProblem(error: PlaybackException): Problem? =
+    generateSequence<Throwable>(error) { it.cause }.filterIsInstance<AudibleException>().firstOrNull()?.problem
 
 private fun renderers(context: Context, levels: SoundLevels) = object : DefaultRenderersFactory(context) {
     override fun buildAudioSink(

@@ -57,10 +57,10 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 playback.markFinished()
                 stage.player.go(DOCKED)
             },
-            onRemoved = {
+            onRemoved = if (actions.isStreamed(playing.book)) null else ({
                 stage.player.go(DOCKED)
                 actions.remove(playing.book)
-            },
+            }),
         )
         else -> Unit
     }

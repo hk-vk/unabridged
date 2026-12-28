@@ -39,10 +39,23 @@ class FakeAudible : Dispatcher(), AutoCloseable {
             "/auth/deregister" -> ok("{}")
             "/1.0/library" -> ok(fixture("library_page1.json"))
             "/1.0/content/$HOBBIT/licenserequest" -> ok(license())
-            "/$HOBBIT.aaxc" -> MockResponse.Builder().body(Buffer().write(encrypted())).throttleBody(2048, 200, TimeUnit.MILLISECONDS).build()
+            "/$HOBBIT.aaxc" -> audio(request.headers["Range"])
             "/1.0/stats/status/finished" -> ok("""{"mark_as_finished_status_list":[]}""")
             else -> MockResponse(code = 404)
         }
+    }
+
+    /** Slow enough to be stopped halfway. */
+    private fun audio(range: String?): MockResponse {
+        val file = encrypted()
+        val (from, to) = range.orEmpty().removePrefix("bytes=").split("-").let { it.first().toIntOrNull() to it.last().toIntOrNull() }
+        val start = from ?: 0
+        val end = minOf(to ?: file.lastIndex, file.lastIndex)
+        val answer = MockResponse.Builder()
+            .body(Buffer().write(file, start, end + 1 - start))
+            .throttleBody(2048, 200, TimeUnit.MILLISECONDS)
+        if (range != null) answer.code(206).setHeader("Content-Range", "bytes $start-$end/${file.size}")
+        return answer.build()
     }
 
     override fun close() {
