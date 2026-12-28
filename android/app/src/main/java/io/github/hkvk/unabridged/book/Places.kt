@@ -33,7 +33,10 @@ class Places(
     fun save(book: Book, positionMs: Long) =
         put(book.id, Place(positionMs.coerceIn(0, book.durationMs), now()))
 
-    fun finish(book: Book) = put(book.id, Place(book.durationMs, now(), finished = true))
+    fun finish(id: String, lengthMs: Long) = put(id, Place(lengthMs, now(), finished = true))
+
+    /** Takes a book back to its beginning, as if it was never started. */
+    fun startOver(id: String) = put(id, Place(0, now()))
 
     /** Begins a book at a [place] reached somewhere else, unless it was played here. */
     fun startFrom(book: Book, place: Place) {

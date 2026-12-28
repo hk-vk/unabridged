@@ -5,6 +5,7 @@ import io.github.hkvk.unabridged.testBook
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -30,9 +31,20 @@ class PlacesTest {
     @Test
     fun `a finished book starts over`() {
         val places = places()
-        places.finish(testBook)
+        places.finish(testBook.id, testBook.durationMs)
         assertTrue(places.all.value.getValue(testBook.id).finished)
         assertEquals(0, places.startOf(testBook))
+    }
+
+    @Test
+    fun `the finished mark can be taken back, and stays so`() {
+        places().finish(testBook.id, testBook.durationMs)
+        places().startOver(testBook.id)
+        // What the account says about it no longer counts.
+        val places = places().apply { startFrom(testBook, Place(testBook.durationMs, updatedAt = 0, finished = true)) }
+        val book = testBook.listed(places.all.value[testBook.id])
+        assertFalse(book.finished)
+        assertFalse(book.inProgress)
     }
 
     @Test

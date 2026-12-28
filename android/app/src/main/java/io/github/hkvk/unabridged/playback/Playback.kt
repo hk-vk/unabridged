@@ -65,6 +65,8 @@ class Playback(
     private val places: Places,
     private val settings: Settings,
     private val scope: CoroutineScope,
+    /** Keeps the finished mark of a book that ended or was marked here. */
+    private val onFinished: (Book) -> Unit,
 ) {
     val levels = SoundLevels()
     val sleep = SleepTimer(SystemClock::elapsedRealtime)
@@ -158,8 +160,10 @@ class Playback(
         val book = _now.value?.book ?: return
         exo.pause()
         seek(book.durationMs)
-        places.finish(book)
+        onFinished(book)
     }
+
+    fun startOver() = seek(0)
 
     /** Keeps the open book in step with the shelf, and reopens the last one after a restart. */
     private fun follow(books: List<Book>) {
@@ -210,6 +214,8 @@ class Playback(
 
     private fun savePlace() {
         val book = _now.value?.book ?: return
+        // The sound may end a moment before the listed length. That is still the end.
+        if (exo.playbackState == Player.STATE_ENDED) return
         savedAt = SystemClock.elapsedRealtime()
         // Opening a finished book must not count as starting it again.
         val finished = places.all.value[book.id]?.finished == true
@@ -263,7 +269,7 @@ class Playback(
             if (state == Player.STATE_ENDED && exo.mediaItemCount > 0) {
                 exo.pause()
                 sleep.turnOff()
-                _now.value?.let { places.finish(it.book) }
+                _now.value?.let { onFinished(it.book) }
             }
             update()
         }

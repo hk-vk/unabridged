@@ -65,14 +65,15 @@ fun MoreSheet(
     book: Book,
     colors: SheetColors,
     isDownload: Boolean,
-    onFinished: () -> Unit,
+    isFinished: Boolean,
+    onFinished: (Boolean) -> Unit,
     /** Null when there is nothing of the book to remove. */
     onRemoved: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
-        ActionRow(R.drawable.ic_tick, "Mark as finished", "Takes it off Continue listening", colors) {
+        FinishedRow(isFinished, "Takes it off Continue listening", colors) {
             state.hide()
-            onFinished()
+            onFinished(it)
         }
         if (onRemoved == null) return@SheetHost
         val (remove, note) = if (isDownload) "Remove download" to "The book stays in your Audible library"
@@ -82,6 +83,12 @@ fun MoreSheet(
             onRemoved()
         }
     }
+
+/** Marks a book finished, or takes the mark back. */
+@Composable
+fun FinishedRow(isFinished: Boolean, note: String, colors: SheetColors, onMark: (Boolean) -> Unit) =
+    if (isFinished) ActionRow(R.drawable.ic_cancel, "Mark as unfinished", "Starts from the beginning next time", colors) { onMark(false) }
+    else ActionRow(R.drawable.ic_tick, "Mark as finished", note, colors) { onMark(true) }
 
 @Composable
 fun LiveUpdatesOffSheet(state: SheetState, colors: SheetColors, onOpenSettings: () -> Unit) =

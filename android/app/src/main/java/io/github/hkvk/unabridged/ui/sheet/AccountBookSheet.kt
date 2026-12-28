@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -42,6 +43,11 @@ fun AccountBookSheet(state: SheetState, book: Listing, colors: SheetColors, acti
                 if (plays) actions.showPlayer()
             }
         }
+    }
+    val isFinished = remember { book.finished }
+    FinishedRow(isFinished, if (book.inProgress) "Takes it off Continue listening" else "Shows it with your finished books", colors) {
+        state.hide()
+        actions.markFinished(book.id, book.lengthMs, it)
     }
     if (book.audible?.downloadable != true) return@SheetHost
     when (book.download) {

@@ -62,7 +62,7 @@ class UnabridgedApp : Application() {
     private val books by lazy {
         combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
     }
-    val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) }
+    val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings) }
 
@@ -78,6 +78,14 @@ class UnabridgedApp : Application() {
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */
     suspend fun findBook(id: String): Book? = withTimeoutOrNull(FIND_BOOK_MS) {
         books.mapNotNull { all -> all.find { it.id == id } }.first()
+    }
+
+    /**
+     * Marks a book finished or not. Every way to do so ends up here, playing to
+     * the end too, so this is the place to tell Audible.
+     */
+    fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
+        if (finished) places.finish(id, lengthMs) else places.startOver(id)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */

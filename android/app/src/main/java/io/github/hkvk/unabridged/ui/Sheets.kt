@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.playback.NowPlaying
@@ -58,9 +59,10 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
         Sheet.More -> MoreSheet(
             state, playing.book, colors, actions.isDownload(playing.book),
-            onFinished = {
-                playback.markFinished()
-                stage.player.go(DOCKED)
+            isFinished = remember { actions.isFinished(playing.book) },
+            onFinished = { finished ->
+                actions.markFinished(playing.book.id, playing.book.durationMs, finished)
+                if (finished) stage.player.go(DOCKED)
             },
             onRemoved = if (actions.isStreamed(playing.book)) null else ({
                 stage.player.go(DOCKED)

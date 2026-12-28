@@ -65,6 +65,15 @@ class BookActions(
     private fun playable(listing: Listing): Book? =
         listing.book ?: app.playback.now.value?.book?.takeIf { it.id == listing.id }
 
+    fun isFinished(book: Book): Boolean = listingOf(book)?.finished == true
+
+    fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
+        val isOpen = app.playback.now.value?.book?.id == id
+        if (isOpen && finished) return app.playback.markFinished()
+        app.markFinished(id, lengthMs, finished)
+        if (isOpen) app.playback.startOver()
+    }
+
     fun showPlayer() = stage.showPlayer()
 
     fun download(listing: Listing) {
