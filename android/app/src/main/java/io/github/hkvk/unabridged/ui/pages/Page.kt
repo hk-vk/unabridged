@@ -18,12 +18,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -80,16 +83,22 @@ fun PageHeader(
     }
 }
 
-/** Fades a page out as it scrolls under the status bar. */
-fun Modifier.fadeUnderStatusBar(topInset: Float) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-    .drawWithContent {
-        drawContent()
-        drawRect(
-            Brush.verticalGradient(
-                listOf(Color.Transparent, Color.Black),
-                startY = (topInset - 14).coerceAtLeast(0f) * density,
-                endY = (topInset + 12) * density,
-            ),
-            blendMode = BlendMode.DstIn,
-        )
+/** Fades a page out as it scrolls under the status bar, using an offscreen layer only for that narrow top strip. */
+fun Modifier.fadeUnderStatusBar(topInset: Float) = drawWithCache {
+    val endY = (topInset + 12) * density
+    val startY = (topInset - 14).coerceAtLeast(0f) * density
+    val paint = Paint()
+    val strip = Rect(0f, 0f, size.width, endY)
+    val fade = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = startY, endY = endY)
+    onDrawWithContent {
+        if (endY <= 0f) {
+            drawContent()
+            return@onDrawWithContent
+        }
+        drawContext.canvas.withSaveLayer(strip, paint) {
+            clipRect(bottom = endY) { this@onDrawWithContent.drawContent() }
+            drawRect(fade, size = Size(size.width, endY), blendMode = BlendMode.DstIn)
+        }
+        clipRect(top = endY) { this@onDrawWithContent.drawContent() }
     }
+}

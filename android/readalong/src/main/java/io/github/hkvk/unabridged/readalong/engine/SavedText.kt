@@ -17,12 +17,14 @@ internal class SavedText(private val file: File) {
 
     fun read(): List<Piece> {
         if (!file.exists()) return emptyList()
-        return file.readLines().mapNotNull { line ->
-            try {
-                json.decodeFromString<Piece>(line)
-            } catch (_: SerializationException) {
-                null // It was cut off.
-            }
+        return file.useLines { lines ->
+            lines.mapNotNull { line ->
+                try {
+                    json.decodeFromString<Piece>(line)
+                } catch (_: SerializationException) {
+                    null // It was cut off.
+                }
+            }.toList()
         }
     }
 

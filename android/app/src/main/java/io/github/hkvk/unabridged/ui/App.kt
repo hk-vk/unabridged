@@ -195,14 +195,18 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     BackSteps(stage)
 }
 
-/** The text of the book, followed only while the listener has read along open. It stays as it was while that closes. */
+/** The text of the book, followed only while the listener has read along open. It stays as it was while that closes, then lets go of it. */
 @Composable
 private fun readAlongWhileOpen(app: UnabridgedApp, bookId: String, player: PlayerMotion): ReadAlongState {
     var shown by remember(bookId) { mutableStateOf(GettingReady) }
     val isOpen = player.stage == READING
+    val isVisible = isOpen || player.reading > 0f
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(bookId, isOpen, lifecycle) {
         if (isOpen) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { app.readAlong.state.collect { shown = it } }
+    }
+    LaunchedEffect(isVisible) {
+        if (!isVisible) shown = GettingReady
     }
     return shown
 }

@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -36,8 +39,11 @@ fun Ambience(bookIds: List<String>, front: () -> Float) {
                 drawRect(Brush.verticalGradient(0.15f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             },
     ) {
-        bookIds.forEachIndexed { index, id ->
-            key(id) { Glow(id) { 1 - abs(index - front()) } }
+        val current by remember(bookIds) { derivedStateOf { front().roundToInt() } }
+        val start = (current - 1).coerceAtLeast(0)
+        val end = (current + 1).coerceAtMost(bookIds.lastIndex)
+        for (index in start..end) {
+            key(bookIds[index]) { Glow(bookIds[index]) { 1 - abs(index - front()) } }
         }
     }
 }

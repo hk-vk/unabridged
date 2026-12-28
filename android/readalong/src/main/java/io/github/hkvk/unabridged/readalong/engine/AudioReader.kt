@@ -95,7 +95,9 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
             codec.releaseOutputBuffer(index, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
         }
-        return if (rate == 0) mono else Resampler(rate).resample(mono.copyOf(size))
+        if (rate == 0) return mono
+        val trimmed = if (size == mono.size) mono else mono.copyOf(size)
+        return Resampler(rate).resample(trimmed)
     }
 
     /** Hands the decoder its next packet. True once it has had the last one. */

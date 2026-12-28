@@ -95,7 +95,7 @@ class AccountBooks(
         if (!audible.onMeteredNetwork) audible.makeStreamReady(last, places.startOf(book))
     }
 
-    private fun keepStreamed(book: Book) = streamed.update { all -> all.filterNot { it.id == book.id } + book }
+    private fun keepStreamed(book: Book) = streamed.update { all -> (all.filterNot { it.id == book.id } + book).takeLast(4) }
 
     /** Each book can be played as soon as it is ready, as another's chapters or cover may still have to come from Audible. */
     private suspend fun prepare(downloaded: List<AudibleBook>) {

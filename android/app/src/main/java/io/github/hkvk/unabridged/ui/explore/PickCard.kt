@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged.ui.explore
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,12 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.account.bookId
@@ -48,16 +46,19 @@ fun PickCard(pick: Pick, onOpen: (BookDetails) -> Unit) {
         if (picture != null) {
             Image(
                 picture, null,
-                arriving.align(Alignment.TopCenter).offset(y = (-50).dp).requiredSize(maxWidth)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        val end = (350.dp.toPx() / size.height).coerceAtMost(1f)
-                        drawRect(Brush.verticalGradient(0.45f * end to Color.Black, 0.92f * end to Color.Transparent), blendMode = BlendMode.DstIn)
-                    },
+                arriving.align(Alignment.TopCenter).offset(y = (-50).dp).requiredSize(maxWidth),
                 contentScale = ContentScale.Crop,
             )
         }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    0.36f to Color.Transparent,
+                    0.91f to lerp(colors.field, colors.deep, 0.85f),
+                    1f to colors.deep,
+                ),
+            ),
+        )
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
             val quiet = colors.onField.copy(alpha = 0.84f)
             Text(pick.reason, Type.small, color = quiet, maxLines = 2)

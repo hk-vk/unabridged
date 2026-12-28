@@ -2,6 +2,8 @@ package io.github.hkvk.unabridged.ui.pages
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -18,6 +20,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -91,7 +94,8 @@ fun Pages(
         drawRect(page)
         drawContent()
     }
-    Box(Modifier.fillMaxSize().layerBackdrop(colorsBehind)) {
+    // Only the top strip behind the header has ambient colours, so the backdrop layer doesn't need the whole screen.
+    Box(Modifier.fillMaxWidth().height(300.dp).layerBackdrop(colorsBehind)) {
         val pick = stage.explore.front.value?.picks?.firstOrNull()?.book?.bookId
         if (stage.dock.tab == Tab.Explore && pick != null) Ambience(remember(pick) { listOf(pick) }) { 0f }
         else Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }

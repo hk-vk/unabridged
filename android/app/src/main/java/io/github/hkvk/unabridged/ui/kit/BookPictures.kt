@@ -28,8 +28,8 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.LocalPageColors
 
-const val SMALL_COVER = 400
-const val LARGE_COVER = 1080
+const val SMALL_COVER = 320
+const val LARGE_COVER = 720
 private const val COVER_FADE_MS = 260
 
 /** What a book wears while its cover is on its way: grey, so its own colour arrives rather than replaces another. */
@@ -72,7 +72,7 @@ fun Modifier.arriving(picture: ImageBitmap?): Modifier {
 fun rememberCover(bookId: String, px: Int): ImageBitmap? {
     val covers = LocalContext.current.app.covers
     // Starts from null on each new book, so one book never shows another's cover.
-    val loaded by produceState(covers.cachedCover(bookId, px)?.let { bookId to it }, bookId) {
+    val loaded by produceState(covers.cachedCover(bookId, px)?.let { bookId to it }, bookId, px) {
         value = covers.load(bookId, px)?.let { bookId to it }
     }
     return loaded?.takeIf { it.first == bookId }?.second
@@ -86,9 +86,9 @@ fun rememberCoverColors(bookId: String): ImageBitmap? {
 }
 
 @Composable
-fun BookCover(bookId: String, corner: Dp, modifier: Modifier = Modifier) {
+fun BookCover(bookId: String, corner: Dp, modifier: Modifier = Modifier, px: Int = SMALL_COVER) {
     val shape = RoundedCornerShape(corner)
-    val cover = rememberCover(bookId, SMALL_COVER)
+    val cover = rememberCover(bookId, px)
     val colors = LocalPageColors.current
     val arriving = Modifier.arriving(cover)
     Box(modifier.clip(shape).background(colors.fill).border(1.dp, colors.hairline, shape)) {

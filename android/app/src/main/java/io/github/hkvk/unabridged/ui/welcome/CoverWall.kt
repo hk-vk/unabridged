@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.ui.welcome
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -22,9 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
@@ -81,7 +83,10 @@ private class Hung(val index: Int, val left: Float, val foot: Float, val delayMs
 fun CoverWall(own: List<String>, fromSplash: Boolean, lifted: () -> Float, modifier: Modifier = Modifier) {
     val resources = LocalResources.current
     val pictures by produceState<List<ImageBitmap>?>(null) {
-        value = withContext(Dispatchers.Default) { classics.map { ImageBitmap.imageResource(resources, it) } }
+        value = withContext(Dispatchers.Default) {
+            val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+            classics.mapNotNull { BitmapFactory.decodeResource(resources, it, options)?.asImageBitmap() }
+        }
     }
     val rise = rememberRise(pictures != null, fromSplash)
     val drawn = pictures ?: return

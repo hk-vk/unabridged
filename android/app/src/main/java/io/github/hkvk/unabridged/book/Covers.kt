@@ -13,6 +13,7 @@ import android.text.TextPaint
 import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.res.ResourcesCompat
@@ -30,7 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val COVER_PX = 1080
-private const val CACHE_BYTES = 24 * 1024 * 1024
+private const val CACHE_BYTES = 8 * 1024 * 1024
 
 /** Cover pictures, kept as square JPEGs beside the library. */
 class Covers(
@@ -43,29 +44,51 @@ class Covers(
     private val colors = ConcurrentHashMap<String, Int>()
 
     private val cache = object : LruCache<String, ImageBitmap>(CACHE_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+        override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
 
     fun uri(id: String): Uri = file(id).toUri()
 
     /** Saves [artwork], or a plain cover with the title on it, and returns its characteristic colour. */
     fun save(id: String, artwork: ByteArray?, title: String, author: String): Int {
-        val cover = artwork?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let(::squared)
-            ?: titleCover(id, title, author)
-        file(id).outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        letGo(id)
-        return colorOf(cover)
+        val decoded = artwork?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        val cover = if (decoded != null) {
+            try {
+                squared(decoded)
+            } finally {
+                decoded.recycle()
+            }
+        } else {
+            titleCover(id, title, author)
+        }
+        try {
+            file(id).outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            letGo(id)
+            return colorOf(cover)
+        } finally {
+            cover.recycle()
+        }
     }
 
     private fun colorOf(cover: Bitmap): Int {
-        val sample = cover.scale(64, 64)
-        val pixels = IntArray(64 * 64).also { sample.getPixels(it, 0, 64, 0, 0, 64, 64) }
-        return (dominantColor(pixels) ?: Color.Gray).toArgb()
+        val sample = if (cover.width == 64 && cover.height == 64) cover else cover.scale(64, 64)
+        return try {
+            val pixels = IntArray(64 * 64).also { sample.getPixels(it, 0, 64, 0, 0, 64, 64) }
+            (dominantColor(pixels) ?: Color.Gray).toArgb()
+        } finally {
+            if (sample !== cover) sample.recycle()
+        }
     }
 
     /** The characteristic colour of a cover that has no saved one. */
     suspend fun color(id: String): Int? = colors[id] ?: withContext(Dispatchers.IO) {
-        picture(id)?.let { decode(it, 64) }?.let(::colorOf)?.also { colors[id] = it }
+        picture(id)?.let { decode(it, 64, rgb565 = false) }?.let { raw ->
+            try {
+                colorOf(raw)
+            } finally {
+                raw.recycle()
+            }
+        }?.also { colors[id] = it }
     }
 
     /** The characteristic colour if [color] has already found it. */
@@ -85,22 +108,40 @@ class Covers(
     /** Frees the pictures that aren't on the screen. */
     fun freeMemory() = cache.evictAll()
 
+    /** Keeps only the most recently used covers when memory is getting tight. */
+    fun trimMemory() = cache.trimToSize(CACHE_BYTES / 2)
+
     private fun letGo(id: String) {
         colors.remove(id)
         cache.snapshot().keys.filter { it.startsWith("$id/") }.forEach(cache::remove)
     }
 
     /** The cover at about [px] wide, or null when its file is gone. */
-    suspend fun load(id: String, px: Int): ImageBitmap? = cached("$id/$px") { picture(id)?.let { decode(it, px) } }
+    suspend fun load(id: String, px: Int): ImageBitmap? = cached("$id/$px") { picture(id)?.let { decode(it, px, rgb565 = true) } }
 
     /** The cover blurred until only its colours are left. */
-    suspend fun ambient(id: String): ImageBitmap? = cached("$id/ambient") { picture(id)?.let { decode(it, 48) }?.let(::blurredColors) }
+    suspend fun ambient(id: String): ImageBitmap? = cached("$id/ambient") {
+        picture(id)?.let { decode(it, 48, rgb565 = false) }?.let { raw ->
+            try {
+                blurredColors(raw)
+            } finally {
+                raw.recycle()
+            }
+        }
+    }
 
     fun cachedCover(id: String, px: Int): ImageBitmap? = cache["$id/$px"]
 
+    /** A small cover bitmap for notifications and shortcuts. The caller owns it and should recycle it when done. */
+    fun thumbnailBitmap(id: String): Bitmap? = file(id).takeIf { it.exists() }?.let { decode(it, 192, rgb565 = true) }
+
     /** A small JPEG for system surfaces that can't read the app's files. */
-    fun thumbnail(id: String): ByteArray? = decode(file(id), 320)?.let { cover ->
-        ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+    fun thumbnail(id: String): ByteArray? = file(id).takeIf { it.exists() }?.let { decode(it, 320, rgb565 = true) }?.let { cover ->
+        try {
+            ByteArrayOutputStream().also { cover.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        } finally {
+            cover.recycle()
+        }
     }
 
     private suspend fun cached(key: String, make: suspend () -> Bitmap?): ImageBitmap? =
@@ -110,12 +151,33 @@ class Covers(
 
     private suspend fun picture(id: String): File? = file(id).takeIf { it.exists() } ?: fetch(id)
 
-    private fun decode(file: File, px: Int): Bitmap? {
+    private fun decode(file: File, px: Int, rgb565: Boolean): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, options)
+        val longest = max(options.outWidth, options.outHeight)
+        if (longest <= 0) return null
         var sample = 1
-        while (options.outWidth / (sample * 2) >= px) sample *= 2
-        return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        while (longest / (sample * 2) >= px) sample *= 2
+        val decoded = BitmapFactory.decodeFile(
+            file.path,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = if (rgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            },
+        ) ?: return null
+        val decodedLongest = max(decoded.width, decoded.height)
+        if (decodedLongest <= px * 5 / 4) return decoded
+        val scale = px.toFloat() / decodedLongest
+        val width = (decoded.width * scale).toInt().coerceAtLeast(1)
+        val height = (decoded.height * scale).toInt().coerceAtLeast(1)
+        val config = if (rgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        val resized = createBitmap(width, height, config)
+        try {
+            Canvas(resized).drawBitmap(decoded, null, Rect(0, 0, width, height), Paint(Paint.FILTER_BITMAP_FLAG))
+        } finally {
+            decoded.recycle()
+        }
+        return resized
     }
 
     /** Art that isn't square sits whole on a blurred, stretched copy of itself. */
@@ -127,7 +189,14 @@ class Covers(
         val square = createBitmap(side, side)
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         Canvas(square).apply {
-            if (width != height) drawBitmap(blurredColors(art), null, Rect(0, 0, side, side), paint)
+            if (width != height) {
+                val glow = blurredColors(art)
+                try {
+                    drawBitmap(glow, null, Rect(0, 0, side, side), paint)
+                } finally {
+                    glow.recycle()
+                }
+            }
             val left = (side - width) / 2
             val top = (side - height) / 2
             drawBitmap(art, null, Rect(left, top, left + width, top + height), paint)

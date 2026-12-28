@@ -6,7 +6,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.text.format.DateFormat
 import androidx.core.app.NotificationChannelCompat
@@ -84,12 +83,12 @@ class SleepAlert(
     @SuppressLint("MissingPermission")
     private suspend fun refresh() {
         val content = content()
-        val picture = if (content == null) null else coverOfOpenBook()
         if (content == null) {
             dismissed = false
+            clearCover()
             if (shown != null) manager.cancel(ID)
         } else if (!dismissed && content != shown) {
-            manager.notify(ID, build(content, picture))
+            manager.notify(ID, build(content, coverOfOpenBook()))
         }
         shown = content
     }
@@ -115,9 +114,15 @@ class SleepAlert(
     private suspend fun coverOfOpenBook(): Bitmap? {
         val id = playback.now.value?.book?.id ?: return null
         cover?.let { (known, picture) -> if (known == id) return picture }
-        val picture = withContext(Dispatchers.IO) { covers.thumbnail(id)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
+        val picture = withContext(Dispatchers.IO) { covers.thumbnailBitmap(id) }
+        clearCover()
         cover = id to picture
         return picture
+    }
+
+    private fun clearCover() {
+        cover?.second?.recycle()
+        cover = null
     }
 
     private fun build(content: SleepAlertContent, picture: Bitmap?): Notification {

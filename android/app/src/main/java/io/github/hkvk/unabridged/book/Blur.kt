@@ -18,7 +18,12 @@ private const val RADIUS = 6
 fun blurredColors(picture: Bitmap): Bitmap {
     val small = createBitmap(SIDE, SIDE)
     val vivid = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.5f) }) }
-    Canvas(small).drawBitmap(picture.scale(SIDE, SIDE), 0f, 0f, vivid)
+    val scaled = if (picture.width == SIDE && picture.height == SIDE) picture else picture.scale(SIDE, SIDE)
+    try {
+        Canvas(small).drawBitmap(scaled, 0f, 0f, vivid)
+    } finally {
+        if (scaled !== picture) scaled.recycle()
+    }
     var pixels = IntArray(SIDE * SIDE).also { small.getPixels(it, 0, SIDE, 0, 0, SIDE, SIDE) }
     // Three box blurs each way come close to a true Gaussian. Turning the
     // picture after each pass lets one loop do rows and columns.

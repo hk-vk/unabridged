@@ -8,11 +8,13 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import io.github.hkvk.unabridged.Settings
 import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.asinOf
@@ -80,6 +82,15 @@ class Playback(
     val undo = JumpUndo(scope)
 
     private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))).setLoadErrorHandlingPolicy(Reconnect()))
+        .setLoadControl(
+            // Audiobooks are low-bitrate speech, so a 2 MB pool holds minutes of audio without ExoPlayer's 13 MB default.
+            DefaultLoadControl.Builder()
+                .setAllocator(DefaultAllocator(true, 16 * 1024))
+                .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
+                .setTargetBufferBytes(2 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build(),
+        )
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
             true,

@@ -2,7 +2,12 @@ package io.github.hkvk.unabridged.ui.player
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -15,17 +20,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.roundToIntSize
 import androidx.compose.ui.util.lerp
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
+import io.github.hkvk.unabridged.ui.kit.SMALL_COVER
 import io.github.hkvk.unabridged.ui.kit.rememberCover
 import io.github.hkvk.unabridged.ui.kit.rememberCoverColors
 import kotlin.math.roundToInt
@@ -33,45 +42,65 @@ import kotlin.math.roundToInt
 /** One cover that is the small icon in the dock, the wide one in the player and the small square in read along. */
 @Composable
 fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: () -> Rect) {
-    val cover = rememberCover(book.id, LARGE_COVER)
-    val colors = rememberCoverColors(book.id)
-    Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-        val open = motion.open
-        val reading = motion.reading
-        if (colors != null && !layout.sideBySide) drawGlowBehind(colors, open * (0.75f - reading * 0.75f), layout)
+    val isOpen by remember(motion) { derivedStateOf { motion.open > 0f } }
+    val showsGlow by remember(motion, layout.sideBySide) {
+        derivedStateOf { !layout.sideBySide && motion.open > 0f && motion.reading < 1f }
     }
-    Canvas(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
+    // While docked the cover is only an icon, so reuse the small thumbnail until the player opens.
+    val small = rememberCover(book.id, SMALL_COVER)
+    val large = if (isOpen) rememberCover(book.id, LARGE_COVER) else null
+    val cover = large ?: small
+    if (showsGlow) {
+        val colors = rememberCoverColors(book.id)
+        val glowHeight = (layout.cover.bottom * 0.83f).coerceAtLeast(1f)
+        Canvas(
+            Modifier.fillMaxWidth().height(glowHeight.dp)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+        ) {
+            val alpha = motion.open * (0.75f - motion.reading * 0.75f)
+            if (colors != null && alpha > 0f) drawGlowBehind(colors, alpha)
+        }
+    }
+    val layerPaint = remember { Paint() }
+    val clip = remember { Path() }
+    Canvas(Modifier.fillMaxSize()) {
         if (cover == null) return@Canvas
         val open = motion.open
         val reading = motion.reading
         val at = lerp(lerp(dockedCover(docked()), layout.cover, open), layout.readingCover, reading).inPx(density)
         val corner = lerp((1 - open) * at.width / 4, if (layout.sideBySide) 0f else 10 * density, reading)
-        val shape = Path().apply { addRoundRect(RoundRect(at, CornerRadius(corner))) }
-        clipPath(shape) { drawCropped(cover, at) }
+        clip.reset()
+        clip.addRoundRect(RoundRect(at, CornerRadius(corner)))
 
         // The open player has no edge between the cover and the background.
-        val edge = Color.Black.copy(alpha = (1 - open + reading).coerceIn(0f, 1f))
-        val fade = if (layout.sideBySide) {
-            Brush.horizontalGradient(0f to Color.Black, 0.7f to Color.Black, 1f to edge, startX = at.left, endX = at.right)
+        val edgeAlpha = (1 - open + reading).coerceIn(0f, 1f)
+        if (edgeAlpha >= 1f) {
+            clipPath(clip) { drawCropped(cover, at) }
         } else {
-            Brush.verticalGradient(0f to edge, 0.14f to Color.Black, 0.66f to Color.Black, 1f to edge, startY = at.top, endY = at.bottom)
+            val edge = Color.Black.copy(alpha = edgeAlpha)
+            val fade = if (layout.sideBySide) {
+                Brush.horizontalGradient(0f to Color.Black, 0.7f to Color.Black, 1f to edge, startX = at.left, endX = at.right)
+            } else {
+                Brush.verticalGradient(0f to edge, 0.14f to Color.Black, 0.66f to Color.Black, 1f to edge, startY = at.top, endY = at.bottom)
+            }
+            drawContext.canvas.withSaveLayer(at, layerPaint) {
+                clipPath(clip) { drawCropped(cover, at) }
+                drawRect(fade, at.topLeft, at.size, blendMode = BlendMode.DstIn)
+            }
         }
-        drawRect(fade, at.topLeft, at.size, blendMode = BlendMode.DstIn)
     }
 }
 
 /** The cover's own colours in the strip above it. They fade out well before the controls. */
-private fun DrawScope.drawGlowBehind(colors: ImageBitmap, alpha: Float, layout: PlayerLayout) {
-    if (alpha <= 0) return
-    val area = Size(size.width, layout.cover.bottom * 0.83f * density)
+private fun DrawScope.drawGlowBehind(colors: ImageBitmap, alpha: Float) {
     drawImage(
         colors,
-        dstOffset = IntOffset((-size.width / 6).roundToInt(), (-area.height / 4).roundToInt()),
-        dstSize = IntSize((size.width * 4 / 3).roundToInt(), (area.height * 5 / 4).roundToInt()),
+        dstOffset = IntOffset((-size.width / 6).roundToInt(), (-size.height / 4).roundToInt()),
+        dstSize = IntSize((size.width * 4 / 3).roundToInt(), (size.height * 5 / 4).roundToInt()),
         alpha = alpha,
     )
     drawRect(
-        Brush.verticalGradient(0.3f to Color.Black, 1f to Color.Transparent, endY = area.height),
+        Brush.verticalGradient(0.3f to Color.Black, 1f to Color.Transparent, endY = size.height),
         size = size,
         blendMode = BlendMode.DstIn,
     )

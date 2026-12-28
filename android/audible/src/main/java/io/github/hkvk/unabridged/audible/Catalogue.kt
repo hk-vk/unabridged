@@ -68,7 +68,10 @@ class Catalogue internal constructor(private val library: AudibleLibrary, privat
     }
 
     /** The cover, about 500 pixels wide, or null when it can't be had now. */
-    suspend fun cover(book: BookDetails): File? = covers.file(book.asin, book.coverUrl)
+    suspend fun cover(book: BookDetails): File? = cover(book.asin, book.coverUrl)
+
+    /** The cover for [asin] at [address], or null when it can't be had now. */
+    suspend fun cover(asin: String, address: String?): File? = covers.file(asin, address)
 
     /** The cover for a book's own page, over 1000 pixels wide when Audible has one. */
     suspend fun largeCover(book: BookDetails): File? = covers.large(book.asin, book.largeCoverUrl)

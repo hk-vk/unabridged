@@ -20,14 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -90,17 +88,19 @@ fun BookCard(
                     .align(Alignment.TopCenter)
                     .offset(y = (-26).dp)
                     .requiredSize((CARD_WIDTH + 40).dp)
-                    .graphicsLayer {
-                        translationX = -offset().coerceIn(-1f, 1f) * 20 * density
-                        compositingStrategy = CompositingStrategy.Offscreen
-                    }
-                    .drawWithContent {
-                        drawContent()
-                        drawRect(Brush.verticalGradient(0.5f to Color.Black, 0.92f to Color.Transparent), blendMode = BlendMode.DstIn)
-                    },
+                    .graphicsLayer { translationX = -offset().coerceIn(-1f, 1f) * 20 * density },
                 contentScale = ContentScale.Crop,
             )
         }
+        Box(
+            Modifier.matchParentSize().background(
+                Brush.verticalGradient(
+                    0.39f to Color.Transparent,
+                    0.78f to lerp(colors.field, colors.deep, 0.63f),
+                    1f to colors.deep,
+                ),
+            ),
+        )
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
             Column(Modifier.padding(end = 72.dp)) {
                 Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)

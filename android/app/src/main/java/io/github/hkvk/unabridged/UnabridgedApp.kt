@@ -106,9 +106,13 @@ class UnabridgedApp : Application() {
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
     }
 
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN) covers.freeMemory()
+        when {
+            level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL || level == TRIM_MEMORY_RUNNING_LOW -> covers.freeMemory()
+            level == TRIM_MEMORY_RUNNING_MODERATE -> covers.trimMemory()
+        }
     }
 
     /** Finds a book to play. One from the account takes a moment to turn up after a start. */

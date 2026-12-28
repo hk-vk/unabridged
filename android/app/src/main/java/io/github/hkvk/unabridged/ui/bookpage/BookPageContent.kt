@@ -35,6 +35,7 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.IconButton
+import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
@@ -131,7 +132,7 @@ private fun Head(book: PageBook, onSearch: (String) -> Unit) = Column(
     val middle = Type.body.copy(textAlign = TextAlign.Center)
     val shape = RoundedCornerShape(22.dp)
     Box(Modifier.padding(top = 6.dp, bottom = 22.dp).shadow(18.dp, shape, ambientColor = Color(0x99140C20), spotColor = Color(0x99140C20))) {
-        BookCover(book.id, 22.dp, Modifier.size(212.dp).semantics { contentDescription = "Cover of ${book.title}" })
+        BookCover(book.id, 22.dp, Modifier.size(212.dp).semantics { contentDescription = "Cover of ${book.title}" }, px = LARGE_COVER)
     }
     Text(book.title, Type.page.copy(textAlign = TextAlign.Center), Modifier.semantics { heading() })
     book.subtitle?.let { Text(it, middle, Modifier.padding(top = 6.dp), colors.soft) }
