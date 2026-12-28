@@ -1032,10 +1032,73 @@ fn a_long_library_builds_the_books_near_the_screen(cx: &mut TestAppContext) {
     draw(cx);
     assert!(built(cx, 200) && !built(cx, 60));
 
-    // The arrow keys and Tab can go anywhere.
-    press_key(cx, "tab");
+    // A key press alone, such as Space to play, doesn't build the rest.
+    press_key(cx, "space");
     draw(cx);
-    assert!((0..400).all(|index| built(cx, index)));
+    assert!(built(cx, 200) && !built(cx, 60));
+}
+
+/// Tab and the arrow keys go through a long list as if every row were built.
+#[gpui::test]
+fn the_keyboard_reaches_every_book_in_a_long_library(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    for grid in [true, false] {
+        shell.update(cx, |shell, cx| {
+            if let Account::Ready(library) = &mut shell.account {
+                library.items = (0..400)
+                    .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                    .collect();
+            }
+            shell.prefs.library_view = library_view::LibraryView {
+                grid,
+                ..Default::default()
+            };
+            shell.scroll_to_top();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.blur(cx));
+        draw(cx);
+        let tab_to = |cx: &mut VisualTestContext, index: usize, most: usize| {
+            let asin = format!("GRIDBOOK{index:03}");
+            (0..most).any(|_| {
+                press_key(cx, "tab");
+                draw(cx);
+                focused(&shell, cx, &asin)
+            })
+        };
+        // Tab visits the books in order, well past the ones on screen.
+        assert!(tab_to(cx, 0, 40), "grid {grid}");
+        for index in 1..120 {
+            assert!(tab_to(cx, index, 5), "book {index}, grid {grid}");
+        }
+
+        // On one of a book's buttons, scrolled out of sight, then on to the next.
+        press_key(cx, "tab");
+        draw(cx);
+        shell.update(cx, |s, cx| {
+            let end = s.content_scroll().max_offset().y;
+            s.content_scroll().set_offset(point(px(0.), -end));
+            cx.notify();
+        });
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+        draw(cx);
+        draw(cx);
+        assert!(tab_to(cx, 120, 5), "after scrolling away, grid {grid}");
+
+        // End goes to the last book, and Shift-Tab back from it.
+        press_key(cx, "end");
+        draw(cx);
+        assert!(focused(&shell, cx, "GRIDBOOK399"), "grid {grid}");
+        let back = (0..5).any(|_| {
+            press_key(cx, "shift-tab");
+            draw(cx);
+            focused(&shell, cx, "GRIDBOOK398")
+        });
+        assert!(back, "grid {grid}");
+    }
 }
 
 /// A page lays out every cover, but only those near the screen are loaded.

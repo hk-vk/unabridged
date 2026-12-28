@@ -1,6 +1,6 @@
 //! Long lists of books, which only build the rows near the screen.
 use crate::*;
-use gpui_kit::{AnyElement, AvailableSpace, FocusHandle, Focusable as _, point, size};
+use gpui_kit::{AnyElement, AvailableSpace, FocusHandle, point, size};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -28,11 +28,13 @@ impl Rows {
 
 impl Shell {
     /// Draws `rows`, building those on screen and half a window around them. The
-    /// first and last rows are always there for Tab to arrive at, and so is the
-    /// focused one. Someone using the keyboard or a screen reader gets every row,
-    /// since both move through what is built. `handles` has `columns` books a row.
+    /// first and last rows are always there for Tab to arrive at, and so are the
+    /// row with the focus and its neighbours, for Tab to leave by. A screen reader
+    /// gets every row, since it reads what is built. `handles` has `columns` books
+    /// a row.
     pub(super) fn long_list(
         &self,
+        id: &'static str,
         rows: Rows,
         columns: usize,
         handles: Rc<[FocusHandle]>,
@@ -40,18 +42,14 @@ impl Shell {
         build: impl Fn(&Self, &backend::Library, usize, &mut Context<Self>) -> AnyElement + 'static,
     ) -> AnyElement {
         let shell = cx.entity();
+        let id = (id, self.page as usize);
         gpui_kit::canvas(
             move |bounds, window, cx| {
-                let searching = shell
-                    .read(cx)
-                    .library_search
-                    .focus_handle(cx)
-                    .is_focused(window);
-                let every =
-                    window.is_a11y_active() || (window.last_input_was_keyboard() && !searching);
+                // The row whose title or button had the focus in the last frame.
+                let had_focus = window.use_keyed_state(id, cx, |_, _| None::<usize>);
                 let view = window.content_mask().bounds;
                 let spare = view.size.height / 2.;
-                let near = if every {
+                let near = if window.is_a11y_active() {
                     0..rows.count
                 } else {
                     rows.between(
@@ -59,15 +57,18 @@ impl Shell {
                         view.bottom() + spare - bounds.top(),
                     )
                 };
+                // The arrow keys can move it to a row that isn't built yet.
                 let focused = handles
                     .iter()
                     .position(|handle| handle.is_focused(window))
-                    .map(|index| index / columns);
-                let last = rows.count.checked_sub(1);
-                let mut shown: Vec<usize> = near.chain(focused).chain(last).collect();
-                if rows.count > 0 {
-                    shown.push(0);
-                }
+                    .map(|index| index / columns)
+                    .or(*had_focus.read(cx));
+                let beside = focused.map_or(0..0, |row| {
+                    row.saturating_sub(1).min(rows.count)..(row + 2).min(rows.count)
+                });
+                let ends = [0, rows.count.saturating_sub(1)];
+                let mut shown: Vec<usize> = near.chain(beside).chain(ends).collect();
+                shown.retain(|row| *row < rows.count);
                 // Tab follows the order they are drawn in.
                 shown.sort_unstable();
                 shown.dedup();
@@ -76,6 +77,7 @@ impl Shell {
                     AvailableSpace::Definite(rows.height),
                 );
                 let mut built = Vec::with_capacity(shown.len());
+                let mut has_focus = None;
                 for row in shown {
                     let element = shell.update(cx, |shell, cx| {
                         let Account::Ready(library) = &shell.account else {
@@ -91,9 +93,16 @@ impl Shell {
                         .child(element)
                         .into_any_element();
                     let top = (rows.height + rows.gap) * row as f32;
-                    element.prepaint_as_root(bounds.origin + point(px(0.), top), space, window, cx);
+                    let origin = bounds.origin + point(px(0.), top);
+                    if element
+                        .prepaint_as_root(origin, space, window, cx)
+                        .is_some()
+                    {
+                        has_focus = Some(row);
+                    }
                     built.push(element);
                 }
+                had_focus.update(cx, |row, _| *row = has_focus);
                 built
             },
             |_, built, window, cx| {

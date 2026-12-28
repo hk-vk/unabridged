@@ -373,6 +373,7 @@ impl Shell {
             gap: window.pixel_snap(px(ROW_GAP)),
         };
         self.long_list(
+            id,
             rows,
             columns,
             handles.clone(),

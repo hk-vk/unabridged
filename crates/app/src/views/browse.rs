@@ -411,7 +411,7 @@ impl Shell {
                 let header = div().pb(px(6.)).child(section(id, title, books.len()));
                 lists.push(header.into_any_element());
             }
-            lists.push(self.book_rows(library, books, first, &handles, cx));
+            lists.push(self.book_rows(id, library, books, first, &handles, cx));
         }
         div()
             .flex()
@@ -455,6 +455,7 @@ impl Shell {
     /// Books as compact rows, the first of them at `first` in `handles`.
     fn book_rows(
         &self,
+        id: &'static str,
         library: &backend::Library,
         books: &[&audible::models::LibraryItem],
         first: usize,
@@ -470,6 +471,7 @@ impl Shell {
         let all = handles.clone();
         let handles = handles[first..first + books.len()].into();
         self.long_list(
+            id,
             rows,
             1,
             handles,
