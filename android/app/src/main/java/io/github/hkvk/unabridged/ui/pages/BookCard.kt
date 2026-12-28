@@ -106,7 +106,10 @@ fun BookCard(
                 Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
-            ChapterBar(book.chapters, { book.positionMs }, colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp))
+            ProgressLine(
+                book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1),
+                colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp),
+            )
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.onField, maxLines = 1)
                 if (!onPhone) Text(downloadNote(book.download), Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1)

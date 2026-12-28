@@ -79,8 +79,9 @@ fun FullPlayer(
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
         Heading(now, motion, layout, colors.onField)
+        val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
-        if (readAlong != null && showsWords && !layout.sideBySide) {
+        if (readAlong != null && isUp && !layout.sideBySide) Box(Modifier.placedWhile { showsWords }) {
             ReadAlong(readAlong, playback, head, motion, layout, colors) { sheet.show(Sheet.Language) }
         }
         Scrubber(
@@ -108,7 +109,7 @@ fun FullPlayer(
             )
         }
     }
-    ChapterTick(now)
+    ChapterTick(now) { motion.open == 1f }
 }
 
 /** Fades out where it was and in again where it is needed, so it never crosses the text. */
@@ -202,11 +203,11 @@ private fun sleepLabel(playback: Playback): String {
 
 /** A small tap in the hand when the chapter changes with the player open. */
 @Composable
-private fun ChapterTick(now: NowPlaying) {
+private fun ChapterTick(now: NowPlaying, isOpen: () -> Boolean) {
     val haptics = LocalHapticFeedback.current
     val last = remember { intArrayOf(now.chapterIndex) }
     LaunchedEffect(now.book.id, now.chapterIndex) {
-        if (last[0] != now.chapterIndex) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        if (last[0] != now.chapterIndex && isOpen()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         last[0] = now.chapterIndex
     }
 }

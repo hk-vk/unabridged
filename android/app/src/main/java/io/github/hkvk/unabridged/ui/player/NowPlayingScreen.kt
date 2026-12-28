@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -23,6 +27,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -35,6 +40,11 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.kit.bookGlass
 import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.sheet.SheetState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+
+/** Lets the page underneath settle first. */
+private const val BUILD_FULL_AFTER_MS = 700L
 
 /**
  * The player in all its sizes. It is always the same view: the window onto it
@@ -58,6 +68,13 @@ fun NowPlayingScreen(
     val haptics = LocalHapticFeedback.current
     val drag = rememberDraggableState(motion::drag)
     val showsFull by remember { derivedStateOf { motion.open > 0f } }
+    // Built while nothing moves. Building it on the way up would hold up the movement.
+    var fullIsBuilt by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(BUILD_FULL_AFTER_MS)
+        snapshotFlow { motion.moving }.first { !it }
+        fullIsBuilt = true
+    }
     val showsMini by remember { derivedStateOf { motion.open < 0.25f } }
 
     Box(Modifier.fillMaxSize()) {
@@ -91,9 +108,19 @@ fun NowPlayingScreen(
         ) {
             PlayerCover(now.book, motion, layout, docked)
             if (showsMini) MiniPlayer(now, playback, colors, docked, shrunk, motion)
-            if (showsFull) FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)
+            if (showsFull || fullIsBuilt) {
+                Box(Modifier.placedWhile { showsFull }) {
+                    FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)
+                }
+            }
         }
     }
+}
+
+/** Keeps a view ready without showing it, to eyes, fingers or a screen reader, unless [shown]. */
+fun Modifier.placedWhile(shown: () -> Boolean) = layout { measurable, constraints ->
+    val placed = measurable.measure(constraints)
+    layout(placed.width, placed.height) { if (shown()) placed.place(0, 0) }
 }
 
 /** The part of the screen the player shows through: the dock pill, growing to everything. */
