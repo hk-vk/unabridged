@@ -1,0 +1,90 @@
+package io.github.hkvk.unabridged.importing
+
+import android.net.Uri
+import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.Covers
+import io.github.hkvk.unabridged.book.Library
+import java.io.IOException
+import java.util.concurrent.ExecutionException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+sealed interface ImportState {
+    data object Idle : ImportState
+    data class Reading(val done: Int, val total: Int) : ImportState
+
+    /** Something the listener should know, such as files that couldn't be read. */
+    data class Notice(val text: String) : ImportState
+}
+
+/** Adds picked files to the library. */
+class Importer(
+    private val documents: AudioDocuments,
+    private val reader: AudioFileReader,
+    private val covers: Covers,
+    private val library: Library,
+    private val scope: CoroutineScope,
+) {
+    private val _state = MutableStateFlow<ImportState>(ImportState.Idle)
+    val state: StateFlow<ImportState> = _state.asStateFlow()
+
+    fun addFiles(uris: List<Uri>) = start { documents.picked(uris) }
+
+    fun addFolder(tree: Uri) = start { documents.inFolder(tree) }
+
+    fun dismissNotice() {
+        if (_state.value is ImportState.Notice) _state.value = ImportState.Idle
+    }
+
+    private fun start(find: () -> List<AudioDocument>) {
+        if (_state.value is ImportState.Reading) return
+        _state.value = ImportState.Reading(0, 0)
+        scope.launch {
+            _state.value = try {
+                withContext(Dispatchers.IO) { import(find()) }
+            } catch (_: SecurityException) {
+                ImportState.Notice("Android didn't allow reading those files. Try picking them again.")
+            }
+        }
+    }
+
+    private suspend fun import(found: List<AudioDocument>): ImportState {
+        if (found.isEmpty()) return ImportState.Notice("No audio files there.")
+        var failed = 0
+        val files = found.mapIndexedNotNull { i, document ->
+            _state.value = ImportState.Reading(i, found.size)
+            try {
+                reader.read(document)
+            } catch (_: IOException) {
+                null.also { failed++ }
+            } catch (_: ExecutionException) {
+                null.also { failed++ }
+            }
+        }
+        library.add(draftBooks(files).map(::toBook))
+        return when {
+            failed == 0 -> ImportState.Idle
+            failed == 1 && found.size == 1 -> ImportState.Notice("Couldn't read ${found[0].name}. It may be damaged or locked to another app.")
+            else -> ImportState.Notice("Couldn't read $failed of ${found.size} files. They may be damaged or locked to another app.")
+        }
+    }
+
+    private fun toBook(draft: BookDraft): Book {
+        val color = covers.save(draft.id, draft.artwork, draft.title, draft.author)
+        return Book(
+            id = draft.id,
+            title = draft.title,
+            author = draft.author.ifEmpty { "Unknown author" },
+            narrator = draft.narrator,
+            parts = draft.parts,
+            chapters = draft.chapters,
+            coverColor = color,
+            addedAt = System.currentTimeMillis(),
+        )
+    }
+}
