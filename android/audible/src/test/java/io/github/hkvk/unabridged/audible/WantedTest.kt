@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.audible
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -49,5 +50,11 @@ class WantedTest {
         assertEquals(0.4f, fractionOf(Download.Waiting(0.4f)))
         assertEquals(1f, fractionOf(Download.Preparing(0.1f)))
         assertEquals(0f, fractionOf(null))
+    }
+
+    @Test
+    fun `a download remembered before there was a choice goes on in the best quality`() {
+        val saved = """{"B1":{"title":"The Hobbit","totalBytes":1000}}"""
+        assertEquals(SoundQuality.High, Json.decodeFromString(Wanted.serializer, saved).getValue("B1").quality)
     }
 }

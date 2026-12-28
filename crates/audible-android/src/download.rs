@@ -29,6 +29,24 @@ const SPARE_BYTES: u64 = 200 * 1024 * 1024;
 /// its download is stopped, and nothing may touch its files meanwhile.
 static FINISHING: Mutex<()> = Mutex::const_new(());
 
+/// How good, and how big, a download is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SoundQuality {
+    /// Audible's highest bitrate, usually about 128 kbit/s.
+    High,
+    /// About 64 kbit/s: half the size, fine for speech.
+    Standard,
+}
+
+impl From<SoundQuality> for Quality {
+    fn from(quality: SoundQuality) -> Self {
+        match quality {
+            SoundQuality::High => Self::High,
+            SoundQuality::Standard => Self::Normal,
+        }
+    }
+}
+
 /// Which part of the work is moving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DownloadStep {
@@ -96,6 +114,7 @@ async fn remove_files(
 pub(crate) async fn download(
     client: &Audible,
     asin: &Asin,
+    quality: SoundQuality,
     directory: &Path,
     free_bytes: u64,
     progress: Arc<dyn DownloadProgress>,
@@ -104,7 +123,7 @@ pub(crate) async fn download(
     if is_finished(&output).await {
         return Ok(None);
     }
-    let license = client.license(asin, Quality::High).await?;
+    let license = client.license(asin, quality.into()).await?;
     let size = license
         .content_reference
         .as_ref()
@@ -224,7 +243,7 @@ async fn length(file: &Path) -> u64 {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use wiremock::matchers::{header, path};
+    use wiremock::matchers::{body_partial_json, header, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
@@ -269,7 +288,13 @@ mod tests {
     ) -> Result<crate::Contents, BridgeError> {
         let directory = directory.to_str().unwrap().to_owned();
         account
-            .download(ASIN.into(), directory, free_bytes, steps)
+            .download(
+                ASIN.into(),
+                SoundQuality::High,
+                directory,
+                free_bytes,
+                steps,
+            )
             .await
     }
 
@@ -322,6 +347,32 @@ mod tests {
         let steps = steps.0.lock().unwrap();
         assert_eq!(steps[0].1, half as u64);
         assert_eq!(steps.last().unwrap().0, DownloadStep::Preparing);
+    }
+
+    #[tokio::test]
+    async fn the_smaller_file_is_asked_for() {
+        let server = MockServer::start().await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        Mock::given(path(format!("/1.0/content/{ASIN}/licenserequest")))
+            .and(body_partial_json(
+                serde_json::json!({"quality": Quality::Normal.as_str()}),
+            ))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let books = tempfile::tempdir().unwrap();
+        let directory = books.path().to_str().unwrap().to_owned();
+        account
+            .download(
+                ASIN.into(),
+                SoundQuality::Standard,
+                directory,
+                PLENTY,
+                Arc::<Steps>::default(),
+            )
+            .await
+            .unwrap_err();
     }
 
     #[tokio::test]

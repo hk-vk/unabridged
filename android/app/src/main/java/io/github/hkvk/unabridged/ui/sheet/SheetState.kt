@@ -8,7 +8,7 @@ import androidx.compose.runtime.setValue
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class Sheet { Reading, Language, Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, Book, SignOut, Place, View, Bookmarks, BookmarksOf, AllBookmarks, Finished, RemoveDownload }
+enum class Sheet { Reading, Language, Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, Book, SignOut, Place, View, Bookmarks, BookmarksOf, AllBookmarks, Finished, RemoveDownload, Quality }
 
 /** Whether a release leaves the sheet closed: it was past the middle, or heading there. */
 fun sheetCloses(open: Float, downPxPerSecond: Float, heightPx: Float): Boolean =

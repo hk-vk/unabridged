@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.SoundQuality
 import io.github.hkvk.unabridged.audible.Store
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
@@ -30,6 +31,7 @@ import io.github.hkvk.unabridged.ui.settings.SettingsTitle
 import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
 import io.github.hkvk.unabridged.ui.settings.speechRow
 import io.github.hkvk.unabridged.ui.settings.summed
+import io.github.hkvk.unabridged.ui.sheet.QualitySheet
 import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -47,6 +49,7 @@ val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
     "downloads" to { DownloadedBooksPage(kept, {}, {}, inside) },
     "downloads-none" to { DownloadedBooksPage(emptyList(), {}, {}, inside) },
     "downloads-remove" to { Removing() },
+    "sound-quality" to { ChoosingQuality() },
     "whats-new" to { WhatsNewPage(LocalContext.current.app.assets, {}, {}, inside) },
     "feedback" to { FeedbackPage(1f, {}, inside) },
 )
@@ -64,16 +67,28 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
         item { AppearanceGroup(appearance) { appearance = it } }
         item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
-        item { DownloadsGroup(wifiOnly, { wifiOnly = it }, summed(kept, context)) {} }
+        item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer, playing, { sleepTimer = !sleepTimer }) { playing = !playing } }
         item { AboutGroup("0.1.0", {}, {}, {}, {}) }
     }
 }
 
 @Composable
-private fun Removing() {
+private fun rememberSheet(sheet: Sheet): SheetState {
     val scope = rememberCoroutineScope()
-    val sheet = remember { SheetState(scope).apply { show(Sheet.RemoveDownload) } }
+    return remember { SheetState(scope).apply { show(sheet) } }
+}
+
+@Composable
+private fun ChoosingQuality() {
+    var quality by remember { mutableStateOf(SoundQuality.High) }
+    MadeUpSettings(signedIn)
+    QualitySheet(rememberSheet(Sheet.Quality), quality, LocalPageColors.current.forSheet()) { quality = it }
+}
+
+@Composable
+private fun Removing() {
+    val sheet = rememberSheet(Sheet.RemoveDownload)
     DownloadedBooksPage(kept, {}, {}, inside)
     RemoveDownloadSheet(sheet, kept[0].title, LocalPageColors.current.forSheet()) {}
 }

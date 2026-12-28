@@ -18,6 +18,7 @@ import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
 import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
+import io.github.hkvk.unabridged.ui.sheet.QualitySheet
 import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
@@ -47,6 +48,10 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         // From the settings it is about no book in particular.
         Sheet.Reading -> if (stage.settings.isOpen) return ReadingSheet(state, app.readAlong.choices, null, pageColors) {}
+        Sheet.Quality -> {
+            val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
+            return QualitySheet(state, quality, pageColors, app.downloadChoices::setQuality)
+        }
         Sheet.RemoveDownload -> {
             val book = remember(state.about) { app.shelf.value?.books?.find { it.id == state.about } } ?: return
             return RemoveDownloadSheet(state, book.title, pageColors) { actions.removeDownload(book) }

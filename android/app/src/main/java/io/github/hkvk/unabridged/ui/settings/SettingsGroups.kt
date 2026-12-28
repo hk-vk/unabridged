@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.SoundQuality
 import io.github.hkvk.unabridged.readalong.READING_SIZES
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -139,8 +140,16 @@ private fun SizeButton(label: String, size: Float, enabled: Boolean, onClick: ()
 
 /** [kept] sums up the books on this phone, or is null when there are none. */
 @Composable
-fun DownloadsGroup(wifiOnly: Boolean, onWifiOnly: (Boolean) -> Unit, kept: String?, onKept: () -> Unit) = SettingsGroup("Downloads", listOf(
+fun DownloadsGroup(
+    wifiOnly: Boolean,
+    onWifiOnly: (Boolean) -> Unit,
+    quality: SoundQuality,
+    onQuality: () -> Unit,
+    kept: String?,
+    onKept: () -> Unit,
+) = SettingsGroup("Downloads", listOf(
     { SwitchRow(R.drawable.ic_wifi, "Only on Wi-Fi", wifiOnly) { onWifiOnly(!wifiOnly) } },
+    { SettingsRow(R.drawable.ic_headphones, "Sound quality", quality.name, onClick = onQuality) },
     { SettingsRow(R.drawable.ic_download, "Downloaded books", kept ?: "None", onClick = onKept) },
 ))
 

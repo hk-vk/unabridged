@@ -30,6 +30,8 @@ internal data class Wanted(
     val totalBytes: Long = 0,
     val problem: Problem? = null,
     val busyTries: Int = 0,
+    /** Stays as it was chosen, so a download goes on with the file it began. */
+    val quality: SoundQuality = SoundQuality.High,
 ) {
     /** The book to try again by itself after [problem], or null when that won't help. */
     fun toTryAgain(problem: Problem): Wanted? = when (problem) {

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::book::LibraryBook;
 use crate::chapters::Contents;
-use crate::download::{self, DownloadProgress};
+use crate::download::{self, DownloadProgress, SoundQuality};
 use crate::error::BridgeError;
 use crate::runtime::run;
 use crate::store::{self, Store};
@@ -87,10 +87,11 @@ impl Account {
 
     /// Downloads a book to `<directory>/<asin>.m4b`, going on from where an
     /// earlier try stopped. Dropping the call stops it, and what was fetched
-    /// stays for the next.
+    /// stays for the next, as long as that asks for the same quality.
     pub async fn download(
         &self,
         asin: String,
+        quality: SoundQuality,
         directory: String,
         free_bytes: u64,
         progress: Arc<dyn DownloadProgress>,
@@ -100,7 +101,8 @@ impl Account {
             let asin = Asin::new(asin)?;
             let directory = PathBuf::from(directory);
             let license =
-                download::download(&client, &asin, &directory, free_bytes, progress).await?;
+                download::download(&client, &asin, quality, &directory, free_bytes, progress)
+                    .await?;
             match license.and_then(|license| license.chapter_info) {
                 Some(chapters) => Ok(chapters.into()),
                 None => Ok(client.chapters(&asin).await?.into()),

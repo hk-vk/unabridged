@@ -11,9 +11,6 @@ import androidx.annotation.RequiresApi
 internal const val ASIN = "asin"
 internal const val TITLE = "title"
 
-/** Audible's usual 128 kbit/s. */
-private const val BYTES_PER_MS = 16
-
 /** Each try waits this much longer than the last. */
 private const val TRY_AGAIN_MS = 30_000L
 
@@ -30,15 +27,15 @@ internal class DownloadJobs(private val context: Context) {
      * Before that, or when Android won't have it, an ordinary job is stopped
      * every ten minutes and goes on where it was.
      */
-    fun schedule(book: AudibleBook, wifiOnly: Boolean): Boolean =
+    fun schedule(book: AudibleBook, quality: SoundQuality, wifiOnly: Boolean): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            scheduler.schedule(transfer(book, wifiOnly)) == JobScheduler.RESULT_SUCCESS ||
+            scheduler.schedule(transfer(book, quality, wifiOnly)) == JobScheduler.RESULT_SUCCESS ||
             scheduler.schedule(job(book, wifiOnly).build()) == JobScheduler.RESULT_SUCCESS
 
     /** Only this kind says how large it is: Android never starts an ordinary job it thinks can't finish in ten minutes. */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun transfer(book: AudibleBook, wifiOnly: Boolean): JobInfo =
-        job(book, wifiOnly).setUserInitiated(true).setEstimatedNetworkBytes(book.lengthMs * BYTES_PER_MS, 0).build()
+    private fun transfer(book: AudibleBook, quality: SoundQuality, wifiOnly: Boolean): JobInfo =
+        job(book, wifiOnly).setUserInitiated(true).setEstimatedNetworkBytes(book.lengthMs * quality.bytesPerMs, 0).build()
 
     private fun job(book: AudibleBook, wifiOnly: Boolean): JobInfo.Builder {
         val about = PersistableBundle().apply {

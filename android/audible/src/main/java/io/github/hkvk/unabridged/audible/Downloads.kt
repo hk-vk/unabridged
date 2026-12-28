@@ -61,6 +61,10 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
     @Volatile
     var wifiOnly = false
 
+    /** For downloads that begin from now on. */
+    @Volatile
+    var quality = SoundQuality.High
+
     /** Moves the downloads of [books] that aren't done over to [wifiOnly] as it is now. */
     fun reschedule(books: List<AudibleBook>) = books
         .filter { book -> _all.value[book.asin].let { it is Download.Waiting || it is Download.Running } }
@@ -73,10 +77,11 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
     fun start(book: AudibleBook) {
         val asin = book.asin
         if (shelf == null || _all.value[asin].let { it != null && it !is Download.Paused }) return
-        val total = wanted.value[asin]?.totalBytes ?: 0
-        remember { it + (asin to Wanted(book.title, total)) }
+        val before = wanted.value[asin]
+        val now = Wanted(book.title, before?.totalBytes ?: 0, quality = before?.quality ?: quality)
+        remember { it + (asin to now) }
         wait(asin)
-        if (!jobs.schedule(book, wifiOnly)) pause(asin, Problem.Other)
+        if (!jobs.schedule(book, now.quality, wifiOnly)) pause(asin, Problem.Other)
     }
 
     fun pause(asin: String) {
@@ -101,12 +106,12 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
     /** Does the work, for the job that asked. True when it is worth trying again later. */
     internal suspend fun run(asin: String): Boolean {
         val shelf = shelf ?: return false
-        if (asin !in wanted.value) return false
+        val quality = wanted.value[asin]?.quality ?: return false
         // One stopped a moment ago may still be letting go of the same file.
         running.first { asin !in it }
         running.update { it + asin }
         try {
-            return slots.withPermit { download(shelf, asin) }
+            return slots.withPermit { download(shelf, asin, quality) }
         } finally {
             running.update { it - asin }
         }
@@ -119,14 +124,14 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         return !byListener
     }
 
-    private suspend fun download(shelf: Shelf, asin: String): Boolean {
+    private suspend fun download(shelf: Shelf, asin: String, quality: SoundQuality): Boolean {
         set(asin, Download.Running(fractionOf(_all.value[asin])))
         try {
             val room = withContext(Dispatchers.IO) {
                 shelf.books.mkdirs()
                 shelf.books.usableSpace.toULong()
             }
-            val contents = bridged { shelf.account.download(asin, shelf.books.path, room, Progress(asin)) }
+            val contents = bridged { shelf.account.download(asin, quality.bridge, shelf.books.path, room, Progress(asin)) }
             withContext(Dispatchers.IO) { shelf.keep(asin, contents) }
         } catch (error: AudibleException) {
             // The book can be whole even so, when only its chapters didn't come.

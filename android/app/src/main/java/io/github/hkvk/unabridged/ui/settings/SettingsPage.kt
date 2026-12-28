@@ -119,9 +119,11 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()
-            DownloadsGroup(wifiOnly, app.downloadChoices::setWifiOnly, summed(rememberDownloadedBooks(app), context)) {
-                motion.open(SettingsScreen.Downloads)
-            }
+            val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
+            DownloadsGroup(
+                wifiOnly, app.downloadChoices::setWifiOnly, quality, { sheet.show(Sheet.Quality) },
+                summed(rememberDownloadedBooks(app), context), { motion.open(SettingsScreen.Downloads) },
+            )
         }
         item { Notifications(app) }
         item {

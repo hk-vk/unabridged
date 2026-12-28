@@ -30,7 +30,7 @@ pub use account::{Account, restore_account};
 pub use book::{LibraryBook, Series};
 pub use chapters::{Chapter, Contents};
 pub use details::BookDetails;
-pub use download::{DownloadProgress, DownloadStep, remove_download};
+pub use download::{DownloadProgress, DownloadStep, SoundQuality, remove_download};
 pub use error::BridgeError;
 pub use explore::{Explore, Genre, Pick, ReleaseOrder};
 pub use listening::{HeardPlace, MarkSent};
