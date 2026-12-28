@@ -34,7 +34,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.theme.PageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.IconButton
@@ -82,11 +85,15 @@ fun Dock(motion: DockMotion, layout: DockLayout, query: TextFieldState, behind: 
     Box(Modifier.placeAt(search).glass(behind, colors, shape).clip(shape)) { SearchField(motion, query) }
 }
 
+/** Nearly solid, so the chosen tab stands out whatever is behind the glass. */
+fun chosenPill(colors: PageColors): Color = colors.accent.copy(alpha = 0.14f).compositeOver(colors.page).copy(alpha = 0.8f)
+
 @Composable
 private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val colors = LocalPageColors.current
     val tabWidth = layout.tabWidth(Tab.entries.size)
+    val pillColor = chosenPill(colors)
     val choose by rememberUpdatedState { tab: Tab ->
         if (tab == motion.tab && !motion.searching) onSameTab() else haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         motion.choose(tab)
@@ -133,7 +140,7 @@ private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) 
                 val pill = Size(tabWidth * density, size.height)
                 translate(motion.bubbleAt * pill.width) {
                     scale(grown + stretch, grown - stretch * 0.6f, pivot = Offset(pill.width / 2, pill.height / 2)) {
-                        drawRoundRect(colors.ink, size = pill, cornerRadius = CornerRadius(pill.height / 2), alpha = (0.09f - motion.lifted * 0.04f) * visible)
+                        drawRoundRect(pillColor, size = pill, cornerRadius = CornerRadius(pill.height / 2), alpha = (1 - motion.lifted * 0.25f) * visible)
                     }
                 }
             },
@@ -146,7 +153,7 @@ private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) 
 private fun TabItem(tab: Tab, chosen: Boolean, tabWidth: Float, motion: DockMotion, onChoose: () -> Unit) {
     val colors = LocalPageColors.current
     val look = looks.getValue(tab)
-    val tint = if (chosen) colors.accent else colors.soft
+    val tint = if (chosen) colors.accent else colors.ink
     Column(
         Modifier
             .requiredWidth(tabWidth.dp)
@@ -194,7 +201,7 @@ private fun SearchField(motion: DockMotion, query: TextFieldState) {
                 lineLimits = TextFieldLineLimits.SingleLine,
                 cursorBrush = SolidColor(colors.accent),
                 decorator = { field ->
-                    if (query.text.isEmpty()) Text("Your books", Type.button, color = colors.soft, maxLines = 1)
+                    if (query.text.isEmpty()) Text("Your books", Type.button, color = colors.ink.copy(alpha = 0.8f), maxLines = 1)
                     field()
                 },
             )

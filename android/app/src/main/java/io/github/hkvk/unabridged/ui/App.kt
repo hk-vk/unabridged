@@ -42,7 +42,10 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.dock.Dock
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.dock.dockLayout
+import io.github.hkvk.unabridged.ui.dock.fadeUnderDock
+import io.github.hkvk.unabridged.ui.kit.LocalPlainSurfaces
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
+import io.github.hkvk.unabridged.ui.kit.rememberPlainSurfaces
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.Pages
 import io.github.hkvk.unabridged.ui.pages.rememberPagesState
@@ -79,7 +82,10 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
     LaunchedEffect(requests) {
         if (requests > 0) stage.showPlayer()
     }
-    CompositionLocalProvider(LocalPageColors provides if (dark) DarkPage else LightPage) {
+    CompositionLocalProvider(
+        LocalPageColors provides if (dark) DarkPage else LightPage,
+        LocalPlainSurfaces provides rememberPlainSurfaces(),
+    ) {
         Screen(app, stage)
         SystemBars(dark, stage)
     }
@@ -110,7 +116,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         drawContent()
     }
     Box(Modifier.fillMaxSize().silentWhen(stage.covered || welcome.open)) {
-        Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop)) {
+        Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop).fadeUnderDock(dock, page)) {
             Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
         }
         Dock(stage.dock, dock, query, backdrop, pages::scrollToTop)

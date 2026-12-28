@@ -32,8 +32,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.TimedText
 import io.github.hkvk.unabridged.theme.BookColors
-import io.github.hkvk.unabridged.theme.LocalPageColors
-import io.github.hkvk.unabridged.ui.kit.frosted
+import io.github.hkvk.unabridged.ui.kit.bookGlass
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 
 /**
@@ -64,7 +63,7 @@ fun NowPlayingScreen(
         if (showsMini) {
             Box(
                 Modifier.placeAt(docked).graphicsLayer { alpha = (1 - motion.open * 4).coerceAtLeast(0f) }
-                    .frosted(behind, LocalPageColors.current, CircleShape),
+                    .bookGlass(behind, colors.field, CircleShape),
             )
         }
         Box(
@@ -76,7 +75,7 @@ fun NowPlayingScreen(
                 }
                 .drawBehind {
                     // See-through in the dock, where the page behind it is blurred.
-                    val solid = minOf(1f, 0.84f + motion.open * 0.5f)
+                    val solid = minOf(1f, 0.72f + motion.open * 0.9f)
                     val top = colors.field.copy(alpha = solid)
                     val bottom = lerp(colors.field, colors.deep, motion.open).copy(alpha = solid)
                     drawRect(Brush.verticalGradient(0.45f to top, 1f to bottom))
