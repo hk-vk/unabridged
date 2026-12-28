@@ -7,12 +7,20 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
+import java.io.IOException
 
 /** A file the listener picked, or one found in a folder they picked. */
-class AudioDocument(val uri: Uri, val name: String, val size: Long, val folder: String)
+class AudioDocument(val uri: Uri, val name: String, val size: Long, val folder: String) {
+    val mayListChapters: Boolean get() = name.substringAfterLast('.').lowercase() in chapterFileTypes
+}
 
 private val audioExtensions =
     setOf("m4b", "m4a", "mp4", "mp3", "aac", "ogg", "oga", "opus", "flac", "wav", "mka", "webm", "amr", "3gp")
+
+/** The largest file that is looked at for chapters. */
+private const val LONGEST_LIST = 16L * 1024 * 1024
+
+private fun document(name: String) = name.substringAfterLast('.').lowercase().let { it in audioExtensions || it in chapterFileTypes }
 
 /** Finds picked audio and keeps the right to read it after a restart. */
 class AudioDocuments(context: Context) {
@@ -30,9 +38,17 @@ class AudioDocuments(context: Context) {
         }
     }
 
+    /** The audio in a folder and those inside it, with the text files that may list its chapters. */
     fun inFolder(tree: Uri): List<AudioDocument> {
         keepAccess(tree)
         return walk(tree, DocumentsContract.getTreeDocumentId(tree))
+    }
+
+    /** Null when it can't be read, or is too long to be a list of chapters. */
+    fun text(document: AudioDocument): String? = try {
+        if (document.size > LONGEST_LIST) null else resolver.openInputStream(document.uri)?.use { it.readBytes().decodeToString() }
+    } catch (_: IOException) {
+        null
     }
 
     private fun walk(tree: Uri, folderId: String): List<AudioDocument> {
@@ -52,7 +68,7 @@ class AudioDocuments(context: Context) {
                 val type = cursor.getString(2).orEmpty()
                 when {
                     type == Document.MIME_TYPE_DIR -> folders += id
-                    type.startsWith("audio/") || name.substringAfterLast('.').lowercase() in audioExtensions ->
+                    type.startsWith("audio/") || document(name) ->
                         files += AudioDocument(
                             DocumentsContract.buildDocumentUriUsingTree(tree, id), name, cursor.getLong(3), folderId,
                         )

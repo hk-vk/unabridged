@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
@@ -43,7 +44,9 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
         Sheet.View -> {
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
-            return ViewSheet(state, view, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
+            // Few libraries have podcasts, so the others aren't asked about them.
+            val filters = remember { Filter.entries.filter { it != Filter.Podcasts || it == view.filter || app.shelf.value?.books.orEmpty().any(it::keeps) } }
+            return ViewSheet(state, view, filters, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
         }
         Sheet.Finished -> return Finished(app, stage, actions)
         Sheet.AllBookmarks -> {

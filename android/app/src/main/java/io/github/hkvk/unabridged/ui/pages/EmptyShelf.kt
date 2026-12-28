@@ -86,6 +86,7 @@ fun NothingKept(filter: Filter, actions: BookActions) {
         Filter.Finished -> "No finished books" to "Books you finish show here."
         Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
         Filter.OnThisPhone -> "Nothing on this phone yet" to "Download a book from your library to listen without a connection."
+        Filter.Podcasts -> "No podcasts" to "Podcasts in your Audible library show here."
         Filter.YourFiles -> "No files of your own yet" to "You can add M4B, M4A and MP3 books that are on this phone."
     }
     Explained(title, text) {

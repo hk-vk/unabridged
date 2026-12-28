@@ -16,8 +16,11 @@ class BookDraft(
 )
 
 /** Sorts files into books: files of one album, or numbered files side by side, are one book. */
-fun draftBooks(files: List<AudioFile>): List<BookDraft> =
-    files.groupBy { it.folder to bookKey(it) }.values.map(::draftBook)
+fun draftBooks(
+    files: List<AudioFile>,
+    /** What stands beside the audio in a folder and may list its chapters. */
+    lists: (folder: String) -> Sequence<ChapterFile> = { emptySequence() },
+): List<BookDraft> = files.groupBy { it.folder to bookKey(it) }.values.map { draftBook(it, lists) }
 
 private fun bookKey(file: AudioFile): String {
     val series = file.stem.replace(digits, "#")
@@ -30,7 +33,7 @@ private fun bookKey(file: AudioFile): String {
 
 private val digits = Regex("""\d+""")
 
-private fun draftBook(group: List<AudioFile>): BookDraft {
+private fun draftBook(group: List<AudioFile>, lists: (String) -> Sequence<ChapterFile>): BookDraft {
     val files = group.sortedWith(compareBy({ it.disc }, { it.track }, { naturalKey(it.name) }))
     val first = files.first()
     val title = if (files.size == 1) first.title.ifEmpty { first.album }.ifEmpty { first.stem }
@@ -42,9 +45,17 @@ private fun draftBook(group: List<AudioFile>): BookDraft {
         author = files.firstNotNullOfOrNull { it.author.ifEmpty { null } }.orEmpty(),
         narrator = files.firstNotNullOfOrNull { it.narrator.ifEmpty { null } }.orEmpty(),
         parts = files.map { AudioPart(it.uri, it.lengthMs) },
-        chapters = if (files.size == 1) chaptersInside(first) else chaptersAcross(files),
+        chapters = chaptersBeside(files, lists) ?: if (files.size == 1) chaptersInside(first) else chaptersAcross(files),
         artwork = files.firstNotNullOfOrNull { it.artwork },
     )
+}
+
+/** From a list in the same folder, for audio that has no chapters of its own. */
+private fun chaptersBeside(files: List<AudioFile>, lists: (String) -> Sequence<ChapterFile>): List<Chapter>? {
+    if (files.any { it.marks.size > 1 }) return null
+    return lists(files.first().folder).firstNotNullOfOrNull { list ->
+        marksIn(list, files)?.let { placeChapters(it, files.sumOf(AudioFile::lengthMs)) }?.takeIf { it.size > 1 }
+    }
 }
 
 private fun chaptersInside(file: AudioFile): List<Chapter> =

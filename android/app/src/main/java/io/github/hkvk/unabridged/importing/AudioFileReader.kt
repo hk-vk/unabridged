@@ -5,9 +5,11 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Metadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.extractor.metadata.Chapter
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.inspector.MetadataRetriever
 import io.github.hkvk.unabridged.playback.audioSources
 import java.io.IOException
@@ -35,6 +37,7 @@ class AudioFileReader(private val context: Context) {
         val marks = format.metadata?.getEntriesOfType(Chapter::class.java).orEmpty()
             .filterNot { it.isHidden || it.startTimeMs == C.TIME_UNSET }
             .map { ChapterMark(it.title?.value.orEmpty(), it.startTimeMs) }
+            .ifEmpty { overDriveMarks(format.metadata) }
         return AudioFile(
             uri = document.uri.toString(),
             name = document.name,
@@ -53,4 +56,7 @@ class AudioFileReader(private val context: Context) {
     }
 
     private fun CharSequence?.clean() = this?.toString()?.trim().orEmpty()
+
+    private fun overDriveMarks(tags: Metadata?): List<ChapterMark> = tags?.getEntriesOfType(TextInformationFrame::class.java).orEmpty()
+        .firstOrNull { it.description == "OverDrive MediaMarkers" }?.values?.firstOrNull()?.let(::overDriveMarks).orEmpty()
 }

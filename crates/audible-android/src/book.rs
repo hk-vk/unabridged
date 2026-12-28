@@ -42,6 +42,8 @@ pub struct LibraryBook {
     pub added: Option<String>,
     /// Audible lets it be kept for listening offline.
     pub downloadable: bool,
+    /// A podcast or an episode of one.
+    pub podcast: bool,
 }
 
 /// A place in a series.
@@ -75,6 +77,13 @@ impl LibraryBook {
             cover_url: item.cover_url(COVER_PX).map(str::to_owned),
             large_cover_url: item.cover_url(LARGE_COVER_PX).map(str::to_owned),
             downloadable: item.is_downloadable(),
+            podcast: [
+                &item.product.content_type,
+                &item.product.content_delivery_type,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|kind| kind.starts_with("Podcast") || kind == "Episode"),
             asin: item.asin.to_string(),
             added: item
                 .library_status

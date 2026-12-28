@@ -53,7 +53,8 @@ class Importer(
         }
     }
 
-    private suspend fun import(found: List<AudioDocument>): ImportState {
+    private suspend fun import(all: List<AudioDocument>): ImportState {
+        val (lists, found) = all.partition { it.mayListChapters }
         if (found.isEmpty()) return ImportState.Notice("No audio files there.")
         var failed = 0
         val files = found.mapIndexedNotNull { i, document ->
@@ -66,13 +67,17 @@ class Importer(
                 null.also { failed++ }
             }
         }
-        library.add(draftBooks(files).map(::toBook))
+        library.add(draftBooks(files) { folder -> chapterFiles(lists.filter { it.folder == folder }) }.map(::toBook))
         return when {
             failed == 0 -> ImportState.Idle
             failed == 1 && found.size == 1 -> ImportState.Notice("Couldn't read ${found[0].name}. It may be damaged or locked to another app.")
             else -> ImportState.Notice("Couldn't read $failed of ${found.size} files. They may be damaged or locked to another app.")
         }
     }
+
+    /** Read one by one, as the first often does. */
+    private fun chapterFiles(lists: List<AudioDocument>): Sequence<ChapterFile> =
+        lists.sortedBy { it.name }.asSequence().mapNotNull { list -> documents.text(list)?.let { ChapterFile(list.name, it) } }
 
     private fun toBook(draft: BookDraft): Book {
         val color = covers.save(draft.id, draft.artwork, draft.title, draft.author)

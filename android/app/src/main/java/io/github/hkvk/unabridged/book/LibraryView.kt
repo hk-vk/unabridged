@@ -23,7 +23,8 @@ enum class Filter(val label: String) {
     Finished("Finished"),
     NotStarted("Not started"),
     OnThisPhone("On this phone"),
-    YourFiles("Your files");
+    YourFiles("Your files"),
+    Podcasts("Podcasts");
 
     fun keeps(book: Listing): Boolean = when (this) {
         All -> true
@@ -32,6 +33,7 @@ enum class Filter(val label: String) {
         NotStarted -> !book.inProgress && !book.finished
         OnThisPhone -> book.book != null
         YourFiles -> book.audible == null
+        Podcasts -> book.audible?.podcast == true
     }
 }
 

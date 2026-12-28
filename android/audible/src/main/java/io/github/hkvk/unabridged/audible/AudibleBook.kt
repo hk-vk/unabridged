@@ -26,6 +26,8 @@ data class AudibleBook(
     val largeCoverUrl: String? = null,
     /** When it was last marked finished or unfinished, on any device. */
     val markedAt: Long? = null,
+    /** A podcast or an episode of one. */
+    val podcast: Boolean = false,
 ) {
     val id: String get() = "audible:$asin"
 }
@@ -49,6 +51,7 @@ internal fun LibraryBook.toAudibleBook() = AudibleBook(
     downloadable = downloadable,
     largeCoverUrl = largeCoverUrl,
     markedAt = markedAtMs,
+    podcast = podcast,
 )
 
 /** These books, with the marks in [ours] for those whose [marks] Audible may not have yet. */

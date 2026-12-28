@@ -20,10 +20,10 @@ import io.github.hkvk.unabridged.ui.kit.Text
 
 /** Which books the library shows, in what order and shape. It stays up, as the page behind it changes with each choice. */
 @Composable
-fun ViewSheet(state: SheetState, view: LibraryView, colors: SheetColors, onChange: (LibraryView) -> Unit, onBookmarks: () -> Unit) = SheetHost(state, "Library view", colors) {
+fun ViewSheet(state: SheetState, view: LibraryView, filters: List<Filter>, colors: SheetColors, onChange: (LibraryView) -> Unit, onBookmarks: () -> Unit) = SheetHost(state, "Library view", colors) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Group("Show", colors)
-        Tiles(Filter.entries.map { it.label }, view.filter.ordinal, colors) { onChange(view.copy(filter = Filter.entries[it])) }
+        Tiles(filters.map { it.label }, filters.indexOf(view.filter), colors) { onChange(view.copy(filter = filters[it])) }
         Group("Sort by", colors)
         Tiles(Sort.entries.map { it.label }, view.sort.ordinal, colors) { onChange(view.copy(sort = Sort.entries[it])) }
         Group("View as", colors)

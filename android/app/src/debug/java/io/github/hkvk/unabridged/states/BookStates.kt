@@ -57,7 +57,7 @@ internal fun rememberSheet(sheet: Sheet): SheetState {
 private fun ChoosingView() {
     var view by remember { mutableStateOf(LibraryView()) }
     Library(view)
-    ViewSheet(rememberSheet(Sheet.View), view, LocalPageColors.current.forSheet(), { view = it }) {}
+    ViewSheet(rememberSheet(Sheet.View), view, Filter.entries, LocalPageColors.current.forSheet(), { view = it }) {}
 }
 
 @Composable
