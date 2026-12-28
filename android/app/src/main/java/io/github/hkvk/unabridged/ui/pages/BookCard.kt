@@ -107,7 +107,7 @@ fun BookCard(
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
             }
             ProgressLine(
-                book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1),
+                { book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1) },
                 colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp),
             )
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {

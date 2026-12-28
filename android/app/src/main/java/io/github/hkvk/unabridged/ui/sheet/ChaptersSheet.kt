@@ -39,7 +39,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
-import io.github.hkvk.unabridged.ui.pages.ChapterBar
+import io.github.hkvk.unabridged.ui.pages.ProgressLine
 import io.github.hkvk.unabridged.ui.player.PlayHead
 
 @Composable
@@ -49,7 +49,7 @@ fun ChaptersSheet(state: SheetState, now: NowPlaying, head: PlayHead, speed: Flo
     val list = rememberLazyListState((now.chapterIndex - 1).coerceAtLeast(0))
     SheetHost(state, "Chapters", colors) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-            ChapterBar(book.chapters, { head.positionMs }, colors.chosen, colors.track)
+            ProgressLine({ head.positionMs.toFloat() / book.durationMs.coerceAtLeast(1) }, colors.chosen, colors.track)
             Row(Modifier.fillMaxWidth().padding(top = 9.dp), Arrangement.SpaceBetween) {
                 val place = "${percent(head.positionMs, book.durationMs)}, chapter ${now.chapterIndex + 1} of ${book.chapters.size}"
                 Text(place, Type.time, color = colors.text)
