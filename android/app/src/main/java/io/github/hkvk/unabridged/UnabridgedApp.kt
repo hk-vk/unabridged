@@ -131,12 +131,12 @@ class UnabridgedApp : Application() {
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */
-    fun remove(book: Book) {
-        library.remove(book.id)
-        places.forget(book.id)
-        bookmarks.forget(book.id)
-        covers.delete(book.id)
-        readAlong.forget(book.id)
+    fun remove(id: String) {
+        library.remove(id)
+        places.forget(id)
+        bookmarks.forget(id)
+        covers.delete(id)
+        readAlong.forget(id)
     }
 }
 

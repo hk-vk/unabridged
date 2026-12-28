@@ -51,3 +51,9 @@ fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
 fun signOut(onYes: () -> Unit) = Question(
     "Sign out of Audible?", "Sign out", "Your Audible books leave this app. Books you added yourself stay.", "Stay signed in", R.drawable.ic_account, onYes,
 )
+
+fun oneBook(folder: String, count: Int, onYes: () -> Unit) = Question(
+    "Are these one book?", "Combine into one",
+    "$count books were added${if (folder.isEmpty()) "" else " from “$folder”"}. Together they play one after another, by name.",
+    "Keep $count books", R.drawable.ic_library, onYes,
+)

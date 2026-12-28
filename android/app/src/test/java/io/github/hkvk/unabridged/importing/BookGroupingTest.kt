@@ -24,6 +24,23 @@ class BookGroupingTest {
     }
 
     @Test
+    fun `asks about untagged books from one folder, and makes them one in order`() {
+        val files = listOf(file("Two.mp3", track = 2, folder = "primary:Dune"), file("One.mp3", track = 1, folder = "primary:Dune"), file("Alone.mp3", folder = "Other"))
+        val maybe = maybeOne(files, draftBooks(files)).single()
+        assertEquals("Dune", maybe.folder)
+        assertEquals(2, maybe.bookIds.size)
+        val book = combined(maybe)
+        assertEquals("Dune", book.title)
+        assertEquals(listOf("One", "Two"), book.chapters.map { it.title })
+    }
+
+    @Test
+    fun `doesn't ask about books whose albums say they are separate`() {
+        val files = listOf(file("a.mp3", album = "Emma"), file("b.mp3", album = "Dune"))
+        assertEquals(0, maybeOne(files, draftBooks(files)).size)
+    }
+
+    @Test
     fun `the same files make the same book wherever they are`() {
         val id = draftBooks(listOf(file("Tale.m4b"))).single().id
         assertEquals(id, draftBooks(listOf(file("Tale.m4b", folder = "Moved"))).single().id)

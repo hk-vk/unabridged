@@ -13,6 +13,8 @@ class BookDraft(
     val parts: List<AudioPart>,
     val chapters: List<Chapter>,
     val artwork: ByteArray?,
+    /** The files, or a list beside them, name the chapters. Separate books usually have that. */
+    val namesChapters: Boolean,
 )
 
 /** Sorts files into books: files of one album, or numbered files side by side, are one book. */
@@ -21,6 +23,26 @@ fun draftBooks(
     /** What stands beside the audio in a folder and may list its chapters. */
     lists: (folder: String) -> Sequence<ChapterFile> = { emptySequence() },
 ): List<BookDraft> = files.groupBy { it.folder to bookKey(it) }.values.map { draftBook(it, lists) }
+
+/** Files from one folder that became several books, though they may be one cut up. */
+class MaybeOne(val folder: String, val files: List<AudioFile>, val bookIds: List<String>)
+
+/** As the desktop app asks: only about books without an album or chapters of their own. */
+fun maybeOne(files: List<AudioFile>, books: List<BookDraft>): List<MaybeOne> {
+    val byUri = files.associateBy { it.uri }
+    return books.filterNot { it.namesChapters }
+        .map { book -> book to book.parts.map { byUri.getValue(it.uri) } }
+        .filter { (_, own) -> own.all { it.album.isEmpty() } }
+        .groupBy { (_, own) -> own.first().folder }
+        .filterValues { it.size > 1 }
+        .map { (folder, all) -> MaybeOne(folderName(folder), all.flatMap { it.second }, all.map { it.first.id }) }
+}
+
+/** The one book these files make up, named after their folder. */
+fun combined(maybe: MaybeOne): BookDraft = draftBook(maybe.files, { emptySequence() }, maybe.folder)
+
+/** Android names a folder by its path, after the storage it is on. */
+private fun folderName(folder: String) = folder.substringAfterLast('/').substringAfterLast(':')
 
 private fun bookKey(file: AudioFile): String {
     val series = file.stem.replace(digits, "#")
@@ -33,20 +55,22 @@ private fun bookKey(file: AudioFile): String {
 
 private val digits = Regex("""\d+""")
 
-private fun draftBook(group: List<AudioFile>, lists: (String) -> Sequence<ChapterFile>): BookDraft {
+private fun draftBook(group: List<AudioFile>, lists: (String) -> Sequence<ChapterFile>, name: String = ""): BookDraft {
     val files = group.sortedWith(compareBy({ it.disc }, { it.track }, { naturalKey(it.name) }))
     val first = files.first()
     val title = if (files.size == 1) first.title.ifEmpty { first.album }.ifEmpty { first.stem }
-    else first.album.ifEmpty { first.stem.replace(digits, "").trim(' ', '-', '_', '.') }
-        .ifEmpty { first.folder.substringAfterLast('/') }.ifEmpty { first.stem }
+    else name.ifEmpty { first.album }.ifEmpty { first.stem.replace(digits, "").trim(' ', '-', '_', '.') }
+        .ifEmpty { folderName(first.folder) }.ifEmpty { first.stem }
+    val listed = chaptersBeside(files, lists)
     return BookDraft(
         id = contentId(files),
         title = title,
         author = files.firstNotNullOfOrNull { it.author.ifEmpty { null } }.orEmpty(),
         narrator = files.firstNotNullOfOrNull { it.narrator.ifEmpty { null } }.orEmpty(),
         parts = files.map { AudioPart(it.uri, it.lengthMs) },
-        chapters = chaptersBeside(files, lists) ?: if (files.size == 1) chaptersInside(first) else chaptersAcross(files),
+        chapters = listed ?: if (files.size == 1) chaptersInside(first) else chaptersAcross(files),
         artwork = files.firstNotNullOfOrNull { it.artwork },
+        namesChapters = listed != null || files.any { it.marks.size > 1 },
     )
 }
 

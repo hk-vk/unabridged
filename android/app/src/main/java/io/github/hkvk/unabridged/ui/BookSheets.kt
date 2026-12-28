@@ -20,6 +20,7 @@ import io.github.hkvk.unabridged.ui.sheet.FinishedSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetColors
 import io.github.hkvk.unabridged.ui.sheet.forSheet
+import io.github.hkvk.unabridged.ui.sheet.oneBook
 
 /** The bookmarks of the book [bookId], or of every book when it is null. */
 @Composable
@@ -88,4 +89,16 @@ fun Finished(app: UnabridgedApp, stage: Stage, actions: BookActions) {
             stage.dock.choose(Tab.Library)
         },
     )
+}
+
+/** Asks about books just added that may be one cut up, one folder at a time, once no other sheet is in the way. */
+@Composable
+fun AskWhetherOneBook(app: UnabridgedApp, stage: Stage) {
+    val waiting by app.importer.maybeOne.collectAsStateWithLifecycle()
+    LaunchedEffect(waiting, stage.sheet.isUp) {
+        val maybe = waiting.firstOrNull() ?: return@LaunchedEffect
+        if (stage.sheet.isUp) return@LaunchedEffect
+        stage.sheet.ask(oneBook(maybe.folder, maybe.bookIds.size) { app.importer.combine(maybe, app::remove) })
+        app.importer.asked(maybe)
+    }
 }

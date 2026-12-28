@@ -158,7 +158,7 @@ class BookActions(
         val listing = listingOf(id) ?: return
         val away = {
             if (isOpen(id)) stage.player.go(DOCKED)
-            if (listing.audible != null) removeDownload(listing) else listing.book?.let(app::remove)
+            if (listing.audible != null) removeDownload(listing) else listing.book?.let { app.remove(it.id) }
         }
         stage.sheet.ask(
             if (listing.audible != null) removeDownload(listing.title, arrived = listing.book != null) { away() }

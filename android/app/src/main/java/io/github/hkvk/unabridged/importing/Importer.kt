@@ -37,6 +37,25 @@ class Importer(
 
     fun addFolder(tree: Uri) = start { documents.inFolder(tree) }
 
+    private val _maybeOne = MutableStateFlow<List<MaybeOne>>(emptyList())
+
+    /** Books just added that may be one, to ask the listener about. */
+    val maybeOne: StateFlow<List<MaybeOne>> = _maybeOne.asStateFlow()
+
+    /** The listener has been asked. */
+    fun asked(maybe: MaybeOne) {
+        _maybeOne.value -= maybe
+    }
+
+    /** Makes them one book. [forget] is told about each that is gone. */
+    fun combine(maybe: MaybeOne, forget: (String) -> Unit) {
+        scope.launch {
+            val book = withContext(Dispatchers.IO) { toBook(combined(maybe)) }
+            library.add(listOf(book))
+            maybe.bookIds.forEach(forget)
+        }
+    }
+
     fun dismissNotice() {
         if (_state.value is ImportState.Notice) _state.value = ImportState.Idle
     }
@@ -67,7 +86,11 @@ class Importer(
                 null.also { skipped += document.name to Skip.Damaged }
             }
         }
-        library.add(draftBooks(files) { folder -> chapterFiles(lists.filter { it.folder == folder }) }.map(::toBook))
+        val books = draftBooks(files) { folder -> chapterFiles(lists.filter { it.folder == folder }) }
+        // Someone who added them before has already said they are separate.
+        val known = library.loaded().mapTo(HashSet()) { it.id }
+        library.add(books.map(::toBook))
+        _maybeOne.value += maybeOne(files, books).filter { maybe -> maybe.bookIds.none(known::contains) }
         val note = skippedInWords(skipped, anyAdded = files.isNotEmpty())
         return when {
             note != null -> ImportState.Notice(note)
