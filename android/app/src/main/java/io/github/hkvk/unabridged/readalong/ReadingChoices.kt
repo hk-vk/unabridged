@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.annotation.FontRes
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.edit
 import io.github.hkvk.unabridged.R
@@ -14,15 +15,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** The desktop app's reading fonts. */
-enum class ReadingFont(val label: String, val note: String, @FontRes regular: Int, @FontRes bold: Int) {
-    Literata("Literata", "Literary serif", R.font.literata, R.font.literata_bold),
-    SourceSerif("Source Serif 4", "Book serif for non-fiction", R.font.source_serif, R.font.source_serif_bold),
-    Newsreader("Newsreader", "Compact editorial serif", R.font.newsreader, R.font.newsreader_bold),
-    SourceSans("Source Sans 3", "Warm reading sans", R.font.source_sans, R.font.source_sans_bold),
-    Atkinson("Atkinson Hyperlegible", "High clarity for low vision", R.font.atkinson_hyperlegible, R.font.atkinson_hyperlegible_bold),
-    Lexend("Lexend", "Made for reading fluency", R.font.lexend, R.font.lexend_bold);
+enum class ReadingFont(val label: String, val note: String, @FontRes file: Int, weight: Int = 400) {
+    Literata("Literata", "Literary serif", R.font.literata, 450),
+    SourceSerif("Source Serif 4", "Book serif for non-fiction", R.font.source_serif),
+    Newsreader("Newsreader", "Compact editorial serif", R.font.newsreader),
+    SourceSans("Source Sans 3", "Warm reading sans", R.font.source_sans),
+    Atkinson("Atkinson Hyperlegible", "High clarity for low vision", R.font.atkinson_hyperlegible),
+    Lexend("Lexend", "Made for reading fluency", R.font.lexend);
 
-    val family = FontFamily(Font(regular), Font(bold, FontWeight.Bold))
+    val weight = FontWeight(weight)
+    val family = FontFamily(Font(file, this.weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight))))
 }
 
 /** As the desktop app's, against the usual size. */

@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -33,12 +32,12 @@ import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.LetterButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.sheet.forButtons
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.SheetColors
 import io.github.hkvk.unabridged.ui.sheet.SheetHost
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.Tiles
+import io.github.hkvk.unabridged.ui.sheet.forButtons
 
 /** Whole sentences are longer, so they are smaller. */
 private const val LINE_SP = 27f
@@ -47,7 +46,7 @@ private const val SENTENCE_SP = 22f
 /** The book's words in the listener's font and size. */
 fun ReadingLook.textStyle(): TextStyle = Type.readLine.copy(
     fontFamily = font.family,
-    fontWeight = FontWeight.Bold,
+    fontWeight = font.weight,
     fontSize = (READING_SIZES[size] * if (style == LineStyle.Sentences) SENTENCE_SP else LINE_SP).sp,
 )
 
@@ -79,7 +78,7 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
                 }
             }
             items(ReadingFont.entries) { font ->
-                val style = Type.section.copy(fontFamily = font.family, fontWeight = FontWeight.Normal)
+                val style = Type.section.copy(fontFamily = font.family, fontWeight = font.weight)
                 OneOf(font.label, font.note, font == look.font, colors, style) { choices.setLook(look.copy(font = font)) }
             }
             if (book != null) item {
