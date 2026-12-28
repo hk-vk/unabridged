@@ -52,8 +52,10 @@ measure parakeet-tdt_ctc-110m-Q8_0.gguf DotProduct 2
 measure parakeet-tdt_ctc-110m-Q8_0.gguf Plain 4
 measure parakeet-ultra-Q4_K_M.gguf DotProduct 4
 measure whisper-small-Q8_0.gguf DotProduct 4
-adb logcat -d -s ReadAlongSpeed
 ```
+
+Each run prints what it found. The same lines are kept on the phone until the test is uninstalled:
+`adb shell run-as io.github.hkvk.unabridged.readalong.engine.test cat files/speed.txt`. They say whether the screen was on, since a locked phone may be much slower.
 
 It has no screen, makes no sound and doesn't use the microphone. A foreground service keeps Android from freezing it. Without a model and a clip the test is skipped, which `am instrument` still reports as OK. Add `-e rounds 5` to go over the clip five times and see whether heat slows it down.
 

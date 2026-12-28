@@ -1,6 +1,10 @@
 package io.github.hkvk.unabridged.readalong.engine
 
+import android.app.Instrumentation
+import android.app.KeyguardManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
@@ -15,19 +19,22 @@ import org.junit.runner.RunWith
 
 /**
  * Measures one model on one clip. It runs only when given both; README.md has the commands. Each model needs a run of
- * its own, since the peak memory it reports is the process's.
+ * its own, since the peak memory it reports is the process's. What it finds is printed by `am instrument` and added to
+ * files/speed.txt.
  */
 @RunWith(AndroidJUnit4::class)
 class SpeedTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val arguments = InstrumentationRegistry.getArguments()
+    private val context = instrumentation.targetContext
+    private val power = context.getSystemService(PowerManager::class.java)
 
     @Test
     fun measure() {
         val model = arguments.getString("model")
         val clip = arguments.getString("clip")
         assumeTrue("Needs a model and a clip", model != null && clip != null)
-        KeepRunning.during(instrumentation.targetContext) { measure(readable(model!!), readable(clip!!)) }
+        KeepRunning.during(context) { measure(readable(model!!), readable(clip!!)) }
     }
 
     private fun measure(model: File, clip: File) {
@@ -35,7 +42,8 @@ class SpeedTest {
         val kernels = arguments.getString("kernels")?.let(Kernels::valueOf) ?: Kernels.best()
         val rounds = arguments.getString("rounds")?.toInt() ?: 1
         val before = memory("VmHWM")
-        report("${model.name}, $kernels, $threads threads, ${Build.MODEL}")
+        report("== ${model.name}, $kernels, $threads threads, ${Build.MODEL}")
+        reportPhone("before")
 
         val opening = SystemClock.elapsedRealtime()
         Transcriber.open(model, threads, kernels).use { transcriber ->
@@ -75,10 +83,7 @@ class SpeedTest {
         report("audio $audio ms, decoding $decode ms, transcribing $work ms, processor ${pieces.sumOf { it.cpuMs }} ms")
         report("each piece: ${pieces.joinToString(" ") { it.workMs.toString() }} ms")
         report("peak memory ${memory("VmHWM") / 1024} MB (${memoryBefore / 1024} before), of it now not a mapped file ${memory("RssAnon") / 1024} MB")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val power = instrumentation.targetContext.getSystemService(PowerManager::class.java)
-            report("thermal status ${power.currentThermalStatus} (0 is cool)")
-        }
+        reportPhone("after")
 
         val words = pieces.flatMap { it.heard.words }
         val first = pieces.first().heard
@@ -88,6 +93,18 @@ class SpeedTest {
         assertTrue("Heard nothing", pieces.any { it.heard.lines.isNotEmpty() || it.heard.words.isNotEmpty() })
     }
 
+    /** Whatever can make the same work take longer. */
+    private fun reportPhone(moment: String) {
+        val screen = if (power.isInteractive) "on" else "off"
+        val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val charging = context.getSystemService(BatteryManager::class.java).isCharging
+        val heat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+        report(
+            "$moment: screen $screen, locked $locked, charging $charging, battery saver ${power.isPowerSaveMode}, " +
+                "heat $heat (0 is cool), allowed on cores ${status("Cpus_allowed_list")}",
+        )
+    }
+
     private fun inOrder(piece: Piece): Boolean {
         val starts = piece.heard.words.map { it.startMs }
         return starts == starts.sorted() && starts.distinct().size > starts.size / 2 && starts.all { it in 0..piece.audioMs }
@@ -95,13 +112,16 @@ class SpeedTest {
 
     private fun readable(path: String) = File(path).also { assertTrue("Can't read $path", it.canRead()) }
 
-    /** A line of /proc/self/status, in KB. */
-    private fun memory(name: String): Long = File("/proc/self/status").useLines { lines ->
-        lines.first { it.startsWith("$name:") }.filter(Char::isDigit).toLong()
+    private fun memory(name: String): Long = status(name).filter(Char::isDigit).toLong()
+
+    private fun status(name: String): String = File("/proc/self/status").useLines { lines ->
+        lines.first { it.startsWith("$name:") }.substringAfter(':').trim()
     }
 
     private fun report(line: String) {
         Log.i("ReadAlongSpeed", line)
+        File(context.filesDir, "speed.txt").appendText(line + "\n")
+        instrumentation.sendStatus(0, Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n$line") })
     }
 
     private companion object {
