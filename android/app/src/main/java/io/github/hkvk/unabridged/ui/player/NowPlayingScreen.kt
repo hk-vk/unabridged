@@ -33,6 +33,7 @@ import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.kit.bookGlass
+import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 
 /**
@@ -98,7 +99,9 @@ fun NowPlayingScreen(
 /** The part of the screen the player shows through: the dock pill, growing to everything. */
 private class Window(private val docked: Rect, private val open: Float, private val density: Float) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val at = lerp(docked, Rect(0f, 0f, size.width, size.height), open)
+        // It reaches the sides and the bottom early, so it rises as a sheet and not as a floating box.
+        val wide = part(open, 0f, 0.3f)
+        val at = Rect(docked.left * (1 - wide), docked.top * (1 - open), lerp(docked.right, size.width, wide), lerp(docked.bottom, size.height, wide))
         // Fully open, the screen's own corners do the rounding.
         val corner = if (open == 1f) 0f else lerp(30f, 44f, open) * this.density
         return Outline.Rounded(RoundRect(at, CornerRadius(corner)))

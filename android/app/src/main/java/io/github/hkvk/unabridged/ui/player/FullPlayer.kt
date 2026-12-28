@@ -48,6 +48,7 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -72,7 +73,7 @@ fun FullPlayer(
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             translationY = (1 - motion.open) * docked().top * density
-            alpha = ((motion.open - 0.25f) * 2).coerceIn(0f, 1f)
+            alpha = part(motion.open, 0.08f, 0.45f)
         },
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
