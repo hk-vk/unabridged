@@ -45,7 +45,7 @@ fun Exploring(app: UnabridgedApp, state: ExploreState, edges: PageEdges, glassBe
     // A closed list stays in sight while it leaves.
     var last by remember { mutableStateOf(shelf) }
     if (shelf != null) SideEffect { last = shelf }
-    Showing(1, at) { (shelf ?: last)?.let { StorePage(it, state.front.value?.genres.orEmpty(), edges, state::closeShelf, actions, mine) { tries++ } } }
+    Showing(1, at) { (shelf ?: last)?.let { StorePage(it, state.front.value?.genres.orEmpty(), edges, state::closeShelf, actions, mine, glassBehind) { tries++ } } }
 
     LaunchedEffect(shelf?.books, signedIn, online, tries) {
         if (shelf == null || !signedIn) return@LaunchedEffect

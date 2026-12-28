@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.audible.Genre
 import io.github.hkvk.unabridged.audible.ReleaseOrder
 import io.github.hkvk.unabridged.audible.languageLabel
@@ -38,7 +39,16 @@ import java.time.LocalDate
 
 /** A long list of the store's books, with ways to narrow it. */
 @Composable
-fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: () -> Unit, actions: BookActions, mine: Set<String> = emptySet(), onTryAgain: () -> Unit) {
+fun StorePage(
+    shelf: StoreShelf,
+    genres: List<Genre>,
+    edges: PageEdges,
+    onBack: () -> Unit,
+    actions: BookActions,
+    mine: Set<String> = emptySet(),
+    glassBehind: Backdrop? = null,
+    onTryAgain: () -> Unit,
+) {
     val all = shelf.books.value
     val choice = shelf.choice
     val shown = remember(all, choice.language) { inLanguage(all.orEmpty(), choice.language) }
@@ -55,7 +65,7 @@ fun StorePage(shelf: StoreShelf, genres: List<Genre>, edges: PageEdges, onBack: 
     ) {
         item(key = "head", span = wide) {
             Column(Modifier.acrossPadding(20), Arrangement.spacedBy(8.dp)) {
-                SettingsTitle(shelf.title, onBack)
+                SettingsTitle(shelf.title, glassBehind, onBack)
                 if (choice.order != null) {
                     Chips(ReleaseOrder.entries, choice.order, { if (it == ReleaseOrder.Popular) "Popular" else "Newest" }) { shelf.choose(choice.copy(order = it)) }
                     if (genres.isNotEmpty()) {

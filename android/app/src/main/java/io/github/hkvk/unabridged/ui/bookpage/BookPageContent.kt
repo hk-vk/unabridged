@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -29,6 +30,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -38,6 +41,7 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.TextButton
+import io.github.hkvk.unabridged.ui.kit.glassBar
 import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.Ambience
 import io.github.hkvk.unabridged.ui.pages.PageEdges
@@ -77,7 +81,15 @@ sealed interface Missing {
 @Composable
 fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges: PageEdges, does: BookPageActions) {
     val listing = book.listing
-    Ambience(remember(book.id) { listOf(book.id) }) { 0f }
+    val colors = LocalPageColors.current
+    val page = colors.page
+    val colorsBehind = rememberLayerBackdrop {
+        drawRect(page)
+        drawContent()
+    }
+    Box(Modifier.fillMaxWidth().height(300.dp).layerBackdrop(colorsBehind)) {
+        Ambience(remember(book.id) { listOf(book.id) }) { 0f }
+    }
     var allChapters by rememberSaveable(book.id) { mutableStateOf(false) }
     val current = book.currentChapter()
     val shown = chaptersShown(book.chapters.size, current, allChapters)
@@ -85,14 +97,15 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
     val series = book.details?.series?.firstOrNull()?.title
     LazyColumn(
         Modifier.fillMaxSize().fadeUnderStatusBar(edges.top),
-        contentPadding = PaddingValues(top = (edges.top + 4).dp, bottom = edges.bottom.dp),
+        contentPadding = PaddingValues(top = (edges.top + 8).dp, bottom = edges.bottom.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "top") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), Arrangement.SpaceBetween) {
-                val ink = LocalPageColors.current.ink
-                IconButton(R.drawable.ic_arrow_left, "Back", ink, does.back)
-                if (listing != null) IconButton(R.drawable.ic_more, "More", ink, does.more)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), Arrangement.SpaceBetween) {
+                IconButton(R.drawable.ic_arrow_left, "Back", colors.ink, does.back, Modifier.glassBar(colorsBehind, colors), size = 44.dp, iconSize = 21.dp)
+                if (listing != null) {
+                    IconButton(R.drawable.ic_more, "More", colors.ink, does.more, Modifier.glassBar(colorsBehind, colors), size = 44.dp, iconSize = 21.dp)
+                }
             }
         }
         item(key = "head") { Head(book, does.search) }

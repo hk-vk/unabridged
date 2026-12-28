@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -40,7 +39,7 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.kit.glass
+import io.github.hkvk.unabridged.ui.kit.glassBar
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
 
 /** What every page needs to place itself between the status bar and the dock. In dp. */
@@ -60,23 +59,29 @@ fun PageHeader(
     refreshing: Boolean = false,
 ) = Row(
     Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 46.dp),
-    Arrangement.spacedBy(4.dp),
+    Arrangement.spacedBy(8.dp),
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
     Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
     AnimatedVisibility(refreshing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
-        WorkingArc(colors.soft, Modifier.padding(end = 10.dp).semantics { contentDescription = "Looking for new books" })
+        WorkingArc(colors.soft, Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for new books" })
     }
-    if (onView != null) {
-        IconButton(R.drawable.ic_sort, "Sort and filter", if (filtered) colors.accent else colors.ink, onView, size = 48.dp, iconSize = 22.dp)
+    if (onView != null || onAdd != null) {
+        Row(Modifier.glassBar(glassBehind, colors).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onView != null) {
+                IconButton(R.drawable.ic_sort, "Sort and filter", if (filtered) colors.accent else colors.ink, onView, size = 44.dp, iconSize = 21.dp)
+            }
+            if (onAdd != null) {
+                IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 44.dp, iconSize = 21.dp)
+            }
+        }
     }
-    if (onAdd != null) IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 48.dp, iconSize = 22.dp)
     val hasNews by LocalContext.current.app.settings.hasNews.collectAsStateWithLifecycle()
     Box {
         IconButton(
             R.drawable.ic_account, if (hasNews) "Settings, with news about this version" else "Settings", colors.ink, onAccount,
-            Modifier.glass(glassBehind, colors, RoundedCornerShape(22.dp), edge = 17.dp, blur = 2.dp),
+            Modifier.glassBar(glassBehind, colors),
             size = 44.dp, iconSize = 21.dp,
         )
         if (hasNews) Box(Modifier.align(Alignment.TopEnd).padding(2.dp).size(9.dp).background(colors.accent, CircleShape))

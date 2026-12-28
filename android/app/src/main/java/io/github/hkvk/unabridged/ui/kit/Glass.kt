@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -21,6 +22,7 @@ import com.kyant.backdrop.shadow.Shadow
 import io.github.hkvk.unabridged.theme.DarkGlass
 import io.github.hkvk.unabridged.theme.GlassLook
 import io.github.hkvk.unabridged.theme.LightGlass
+import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.PageColors
 
 private val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -49,6 +51,18 @@ fun Modifier.bookGlass(behind: Backdrop, field: Color, shape: CornerBasedShape):
     if (!canBlur || LocalPlainSurfaces.current) return shadow(8.dp, shape).background(field, shape)
     val shadow = Shadow(22.dp, DpOffset(0.dp, 10.dp), Color(0xFF1B142B).copy(alpha = 0.32f))
     return bending(behind, DarkGlass, shape, 24.dp, 16.dp, 0.5f, shadow, Color.Transparent)
+}
+
+/** A round or pill-shaped floating glass control in a page header. */
+@Composable
+fun Modifier.glassBar(behind: Backdrop, colors: PageColors = LocalPageColors.current): Modifier =
+    glass(behind, colors, RoundedCornerShape(22.dp), edge = 17.dp, blur = 2.dp)
+
+/** Same floating pill silhouette as [glassBar], for plain pages with no backdrop behind them. */
+@Composable
+fun Modifier.quietBar(colors: PageColors = LocalPageColors.current): Modifier {
+    val shape = RoundedCornerShape(22.dp)
+    return background(colors.fill, shape).border(0.5.dp, colors.hairline, shape)
 }
 
 private fun Modifier.bending(

@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.BuildConfig
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
@@ -39,8 +40,10 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.glassBar
 import io.github.hkvk.unabridged.ui.kit.pageOver
 import io.github.hkvk.unabridged.ui.kit.pageUnder
+import io.github.hkvk.unabridged.ui.kit.quietBar
 import io.github.hkvk.unabridged.ui.kit.silentWhen
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -89,12 +92,17 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
 }
 
 @Composable
-fun SettingsTitle(text: String, onBack: () -> Unit) = Row(
-    Modifier.fillMaxWidth().padding(start = 4.dp, end = 20.dp, bottom = 14.dp),
-    Arrangement.spacedBy(4.dp),
+fun SettingsTitle(text: String, onBack: () -> Unit) = SettingsTitle(text, glassBehind = null, onBack = onBack)
+
+@Composable
+fun SettingsTitle(text: String, glassBehind: Backdrop?, onBack: () -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(start = 16.dp, end = 20.dp, bottom = 14.dp),
+    Arrangement.spacedBy(12.dp),
     Alignment.CenterVertically,
 ) {
-    IconButton(R.drawable.ic_arrow_left, "Back", LocalPageColors.current.ink, onBack)
+    val colors = LocalPageColors.current
+    val button = if (glassBehind != null) Modifier.glassBar(glassBehind, colors) else Modifier.quietBar(colors)
+    IconButton(R.drawable.ic_arrow_left, "Back", colors.ink, onBack, button, size = 44.dp, iconSize = 21.dp)
     Text(text, Type.page, Modifier.semantics { heading() })
 }
 
