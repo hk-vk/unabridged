@@ -20,14 +20,18 @@ internal class Phone(context: Context) {
 
     private val charging: Boolean get() = battery.isCharging
 
+    /** 0, which is not warm at all, where Android can't tell. */
+    private val thermalStatus: Int get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else 0
+
     fun ahead(streamed: Boolean): Ahead = when {
         streamed && network.isActiveNetworkMetered -> Ahead.OnMeteredData
+        thermalStatus >= PowerManager.THERMAL_STATUS_LIGHT -> Ahead.Warm
         charging -> Ahead.Charging
         else -> Ahead.OnBattery
     }
 
     fun rest(): Rest? = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && power.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> Rest.TooHot
+        thermalStatus >= PowerManager.THERMAL_STATUS_MODERATE -> Rest.TooHot
         charging -> null
         power.isPowerSaveMode || battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 1..LOW_PERCENT -> Rest.LowBattery
         !power.isInteractive -> Rest.ScreenOff

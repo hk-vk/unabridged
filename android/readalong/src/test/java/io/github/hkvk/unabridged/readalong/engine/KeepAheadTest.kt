@@ -123,10 +123,32 @@ class KeepAheadTest {
         }
     }
 
+    @Test
+    fun `rests as long as it works once there is enough, unless it is told not to`() {
+        fun timeFor(goal: Ahead): Long {
+            ahead = goal
+            var took = 0L
+            following {
+                while (latest == null || text.heardUntil(0) < 300_000) {
+                    advanceTimeBy(100)
+                    took += 100
+                }
+            }
+            return took
+        }
+        val straight = timeFor(Ahead.Charging)
+        folder.root.listFiles()!!.forEach { it.deleteRecursively() }
+        stream.kept.clear()
+        latest = null
+        val paced = timeFor(Ahead.OnBattery)
+        assertTrue("$paced after $straight", paced > straight * 1.5)
+        assertTrue("$paced after $straight", paced < straight * 2.2)
+    }
+
     private fun following(test: suspend TestScope.() -> Unit) = runTest {
         val following = launch {
             val saved = SavedText.of(folder.root, "text", HOUR_MS)
-            keepAhead(saved, listOf(HOUR_MS), chapterStarts, { null }, { ahead }, { placeMs }, needsPhone, stream, EmptyCoroutineContext)
+            keepAhead(saved, listOf(HOUR_MS), chapterStarts, { null }, { ahead }, { placeMs }, needsPhone, stream, EmptyCoroutineContext, testScheduler.timeSource)
                 .collect { latest = it }
         }
         test()

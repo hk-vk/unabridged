@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.readalong.engine
 
 import java.io.IOException
 import kotlin.coroutines.CoroutineContext
+import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -21,6 +22,10 @@ internal interface Scribe {
 
 private const val LOOK_EVERY_MS = 1_000L
 
+/** With less than this ready there is no time to rest. */
+private const val ENOUGH_TO_REST_MS = 60_000L
+private const val LONGEST_REST_MS = 10_000L
+
 /** After a problem it tries again this soon, then waits twice as long each time. */
 private const val FIRST_RETRY_MS = 5_000L
 private const val LAST_RETRY_MS = 60_000L
@@ -39,6 +44,7 @@ internal fun keepAhead(
     needsPhone: Flow<Boolean>,
     scribe: Scribe,
     elsewhere: CoroutineContext,
+    time: TimeSource = TimeSource.Monotonic,
 ): Flow<Following> = flow {
     // Drop raw HeardWords right away so a long book doesn't keep every word twice in memory.
     val pieces = saved.read().sortedBy { it.fromMs }.mapTo(mutableListOf()) { TimedPiece(it.fromMs, it.toMs, it.lines) }
@@ -71,6 +77,7 @@ internal fun keepAhead(
             delay(LOOK_EVERY_MS)
             continue
         }
+        val began = time.markNow()
         try {
             val piece = givingWay(elsewhere, { needsPhone.first { it } }, { untilJump(place) { plan(it) != next } }) {
                 scribe.write(next)
@@ -88,6 +95,10 @@ internal fun keepAhead(
             }
             problem = null
             retryMs = FIRST_RETRY_MS
+            if (goal.paced && text.heardUntil(at) - at >= ENOUGH_TO_REST_MS) {
+                emit(Following(text, null, null))
+                delay(began.elapsedNow().inWholeMilliseconds.coerceAtMost(LONGEST_REST_MS))
+            }
         } catch (error: IOException) {
             problem = error
             scribe.pause()
