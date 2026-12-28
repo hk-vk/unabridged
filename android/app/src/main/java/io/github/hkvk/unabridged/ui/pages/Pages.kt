@@ -1,7 +1,5 @@
 package io.github.hkvk.unabridged.ui.pages
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
@@ -16,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
@@ -35,7 +32,7 @@ import io.github.hkvk.unabridged.ui.dock.DockFold
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.explore.ExploreState
 import io.github.hkvk.unabridged.ui.explore.Exploring
-import io.github.hkvk.unabridged.ui.kit.SoftOut
+import io.github.hkvk.unabridged.ui.kit.Showing
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.drop
@@ -110,26 +107,14 @@ fun Pages(
     }
     Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(fold).nestedScroll(pull)) {
         val dock = stage.dock
-        Showing(dock.tab == Tab.Home && !dock.searching) {
+        val at = if (dock.searching) Tab.entries.size else dock.tab.ordinal
+        Showing(0, at) {
             HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)
         }
-        Showing(dock.tab == Tab.Library && !dock.searching) {
+        Showing(1, at) {
             LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh)
         }
-        Showing(dock.tab == Tab.Explore && !dock.searching) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
-        Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh) }
+        Showing(2, at) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
+        Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh) }
     }
-}
-
-/** Fades one page out as the next comes in, and drops it once it is gone. */
-@Composable
-private fun Showing(on: Boolean, page: @Composable () -> Unit) {
-    val shown by animateFloatAsState(if (on) 1f else 0f, tween(220, easing = SoftOut), label = "page")
-    if (shown == 0f && !on) return
-    Box(
-        Modifier.graphicsLayer {
-            alpha = shown
-            translationY = (1 - shown) * 6 * density
-        },
-    ) { page() }
 }

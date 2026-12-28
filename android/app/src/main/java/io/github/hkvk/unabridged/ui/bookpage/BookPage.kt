@@ -26,6 +26,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Stage
+import io.github.hkvk.unabridged.ui.kit.pageOver
 import io.github.hkvk.unabridged.ui.kit.rememberOnline
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 
@@ -80,10 +81,7 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     }
     Box(
         Modifier.fillMaxSize()
-            .graphicsLayer {
-                translationX = (1 - motion.shown) * size.width * 0.35f
-                alpha = (motion.shown * 1.6f).coerceAtMost(1f)
-            }
+            .pageOver { motion.shown }
             // Taps must not fall through to the page below.
             .pointerInput(Unit) { detectTapGestures {} }
             .background(LocalPageColors.current.page),

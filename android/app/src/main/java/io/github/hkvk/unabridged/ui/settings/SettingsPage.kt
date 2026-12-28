@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.ui.settings
 
 import android.content.res.AssetManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,18 +12,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -38,6 +38,9 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pageOver
+import io.github.hkvk.unabridged.ui.kit.pageUnder
+import io.github.hkvk.unabridged.ui.kit.silentWhen
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -48,32 +51,38 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, sheet: SheetState) {
-    if (motion.shown == 0f && !motion.isOpen) return
-    val colors = LocalPageColors.current
-    Box(
-        Modifier.fillMaxSize()
-            .graphicsLayer {
-                translationX = (1 - motion.shown) * size.width * 0.35f
-                alpha = (motion.shown * 1.6f).coerceAtMost(1f)
-            }
-            // Taps must not fall through to the page below.
-            .pointerInput(Unit) {}
-            .background(colors.page),
-        Alignment.TopCenter,
-    ) {
-        val inside = PaddingValues(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp)
-        val list = rememberLazyListState()
-        when (motion.screen) {
-            SettingsScreen.Main -> Main(app, motion, sheet, list, inside)
-            SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
-            SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside) { sheet.show(Sheet.RemoveAllDownloads) }
-            SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
-            SettingsScreen.Feedback -> {
-                val speed by app.settings.speed.collectAsStateWithLifecycle()
-                FeedbackPage(speed, motion::back, inside)
-            }
-            SettingsScreen.Licences -> Licences(app.assets, motion, inside)
+    val layers = motion.layers
+    layers.forEachIndexed { i, layer ->
+        key(layer) {
+            val gone by remember(layer) { derivedStateOf { layer.shown == 0f && !layer.isOpen } }
+            val above = layers.getOrNull(i + 1)
+            if (!gone) Layer(app, motion, layer, above, edges, sheet)
         }
+    }
+}
+
+@Composable
+private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLayer, above: SettingsLayer?, edges: PageEdges, sheet: SheetState) = Box(
+    Modifier.fillMaxSize()
+        .silentWhen(above?.isOpen == true)
+        .pageUnder { above?.shown ?: 0f }
+        .pageOver { layer.shown }
+        // Taps must not fall through to the page below.
+        .pointerInput(Unit) { detectTapGestures {} }
+        .background(LocalPageColors.current.page),
+    Alignment.TopCenter,
+) {
+    val inside = PaddingValues(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp)
+    when (layer.screen) {
+        SettingsScreen.Main -> Main(app, motion, sheet, inside)
+        SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
+        SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { sheet.showAbout(it.id, Sheet.RemoveDownload) }, inside) { sheet.show(Sheet.RemoveAllDownloads) }
+        SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
+        SettingsScreen.Feedback -> {
+            val speed by app.settings.speed.collectAsStateWithLifecycle()
+            FeedbackPage(speed, motion::back, inside)
+        }
+        SettingsScreen.Licences -> Licences(app.assets, motion, inside)
     }
 }
 
@@ -88,9 +97,9 @@ fun SettingsTitle(text: String, onBack: () -> Unit) = Row(
 }
 
 @Composable
-private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, list: LazyListState, inside: PaddingValues) {
+private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, inside: PaddingValues) {
     val context = LocalContext.current
-    LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), list, inside) {
+    LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
         item { SettingsTitle("Settings", motion::back) }
         item {
             val account by app.audible.account.collectAsStateWithLifecycle()

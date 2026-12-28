@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -54,8 +53,10 @@ import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.dock.dockLayout
 import io.github.hkvk.unabridged.ui.dock.fadeUnderDock
 import io.github.hkvk.unabridged.ui.kit.LocalPlainSurfaces
+import io.github.hkvk.unabridged.ui.kit.pageUnder
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.kit.rememberPlainSurfaces
+import io.github.hkvk.unabridged.ui.kit.silentWhen
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.pages.Pages
 import io.github.hkvk.unabridged.ui.pages.rememberPagesState
@@ -132,7 +133,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
     Box(Modifier.fillMaxSize().silentWhen(stage.covered || welcome.open)) {
         Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop).fadeUnderDock(dock, page)) {
-            Box(Modifier.silentWhen(stage.bookPage.isOpen)) {
+            Box(Modifier.silentWhen(stage.bookPage.isOpen).pageUnder { stage.bookPage.shown }) {
                 Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
             }
             BookPage(app, stage, now, PageEdges(top, height - lowPlayer.top + 24), actions)
@@ -169,6 +170,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         }
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
 
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
     SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet)
     LifecycleResumeEffect(app) {
         app.accountWork.refresh()
@@ -203,6 +205,3 @@ private fun FollowSignIn(app: UnabridgedApp, stage: Stage, welcome: WelcomeState
         if (welcome.open) stage.dock.choose(Tab.Home)
     }
 }
-
-/** Keeps a screen reader out of what is hidden behind something else. */
-private fun Modifier.silentWhen(covered: Boolean) = if (covered) clearAndSetSemantics {} else this

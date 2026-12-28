@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged.ui.kit
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -13,7 +14,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -81,6 +87,29 @@ class Slide(
         }
     }
 }
+
+/** How far the page underneath moves aside, as a share of its width. */
+private const val ASIDE = 0.22f
+
+/** A page that comes in over another one from the right, whole and solid, and leaves the same way. */
+fun Modifier.pageOver(shown: () -> Float): Modifier = graphicsLayer {
+    translationX = (1 - shown()) * size.width
+    if (shown() in 0.001f..0.999f) {
+        shape = MovingPage
+        clip = true
+        shadowElevation = 16 * density
+    }
+}
+
+/** The page under it: it moves aside and dims as [covered] nears 1, and isn't drawn once it can't be seen. */
+fun Modifier.pageUnder(covered: () -> Float): Modifier = graphicsLayer { translationX = -ASIDE * size.width * covered() }
+    .drawWithContent {
+        if (covered() >= 1f) return@drawWithContent
+        drawContent()
+        if (covered() > 0f) drawRect(Color.Black, alpha = 0.22f * covered())
+    }
+
+private val MovingPage = RoundedCornerShape(28.dp)
 
 /** Seconds that pass while [running], one step a frame. Stands still when the phone's animations are off. */
 @Composable
