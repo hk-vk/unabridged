@@ -90,7 +90,7 @@ fun NowPlayingScreen(
                 ),
         ) {
             PlayerCover(now.book, motion, layout, docked)
-            if (showsMini) MiniPlayer(now, playback, head, colors, docked, shrunk, motion)
+            if (showsMini) MiniPlayer(now, playback, colors, docked, shrunk, motion)
             if (showsFull) FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)
         }
     }

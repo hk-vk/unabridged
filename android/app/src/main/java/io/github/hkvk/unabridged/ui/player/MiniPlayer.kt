@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -15,14 +14,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.theme.BookColors
@@ -36,20 +31,18 @@ import kotlin.math.roundToInt
 // What the cover, the sound bars and the button take from the docked player's width.
 private const val TEXT_LEFT = 62f
 private const val BUTTON_ROOM = 53f
-private const val BARS_ROOM = 66f
+private const val BARS_ROOM = SOUND_BARS_WIDTH + 12
 
 /** The player in the dock. Its cover is [PlayerCover], which it shares with the full player. */
 @Composable
 fun MiniPlayer(
     now: NowPlaying,
     playback: Playback,
-    head: PlayHead,
     colors: BookColors,
     docked: () -> Rect,
     shrunk: () -> Float,
     motion: PlayerMotion,
 ) {
-    val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
     Box(
         Modifier.placeAt(docked)
             .graphicsLayer {
@@ -79,17 +72,12 @@ fun MiniPlayer(
             )
         }
         SoundBars(
-            now.playing,
-            speed,
+            now.playing && !now.loading,
             colors.glow,
-            head::positionMs,
             playback::levelAgo,
-            Modifier.size(76.dp, 32.dp).graphicsLayer {
+            Modifier.align(Alignment.CenterStart).graphicsLayer {
                 alpha = 1 - part(shrunk(), 0f, 0.25f)
-                transformOrigin = TransformOrigin(0f, 0.5f)
-                translationX = (docked().width - 108) * density
-                translationY = 14 * density
-                scaleX = 0.74f
+                translationX = (docked().width - BUTTON_ROOM - SOUND_BARS_WIDTH) * density
             },
         )
         Box(
