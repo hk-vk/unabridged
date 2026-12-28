@@ -53,7 +53,8 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private class Hits(val chapters: List<Chapter>, val sentences: List<Found>)
+/** What was found, with where to mark it. The words may have changed since. */
+private class Hits(val chapters: List<Found>, val sentences: List<Found>)
 
 /** Finds words in the text written so far and in the chapters' names. */
 @Composable
@@ -69,7 +70,7 @@ fun TextSearch(
     val wanted = query.text.toString()
     val hits by produceState<Hits?>(null, text, wanted) {
         value = if (wanted.isBlank()) null else withContext(Dispatchers.Default) {
-            Hits(chapters.filter { it.title.contains(wanted.trim(), ignoreCase = true) }, text.find(wanted))
+            Hits(chapters.find(wanted), text.find(wanted))
         }
     }
     Field(query, colors, Modifier.padding(horizontal = 14.dp), onClose)
@@ -85,9 +86,7 @@ fun TextSearch(
         }
         if (found.chapters.isNotEmpty()) {
             item { Heading("Chapters", colors) }
-            items(found.chapters) { chapter ->
-                Hit(marked(chapter.title, chapter.title.indexOf(wanted.trim(), ignoreCase = true).let { it until it + wanted.trim().length }, colors), chapter.startMs, colors, ::jump)
-            }
+            items(found.chapters) { Hit(marked(it.text, it.at, colors), it.startMs, colors, ::jump) }
         }
         if (found.sentences.isNotEmpty()) {
             item { Heading("In the text", colors) }

@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.readalong
 
+import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.readalong.engine.TimedWord
@@ -30,6 +31,22 @@ class FindInTextTest {
         val found = text.find("children").single()
         assertEquals("children", marked(found))
         assertEquals("…not his dog, and not one of the children.", found.text)
+    }
+
+    @Test
+    fun `marks what it found in the name of a chapter`() {
+        val chapters = listOf(Chapter("Opening credits", 0, 1_000), Chapter("The boatman", 1_000, 1_000))
+        val found = chapters.find(" BOAT ").single()
+        assertEquals("boat", marked(found))
+        assertEquals(1_000L, found.startMs)
+    }
+
+    @Test
+    fun `finds words after or inside a very long one`() {
+        val long = "a".repeat(60)
+        val text = TimedText.of(listOf(line("See ${long}boat now.", 0)), untilMs = 10_000)
+        assertEquals("boat", marked(text.find("boat").single()))
+        assertEquals("now", marked(text.find("now").single()))
     }
 
     @Test
