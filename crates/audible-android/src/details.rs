@@ -6,7 +6,9 @@ use audible::models::{LibraryItem, Product};
 use audible::{Asin, AudibleClient};
 
 use crate::account::Account;
-use crate::book::{COVER_PX, LARGE_COVER_PX, Series, names, series};
+use crate::book::{
+    COVER_PX, LARGE_COVER_PX, Series, is_audiobook, is_podcast, names, series,
+};
 use crate::error::BridgeError;
 use crate::runtime::run;
 
@@ -41,10 +43,19 @@ pub struct BookDetails {
     pub large_cover_url: Option<String>,
     /// It comes with a PDF the listener may open. Only known of their own books.
     pub has_pdf: bool,
+    /// A regular audiobook, rather than a podcast, show or periodical.
+    pub audiobook: bool,
+    /// A podcast or an episode of one.
+    pub podcast: bool,
+    /// Part of the Audible Plus catalog (included without spending a credit).
+    pub included: bool,
 }
 
 impl From<Product> for BookDetails {
     fn from(product: Product) -> Self {
+        let audiobook = is_audiobook(&product);
+        let podcast = is_podcast(&product);
+        let included = product.is_ayce == Some(true);
         let summary = product
             .merchandising_summary
             .as_deref()
@@ -66,6 +77,9 @@ impl From<Product> for BookDetails {
             publisher: product.publisher_name,
             language: product.language,
             has_pdf: false,
+            audiobook,
+            podcast,
+            included,
         }
     }
 }
@@ -183,6 +197,56 @@ mod tests {
             paragraphs(html),
             ["'A guide .' & more", "One", "Two", "Three"]
         );
+    }
+
+    #[test]
+    fn classifies_audiobooks_podcasts_and_other_store_audio() {
+        let parse = |json: serde_json::Value| -> BookDetails {
+            serde_json::from_value::<Product>(json).unwrap().into()
+        };
+
+        let book = parse(serde_json::json!({
+            "asin": "B001",
+            "title": "Siddhartha",
+            "content_type": "Product",
+            "content_delivery_type": "SinglePartBook",
+            "is_ayce": true
+        }));
+        assert!(book.audiobook && !book.podcast && book.included);
+
+        let podcast = parse(serde_json::json!({
+            "asin": "B002",
+            "title": "Some Podcast",
+            "content_type": "Podcast",
+            "content_delivery_type": "PodcastParent"
+        }));
+        assert!(!podcast.audiobook && podcast.podcast);
+
+        let episode = parse(serde_json::json!({
+            "asin": "B003",
+            "title": "Episode 1",
+            "content_type": "Episode",
+            "content_delivery_type": "PodcastEpisode"
+        }));
+        assert!(!episode.audiobook && episode.podcast);
+
+        let show = parse(serde_json::json!({
+            "asin": "B004",
+            "title": "Radio Drama",
+            "content_type": "Show",
+            "content_delivery_type": "MultiPartShow"
+        }));
+        assert!(!show.audiobook && !show.podcast);
+
+        let periodical = parse(serde_json::json!({
+            "asin": "B005",
+            "title": "Daily News",
+            "content_delivery_type": "Periodical"
+        }));
+        assert!(!periodical.audiobook && !periodical.podcast);
+
+        let sparse = parse(serde_json::json!({"asin": "B006", "title": "Sparse Book"}));
+        assert!(sparse.audiobook && !sparse.podcast && !sparse.included);
     }
 
     #[tokio::test]

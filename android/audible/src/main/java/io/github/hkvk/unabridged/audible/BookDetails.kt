@@ -26,6 +26,12 @@ data class BookDetails(
     val language: String? = null,
     /** [Catalogue.companionPdf] can get a PDF for it. Only known of the listener's own books. */
     val hasPdf: Boolean = false,
+    /** A regular audiobook, rather than a podcast, show or periodical. */
+    val audiobook: Boolean = true,
+    /** A podcast or an episode of one. */
+    val podcast: Boolean = false,
+    /** Included with Audible Plus (no credit needed). */
+    val included: Boolean = false,
 )
 
 /** Audible's front page for this listener. No book is in it twice. */
@@ -68,7 +74,12 @@ fun languagesOf(books: List<BookDetails>, chosen: String?): List<String> {
 
 /** What the library already says of a book, for when Audible can't be asked for the rest. */
 internal fun AudibleBook.details() =
-    BookDetails(asin, title, subtitle, authors, narrators, series, lengthMs.takeIf { it > 0 }, coverUrl, largeCoverUrl)
+    BookDetails(
+        asin, title, subtitle, authors, narrators, series,
+        lengthMs.takeIf { it > 0 }, coverUrl, largeCoverUrl,
+        audiobook = !podcast,
+        podcast = podcast,
+    )
 
 internal fun BridgeDetails.toDetails() = BookDetails(
     asin = asin,
@@ -85,6 +96,9 @@ internal fun BridgeDetails.toDetails() = BookDetails(
     publisher = publisher,
     language = language,
     hasPdf = hasPdf,
+    audiobook = audiobook,
+    podcast = podcast,
+    included = included,
 )
 
 internal fun BridgeExplore.toExplore() = Explore(

@@ -80,29 +80,22 @@ fun PageHeader(
         }
     }
     val app = LocalContext.current.app
-    val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
     val update by app.updates.state.collectAsStateWithLifecycle()
     val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
     val hasUpdate = hasUpdateBadge(update, dismissedUpdate)
-    val showDot = hasNews || hasUpdate
     Box {
         IconButton(
             R.drawable.ic_account,
-            when {
-                hasUpdate -> "Settings, an update is ready"
-                hasNews -> "Settings, with news about this version"
-                else -> "Settings"
-            },
+            if (hasUpdate) "Settings, an update is ready" else "Settings",
             colors.ink,
             onAccount,
             Modifier.glassBar(glassBehind, colors),
             size = 44.dp, iconSize = 21.dp,
         )
-        if (showDot) {
-            val dotColor = if (hasUpdate) Color(0xFFE5484D) else colors.accent
+        if (hasUpdate) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(1.dp).size(11.dp)
-                    .background(dotColor, CircleShape)
+                    .background(Color(0xFFE5484D), CircleShape)
                     .border(1.5.dp, colors.page, CircleShape),
             )
         }

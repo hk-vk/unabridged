@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use audible::Asin;
-use audible::models::{Contributor, FinishedStatus, LibraryItem, SeriesRef};
+use audible::models::{Contributor, FinishedStatus, LibraryItem, Product, SeriesRef};
 
 use crate::listening::time_ms;
 
@@ -77,13 +77,7 @@ impl LibraryBook {
             cover_url: item.cover_url(COVER_PX).map(str::to_owned),
             large_cover_url: item.cover_url(LARGE_COVER_PX).map(str::to_owned),
             downloadable: item.is_downloadable(),
-            podcast: [
-                &item.product.content_type,
-                &item.product.content_delivery_type,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|kind| kind.starts_with("Podcast") || kind == "Episode"),
+            podcast: is_podcast(&item.product),
             asin: item.asin.to_string(),
             added: item
                 .library_status
@@ -97,6 +91,40 @@ impl LibraryBook {
             length_min: item.product.runtime_length_min.unwrap_or(0),
         }
     }
+}
+
+pub(crate) fn is_podcast(product: &Product) -> bool {
+    [&product.content_type, &product.content_delivery_type]
+        .into_iter()
+        .flatten()
+        .any(|kind| {
+            let lower = kind.to_ascii_lowercase();
+            lower.starts_with("podcast") || lower == "episode"
+        })
+}
+
+/// Whether Audible's metadata marks this as a regular audiobook rather than a podcast, show or periodical.
+pub(crate) fn is_audiobook(product: &Product) -> bool {
+    if is_podcast(product) {
+        return false;
+    }
+    if let Some(kind) = product.content_type.as_deref() {
+        let lower = kind.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "product" | "book" | "audiobook") {
+            return false;
+        }
+    }
+    if let Some(delivery) = product.content_delivery_type.as_deref() {
+        let lower = delivery.to_ascii_lowercase();
+        if lower.contains("podcast")
+            || lower.contains("periodical")
+            || lower.contains("show")
+            || lower == "episode"
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub(crate) fn names(people: Vec<Contributor>) -> Vec<String> {

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use audible::api::catalog::CatalogQuery;
+use audible::api::catalog::{CatalogQuery, MAX_PAGE_SIZE};
 use audible::api::home::HomeFeed;
 use audible::models::{CategoryId, Product};
 use audible::{Audible, AudibleClient};
@@ -105,7 +105,9 @@ impl Account {
 
     /// The store's books for what the listener typed.
     pub async fn search(&self, words: String) -> Result<Vec<BookDetails>, BridgeError> {
-        self.find(CatalogQuery::search(words)).await
+        let mut query = CatalogQuery::search(words);
+        query.page_size = MAX_PAGE_SIZE;
+        self.find(query).await
     }
 }
 
