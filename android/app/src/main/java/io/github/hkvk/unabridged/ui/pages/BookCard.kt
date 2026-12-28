@@ -14,9 +14,14 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,13 +30,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.timeLeft
+import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
@@ -39,11 +46,15 @@ import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.arriving
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.kit.rememberCover
+import io.github.hkvk.unabridged.ui.kit.titleFade
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
 import io.github.hkvk.unabridged.ui.player.PlayButton
 import kotlin.math.abs
 
 const val CARD_WIDTH = 288
+
+/** How far a cover slides inside its card as the deck moves, and so how much of each side is out of sight. */
+private const val SLIDE = 10
 
 /** A book to carry on with. [offset] is how many cards it is from the front, for the deck's depth. */
 @Composable
@@ -55,7 +66,9 @@ fun BookCard(
     actions: BookActions,
     modifier: Modifier = Modifier,
 ) {
-    val colors = rememberBookColors(book)
+    val cover = rememberBookColors(book)
+    val onDark = LocalPageColors.current.dark
+    val colors = remember(cover, onDark) { cover.card(onDark) }
     val onPhone = book.book != null
     val shape = RoundedCornerShape(32.dp)
     Box(
@@ -86,43 +99,36 @@ fun BookCard(
                 null,
                 arriving
                     .align(Alignment.TopCenter)
-                    .offset(y = (-26).dp)
-                    .requiredSize((CARD_WIDTH + 40).dp)
-                    .graphicsLayer { translationX = -offset().coerceIn(-1f, 1f) * 20 * density },
+                    .wrapContentSize(Alignment.TopCenter, unbounded = true)
+                    .requiredSize((CARD_WIDTH + 2 * SLIDE).dp)
+                    .graphicsLayer { translationX = -offset().coerceIn(-1f, 1f) * SLIDE * density },
                 contentScale = ContentScale.Crop,
             )
         }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(
-                    0.39f to Color.Transparent,
-                    0.78f to lerp(colors.field, colors.deep, 0.63f),
-                    1f to colors.deep,
-                ),
-            ),
-        )
-        Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
+        var textTop by remember { mutableFloatStateOf(0f) }
+        Box(Modifier.matchParentSize().titleFade(colors) { textTop })
+        Column(Modifier.align(Alignment.BottomStart).padding(20.dp).onPlaced { textTop = it.positionInParent().y }) {
             Column(Modifier.padding(end = 72.dp)) {
-                Text(book.title, Type.cardTitle, color = colors.onField, maxLines = 2)
-                Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.onField.copy(alpha = 0.84f), maxLines = 1)
+                Text(book.title, Type.cardTitle, color = colors.text, maxLines = 2)
+                Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.text.copy(alpha = 0.84f), maxLines = 1)
             }
             ProgressLine(
                 { book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1) },
-                colors.light, Color.White.copy(alpha = 0.26f), Modifier.padding(top = 15.dp, bottom = 9.dp),
+                colors.button, colors.track, Modifier.padding(top = 15.dp, bottom = 9.dp),
             )
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.onField, maxLines = 1)
-                if (!onPhone) book.download?.let { Text(downloadNote(it), Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1) }
+                Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.text, maxLines = 1)
+                if (!onPhone) book.download?.let { Text(downloadNote(it), Type.time, color = colors.text.copy(alpha = 0.84f), maxLines = 1) }
             }
         }
         val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
         if (actions.opening == book.id) {
-            Box(corner.size(60.dp).background(colors.light, CircleShape).semantics { contentDescription = "Getting ${book.title} ready" }, Alignment.Center) {
-                WorkingArc(colors.deep, size = 27.dp)
+            Box(corner.size(60.dp).background(colors.button, CircleShape).semantics { contentDescription = "Getting ${book.title} ready" }, Alignment.Center) {
+                WorkingArc(colors.onButton, size = 27.dp)
             }
         } else {
             val label = (if (playing) "Pause " else "Play ") + book.title
-            PlayButton(playing, colors, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
+            PlayButton(playing, colors.button, colors.onButton, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
         }
         if (!onPhone && book.audible?.downloadable == true) {
             DownloadButton(book, actions, Modifier.align(Alignment.TopEnd).padding(12.dp))

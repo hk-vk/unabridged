@@ -47,10 +47,10 @@ fun Modifier.glass(behind: Backdrop, colors: PageColors, shape: CornerBasedShape
 
 /** The same glass for the docked player, which lays the book's own [field] over it. */
 @Composable
-fun Modifier.bookGlass(behind: Backdrop, field: Color, shape: CornerBasedShape): Modifier {
+fun Modifier.bookGlass(behind: Backdrop, field: Color, dark: Boolean, shape: CornerBasedShape): Modifier {
     if (!canBlur || LocalPlainSurfaces.current) return shadow(8.dp, shape).background(field, shape)
-    val shadow = Shadow(22.dp, DpOffset(0.dp, 10.dp), Color(0xFF1B142B).copy(alpha = 0.32f))
-    return bending(behind, DarkGlass, shape, 24.dp, 16.dp, 0.5f, shadow, Color.Transparent)
+    val shadow = Shadow(22.dp, DpOffset(0.dp, 10.dp), Color(0xFF1B142B).copy(alpha = if (dark) 0.32f else 0.18f))
+    return bending(behind, if (dark) DarkGlass else LightGlass, shape, 24.dp, 16.dp, if (dark) 0.5f else 0.95f, shadow, Color.Transparent)
 }
 
 /** A round or pill-shaped floating glass control in a page header. */

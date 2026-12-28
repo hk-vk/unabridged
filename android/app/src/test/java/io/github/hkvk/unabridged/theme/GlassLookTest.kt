@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged.theme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import io.github.hkvk.unabridged.ui.dock.chosenPill
+import io.github.hkvk.unabridged.ui.player.DOCKED_SOLID
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,10 +26,11 @@ class GlassLookTest {
     fun `the docked player reads over any colour`() {
         for (cover in anything) {
             val book = BookColors.from(cover)
-            for (behind in listOf(Color.White, Color.Black, Color.Yellow, Color.Cyan)) {
-                val glass = DarkGlass.copy(tint = 0f).over(behind, Color.Black)
-                val surface = book.field.copy(alpha = 0.72f).compositeOver(glass)
-                assertReads(book.onField.copy(alpha = 0.76f).compositeOver(surface), surface, behind)
+            for (behind in listOf(Color.White, Color.Black, Color.Yellow, Color.Cyan)) for (dark in listOf(true, false)) {
+                val look = if (dark) DarkGlass else LightGlass
+                val small = book.docked(dark)
+                val surface = small.field.copy(alpha = DOCKED_SOLID).compositeOver(look.copy(tint = 0f).over(behind, Color.Black))
+                assertReads(small.text.copy(alpha = 0.76f).compositeOver(surface), surface, behind)
             }
         }
     }

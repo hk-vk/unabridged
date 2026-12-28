@@ -84,10 +84,10 @@ fun rememberCover(bookId: String, px: Int): ImageBitmap? {
 }
 
 @Composable
-fun rememberCoverColors(bookId: String): ImageBitmap? {
+fun rememberGlow(bookId: String): ImageBitmap? {
     val covers = LocalContext.current.app.covers
-    val blurred by produceState<ImageBitmap?>(null, bookId) { value = covers.ambient(bookId) }
-    return blurred
+    val glow by produceState<ImageBitmap?>(null, bookId) { value = covers.glow(bookId) }
+    return glow
 }
 
 @Composable

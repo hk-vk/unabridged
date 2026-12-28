@@ -119,11 +119,11 @@ class Covers(
     /** The cover at about [px] wide, or null when its file is gone. */
     suspend fun load(id: String, px: Int): ImageBitmap? = cached("$id/$px") { picture(id)?.let { decode(it, px, rgb565 = true) } }
 
-    /** The cover blurred until only its colours are left. */
-    suspend fun ambient(id: String): ImageBitmap? = cached("$id/ambient") {
+    /** The glow the cover throws on a dark page. */
+    suspend fun glow(id: String): ImageBitmap? = cached("$id/glow") {
         picture(id)?.let { decode(it, 48, rgb565 = false) }?.let { raw ->
             try {
-                blurredColors(raw)
+                glowColors(raw)
             } finally {
                 raw.recycle()
             }

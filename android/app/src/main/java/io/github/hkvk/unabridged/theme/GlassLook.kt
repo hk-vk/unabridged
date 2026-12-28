@@ -18,5 +18,5 @@ data class GlassLook(val brightness: Float, val contrast: Float, val saturation:
     }
 }
 
-val LightGlass = GlassLook(brightness = 0.25f, contrast = 0.5f, saturation = 1.7f, tint = 0.44f)
+val LightGlass = GlassLook(brightness = 0.25f, contrast = 0.5f, saturation = 1.7f, tint = 0.66f)
 val DarkGlass = GlassLook(brightness = -0.25f, contrast = 0.5f, saturation = 1.7f, tint = 0.5f)

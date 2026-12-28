@@ -44,7 +44,7 @@ fun PlayerControls(playing: Boolean, loading: Boolean, playback: Playback, color
     Row(modifier.height(84.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconButton(R.drawable.ic_previous, "Previous chapter", quiet, playback::previousChapter, size = 56.dp, iconSize = 21.dp)
         SkipButton(R.drawable.ic_back_30, "Back 30 seconds", colors.onField, turn = -22f) { playback.skip(-SKIP_MS) }
-        PlayButton(playing, colors, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
+        PlayButton(playing, colors.light, colors.deep, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
         SkipButton(R.drawable.ic_forward_30, "Forward 30 seconds", colors.onField, turn = 22f) { playback.skip(SKIP_MS) }
         IconButton(R.drawable.ic_next, "Next chapter", quiet, playback::nextChapter, size = 56.dp, iconSize = 21.dp)
     }
@@ -54,7 +54,8 @@ fun PlayerControls(playing: Boolean, loading: Boolean, playback: Playback, color
 @Composable
 fun PlayButton(
     playing: Boolean,
-    colors: BookColors,
+    fill: Color,
+    mark: Color,
     onClick: () -> Unit,
     buttonSize: Int,
     iconSize: Int,
@@ -62,9 +63,9 @@ fun PlayButton(
     label: String = if (playing) "Pause" else "Play",
     loading: Boolean = false,
 ) = Box(
-    modifier.pressable(label, onClick = onClick).size(buttonSize.dp).background(colors.light, CircleShape),
+    modifier.pressable(label, onClick = onClick).size(buttonSize.dp).background(fill, CircleShape),
     Alignment.Center,
-) { PlayPauseIcon(playing, loading, colors.deep, iconSize.dp) }
+) { PlayPauseIcon(playing, loading, mark, iconSize.dp) }
 
 /** Turns a little the way it skips while pressed. */
 @Composable

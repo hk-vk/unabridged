@@ -12,6 +12,14 @@ internal const val LEAST_CHROMA = 0.026f
 /** Colour as weak as this has no hue to speak of. */
 private const val GREY = 0.01f
 
+/** The hue that still looks like [hue] when it is dark. Dark yellow reads as olive, and amber reads as dark gold. */
+internal fun darkHue(hue: Float): Float = when (hue) {
+    in 65f..<112f -> 65f + (hue - 65f) * 0.2f
+    // Then quickly back, so a green stays green.
+    in 112f..<125f -> 74.4f + (hue - 112f) * (125f - 74.4f) / 13f
+    else -> hue
+}
+
 /** The colours a book's card and player draw with, all from its cover: as rich as the design's, and dark enough to read on. */
 @Immutable
 data class BookColors(
@@ -29,6 +37,34 @@ data class BookColors(
     /** Sheets and the read-along panel: one shade lighter than the background. */
     val panel: Color = lerp(field, Color.White, 0.08f)
 
+    /** The book's colour on a light page. Paler than a light yellow it would turn milky, and greener it would look sour. */
+    private fun inLight(lightness: Float, share: Float): Color {
+        val (_, chroma, hue) = glow.toOklch()
+        val isGrey = field.toOklch().chroma < 0.015f
+        return Oklch(lightness, (if (isGrey) 0.02f else chroma) * share, if (hue in 88f..<120f) 88f else hue).toColor()
+    }
+
+    /** Text and buttons on a light page, dark enough for any of its [inLight] colours. */
+    private fun inInk(lightness: Float, share: Float): Color {
+        val (_, chroma, hue) = glow.toOklch()
+        val isGrey = field.toOklch().chroma < 0.015f
+        return Oklch(lightness, (if (isGrey) 0.02f else chroma) * share, darkHue(hue)).toColor()
+    }
+
+    /** What the top of a light page is washed with. */
+    val wash: Color = inLight(0.90f, 0.8f)
+
+    /** A card's colours. On a light page they are light, as the docked player's are, so the two always belong together. */
+    fun card(onDark: Boolean): CardColors {
+        if (onDark) return CardColors(field, deep, onField, Color.White.copy(alpha = 0.26f), light, deep)
+        val text = inInk(0.24f, 0.4f)
+        return CardColors(inLight(0.85f, 1.05f), inLight(0.80f, 1.1f), text, text.copy(alpha = 0.15f), inInk(0.40f, 0.9f), inLight(0.97f, 0.2f))
+    }
+
+    /** The docked player: the book's own dark on a dark page, and its light on a light one. */
+    fun docked(dark: Boolean): DockedColors =
+        if (dark) DockedColors(field, onField, glow) else DockedColors(inLight(0.90f, 0.75f), inInk(0.24f, 0.4f), inInk(0.48f, 1f))
+
     companion object {
         /** [cover] says the hue and how colourful it is, as [dominantColor] finds them. */
         fun from(cover: Color): BookColors {
@@ -38,16 +74,17 @@ data class BookColors(
             val hue = if (isGrey) 60f else coverHue
             val chroma = if (isGrey) 0.008f else coverChroma.coerceIn(LEAST_CHROMA, MOST_CHROMA)
             val onField = Oklch(0.96f, 0.012f, hue).toColor()
+            val dark = darkHue(hue)
             val muted = onField.copy(alpha = 0.68f)
 
             // Darken until the weakest text clears AA on the lighter end.
             var lightness = 0.345f
-            var field = Oklch(lightness, chroma, hue).toColor()
+            var field = Oklch(lightness, chroma, dark).toColor()
             while (contrast(muted.compositeOver(field), field) < 4.5f && lightness > 0.1f) {
                 lightness -= 0.01f
-                field = Oklch(lightness, chroma, hue).toColor()
+                field = Oklch(lightness, chroma, dark).toColor()
             }
-            val deep = Oklch(lightness * 0.66f, chroma * 0.6f, hue).toColor()
+            val deep = Oklch(lightness * 0.66f, chroma * 0.6f, dark).toColor()
             return BookColors(field, deep, onField, glow(if (isGrey) 85f else hue, chroma))
         }
 
@@ -62,3 +99,10 @@ data class BookColors(
         }
     }
 }
+
+@Immutable
+data class DockedColors(val field: Color, val text: Color, val bars: Color)
+
+/** Text and buttons on a card, over [field] at the title and [deep] at the bottom edge. */
+@Immutable
+data class CardColors(val field: Color, val deep: Color, val text: Color, val track: Color, val button: Color, val onButton: Color)

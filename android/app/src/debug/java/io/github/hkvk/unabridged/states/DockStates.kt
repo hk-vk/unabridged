@@ -40,6 +40,7 @@ import io.github.hkvk.unabridged.ui.dock.fadeUnderDock
 import io.github.hkvk.unabridged.ui.kit.LocalPlainSurfaces
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.bookGlass
+import io.github.hkvk.unabridged.ui.player.DOCKED_SOLID
 import io.github.hkvk.unabridged.ui.player.placeAt
 
 /** The dock over covers made to be hard to read against. */
@@ -82,16 +83,17 @@ private fun DockOverCovers(shrunk: Boolean = false, moving: Boolean = false) = B
     ) {
         items(90) { Cover(covers[(it * 5 + it / 3) % covers.size]) }
     }
-    val book = remember { BookColors.from(Color(0xFF7A3B2E)) }
+    val dark = LocalPageColors.current.dark
+    val book = remember(dark) { BookColors.from(Color(0xFF7A3B2E)).docked(dark) }
     val player = { layout.player(motion.shrunk) }
     val pill = RoundedCornerShape(30.dp)
-    Box(Modifier.placeAt(player).bookGlass(behind, book.field, pill))
+    Box(Modifier.placeAt(player).bookGlass(behind, book.field, dark, pill))
     Column(
-        Modifier.placeAt(player).clip(pill).background(book.field.copy(alpha = 0.72f)).padding(start = 62.dp),
+        Modifier.placeAt(player).clip(pill).background(book.field.copy(alpha = DOCKED_SOLID)).padding(start = 62.dp),
         Arrangement.Center,
     ) {
-        Text("The Lantern Keepers", Type.miniTitle, color = book.onField, maxLines = 1)
-        Text("Chapter 4", Type.caption, color = book.onField.copy(alpha = 0.76f), maxLines = 1)
+        Text("The Lantern Keepers", Type.miniTitle, color = book.text, maxLines = 1)
+        Text("Chapter 4", Type.caption, color = book.text.copy(alpha = 0.76f), maxLines = 1)
     }
     Dock(motion, layout, rememberTextFieldState(), behind) {}
 }

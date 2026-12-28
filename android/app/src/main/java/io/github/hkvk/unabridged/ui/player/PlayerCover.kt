@@ -36,7 +36,7 @@ import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.SMALL_COVER
 import io.github.hkvk.unabridged.ui.kit.rememberCover
-import io.github.hkvk.unabridged.ui.kit.rememberCoverColors
+import io.github.hkvk.unabridged.ui.kit.rememberGlow
 import kotlin.math.roundToInt
 
 /** One cover that is the small icon in the dock, the wide one in the player and the small square in read along. */
@@ -51,7 +51,7 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: 
     val large = if (isOpen) rememberCover(book.id, LARGE_COVER) else null
     val cover = large ?: small
     if (showsGlow) {
-        val colors = rememberCoverColors(book.id)
+        val colors = rememberGlow(book.id)
         val glowHeight = (layout.cover.bottom * 0.83f).coerceAtLeast(1f)
         Canvas(
             Modifier.fillMaxWidth().height(glowHeight.dp)

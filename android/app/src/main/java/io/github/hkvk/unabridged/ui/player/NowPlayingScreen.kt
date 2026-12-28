@@ -37,11 +37,15 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
+import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.bookGlass
 import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+
+/** How much of the docked player is the book's own colour. The rest is glass, enough for a hint of the page. */
+internal const val DOCKED_SOLID = 0.88f
 
 /** Lets the page underneath settle first. */
 private const val BUILD_FULL_AFTER_MS = 700L
@@ -75,13 +79,15 @@ fun NowPlayingScreen(
         snapshotFlow { motion.moving }.first { !it }
         fullIsBuilt = true
     }
+    val onDark = LocalPageColors.current.dark
+    val small = remember(colors, onDark) { colors.docked(onDark) }
     val showsMini by remember { derivedStateOf { motion.open < 0.25f } }
 
     Box(Modifier.fillMaxSize()) {
         if (showsMini) {
             Box(
                 Modifier.placeAt(docked).graphicsLayer { alpha = (1 - motion.open * 4).coerceAtLeast(0f) }
-                    .bookGlass(behind, colors.field, CircleShape),
+                    .bookGlass(behind, small.field, onDark, CircleShape),
             )
         }
         Box(
@@ -93,9 +99,11 @@ fun NowPlayingScreen(
                 }
                 .drawBehind {
                     // See-through only over the dock's glass. Past its edge the page isn't blurred.
-                    val solid = minOf(1f, 0.72f + motion.open * 5.6f)
-                    val top = colors.field.copy(alpha = solid)
-                    val bottom = lerp(colors.field, colors.deep, motion.open).copy(alpha = solid)
+                    val solid = minOf(1f, DOCKED_SOLID + motion.open * 5.6f)
+                    // It deepens while the small player's words leave, before the big one's arrive.
+                    val field = lerp(small.field, colors.field, part(motion.open, 0f, 0.2f))
+                    val top = field.copy(alpha = solid)
+                    val bottom = lerp(field, colors.deep, motion.open).copy(alpha = solid)
                     drawRect(Brush.verticalGradient(0.45f to top, 1f to bottom))
                 }
                 .draggable(
@@ -107,7 +115,7 @@ fun NowPlayingScreen(
                 ),
         ) {
             PlayerCover(now.book, motion, layout, docked)
-            if (showsMini) MiniPlayer(now, playback, colors, docked, shrunk, motion)
+            if (showsMini) MiniPlayer(now, playback, small, docked, shrunk, motion)
             if (showsFull || fullIsBuilt) {
                 Box(Modifier.placedWhile { showsFull }) {
                     FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)

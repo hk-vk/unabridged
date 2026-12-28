@@ -7,6 +7,8 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.scale
+import io.github.hkvk.unabridged.theme.dominantColor
+import io.github.hkvk.unabridged.theme.inOneFamily
 
 private const val SIDE = 48
 private const val RADIUS = 6
@@ -15,7 +17,12 @@ private const val RADIUS = 6
  * A picture blurred until only its colours are left, made once in software. It
  * looks the same on every Android version and costs nothing to draw.
  */
-fun blurredColors(picture: Bitmap): Bitmap {
+fun blurredColors(picture: Bitmap): Bitmap = blurred(picture) { _, colors -> colors }
+
+/** The glow a cover throws on a dark page: its [blurredColors] in one family around its main one. */
+fun glowColors(picture: Bitmap): Bitmap = blurred(picture) { cover, colors -> dominantColor(cover)?.let { inOneFamily(colors, it) } ?: colors }
+
+private fun blurred(picture: Bitmap, finish: (cover: IntArray, colors: IntArray) -> IntArray): Bitmap {
     val small = createBitmap(SIDE, SIDE)
     val vivid = Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.5f) }) }
     val scaled = if (picture.width == SIDE && picture.height == SIDE) picture else picture.scale(SIDE, SIDE)
@@ -25,10 +32,11 @@ fun blurredColors(picture: Bitmap): Bitmap {
         if (scaled !== picture) scaled.recycle()
     }
     var pixels = IntArray(SIDE * SIDE).also { small.getPixels(it, 0, SIDE, 0, 0, SIDE, SIDE) }
+    val cover = pixels
     // Three box blurs each way come close to a true Gaussian. Turning the
     // picture after each pass lets one loop do rows and columns.
     repeat(6) { pixels = blurRowsAndTurn(pixels) }
-    small.setPixels(pixels, 0, SIDE, 0, 0, SIDE, SIDE)
+    small.setPixels(finish(cover, pixels), 0, SIDE, 0, 0, SIDE, SIDE)
     return small
 }
 

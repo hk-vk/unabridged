@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
-import io.github.hkvk.unabridged.theme.BookColors
+import io.github.hkvk.unabridged.theme.DockedColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.dock.playerInset
 import io.github.hkvk.unabridged.ui.kit.Text
@@ -42,7 +42,7 @@ private const val BARS_ROOM = SOUND_BARS_WIDTH + 12
 fun MiniPlayer(
     now: NowPlaying,
     playback: Playback,
-    colors: BookColors,
+    colors: DockedColors,
     docked: () -> Rect,
     shrunk: () -> Float,
     motion: PlayerMotion,
@@ -67,19 +67,19 @@ fun MiniPlayer(
                 }
                 .fadedPast { docked().width - TEXT_LEFT - BUTTON_ROOM },
         ) {
-            Text(now.book.title, Type.miniTitle, color = colors.onField, maxLines = 1)
+            Text(now.book.title, Type.miniTitle, color = colors.text, maxLines = 1)
             Text(
                 now.problem ?: now.chapter.title,
                 Type.caption,
                 Modifier.graphicsLayer { alpha = 0.76f },
-                colors.onField,
+                colors.text,
                 maxLines = 1,
             )
         }
         val showsBars by remember(motion) { derivedStateOf { motion.open < 0.14f && shrinks() < 0.25f } }
         SoundBars(
             now.playing && !now.loading && showsBars,
-            colors.glow,
+            colors.bars,
             playback::levelAgo,
             Modifier.align(Alignment.CenterStart).graphicsLayer {
                 alpha = 1 - part(shrunk(), 0f, 0.25f)
@@ -90,12 +90,12 @@ fun MiniPlayer(
             Modifier.align(Alignment.CenterEnd).padding(end = 7.dp)
                 .pressable(if (now.playing) "Pause" else "Play", onClick = playback::toggle).size(46.dp),
             Alignment.Center,
-        ) { PlayPauseIcon(now.playing, now.loading, colors.onField, 23.dp) }
+        ) { PlayPauseIcon(now.playing, now.loading, colors.text, 23.dp) }
     }
 }
 
 /** Fades out over the last bit before [edge], in dp, when there is more than fits. */
-private fun Modifier.fadedPast(edge: () -> Float) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+internal fun Modifier.fadedPast(edge: () -> Float) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
     val end = edge() * density
     if (size.width > end) {
