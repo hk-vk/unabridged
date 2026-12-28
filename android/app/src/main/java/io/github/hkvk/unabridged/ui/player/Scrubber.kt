@@ -1,0 +1,226 @@
+package io.github.hkvk.unabridged.ui.player
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.book.chapterFraction
+import io.github.hkvk.unabridged.book.clockTime
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.frameClock
+import io.github.hkvk.unabridged.ui.kit.pressable
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** What the middle of the row under the wave says. */
+private enum class Middle { Chapter, Moved, Undo }
+
+/**
+ * The place in the chapter. Dragging moves from where the listener is, a tap
+ * jumps, and either can be undone from the middle of the row below.
+ */
+@Composable
+fun Scrubber(
+    now: NowPlaying,
+    head: PlayHead,
+    speed: Float,
+    undoFrom: Long?,
+    onColor: Color,
+    onJump: (Long) -> Unit,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var dragged by remember { mutableStateOf<Float?>(null) }
+    val current by rememberUpdatedState(now)
+    val fraction = { dragged ?: current.book.chapterFraction(current.chapterIndex, head.positionMs) }
+    val jump by rememberUpdatedState { to: Float -> onJump(now.chapter.startMs + (now.chapter.lengthMs * to).toLong()) }
+
+    Column(modifier) {
+        val length = now.chapter.lengthMs
+        Wave(
+            fraction,
+            moving = now.playing && dragged == null,
+            held = dragged != null,
+            color = onColor,
+            modifier = Modifier
+                .semantics {
+                    contentDescription = "Place in chapter"
+                    val at = current.book.chapterFraction(current.chapterIndex, head.positionMs)
+                    stateDescription = "${clockTime((at * length).toLong())} of ${clockTime(length)}"
+                    progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
+                    setProgress { jump(it); true }
+                }
+                .pointerInput(Unit) {
+                    val margin = 6.dp.toPx()
+                    val travel = size.width - 2 * margin
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        val from = fraction()
+                        var moved = false
+                        dragged = from
+                        while (true) {
+                            val change = awaitPointerEvent().changes.find { it.id == down.id }
+                            if (change == null || change.isConsumed) {
+                                dragged = null
+                                return@awaitEachGesture
+                            }
+                            change.consume()
+                            val by = change.position.x - down.position.x
+                            if (abs(by) > 4.dp.toPx()) moved = true
+                            if (moved) dragged = (from + by / travel).coerceIn(0f, 1f)
+                            if (!change.pressed) break
+                        }
+                        jump(if (moved) dragged ?: from else ((down.position.x - margin) / travel).coerceIn(0f, 1f))
+                        dragged = null
+                    }
+                },
+        )
+        val passed by remember(now) { derivedStateOf { clockTime((fraction() * length).toLong()) } }
+        val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - fraction()) * length / speed).toLong()) } }
+        val movedBy by remember(now) {
+            derivedStateOf {
+                dragged?.let { ((it - now.book.chapterFraction(now.chapterIndex, head.positionMs)) * length).toLong() / 1000 }
+            }
+        }
+        Row(Modifier.fillMaxWidth().height(26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            val grown by animateFloatAsState(if (dragged != null) 1.3f else 1f, tween(200), label = "time")
+            Text(
+                passed,
+                Type.time,
+                Modifier.widthIn(min = 52.dp).graphicsLayer {
+                    scaleX = grown
+                    scaleY = grown
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                },
+                onColor.copy(alpha = if (dragged != null) 1f else 0.8f),
+            )
+            val middle = when {
+                movedBy?.let { it != 0L } == true -> Middle.Moved
+                undoFrom != null && dragged == null -> Middle.Undo
+                else -> Middle.Chapter
+            }
+            AnimatedContent(
+                middle,
+                Modifier.weight(1f).padding(horizontal = 8.dp),
+                { fadeIn(tween(160)) togetherWith fadeOut(tween(80)) },
+                Alignment.Center,
+                label = "under the wave",
+            ) { shown ->
+                when (shown) {
+                    Middle.Chapter -> Label(now.chapter.title, onColor)
+                    Middle.Moved -> movedBy?.let { Label((if (it < 0) "-" else "+") + clockTime(abs(it) * 1000), onColor) }
+                    Middle.Undo -> undoFrom?.let { BackTo(now, it, onColor, onUndo) }
+                }
+            }
+            Text(
+                left,
+                Type.time.copy(textAlign = TextAlign.End),
+                Modifier.widthIn(min = 52.dp),
+                onColor.copy(alpha = 0.8f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Label(text: String, color: Color) = Text(text, Type.time, color = color.copy(alpha = 0.8f), maxLines = 1)
+
+@Composable
+private fun BackTo(now: NowPlaying, from: Long, color: Color, onUndo: () -> Unit) {
+    val chapter = now.book.chapters.last { it.startMs <= from }
+    val place = if (chapter == now.chapter) clockTime(from - chapter.startMs) else chapter.title
+    Box(
+        Modifier.pressable(onClick = onUndo).background(Color.White.copy(alpha = 0.18f), CircleShape)
+            .heightIn(min = 26.dp).padding(horizontal = 11.dp),
+        Alignment.Center,
+    ) { Text("Back to $place", Type.time, color = color, maxLines = 1) }
+}
+
+@Composable
+private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: Color, modifier: Modifier) {
+    val clock by frameClock(moving)
+    val swell by animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
+    val grip by animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
+    val line = remember { Path() }
+    Canvas(modifier.fillMaxWidth().height(36.dp)) {
+        val unit = density
+        val middle = size.height / 2
+        val end = size.width / unit
+        val x = 6 + fraction() * (end - 12)
+        val stroke = Stroke(4 * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        line.reset()
+        line.moveTo(4 * unit, middle)
+        var at = 4f
+        while (at <= x - 7) {
+            // Flat at both ends, so the wave meets the start and the thumb cleanly.
+            val height = minOf(1f, (at - 4) / 18, (x - 7 - at) / 18).coerceAtLeast(0f)
+            line.lineTo(at * unit, middle + sin(at / 6.2f - clock * 3.2f) * 4.2f * swell * height * unit)
+            at += 2
+        }
+        drawPath(line, color, style = stroke)
+        if (x < end - 16) {
+            drawLine(
+                Color.White.copy(alpha = 0.26f),
+                Offset((x + 10) * unit, middle),
+                Offset((end - 4) * unit, middle),
+                4 * unit,
+                StrokeCap.Round,
+            )
+        }
+        val thumb = Size(5 * (1 + 0.25f * grip) * unit, 26 * (1 + 0.22f * grip) * unit)
+        drawRoundRect(
+            color,
+            Offset(x * unit - thumb.width / 2, middle - thumb.height / 2),
+            thumb,
+            CornerRadius(thumb.width / 2),
+        )
+    }
+}

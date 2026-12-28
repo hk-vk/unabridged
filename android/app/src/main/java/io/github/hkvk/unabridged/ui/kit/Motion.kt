@@ -1,0 +1,93 @@
+package io.github.hkvk.unabridged.ui.kit
+
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
+import kotlin.math.PI
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+
+val SoftOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+val Swap = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+
+fun lerp(from: Float, to: Float, amount: Float): Float = from + (to - from) * amount
+
+/**
+ * A value that can follow a finger and then spring on from wherever it is with
+ * the speed it had, so it can be caught and turned around at any point.
+ */
+@Stable
+class Slide(
+    initial: Float,
+    private val scope: CoroutineScope,
+    /** Seconds one swing would take without damping. */
+    response: Float,
+    damping: Float = 1f,
+) {
+    var value by mutableFloatStateOf(initial)
+        private set
+    var target by mutableFloatStateOf(initial)
+        private set
+    var velocity = 0f
+        private set
+
+    /** True while a finger holds it or a spring moves it. */
+    var moving by mutableStateOf(false)
+        private set
+
+    private val spec = spring(damping, (2 * PI / response).let { (it * it).toFloat() }, 0.0005f)
+    private var run: Job? = null
+
+    fun follow(to: Float) {
+        run?.cancel()
+        moving = true
+        velocity = 0f
+        value = to
+    }
+
+    /** [overshoot] lets it swing past the target instead of stopping there. */
+    fun go(to: Float, speed: Float = velocity, overshoot: Boolean = false) {
+        run?.cancel()
+        target = to
+        val range = minOf(value, to)..maxOf(value, to)
+        moving = true
+        run = scope.launch {
+            animate(value, to, speed, spec) { at, v ->
+                value = if (overshoot) at else at.coerceIn(range)
+                velocity = v
+            }
+            velocity = 0f
+            moving = false
+        }
+    }
+}
+
+/** Seconds that pass while [running], one step a frame. Stands still when the phone's animations are off. */
+@Composable
+fun frameClock(running: Boolean): State<Float> {
+    val seconds = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(running) {
+        if (!running || !animationsOn()) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) withFrameNanos {
+            seconds.floatValue += (it - last) / 1e9f
+            last = it
+        }
+    }
+    return seconds
+}
+
+suspend fun animationsOn(): Boolean = currentCoroutineContext()[MotionDurationScale]?.scaleFactor != 0f

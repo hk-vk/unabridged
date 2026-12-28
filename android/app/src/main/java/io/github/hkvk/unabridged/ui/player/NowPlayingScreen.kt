@@ -1,0 +1,100 @@
+package io.github.hkvk.unabridged.ui.player
+
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.util.lerp
+import com.kyant.backdrop.Backdrop
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.theme.BookColors
+import io.github.hkvk.unabridged.ui.dock.dockedPlayerSurface
+import io.github.hkvk.unabridged.ui.sheet.SheetState
+
+/**
+ * The player in all its sizes. It is always the same view: the window onto it
+ * grows from the dock to the whole screen, and the parts inside travel along.
+ */
+@Composable
+fun NowPlayingScreen(
+    now: NowPlaying,
+    text: TimedText?,
+    playback: Playback,
+    head: PlayHead,
+    motion: PlayerMotion,
+    layout: PlayerLayout,
+    colors: BookColors,
+    docked: () -> Rect,
+    /** 0 while the dock is at rest, 1 when the player has shrunk into the tab bar. */
+    shrunk: () -> Float,
+    behind: Backdrop,
+    sheet: SheetState,
+) {
+    val haptics = LocalHapticFeedback.current
+    val drag = rememberDraggableState(motion::drag)
+    val showsFull by remember { derivedStateOf { motion.open > 0f } }
+    val showsMini by remember { derivedStateOf { motion.open < 0.25f } }
+
+    Box(Modifier.fillMaxSize()) {
+        if (showsMini) Box(Modifier.dockedPlayerSurface(docked, { 1 - motion.open * 4 }, behind))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    clip = true
+                    shape = Window(docked().inPx(density), motion.open, density)
+                }
+                .drawBehind {
+                    // See-through in the dock, where the page behind it is blurred.
+                    val solid = minOf(1f, 0.84f + motion.open * 0.5f)
+                    val top = colors.field.copy(alpha = solid)
+                    val bottom = lerp(colors.field, colors.deep, motion.open).copy(alpha = solid)
+                    drawRect(Brush.verticalGradient(0.45f to top, 1f to bottom))
+                }
+                .draggable(
+                    drag,
+                    Orientation.Vertical,
+                    startDragImmediately = motion.moving,
+                    onDragStarted = { motion.grab() },
+                    onDragStopped = { if (motion.release(it)) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
+                ),
+        ) {
+            PlayerCover(now.book, motion, layout, docked)
+            if (showsMini) MiniPlayer(now, playback, head, colors, docked, shrunk, motion)
+            if (showsFull) FullPlayer(now, text, playback, head, motion, layout, colors, docked, sheet)
+        }
+    }
+}
+
+/** The part of the screen the player shows through: the dock pill, growing to everything. */
+private class Window(private val docked: Rect, private val open: Float, private val density: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val at = lerp(docked, Rect(0f, 0f, size.width, size.height), open)
+        // Fully open, the screen's own corners do the rounding.
+        val corner = if (open == 1f) 0f else lerp(30f, 44f, open) * this.density
+        return Outline.Rounded(RoundRect(at, CornerRadius(corner)))
+    }
+}

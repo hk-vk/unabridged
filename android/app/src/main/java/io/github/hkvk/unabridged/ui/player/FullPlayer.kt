@@ -1,0 +1,201 @@
+package io.github.hkvk.unabridged.ui.player
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.book.clockTime
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.Sleep
+import io.github.hkvk.unabridged.readalong.TimedText
+import io.github.hkvk.unabridged.theme.BookColors
+import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.IconButton
+import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SheetState
+import io.github.hkvk.unabridged.ui.sheet.speedName
+import kotlin.math.abs
+import kotlinx.coroutines.delay
+
+@Composable
+fun FullPlayer(
+    now: NowPlaying,
+    text: TimedText?,
+    playback: Playback,
+    head: PlayHead,
+    motion: PlayerMotion,
+    layout: PlayerLayout,
+    colors: BookColors,
+    docked: () -> Rect,
+    sheet: SheetState,
+) {
+    val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
+    val undoFrom by playback.undo.from.collectAsStateWithLifecycle()
+    val sleep = sleepLabel(playback)
+    Box(
+        Modifier.fillMaxSize().graphicsLayer {
+            translationY = (1 - motion.open) * docked().top * density
+            alpha = ((motion.open - 0.25f) * 2).coerceIn(0f, 1f)
+        },
+    ) {
+        TopIcons(motion, layout, colors.onField, sheet)
+        Heading(now, motion, layout, colors.onField)
+        if (text != null && !layout.sideBySide) ReadAlong(text, playback, head, motion, layout, colors)
+        Scrubber(
+            now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump,
+            Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
+                .graphicsLayer { hop(motion.reading, layout.readingScrubShift) },
+        )
+        PlayerControls(
+            now.playing, playback, colors,
+            Modifier.offset((layout.left - 12).dp, layout.controlsTop.dp).width((layout.width + 24).dp).graphicsLayer {
+                hop(motion.reading, layout.readingControlsShift)
+                val size = 1 - motion.reading * 0.12f
+                scaleX = size
+                scaleY = size
+            },
+        )
+        if (motion.stage != READING || motion.moving) {
+            PlayerTools(
+                speedName(speed), sleep, colors.onField,
+                onSpeed = { sheet.show(Sheet.Speed) },
+                onSleep = { sheet.show(Sheet.Sleep) },
+                onChapters = { sheet.show(Sheet.Chapters) },
+                Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
+                    .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
+            )
+        }
+    }
+    ChapterTick(now)
+}
+
+/** Fades out where it was and in again where it is needed, so it never crosses the text. */
+private fun GraphicsLayerScope.hop(reading: Float, shift: Float) {
+    alpha = ((abs(reading - 0.5f) - 0.16f) / 0.26f).coerceIn(0f, 1f)
+    translationY = (if (reading > 0.5f) shift - (1 - reading) * 30 else reading * 30) * density
+}
+
+@Composable
+private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, sheet: SheetState) {
+    Box(
+        Modifier.fillMaxWidth().height((layout.iconsTop + 88).dp)
+            .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) }
+            .drawBehind {
+                drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent)), size = Size(size.width, size.height))
+            },
+    ) {
+        if (motion.stage != READING) {
+            Row(Modifier.offset(y = layout.iconsTop.dp).padding(horizontal = 9.dp).fillMaxWidth(), Arrangement.SpaceBetween) {
+                IconButton(R.drawable.ic_chevron_down, "Close player", color, { motion.go(DOCKED) }, iconSize = 21.dp)
+                IconButton(R.drawable.ic_more, "More", color, { sheet.show(Sheet.More) }, iconSize = 21.dp)
+            }
+        }
+    }
+    if (motion.stage == READING) {
+        Box(Modifier.fillMaxWidth().offset(y = (layout.readingCover.top + 4).dp), Alignment.TopEnd) {
+            IconButton(
+                R.drawable.ic_chevron_down, "Close read along", color, { motion.go(PLAYER) },
+                Modifier.padding(end = 8.dp).graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
+                iconSize = 21.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout, color: Color) {
+    Column(
+        Modifier.offset(layout.left.dp, layout.titleTop.dp).width(layout.width.dp).graphicsLayer {
+            translationX = motion.reading * (86 - layout.left) * density
+            translationY = motion.reading * (layout.readingTitleTop - layout.titleTop) * density
+        },
+    ) {
+        BasicText(
+            now.book.title,
+            Modifier.shrinking { 1 - motion.reading * 0.36f },
+            Type.playerTitle.copy(color = color),
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 1,
+            autoSize = TextAutoSize.StepBased(21.sp, Type.playerTitle.fontSize, 1.sp),
+        )
+        val quiet = color.copy(alpha = 0.84f)
+        Column(
+            Modifier.padding(top = 6.dp).shrinking { 1 - motion.reading * 0.13f }
+                .graphicsLayer { translationY = motion.reading * -11 * density },
+        ) {
+            Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
+            val second = now.problem ?: now.book.narrator.ifEmpty { null }?.let { "Read by $it" }
+            if (second != null) {
+                Text(second, Type.body, Modifier.graphicsLayer { alpha = (1 - motion.reading * 3).coerceAtLeast(0f) }, quiet, maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun Modifier.shrinking(scale: () -> Float) = graphicsLayer {
+    transformOrigin = TransformOrigin(0f, 0f)
+    scaleX = scale()
+    scaleY = scale()
+}
+
+/** "Sleep", or what the timer has left. */
+@Composable
+private fun sleepLabel(playback: Playback): String {
+    val sleep by playback.sleep.state.collectAsStateWithLifecycle()
+    val label by produceState("Sleep", sleep) {
+        when (sleep) {
+            Sleep.Off -> value = "Sleep"
+            Sleep.EndOfChapter -> value = "Chapter"
+            is Sleep.Countdown -> while (true) {
+                value = clockTime(playback.sleep.leftMs() ?: 0)
+                delay(250)
+            }
+        }
+    }
+    return label
+}
+
+/** A small tap in the hand when the chapter changes with the player open. */
+@Composable
+private fun ChapterTick(now: NowPlaying) {
+    val haptics = LocalHapticFeedback.current
+    val last = remember { intArrayOf(now.chapterIndex) }
+    LaunchedEffect(now.book.id, now.chapterIndex) {
+        if (last[0] != now.chapterIndex) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        last[0] = now.chapterIndex
+    }
+}

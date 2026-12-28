@@ -1,0 +1,88 @@
+package io.github.hkvk.unabridged.ui.sheet
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.book.clockTime
+import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.Sleep
+import kotlinx.coroutines.delay
+
+private val speeds = listOf(0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f)
+private val sleepMinutes = listOf(15, 30, 45, 60)
+private val sleepLabels = listOf("15 min", "30 min", "45 min", "1 hour", "Chapter", "Off")
+private const val CHAPTER = 4
+private const val OFF = 5
+
+/** "1.25×", without needless zeros. */
+fun speedName(speed: Float): String = speed.toString().removeSuffix(".0") + "×"
+
+@Composable
+fun SpeedSheet(state: SheetState, playback: Playback, colors: SheetColors) {
+    val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
+    SheetHost(state, "Speed", colors) {
+        Tiles(speeds.map(::speedName), speeds.indexOf(speed), colors) {
+            playback.setSpeed(speeds[it])
+            state.hide()
+        }
+    }
+}
+
+@Composable
+fun SleepSheet(state: SheetState, playback: Playback, colors: SheetColors, onStarted: () -> Unit) {
+    val sleep by playback.sleep.state.collectAsStateWithLifecycle()
+    val left by produceState("", sleep) {
+        while (sleep is Sleep.Countdown) {
+            value = clockTime(playback.sleep.leftMs() ?: 0) + " left"
+            delay(250)
+        }
+        value = ""
+    }
+    val chosen = when (sleep) {
+        Sleep.Off -> OFF
+        Sleep.EndOfChapter -> CHAPTER
+        is Sleep.Countdown -> -1
+    }
+    SheetHost(state, "Sleep timer", colors, note = left) {
+        Tiles(sleepLabels, chosen, colors) {
+            when (it) {
+                OFF -> playback.sleep.turnOff()
+                CHAPTER -> playback.sleep.startEndOfChapter()
+                else -> playback.sleep.startMinutes(sleepMinutes[it])
+            }
+            state.hide()
+            if (it != OFF) onStarted()
+        }
+    }
+}
+
+@Composable
+fun MoreSheet(state: SheetState, book: Book, colors: SheetColors, onFinished: () -> Unit, onRemoved: () -> Unit) =
+    SheetHost(state, "More", colors) {
+        ActionRow(R.drawable.ic_tick, "Mark as finished", "Takes it off Continue listening", colors) {
+            state.hide()
+            onFinished()
+        }
+        ActionRow(R.drawable.ic_cancel, "Remove from library", "${book.title} stays on your phone", colors) {
+            state.hide()
+            onRemoved()
+        }
+    }
+
+@Composable
+fun AddBooksSheet(state: SheetState, colors: SheetColors, onFiles: () -> Unit, onFolder: () -> Unit) =
+    SheetHost(state, "Add books", colors) {
+        ActionRow(R.drawable.ic_headphones, "Choose files", "M4B, M4A, MP3 and other audio", colors) {
+            state.hide()
+            onFiles()
+        }
+        ActionRow(R.drawable.ic_folder, "Choose a folder", "Adds every audiobook inside it", colors) {
+            state.hide()
+            onFolder()
+        }
+    }
