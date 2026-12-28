@@ -63,11 +63,12 @@ class Discord(private val phone: Context, private val scope: CoroutineScope) {
 
     /**
      * Opens Discord's sign-in page over the app, or shows it again when it is still waiting. The app comes back by
-     * itself once it worked. False when there is no browser.
+     * itself once they approved there, as Android gives it no connection to finish with before. False when there is
+     * no browser.
      */
     suspend fun signIn(activity: Activity): Boolean {
         val page = try {
-            withContext(lane) { connection.signIn() }
+            withContext(lane) { connection.signIn() } ?: return true
         } catch (_: BridgeException) {
             // The status says what went wrong.
             withContext(lane) { look() }
@@ -82,10 +83,11 @@ class Discord(private val phone: Context, private val scope: CoroutineScope) {
             return false
         }
         scope.launch {
-            // Waits minutes at most, so it can't hold up the lane.
-            val signedIn = withContext(Dispatchers.IO) { connection.awaitSignIn() }
+            // Both wait, minutes at most, so they can't hold up the lane.
+            if (withContext(Dispatchers.IO) { connection.awaitApproval() }) comeBack(activity)
             withContext(lane) { look() }
-            if (signedIn) comeBack(activity)
+            withContext(Dispatchers.IO) { connection.awaitSignIn() }
+            withContext(lane) { look() }
         }
         return true
     }

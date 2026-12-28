@@ -51,6 +51,10 @@ const RECONNECT_BACKOFF: Duration = Duration::from_secs(8);
 /// Minimum interval between cloud headless-session retries after a transient error.
 const CLOUD_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 
+/// How long an approved sign-in keeps trying to reach Discord, and how often.
+const EXCHANGE_PATIENCE: Duration = Duration::from_secs(60);
+const EXCHANGE_RETRY: Duration = Duration::from_millis(400);
+
 /// How long clearing a published status may take while the app keeps running.
 const CLEAR_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1210,9 +1214,18 @@ fn set_pending_login(url: Option<String>) {
     }
 }
 
-/// Starts a one-shot localhost OAuth2 PKCE listener and returns the authorize URL
-/// to open in the user's browser, plus a receiver delivering the completed auth result.
-pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthTokens, String>>)> {
+/// A sign-in under way in the browser.
+pub struct Login {
+    /// Discord's page to open.
+    pub page: String,
+    /// Hears once the person approved. It ends without a word when they didn't.
+    pub approved: mpsc::Receiver<()>,
+    /// Hears how it ended.
+    pub done: mpsc::Receiver<Result<AuthTokens, String>>,
+}
+
+/// Starts a one-shot localhost OAuth2 PKCE listener for a sign-in in the person's browser.
+pub fn start_pkce_login() -> anyhow::Result<Login> {
     let app_id = resolved_app_id().ok_or_else(|| anyhow::anyhow!("Discord App ID not set"))?;
     let listener = TcpListener::bind(("127.0.0.1", OAUTH_PORT))
         .map_err(|e| anyhow::anyhow!("Could not open local callback port {OAUTH_PORT}: {e}"))?;
@@ -1231,7 +1244,8 @@ pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthT
         percent_encode(&expected_state),
     );
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, done) = mpsc::channel();
+    let (approve, approved) = mpsc::channel();
     set_last_error(None);
     set_state(ConnectionState::SigningIn);
     set_pending_login(Some(authorize_url.clone()));
@@ -1240,7 +1254,7 @@ pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthT
         .name("discord-oauth".into())
         .spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(300);
-            let result = loop {
+            let code = loop {
                 if Instant::now() >= deadline {
                     break Err("Discord sign-in timed out. Try again.".to_owned());
                 }
@@ -1295,7 +1309,7 @@ pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthT
                         );
                         let _ = stream.flush();
 
-                        break exchange_pkce_code(&app_id, code, &verifier);
+                        break Ok(code.clone());
                     }
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(120));
@@ -1306,6 +1320,10 @@ pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthT
 
             drop(listener);
             set_pending_login(None);
+            let result = code.and_then(|code| {
+                let _ = approve.send(());
+                exchange_pkce_code(DISCORD_API, &app_id, &code, &verifier, EXCHANGE_PATIENCE)
+            });
             match &result {
                 Ok(tokens) => {
                     let _ = save_auth(tokens);
@@ -1326,35 +1344,62 @@ pub fn start_pkce_login() -> anyhow::Result<(String, mpsc::Receiver<Result<AuthT
             let _ = tx.send(result);
         })?;
 
-    Ok((authorize_url, rx))
+    Ok(Login {
+        page: authorize_url,
+        approved,
+        done,
+    })
 }
 
 fn discord_http_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
+        .connect_timeout(Duration::from_secs(5))
         .user_agent(concat!("Unabridged/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
 
-fn exchange_pkce_code(app_id: &str, code: &str, verifier: &str) -> Result<AuthTokens, String> {
+/// Turns the person's approval into a login. A phone gives an app no connection
+/// until it is back on the screen, so this keeps trying for as long as `patience`.
+fn exchange_pkce_code(
+    api: &str,
+    app_id: &str,
+    code: &str,
+    verifier: &str,
+    patience: Duration,
+) -> Result<AuthTokens, String> {
+    let deadline = Instant::now() + patience;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     rt.block_on(async {
         let client = discord_http_client().map_err(|e| e.to_string())?;
-        let resp = client
-            .post(format!("{DISCORD_API}/oauth2/token"))
-            .form(&[
-                ("client_id", app_id),
-                ("grant_type", "authorization_code"),
-                ("code", code),
-                ("redirect_uri", OAUTH_REDIRECT_URI),
-                ("code_verifier", verifier),
-            ])
-            .send()
-            .await
-            .map_err(|e| format!("Could not reach Discord: {e}"))?;
+        let resp = loop {
+            let sent = client
+                .post(format!("{api}/oauth2/token"))
+                .form(&[
+                    ("client_id", app_id),
+                    ("grant_type", "authorization_code"),
+                    ("code", code),
+                    ("redirect_uri", OAUTH_REDIRECT_URI),
+                    ("code_verifier", verifier),
+                ])
+                .send()
+                .await;
+            match sent {
+                Ok(resp) => break resp,
+                // The code works once, so only a request that never left is sent again.
+                Err(e) if e.is_connect() && Instant::now() < deadline => {
+                    tokio::time::sleep(EXCHANGE_RETRY).await;
+                }
+                Err(_) => {
+                    return Err(
+                        "Couldn’t reach Discord. Check your connection and connect again.".into(),
+                    );
+                }
+            }
+        };
 
         let status = resp.status();
         let body: Value = resp
@@ -1378,7 +1423,7 @@ fn exchange_pkce_code(app_id: &str, code: &str, verifier: &str) -> Result<AuthTo
             .unwrap_or_default()
             .to_owned();
         let expires_in = body["expires_in"].as_u64().unwrap_or(604_800);
-        let username = fetch_username(&client, &access_token)
+        let username = fetch_username(&client, api, &access_token)
             .await
             .unwrap_or_else(|| "Discord user".to_owned());
 
@@ -1446,9 +1491,9 @@ async fn refresh_oauth_token(
     Ok(refreshed)
 }
 
-async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<String> {
+async fn fetch_username(client: &reqwest::Client, api: &str, access_token: &str) -> Option<String> {
     let resp = client
-        .get(format!("{DISCORD_API}/users/@me"))
+        .get(format!("{api}/users/@me"))
         .bearer_auth(access_token)
         .send()
         .await
@@ -3059,5 +3104,38 @@ mod worker_tests {
         let params = read_callback(&mut stream);
         assert_eq!(params.get("code").map(String::as_str), Some("1"));
         browser.join().unwrap();
+    }
+
+    #[test]
+    fn an_approved_login_waits_for_the_connection() {
+        let port = {
+            let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+            closed.local_addr().unwrap().port()
+        };
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let server = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            for reply in [
+                json!({ "access_token": "a", "refresh_token": "r", "expires_in": 60 }),
+                json!({ "username": "sample" }),
+            ] {
+                let (mut stream, _) = server.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]).unwrap();
+                let reply = reply.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        });
+        let api = format!("http://127.0.0.1:{port}");
+        let login = exchange_pkce_code(&api, "app", "code", "v", Duration::from_secs(10)).unwrap();
+        assert_eq!(login.username, "sample");
+        server.join().unwrap();
+
+        let gone = exchange_pkce_code(&api, "app", "code", "v", Duration::ZERO).unwrap_err();
+        assert!(!gone.contains("http"), "{gone}");
     }
 }

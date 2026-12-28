@@ -38,9 +38,10 @@ fun DiscordSettings(discord: Discord, onCustomize: () -> Unit) {
 fun DiscordGroup(sharing: Sharing, noBrowser: Boolean, onSignIn: () -> Unit, onShare: (Boolean) -> Unit, onCustomize: () -> Unit) {
     val (choices, status) = sharing
     val rows = buildList<@Composable () -> Unit> {
-        if (status.user == null || status.signingIn || status.needsSignIn) add {
+        if (status.user == null || status.signingIn || status.connecting || status.needsSignIn) add {
             val note = when {
                 noBrowser -> "This needs a browser on your phone"
+                status.connecting -> "Connecting"
                 status.signingIn -> "Finish signing in in your browser. Tap to see the page again"
                 status.needsSignIn -> "Discord signed you out"
                 else -> status.problem ?: "Shows the book you’re listening to on your profile"

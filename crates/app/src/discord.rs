@@ -13,12 +13,16 @@ impl Shell {
             cx.open_url(&url);
             return;
         }
+        // Approved already, and being finished.
+        if connection_state() == ConnectionState::SigningIn {
+            return;
+        }
         match start_pkce_login() {
-            Ok((url, rx)) => {
-                cx.open_url(&url);
+            Ok(login) => {
+                cx.open_url(&login.page);
                 cx.notify();
                 cx.spawn(async move |this, cx| {
-                    let result = cx.background_spawn(async move { rx.recv() }).await;
+                    let result = cx.background_spawn(async move { login.done.recv() }).await;
                     let _ = this.update(cx, |this, cx| {
                         if matches!(result, Ok(Ok(_))) {
                             this.prefs.discord.enabled = true;

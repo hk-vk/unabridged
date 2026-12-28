@@ -83,6 +83,8 @@ pub struct DiscordStatus {
     pub user: Option<String>,
     /// The browser is on Discord's sign-in page.
     pub signing_in: bool,
+    /// The person approved, and the sign-in is being finished.
+    pub connecting: bool,
     /// Discord no longer accepts the login.
     pub needs_sign_in: bool,
     /// What went wrong last.
@@ -125,6 +127,7 @@ pub struct Discord {
 struct Shared {
     choices: DiscordChoices,
     published: Published,
+    approved: Option<mpsc::Receiver<()>>,
     login: Option<mpsc::Receiver<Result<discord_presence::AuthTokens, String>>>,
 }
 
@@ -145,6 +148,7 @@ impl Discord {
             shared: Mutex::new(Shared {
                 choices,
                 published: Published::default(),
+                approved: None,
                 login: None,
             }),
         }
@@ -171,26 +175,40 @@ impl Discord {
     /// How the connection is doing.
     pub fn status(&self) -> DiscordStatus {
         let state = discord_presence::connection_state();
+        let waiting = discord_presence::pending_login().is_some();
         DiscordStatus {
             user: discord_presence::connected_username(),
-            signing_in: state == ConnectionState::SigningIn,
+            signing_in: state == ConnectionState::SigningIn && waiting,
+            connecting: state == ConnectionState::SigningIn && !waiting,
             needs_sign_in: state == ConnectionState::AuthError,
             problem: discord_presence::last_error(),
         }
     }
 
     /// Starts signing in, and returns Discord's page to open in a browser. The
-    /// same page again while one is still open.
-    pub fn sign_in(&self) -> Result<String, BridgeError> {
+    /// same page again while one is still open, and none once it was approved.
+    pub fn sign_in(&self) -> Result<Option<String>, BridgeError> {
         if let Some(page) = discord_presence::pending_login() {
-            return Ok(page);
+            return Ok(Some(page));
         }
-        let (page, login) = discord_presence::start_pkce_login().map_err(|error| {
+        if discord_presence::connection_state() == ConnectionState::SigningIn {
+            return Ok(None);
+        }
+        let login = discord_presence::start_pkce_login().map_err(|error| {
             discord_presence::set_last_error(Some(error.to_string()));
             BridgeError::Other(error.to_string())
         })?;
-        self.shared().login = Some(login);
-        Ok(page)
+        let shared = &mut *self.shared();
+        shared.approved = Some(login.approved);
+        shared.login = Some(login.done);
+        Ok(Some(login.page))
+    }
+
+    /// Waits for the person to approve in the browser, and says whether they did.
+    /// Blocks its thread for up to five minutes.
+    pub fn await_approval(&self) -> bool {
+        let approved = self.shared().approved.take();
+        approved.is_some_and(|approved| approved.recv().is_ok())
     }
 
     /// Waits for the sign-in to end, and starts sharing when it worked. Blocks

@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Connecting Discord survives a dropped connection.** It keeps trying for a minute after you approve, and says plainly when it can’t get through.
+
 ## 0.5.2
 
 - **Big libraries are more than 2x faster.** Scrolling stays smooth in the list and the grid, however many books you have.

@@ -92,7 +92,7 @@ private fun ChoosingQuality() {
 
 private val madeUpSharing = Sharing(
     DiscordChoices(true, BadgeStyle.LIGHT, ProgressMode.CHAPTER, ThirdLine.CHAPTER, ButtonStyle.APP_ONLY, true, emptyList()),
-    DiscordStatus("Sample Listener", signingIn = false, needsSignIn = false, problem = null),
+    DiscordStatus("Sample Listener", signingIn = false, connecting = false, needsSignIn = false, problem = null),
 )
 
 @Composable
