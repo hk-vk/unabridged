@@ -343,16 +343,16 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             };
             library.listened = audible_listened(rt, client, &library.items);
             apply_audible_finished(rt, client, &mut library.items);
-            // Before sending: a mark Audible takes now is no longer pending,
-            // and the list read above doesn't have it yet.
+            // Before they are sent below: a mark Audible takes is no longer
+            // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
             let _ = write_json(&cache, &library);
             remember_account(&library.account_key);
-            send_pending_finished(rt, client, &library.account_key);
             send_pending_positions(rt, client, &library.account_key, &library.items);
             crate::local::merge(&mut library.items);
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
+            send_pending_finished_in_background(&library.account_key);
             Ok(library)
         }
         Err(error) => {
@@ -411,16 +411,16 @@ static FINISHED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn update_pending_finished(
     key: &str,
     change: impl FnOnce(&mut std::collections::BTreeMap<String, bool>),
-) {
+) -> anyhow::Result<()> {
     let _guard = FINISHED_LOCK.lock();
     let mut pending = pending_finished(key);
     change(&mut pending);
-    if let Ok(path) = pending_finished_path(key) {
-        if pending.is_empty() {
-            let _ = std::fs::remove_file(path);
-        } else {
-            let _ = write_json(&path, &pending);
-        }
+    let path = pending_finished_path(key)?;
+    if pending.is_empty() {
+        let _ = std::fs::remove_file(path);
+        Ok(())
+    } else {
+        write_json(&path, &pending)
     }
 }
 
@@ -434,21 +434,107 @@ fn apply_pending_finished(library: &mut Library) {
     }
 }
 
-/// Retries marks that failed to send earlier (offline, say).
-fn send_pending_finished(rt: &tokio::runtime::Runtime, client: &Audible, key: &str) {
+/// Held while a mark is sent and read back, so an older mark can't be sent
+/// again over a newer one.
+static FINISHED_SENDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks Audible accepted but didn't save. They wait for the next launch
+/// instead of being sent at every refresh.
+static UNSAVED_MARKS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether Audible turned the mark down for good, so sending it again is
+/// no use.
+pub(crate) fn mark_refused(error: &audible::Error) -> bool {
+    matches!(
+        error,
+        audible::Error::NotFound { .. }
+            | audible::Error::Api {
+                status: 400..=499,
+                ..
+            }
+    )
+}
+
+/// Sends a pending mark with `send`, unless a newer choice replaced it or it
+/// was already sent. It stays pending until Audible saves or refuses it.
+fn deliver_finished(
+    key: &str,
+    asin: &str,
+    finished: bool,
+    send: impl FnOnce() -> audible::Result<()>,
+) -> audible::Result<()> {
+    let _one_at_a_time = FINISHED_SENDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if pending_finished(key).get(asin) != Some(&finished) {
+        return Ok(());
+    }
+    let result = send();
+    if result.as_ref().map_or_else(mark_refused, |()| true) {
+        let _ = update_pending_finished(key, |pending| {
+            if pending.get(asin) == Some(&finished) {
+                pending.remove(asin);
+            }
+        });
+    }
+    result
+}
+
+/// Sends the marks that failed to send earlier (offline, say), away from the
+/// library's own loading.
+fn send_pending_finished_in_background(key: &str) {
+    if pending_finished(key).is_empty() {
+        return;
+    }
+    let key = key.to_owned();
+    std::thread::spawn(move || {
+        let sent = (|| -> anyhow::Result<()> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let _guard = rt.enter();
+            if let Some(client) = Audible::from_store(store()?, PROFILE)? {
+                send_pending_finished(&key, |asin, finished| {
+                    rt.block_on(client.set_finished(asin, finished))
+                });
+            }
+            Ok(())
+        })();
+        if let Err(error) = sent {
+            eprintln!("Could not send finished marks: {error}");
+        }
+    });
+}
+
+fn send_pending_finished(
+    key: &str,
+    mut send: impl FnMut(&audible::Asin, bool) -> audible::Result<()>,
+) {
     for (asin, finished) in pending_finished(key) {
         let Ok(parsed) = audible::Asin::new(asin.clone()) else {
-            update_pending_finished(key, |pending| {
+            let _ = update_pending_finished(key, |pending| {
                 pending.remove(&asin);
             });
             continue;
         };
-        if rt.block_on(client.set_finished(&parsed, finished)).is_ok() {
-            update_pending_finished(key, |pending| {
-                if pending.get(&asin) == Some(&finished) {
-                    pending.remove(&asin);
+        if UNSAVED_MARKS
+            .lock()
+            .is_ok_and(|unsaved| unsaved.contains(&asin))
+        {
+            continue;
+        }
+        match deliver_finished(key, &asin, finished, || send(&parsed, finished)) {
+            Ok(()) => {}
+            Err(error) if mark_refused(&error) => {}
+            // Accepted, but it never read back.
+            Err(audible::Error::Api { status: 200, .. }) => {
+                if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
+                    unsaved.insert(asin);
                 }
-            });
+            }
+            // Offline or signed out: the rest would fail the same way.
+            Err(_) => return,
         }
     }
 }
@@ -462,19 +548,19 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
     }
     update_pending_finished(key, |pending| {
         pending.insert(asin.to_string(), finished);
-    });
+    })?;
+    if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
+        unsaved.remove(asin.as_ref());
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     let _guard = rt.enter();
     let client = Audible::from_store(store()?, PROFILE)?
         .ok_or_else(|| anyhow::anyhow!("Sign in to sync finished books"))?;
-    rt.block_on(client.set_finished(asin, finished))?;
-    update_pending_finished(key, |pending| {
-        if pending.get(asin.as_ref()) == Some(&finished) {
-            pending.remove(asin.as_ref());
-        }
-    });
+    deliver_finished(key, asin.as_ref(), finished, || {
+        rt.block_on(client.set_finished(asin, finished))
+    })?;
     Ok(())
 }
 
@@ -1298,6 +1384,94 @@ mod tests {
         );
         library.mark_listened(&audible::Asin::new("B000000005").unwrap());
         assert_eq!(order(&library)[0], "B000000005");
+    }
+
+    fn refusal(status: u16) -> audible::Error {
+        audible::Error::Api {
+            status,
+            message: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_quick_undo_is_the_mark_audible_keeps() {
+        let key = "f1".repeat(32);
+        let choose = |finished: bool| {
+            update_pending_finished(&key, |pending| {
+                pending.insert("B000000001".into(), finished);
+            })
+            .unwrap();
+        };
+        let sent = std::sync::Mutex::new(Vec::new());
+        choose(true);
+        std::thread::scope(|scope| {
+            let (sending, started) = std::sync::mpsc::channel();
+            let (key, sent) = (&key, &sent);
+            scope.spawn(move || {
+                deliver_finished(key, "B000000001", true, || {
+                    sending.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    // Still resending when the undo is clicked.
+                    sent.lock().unwrap().push(true);
+                    Ok(())
+                })
+            });
+            started.recv().unwrap();
+            choose(false);
+            deliver_finished(key, "B000000001", false, || {
+                sent.lock().unwrap().push(false);
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert_eq!(*sent.lock().unwrap(), [true, false]);
+        assert!(pending_finished(&key).is_empty());
+
+        // A mark replaced while it waited its turn isn't sent at all.
+        choose(false);
+        deliver_finished(&key, "B000000001", true, || panic!("sent an old mark")).unwrap();
+        assert_eq!(pending_finished(&key).get("B000000001"), Some(&false));
+        let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
+    }
+
+    #[test]
+    fn waiting_marks_are_not_sent_forever() {
+        let key = "f2".repeat(32);
+        update_pending_finished(&key, |pending| {
+            pending.insert("B00000REFU".into(), true);
+            pending.insert("B00000UNSV".into(), true);
+        })
+        .unwrap();
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            send_pending_finished(&key, |asin, _| {
+                sent.push(asin.to_string());
+                Err(refusal(if asin.as_ref() == "B00000REFU" {
+                    400
+                } else {
+                    200
+                }))
+            });
+        }
+        assert_eq!(sent, ["B00000REFU", "B00000UNSV"]);
+        // The refused one is dropped; the other is kept for the next launch.
+        let waiting: Vec<_> = pending_finished(&key).into_keys().collect();
+        assert_eq!(waiting, ["B00000UNSV"]);
+
+        // Offline: everything waits, and the rest isn't tried.
+        update_pending_finished(&key, |pending| {
+            pending.clear();
+            pending.insert("B0000OFFL1".into(), true);
+            pending.insert("B0000OFFL2".into(), true);
+        })
+        .unwrap();
+        let mut tries = 0;
+        send_pending_finished(&key, |_, _| {
+            tries += 1;
+            Err(refusal(503))
+        });
+        assert_eq!((tries, pending_finished(&key).len()), (1, 2));
+        let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
     }
 
     #[test]
