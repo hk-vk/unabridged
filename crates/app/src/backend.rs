@@ -326,6 +326,26 @@ fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyhow::
     Ok(())
 }
 
+/// Held while an account's saved library changes.
+static LIBRARY_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Puts a mark Audible saved into the saved library, which opening the app
+/// offline shows until the next refresh.
+fn keep_finished(key: &str, asin: &str, finished: bool) -> anyhow::Result<()> {
+    let _file = LIBRARY_FILE.lock();
+    let path = account_directory(key)?.join("library.json");
+    let mut library = serde_json::from_slice::<Library>(&std::fs::read(&path)?)?;
+    if let Some(item) = library
+        .items
+        .iter_mut()
+        .find(|item| item.asin.as_ref() == asin)
+    {
+        crate::books::set_book_finished(item, finished);
+        write_json(&path, &library)?;
+    }
+    Ok(())
+}
+
 fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Result<Library> {
     use sha2::{Digest, Sha256};
     let credentials = rt.block_on(client.credentials());
@@ -346,7 +366,10 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             // Before they are sent below: a mark Audible takes is no longer
             // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
-            let _ = write_json(&cache, &library);
+            {
+                let _file = LIBRARY_FILE.lock();
+                let _ = write_json(&cache, &library);
+            }
             remember_account(&library.account_key);
             send_pending_positions(rt, client, &library.account_key, &library.items);
             crate::local::merge(&mut library.items);
@@ -471,6 +494,10 @@ fn deliver_finished(
         return Ok(());
     }
     let result = send();
+    if result.is_ok() {
+        // Without a saved library there is nothing to correct.
+        let _ = keep_finished(key, asin, finished);
+    }
     if result.as_ref().map_or_else(mark_refused, |()| true) {
         let _ = update_pending_finished(key, |pending| {
             if pending.get(asin) == Some(&finished) {
@@ -1431,6 +1458,37 @@ mod tests {
         choose(false);
         deliver_finished(&key, "B000000001", true, || panic!("sent an old mark")).unwrap();
         assert_eq!(pending_finished(&key).get("B000000001"), Some(&false));
+        let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
+    }
+
+    #[test]
+    fn a_saved_mark_is_there_when_the_app_opens_offline() {
+        let key = "f3".repeat(32);
+        let path = account_directory(&key).unwrap().join("library.json");
+        let library = Library {
+            items: vec![book("B000000001", 40.), book("B000000002", 10.)],
+            marketplace: String::new(),
+            account_key: key.clone(),
+            offline: false,
+            listened: Default::default(),
+        };
+        write_json(&path, &library).unwrap();
+        let saved = || {
+            let library: Library = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            library
+                .items
+                .iter()
+                .map(crate::books::book_finished)
+                .collect::<Vec<_>>()
+        };
+        for finished in [true, false] {
+            update_pending_finished(&key, |pending| {
+                pending.insert("B000000001".into(), finished);
+            })
+            .unwrap();
+            deliver_finished(&key, "B000000001", finished, || Ok(())).unwrap();
+            assert_eq!(saved(), [finished, false]);
+        }
         let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
     }
 
