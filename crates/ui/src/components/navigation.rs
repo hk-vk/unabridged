@@ -36,7 +36,7 @@ pub struct SidebarItem {
     selected: bool,
     trailing: Option<AnyElement>,
     focus_handle: Option<FocusHandle>,
-    arrow_nav: Option<(Vec<FocusHandle>, usize)>,
+    arrow_nav: Option<(std::rc::Rc<[FocusHandle]>, usize)>,
     on_click: Option<ClickHandler>,
 }
 
@@ -75,7 +75,7 @@ impl SidebarItem {
     }
 
     /// Wires Up/Down/Home/End focus movement across the sidebar's `handles`.
-    pub fn nav(mut self, handles: Vec<FocusHandle>, index: usize) -> Self {
+    pub fn nav(mut self, handles: std::rc::Rc<[FocusHandle]>, index: usize) -> Self {
         self.focus_handle = handles.get(index).cloned();
         self.arrow_nav = Some((handles, index));
         self

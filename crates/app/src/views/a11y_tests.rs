@@ -984,9 +984,58 @@ fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
             };
             let first = top(cx, 0);
             assert_eq!(top(cx, columns - 1), first, "{width} wide at {scale}x");
-            assert!(top(cx, columns) > first, "{width} wide at {scale}x");
+            // Rows are placed by the height a card is expected to have.
+            let card = cx.debug_bounds("grid-GRIDBOOK000").unwrap().size.height;
+            let gap = cx.update(|window, _| window.pixel_snap(px(26.)));
+            let next = top(cx, columns) - first - gap;
+            assert!(
+                (next - card).abs() < px(0.01),
+                "{width} wide at {scale}x: {next:?} for a card {card:?} high"
+            );
         }
     }
+}
+
+/// Only the books near the screen are built, until someone uses the keyboard.
+#[gpui::test]
+fn a_long_library_builds_the_books_near_the_screen(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let built = |cx: &mut VisualTestContext, index: usize| {
+        cx.debug_bounds(format!("grid-GRIDBOOK{index:03}").leak())
+            .is_some()
+    };
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..400)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            grid: true,
+            ..Default::default()
+        };
+        cx.notify();
+    });
+    cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
+    draw(cx);
+    assert!(built(cx, 0) && !built(cx, 200) && built(cx, 399));
+
+    // Scrolling builds the ones it reaches and drops the ones it left.
+    let all = shell.read_with(cx, |s, _| s.content_scroll().max_offset().y);
+    shell.update(cx, |s, cx| {
+        s.content_scroll().set_offset(point(px(0.), -all / 2.));
+        cx.notify();
+    });
+    draw(cx);
+    assert!(built(cx, 200) && !built(cx, 60));
+
+    // The arrow keys and Tab can go anywhere.
+    press_key(cx, "tab");
+    draw(cx);
+    assert!((0..400).all(|index| built(cx, index)));
 }
 
 /// A page lays out every cover, but only those near the screen are loaded.

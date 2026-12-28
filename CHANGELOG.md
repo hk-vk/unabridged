@@ -8,6 +8,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 - **The player bar stands out in dark mode.** Its shadow now falls over the covers behind it, instead of stopping at their edges.
 - **Big libraries use much less memory.** The cover grid now loads only the covers around where you are, instead of every cover you own.
+- **Big libraries scroll smoothly.** Lists and grids of books stay just as quick however many you have.
 
 ## 0.5.1
 

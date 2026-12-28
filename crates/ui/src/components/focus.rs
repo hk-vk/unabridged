@@ -1,5 +1,7 @@
 //! Shared keyboard focus, focus-ring styling and arrow-key navigation helpers.
 
+use std::rc::Rc;
+
 use gpui_kit::{
     App, BoxShadow, ElementId, FocusHandle, Hsla, KeyContext, KeyDownEvent, MouseButton, Role,
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, px,
@@ -82,13 +84,13 @@ pub fn nav_handles(
     count: usize,
     window: &mut Window,
     cx: &mut App,
-) -> Vec<FocusHandle> {
-    let state = window.use_keyed_state(id.into(), cx, |_, _| Vec::<FocusHandle>::new());
+) -> Rc<[FocusHandle]> {
+    let state = window.use_keyed_state(id.into(), cx, |_, _| Rc::<[FocusHandle]>::default());
     state.update(cx, |handles, cx| {
-        if handles.len() < count {
-            handles.resize_with(count, || cx.focus_handle());
-        } else if handles.len() > count {
-            handles.truncate(count);
+        if handles.len() != count {
+            let kept = handles.iter().take(count).cloned();
+            let added = (handles.len()..count).map(|_| cx.focus_handle());
+            *handles = kept.chain(added).collect();
         }
         handles.clone()
     })
@@ -187,10 +189,11 @@ pub trait AccessibleControlExt: StatefulInteractiveElement + Sized {
         }
     }
 
-    /// Wires arrow-key (plus Home/End) focus movement across `handles`.
+    /// Wires arrow-key (plus Home/End) focus movement across `handles`, which
+    /// every item shares: a copy each would take a long list's length squared.
     fn arrow_nav(
         self,
-        handles: Vec<FocusHandle>,
+        handles: Rc<[FocusHandle]>,
         index: usize,
         direction: NavDirection,
         wrap: bool,
