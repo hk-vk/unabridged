@@ -31,26 +31,26 @@ class PageBookTest {
 
     @Test
     fun `only a book that isn't here needs a connection`() {
-        assertEquals("Not on this phone. Plays over your connection.", words(away))
-        assertEquals("Not on this phone. It needs a connection to play.", words(away, online = false))
+        assertNull(words(away))
+        assertEquals("It needs a connection to play.", words(away, online = false))
         assertEquals("40%, 30 min left. It needs a connection to play.", words(away.copy(place = started), online = false))
         assertEquals("40%, 30 min left", words(here.copy(place = started), online = false))
-        assertEquals("On this phone.", words(here, online = false))
-        assertEquals("From your own files.", words(here.copy(audible = null)))
+        assertNull(words(here, online = false))
+        assertNull(words(here.copy(audible = null)))
     }
 
     @Test
     fun `says how a download is going until the book is here`() {
-        assertEquals("Downloading, 62%. You can listen meanwhile.", words(away.copy(place = started, download = Download.Running(0.62f))))
+        assertEquals("Downloading, 62%", words(away.copy(place = started, download = Download.Running(0.62f))))
         assertEquals("Download paused at 40%.", words(away.copy(download = Download.Paused(0.4f, null))))
         assertEquals(Problem.Busy.inWords(), words(away.copy(download = Download.Paused(0.4f, Problem.Busy))))
-        assertEquals("On this phone.", words(here.copy(download = Download.Done(1))))
+        assertNull(words(here.copy(download = Download.Done(1))))
     }
 
     @Test
     fun `a finished book says when, if that is known`() {
-        assertEquals("Finished. On this phone.", words(here.copy(place = Place(50 * MINUTE, 0, finished = true))))
-        assertEquals("Finished on 15 June 2023. Not on this phone.", words(away.copy(place = Place(50 * MINUTE, 1_686_830_400_000, finished = true))))
+        assertEquals("Finished.", words(here.copy(place = Place(50 * MINUTE, 0, finished = true))))
+        assertEquals("Finished on 15 June 2023.", words(away.copy(place = Place(50 * MINUTE, 1_686_830_400_000, finished = true))))
     }
 
     @Test

@@ -46,28 +46,28 @@ fun playLabel(book: Listing): String = when {
     else -> "Play"
 }
 
-/** Where the listener is, and where the book is. */
-fun whereWords(book: Listing, speed: Float, online: Boolean): String {
+/** Where the listener is, and anything that stands in the way of playing. Null when there is nothing to say. */
+fun whereWords(book: Listing, speed: Float, online: Boolean): String? {
     val here = book.book != null
     val download = book.download
     return when {
         !here && download != null -> comingWords(download, online)
-        book.finished -> finishedWords(book) + if (here) " On this phone." else " Not on this phone."
+        book.finished -> finishedWords(book)
         book.inProgress -> {
             val left = "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"
             if (here || online) left else "$left. It needs a connection to play."
         }
-        here -> if (book.audible == null) "From your own files." else "On this phone."
-        !online -> "Not on this phone. It needs a connection to play."
-        book.audible?.downloadable == false -> "Plays over your connection. Audible doesn’t let this one be downloaded."
-        else -> "Not on this phone. Plays over your connection."
+        here -> null
+        !online -> "It needs a connection to play."
+        book.audible?.downloadable == false -> "Audible doesn’t let this one be downloaded."
+        else -> null
     }
 }
 
 private fun comingWords(download: Download, online: Boolean): String = when (download) {
-    is Download.Waiting -> if (online) "Waiting to download. You can listen meanwhile." else "Downloads once you have a connection."
-    is Download.Running -> "Downloading, ${(download.fraction * 100).toInt()}%. You can listen meanwhile."
-    is Download.Preparing, is Download.Done -> "Downloaded. Getting it ready."
+    is Download.Waiting -> if (online) "Waiting to download" else "Downloads once you have a connection."
+    is Download.Running -> "Downloading, ${(download.fraction * 100).toInt()}%"
+    is Download.Preparing, is Download.Done -> "Getting it ready"
     is Download.Paused -> download.problem?.inWords() ?: "Download paused at ${(download.fraction * 100).toInt()}%."
 }
 

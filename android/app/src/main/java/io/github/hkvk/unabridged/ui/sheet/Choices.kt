@@ -57,7 +57,7 @@ fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, onChoose: (Int
 
 /** One thing to do, as a full-width row. */
 @Composable
-fun ActionRow(@DrawableRes icon: Int, label: String, note: String, colors: SheetColors, onClick: () -> Unit) = Row(
+fun ActionRow(@DrawableRes icon: Int, label: String, note: String?, colors: SheetColors, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 8.dp),
     Arrangement.spacedBy(16.dp),
     Alignment.CenterVertically,
@@ -65,6 +65,6 @@ fun ActionRow(@DrawableRes icon: Int, label: String, note: String, colors: Sheet
     Icon(icon, colors.text, 24.dp)
     Column {
         Text(label, Type.button, color = colors.text)
-        Text(note, Type.small, color = colors.text.copy(alpha = 0.72f))
+        if (note != null) Text(note, Type.small, color = colors.text.copy(alpha = 0.72f))
     }
 }

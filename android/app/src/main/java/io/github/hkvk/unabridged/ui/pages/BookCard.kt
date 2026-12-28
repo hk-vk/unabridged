@@ -112,7 +112,7 @@ fun BookCard(
             )
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.onField, maxLines = 1)
-                if (!onPhone) Text(downloadNote(book.download), Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1)
+                if (!onPhone) book.download?.let { Text(downloadNote(it), Type.time, color = colors.onField.copy(alpha = 0.84f), maxLines = 1) }
             }
         }
         val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)

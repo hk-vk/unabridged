@@ -74,10 +74,10 @@ fun MoreSheet(
     onRemoved: (() -> Unit)?,
 ) =
     SheetHost(state, "More", colors) {
-        if (onReadAlong != null) ActionRow(R.drawable.ic_chapters, "Read along", "Or scroll down in the player", colors, onReadAlong)
-        ActionRow(R.drawable.ic_bookmark_add, "Add bookmark", "Saves this moment on this phone", colors, onAddBookmark)
-        ActionRow(R.drawable.ic_bookmark, "Bookmarks", "The moments you saved", colors) { state.show(Sheet.Bookmarks) }
-        FinishedRow(isFinished, "Takes it off Continue listening", colors) {
+        if (onReadAlong != null) ActionRow(R.drawable.ic_read_along, "Read along", null, colors, onReadAlong)
+        ActionRow(R.drawable.ic_bookmark_add, "Add bookmark", null, colors, onAddBookmark)
+        ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors) { state.show(Sheet.Bookmarks) }
+        FinishedRow(isFinished, colors) {
             state.hide()
             onFinished(it)
         }
@@ -92,9 +92,9 @@ fun MoreSheet(
 
 /** Marks a book finished, or takes the mark back. */
 @Composable
-fun FinishedRow(isFinished: Boolean, note: String, colors: SheetColors, onMark: (Boolean) -> Unit) =
+fun FinishedRow(isFinished: Boolean, colors: SheetColors, onMark: (Boolean) -> Unit) =
     if (isFinished) ActionRow(R.drawable.ic_cancel, "Mark as unfinished", "Starts from the beginning next time", colors) { onMark(false) }
-    else ActionRow(R.drawable.ic_tick, "Mark as finished", note, colors) { onMark(true) }
+    else ActionRow(R.drawable.ic_tick, "Mark as finished", null, colors) { onMark(true) }
 
 @Composable
 fun LiveUpdatesOffSheet(state: SheetState, colors: SheetColors, onOpenSettings: () -> Unit) =

@@ -34,11 +34,6 @@ class Settings(private val context: Context) {
     )
     val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
 
-    private val _playingAlert = MutableStateFlow(saved.getBoolean("playingAlert", true))
-
-    /** Whether the playing book shows in the status bar. */
-    val playingAlert: StateFlow<Boolean> = _playingAlert.asStateFlow()
-
     var lastBookId: String?
         get() = saved.getString("lastBook", null)
         set(id) = saved.edit { putString("lastBook", id) }
@@ -70,11 +65,6 @@ class Settings(private val context: Context) {
             putString("libraryFilter", view.filter.name)
             putBoolean("libraryAsList", view.asList)
         }
-    }
-
-    fun setPlayingAlert(on: Boolean) {
-        _playingAlert.value = on
-        saved.edit { putBoolean("playingAlert", on) }
     }
 
     fun setSpeed(speed: Float) {

@@ -4,19 +4,16 @@ import android.content.res.AssetManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,25 +25,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.BuildConfig
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
-import io.github.hkvk.unabridged.audible.Account
-import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -54,7 +45,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The desktop app's. */
-private const val SPONSOR_URL = "https://github.com/sponsors/hk-vk"
 
 @Composable
 fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, sheet: SheetState) {
@@ -131,7 +121,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 BuildConfig.VERSION_NAME,
                 onWhatsNew = { motion.open(SettingsScreen.WhatsNew) },
                 onFeedback = { motion.open(SettingsScreen.Feedback) },
-                onSupport = { openInBrowser(context, SPONSOR_URL) },
+                onSupport = { sheet.show(Sheet.Support) },
                 onLicences = { motion.open(SettingsScreen.Licences) },
             )
         }
@@ -148,17 +138,12 @@ private fun rememberDownloadedBooks(app: UnabridgedApp): List<DownloadedBook> {
 @Composable
 private fun Notifications(app: UnabridgedApp) {
     val access = app.liveUpdates
-    val playing by app.settings.playingAlert.collectAsStateWithLifecycle()
     var sleepTimer by remember { mutableStateOf(access.isOn) }
-    var allowed by remember { mutableStateOf(access.notificationsOn) }
     LifecycleResumeEffect(Unit) {
         sleepTimer = access.isOn
-        allowed = access.notificationsOn
         onPauseOrDispose {}
     }
-    NotificationsGroup(sleepTimer, playing && allowed, access::openSettings) {
-        if (allowed) app.settings.setPlayingAlert(!playing) else access.openSettings()
-    }
+    NotificationsGroup(sleepTimer, access::openSettings)
 }
 
 @Composable

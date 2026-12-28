@@ -35,20 +35,20 @@ fun BookSheet(
     onItsPage: Boolean,
     hasPdf: Boolean,
     actions: BookActions,
-) = SheetHost(state, if (onItsPage) "More" else whereItIs(book), colors) {
+) = SheetHost(state, if (onItsPage) "More" else book.download?.takeIf { book.book == null }?.let(::downloadNote) ?: "Book", colors) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (!onItsPage) {
             About(book, colors)
             PlayRow(state, book, colors, actions)
         }
-        ActionRow(R.drawable.ic_bookmark, "Bookmarks", "The moments you saved", colors) { state.showAbout(book.id, Sheet.BookmarksOf) }
+        ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors) { state.showAbout(book.id, Sheet.BookmarksOf) }
         val isFinished = remember { book.finished }
-        FinishedRow(isFinished, if (book.inProgress) "Takes it off Continue listening" else "Shows it with your finished books", colors) {
+        FinishedRow(isFinished, colors) {
             state.hide()
             actions.markFinished(book.id, book.lengthMs, it)
         }
         if (hasPdf) {
-            ActionRow(R.drawable.ic_library, "Companion PDF", "Extras that come with the audiobook", colors) {
+            ActionRow(R.drawable.ic_library, "Companion PDF", null, colors) {
                 state.hide()
                 actions.openPdf(book)
             }
@@ -56,12 +56,6 @@ fun BookSheet(
         if (!onItsPage) DownloadRow(book, colors, actions)
         RemoveRow(state, book, colors, actions)
     }
-}
-
-private fun whereItIs(book: Listing): String = when {
-    book.book == null -> downloadNote(book.download)
-    book.audible == null -> "From your own files"
-    else -> "On this phone"
 }
 
 @Composable
@@ -82,10 +76,9 @@ private fun About(book: Listing, colors: SheetColors) {
 @Composable
 private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actions: BookActions) {
     val download = book.download.takeIf { book.book == null }
-    if (actions.opening == book.id) return ActionRow(R.drawable.ic_headphones, "Getting ready to play", "This takes a few seconds", colors) {}
+    if (actions.opening == book.id) return ActionRow(R.drawable.ic_headphones, "Getting ready to play", null, colors) {}
     if (download is Download.Preparing || download is Download.Done) return
-    val note = if (book.book == null) "Needs a connection while you listen" else "From where you left it"
-    ActionRow(R.drawable.ic_headphones, "Play now", note, colors) {
+    ActionRow(R.drawable.ic_headphones, "Play now", null, colors) {
         actions.play(book) { plays ->
             state.hide()
             if (plays) actions.showPlayer()
@@ -97,10 +90,10 @@ private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actio
 private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions) {
     if (book.book != null || book.audible?.downloadable != true) return
     when (book.download) {
-        null -> ActionRow(R.drawable.ic_download, "Download", "Then it plays without a connection", colors) { actions.download(book) }
-        is Download.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", "From where it stopped", colors) { actions.download(book) }
+        null -> ActionRow(R.drawable.ic_download, "Download", null, colors) { actions.download(book) }
+        is Download.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", null, colors) { actions.download(book) }
         is Download.Waiting, is Download.Running ->
-            ActionRow(R.drawable.ic_pause, "Pause", "Keeps what has been downloaded", colors) { actions.pauseDownload(book) }
+            ActionRow(R.drawable.ic_pause, "Pause", null, colors) { actions.pauseDownload(book) }
         is Download.Preparing, is Download.Done -> Unit
     }
 }

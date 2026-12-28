@@ -28,10 +28,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val ID = 2001
+private const val CHANNEL = "sleep"
 private const val MINUTE_MS = 60_000L
 
 /**
- * Shows the sleep timer, or else the playing book, outside the app. On Android 16 and up it asks to be a
+ * Shows the sleep timer outside the app. On Android 16 and up it asks to be a
  * Live Update, which the system shows as a chip in the status bar. Before that
  * it is a plain notification.
  */
@@ -47,28 +49,21 @@ class SleepAlert(
     /** The open book's cover, by the book's id. */
     private var cover: Pair<String, Bitmap?>? = null
 
-    /** Swiped away, so it stays away until the next timer, or the next time a book plays. */
-    private var dismissed: AlertKind? = null
+    /** Swiped away, so it stays away until the next timer. */
+    private var dismissed = false
 
     fun start(scope: CoroutineScope) {
         // Left over if the app was killed while it was up.
-        AlertKind.entries.forEach { manager.cancel(it.id) }
+        manager.cancel(ID)
         manager.createNotificationChannel(
-            NotificationChannelCompat.Builder(AlertKind.Sleep.channel, NotificationManagerCompat.IMPORTANCE_LOW)
+            NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                 .setName("Sleep timer")
                 .setDescription("The time left, with buttons to add time or turn it off")
                 .setShowBadge(false)
                 .build(),
         )
-        manager.createNotificationChannel(
-            NotificationChannelCompat.Builder(AlertKind.Playing.channel, NotificationManagerCompat.IMPORTANCE_LOW)
-                .setName("Playing book")
-                .setDescription("The chapter and the time left in it, while a book plays")
-                .setShowBadge(false)
-                .build(),
-        )
         scope.launch {
-            combine(playback.now, playback.seeks, playback.sleep.state, settings.speed, settings.playingAlert) { _, _, _, _, _ -> }
+            combine(playback.now, playback.seeks, playback.sleep.state, settings.speed) { _, _, _, _ -> }
                 .collectLatest {
                     refresh()
                     // The system counts the time down by itself, but not the bar.
@@ -81,7 +76,7 @@ class SleepAlert(
     }
 
     fun dismiss() {
-        dismissed = shown?.kind
+        dismissed = true
         shown = null
     }
 
@@ -90,11 +85,13 @@ class SleepAlert(
     private suspend fun refresh() {
         val content = content()
         val picture = if (content == null) null else coverOfOpenBook()
-        if (content?.kind != dismissed) dismissed = null
-        shown?.kind?.let { if (it != content?.kind) manager.cancel(it.id) }
-        val fresh = content?.takeIf { it.kind != dismissed }
-        if (fresh != null && fresh != shown) manager.notify(fresh.kind.id, build(fresh, picture))
-        shown = fresh
+        if (content == null) {
+            dismissed = false
+            if (shown != null) manager.cancel(ID)
+        } else if (!dismissed && content != shown) {
+            manager.notify(ID, build(content, picture))
+        }
+        shown = content
     }
 
     private fun content(): SleepAlertContent? {
@@ -106,10 +103,9 @@ class SleepAlert(
         } else {
             ((now.chapter.endMs - playback.positionMs) / speed).toLong() to ((now.chapter.endMs - now.chapter.startMs) / speed).toLong()
         }
-        val clock = System.currentTimeMillis()
-        val content = sleepAlertContent(sleep, left, full, now.playing, clock) { DateFormat.getTimeFormat(context).format(Date(it)) }
-            ?: playingAlertContent(now.chapter.title, left, full, clock).takeIf { now.playing && !now.loading && settings.playingAlert.value }
-        return content?.copy(book = now.book.title, chapter = now.chapter.title)
+        return sleepAlertContent(sleep, left, full, now.playing, System.currentTimeMillis()) {
+            DateFormat.getTimeFormat(context).format(Date(it))
+        }?.copy(book = now.book.title, chapter = now.chapter.title)
     }
 
     private suspend fun coverOfOpenBook(): Bitmap? {
@@ -123,13 +119,13 @@ class SleepAlert(
     private fun build(content: SleepAlertContent, picture: Bitmap?): Notification {
         val brand = context.getColor(R.color.brand)
         val open = Intent(context, MainActivity::class.java).setAction(MainActivity.OPEN_PLAYER)
-        val builder = NotificationCompat.Builder(context, content.kind.channel)
+        val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(brand)
             .setLargeIcon(picture)
             .setSubText(content.book)
             .setContentTitle(content.title)
-            .setContentText(listOf(content.text, content.chapter).filter { it.isNotEmpty() && it != content.title }.joinToString("\n"))
+            .setContentText(listOf(content.text, content.chapter).filter { it.isNotEmpty() }.joinToString("\n"))
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .setDeleteIntent(SleepAlertActions.intent(context, SleepAlertAction.Dismiss))
             .setOngoing(true)
@@ -146,13 +142,16 @@ class SleepAlert(
             builder.setStyle(
                 NotificationCompat.ProgressStyle()
                     .addProgressSegment(NotificationCompat.ProgressStyle.Segment(100).setColor(brand))
-                    .setProgressTrackerIcon(IconCompat.createWithResource(context, if (content.kind == AlertKind.Sleep) R.drawable.ic_moon_filled else R.drawable.ic_notification))
+                    .setProgressTrackerIcon(IconCompat.createWithResource(context, R.drawable.ic_moon_filled))
                     .setProgress(content.passed),
             )
         } else {
             builder.setProgress(100, content.passed, false)
         }
-        content.buttons.forEach { builder.addAction(0, it.label, SleepAlertActions.intent(context, it)) }
+        if (content.canAddTime) {
+            builder.addAction(0, "Add $ADD_TIME_MINUTES min", SleepAlertActions.intent(context, SleepAlertAction.AddTime))
+        }
+        builder.addAction(0, "Turn off", SleepAlertActions.intent(context, SleepAlertAction.TurnOff))
         return builder.build()
     }
 }

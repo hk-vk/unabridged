@@ -155,9 +155,8 @@ fun DownloadsGroup(
 
 /** The phone itself holds the switch for the sleep timer, so that row leads there. */
 @Composable
-fun NotificationsGroup(sleepTimer: Boolean, playing: Boolean, onSleepTimer: () -> Unit, onPlaying: () -> Unit) = SettingsGroup("Notifications", listOf(
+fun NotificationsGroup(sleepTimer: Boolean, onSleepTimer: () -> Unit) = SettingsGroup("Notifications", listOf(
     { SwitchRow(R.drawable.ic_moon, "Sleep timer in the status bar", sleepTimer, "Opens your phone’s settings", onSleepTimer) },
-    { SwitchRow(R.drawable.ic_headphones, "Playing book in the status bar", playing, onClick = onPlaying) },
 ))
 
 @Composable

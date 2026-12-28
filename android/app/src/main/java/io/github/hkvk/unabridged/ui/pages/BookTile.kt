@@ -51,7 +51,7 @@ fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, 
 
 /** "44%, 6 hr 12 min left", or the length of a book not started. */
 fun progressNote(book: Listing, speed: Float): String = when {
-    book.book == null -> downloadNote(book.download)
+    book.book == null && book.download != null -> downloadNote(book.download)
     book.finished -> "Finished"
     !book.inProgress -> spokenTime((book.lengthMs / speed).roundToLong())
     else -> "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"

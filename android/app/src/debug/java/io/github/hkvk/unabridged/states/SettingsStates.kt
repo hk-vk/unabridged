@@ -60,7 +60,6 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
     var look by remember { mutableStateOf(ReadingLook()) }
     var wifiOnly by remember { mutableStateOf(true) }
     var sleepTimer by remember { mutableStateOf(true) }
-    var playing by remember { mutableStateOf(false) }
     val context = LocalContext.current
     LazyColumn(contentPadding = inside) {
         item { SettingsTitle("Settings") {} }
@@ -68,7 +67,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { AppearanceGroup(appearance) { appearance = it } }
         item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
-        item { NotificationsGroup(sleepTimer, playing, { sleepTimer = !sleepTimer }) { playing = !playing } }
+        item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { AboutGroup("0.1.0", {}, {}, {}, {}) }
     }
 }

@@ -21,9 +21,8 @@ import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.pressable
 
-/** Where a book from the account is, in a few words. */
-fun downloadNote(download: Download?): String = when (download) {
-    null -> "Not on this phone"
+/** How a download is going, in a few words. */
+fun downloadNote(download: Download): String = when (download) {
     is Download.Waiting -> "Waiting to download"
     is Download.Running -> "Downloading ${(download.fraction * 100).toInt()}%"
     is Download.Preparing, is Download.Done -> "Getting ready"

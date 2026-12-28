@@ -55,7 +55,9 @@ fun Listen(book: Listing, moment: BookMoment, does: BookPageActions) = Column(
                 Box(Modifier.fillMaxWidth(done).height(4.dp).background(colors.accent, CircleShape))
             }
         }
-        Text(whereWords(book, moment.speed, moment.online), Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), colors.soft)
+        whereWords(book, moment.speed, moment.online)?.let {
+            Text(it, Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), colors.soft)
+        }
     }
 }
 

@@ -25,6 +25,7 @@ import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SignOutSheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
+import io.github.hkvk.unabridged.ui.sheet.SupportSheet
 import io.github.hkvk.unabridged.ui.sheet.ViewSheet
 import io.github.hkvk.unabridged.ui.sheet.forSheet
 
@@ -57,6 +58,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val book = remember(state.about) { app.shelf.value?.books?.find { it.id == state.about } } ?: return
             return RemoveDownloadSheet(state, book.title, pageColors) { actions.removeDownload(book) }
         }
+        Sheet.Support -> return SupportSheet(state, pageColors)
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
         Sheet.Book -> return AboutBook(app, stage, pageColors, actions)
         Sheet.BookmarksOf -> return Bookmarks(app, stage, state.about, pageColors, actions)

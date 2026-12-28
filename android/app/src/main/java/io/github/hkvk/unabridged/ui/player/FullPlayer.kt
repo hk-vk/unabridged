@@ -104,6 +104,7 @@ fun FullPlayer(
                 onSpeed = { sheet.show(Sheet.Speed) },
                 onSleep = { sheet.show(Sheet.Sleep) },
                 onChapters = { sheet.show(Sheet.Chapters) },
+                onReadAlong = if (layout.sideBySide) null else ({ motion.go(READING) }),
                 Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
                     .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
             )
