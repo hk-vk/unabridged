@@ -24,7 +24,7 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 /** Where a book from the account is, in a few words. */
 fun downloadNote(download: Download?): String = when (download) {
     null -> "Not on this phone"
-    Download.Waiting -> "Waiting to download"
+    is Download.Waiting -> "Waiting to download"
     is Download.Running -> "Downloading ${(download.fraction * 100).toInt()}%"
     is Download.Preparing, is Download.Done -> "Getting ready"
     is Download.Paused -> if (download.problem == null) "Download paused" else "Download stopped"
@@ -34,7 +34,7 @@ fun downloadNote(download: Download?): String = when (download) {
 @Composable
 fun DownloadButton(book: Listing, colors: BookColors, actions: BookActions, modifier: Modifier = Modifier) {
     val download = book.download
-    val coming = download == Download.Waiting || download is Download.Running
+    val coming = download is Download.Waiting || download is Download.Running
     val label = (if (coming) "Pause download of " else "Download ") + book.title
     val circle = Modifier.size(60.dp).background(colors.light, CircleShape)
     val ready = download is Download.Preparing || download is Download.Done
@@ -45,10 +45,11 @@ fun DownloadButton(book: Listing, colors: BookColors, actions: BookActions, modi
     ) {
         Canvas(Modifier.fillMaxSize().padding(5.dp)) {
             val fraction = when (download) {
+                is Download.Waiting -> download.fraction
                 is Download.Running -> download.fraction
                 is Download.Paused -> download.fraction
                 is Download.Preparing, is Download.Done -> 1f
-                Download.Waiting, null -> return@Canvas
+                null -> return@Canvas
             }
             val line = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
             drawArc(colors.deep.copy(alpha = 0.2f), 0f, 360f, false, style = line)

@@ -7,6 +7,13 @@ data class Store(val code: String, val name: String)
 
 internal fun BridgeStore.toStore() = Store(code, name)
 
+/** The first of [countries] that has a store. They are ISO codes, best guess first. */
+internal fun storeFor(countries: List<String?>, stores: List<Store>): Store =
+    countries.firstNotNullOfOrNull { country ->
+        val code = country?.lowercase().let { if (it == "gb") "uk" else it }
+        stores.find { it.code == code }
+    } ?: stores.first()
+
 sealed interface Account {
     /** Still finding out, or signing out. */
     data object Loading : Account

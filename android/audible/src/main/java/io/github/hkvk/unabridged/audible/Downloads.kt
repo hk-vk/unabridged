@@ -43,7 +43,8 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         val done = files.filter { it.extension == "m4b" }.associate { it.nameWithoutExtension to Download.Done(it.length()) }
         wanted.value = saved - done.keys
         _all.value = done + wanted.value.mapValues { (asin, book) ->
-            if (jobs.isScheduled(asin)) Download.Waiting else Download.Paused(fractionOf(asin, book, files), book.problem)
+            val fetched = files.filter { it.name.startsWith("$asin.") }.maxOfOrNull(File::length) ?: 0
+            book.restored(fetched, jobs.isScheduled(asin))
         }
         this@Downloads.shelf = shelf
     }
@@ -62,7 +63,7 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         if (shelf == null || _all.value[asin].let { it != null && it !is Download.Paused }) return
         val total = wanted.value[asin]?.totalBytes ?: 0
         remember { it + (asin to Wanted(book.title, total)) }
-        set(asin, Download.Waiting)
+        wait(asin)
         if (!jobs.schedule(book, wifiOnly)) pause(asin, Problem.Other)
     }
 
@@ -102,7 +103,7 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
     /** Android stopped the job. True when it should start it again. */
     internal fun stopped(asin: String, byListener: Boolean): Boolean {
         if (_all.value[asin].let { it == null || it is Download.Paused || it is Download.Done }) return false
-        if (byListener) pause(asin, null) else set(asin, Download.Waiting)
+        if (byListener) pause(asin, null) else wait(asin)
         return !byListener
     }
 
@@ -117,21 +118,35 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
             withContext(Dispatchers.IO) { shelf.keep(asin, contents) }
         } catch (error: AudibleException) {
             // The book can be whole even so, when only its chapters didn't come.
-            if (!shelf.file(asin).exists()) {
-                if (error.problem != Problem.Offline) pause(asin, error.problem) else set(asin, Download.Waiting)
-                return error.problem == Problem.Offline
-            }
+            if (!shelf.file(asin).exists()) return failed(asin, error.problem)
         }
         remember { it - asin }
         set(asin, Download.Done(shelf.file(asin).length()))
         return false
     }
 
+    /** True when it is worth trying again later. */
+    private fun failed(asin: String, problem: Problem): Boolean {
+        val book = wanted.value[asin]
+        // A pause may have come just before.
+        if (book == null || _all.value[asin] is Download.Paused) return false
+        val again = book.toTryAgain(problem)
+        if (again == null) {
+            pause(asin, problem)
+            return false
+        }
+        if (again != book) remember { it + (asin to again) }
+        wait(asin)
+        return true
+    }
+
     private inner class Progress(private val asin: String) : DownloadProgress {
         override fun moved(step: DownloadStep, done: ULong, total: ULong) {
             val fraction = if (total == 0uL) 0f else (done.toDouble() / total.toDouble()).toFloat()
-            if (step == DownloadStep.DOWNLOADING && wanted.value[asin]?.totalBytes != total.toLong()) {
-                remember { all -> all[asin]?.let { all + (asin to it.copy(totalBytes = total.toLong())) } ?: all }
+            if (step == DownloadStep.DOWNLOADING) {
+                val book = wanted.value[asin] ?: return
+                fun moving(book: Wanted) = book.copy(totalBytes = total.toLong(), busyTries = 0)
+                if (moving(book) != book) remember { all -> all[asin]?.let { all + (asin to moving(it)) } ?: all }
             }
             _all.update { all ->
                 // A pause may already have come in between.
@@ -141,8 +156,10 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         }
     }
 
+    private fun wait(asin: String) = set(asin, Download.Waiting(fractionOf(_all.value[asin])))
+
     private fun pause(asin: String, problem: Problem?) {
-        remember { all -> all[asin]?.let { all + (asin to it.copy(problem = problem)) } ?: all }
+        remember { all -> all[asin]?.let { all + (asin to it.copy(problem = problem, busyTries = 0)) } ?: all }
         set(asin, Download.Paused(fractionOf(_all.value[asin]), problem))
     }
 
@@ -153,17 +170,4 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
         val shelf = shelf ?: return
         scope.launch(disk) { if (this@Downloads.shelf === shelf) shelf.downloads.write(wanted.value) }
     }
-}
-
-private fun fractionOf(download: Download?): Float = when (download) {
-    is Download.Running -> download.fraction
-    is Download.Preparing -> 1f
-    is Download.Paused -> download.fraction
-    is Download.Waiting, is Download.Done, null -> 0f
-}
-
-/** How much of the file is there after the app was closed. */
-private fun fractionOf(asin: String, book: Wanted, files: List<File>): Float {
-    val have = files.filter { it.name.startsWith("$asin.") }.maxOfOrNull(File::length) ?: 0
-    return if (book.totalBytes <= 0) 0f else (have.toFloat() / book.totalBytes).coerceIn(0f, 1f)
 }

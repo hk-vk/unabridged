@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.telephony.TelephonyManager
+import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import io.github.hkvk.unabridged.audible.bridge.BridgeException
@@ -63,10 +64,7 @@ class Audible internal constructor(
         get() {
             val telephony = phone.getSystemService(TelephonyManager::class.java)
             val countries = listOf(telephony?.networkCountryIso, telephony?.simCountryIso, Locale.getDefault().country)
-            return countries.firstNotNullOfOrNull { country ->
-                val code = country?.lowercase().let { if (it == "gb") "uk" else it }
-                stores.find { it.code == code }
-            } ?: stores.first()
+            return storeFor(countries, stores)
         }
 
     init {
@@ -128,10 +126,18 @@ class Audible internal constructor(
         }
     }
 
-    /** What a player needs for [book]. Comes from the phone when it was asked for or downloaded before. */
+    /**
+     * What a player needs for [book]. Comes from the phone when it was asked for
+     * or downloaded before. A downloaded book whose chapters can't be had now is
+     * one long chapter.
+     */
     suspend fun playable(book: AudibleBook): Playable {
         val shelf = signedIn ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
-        val contents = shelf.contents(book.asin)
+        val contents = try {
+            shelf.contents(book.asin)
+        } catch (error: AudibleException) {
+            Contents(shelf.lengthOnPhone(book.asin) ?: throw error, emptyList())
+        }
         val chapters = contents.chapters.ifEmpty { listOf(AudibleChapter(book.title, 0, contents.lengthMs)) }
         return Playable(uriOf(book.asin), contents.lengthMs, chapters)
     }
@@ -211,6 +217,12 @@ class Audible internal constructor(
         @SuppressLint("StaticFieldLeak")
         @Volatile
         private var instance: Audible? = null
+
+        /** Makes [audible] the one [get] returns. */
+        @VisibleForTesting
+        internal fun use(audible: Audible) {
+            instance = audible
+        }
 
         fun get(context: Context): Audible = instance ?: synchronized(this) {
             instance ?: with(context.applicationContext) {

@@ -38,7 +38,7 @@ fun AccountBookSheet(state: SheetState, book: Listing, colors: SheetColors, acti
     when (book.download) {
         null -> ActionRow(R.drawable.ic_download, "Download", "Then it plays without a connection", colors) { actions.download(book) }
         is Download.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", "From where it stopped", colors) { actions.download(book) }
-        Download.Waiting, is Download.Running ->
+        is Download.Waiting, is Download.Running ->
             ActionRow(R.drawable.ic_pause, "Pause", "Keeps what has been downloaded", colors) { actions.pauseDownload(book) }
         is Download.Preparing, is Download.Done -> Unit
     }

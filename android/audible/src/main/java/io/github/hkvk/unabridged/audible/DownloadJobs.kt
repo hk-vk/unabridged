@@ -6,12 +6,16 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.os.PersistableBundle
+import androidx.annotation.RequiresApi
 
 internal const val ASIN = "asin"
 internal const val TITLE = "title"
 
 /** Audible's usual 128 kbit/s. */
 private const val BYTES_PER_MS = 16
+
+/** Each try waits this much longer than the last. */
+private const val TRY_AGAIN_MS = 30_000L
 
 /** Asks Android to run downloads, one job for each book. */
 internal class DownloadJobs(private val context: Context) {
@@ -28,21 +32,23 @@ internal class DownloadJobs(private val context: Context) {
      */
     fun schedule(book: AudibleBook, wifiOnly: Boolean): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            scheduler.schedule(job(book, wifiOnly).setUserInitiated(true).build()) == JobScheduler.RESULT_SUCCESS ||
+            scheduler.schedule(transfer(book, wifiOnly)) == JobScheduler.RESULT_SUCCESS ||
             scheduler.schedule(job(book, wifiOnly).build()) == JobScheduler.RESULT_SUCCESS
+
+    /** Only this kind says how large it is: Android never starts an ordinary job it thinks can't finish in ten minutes. */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun transfer(book: AudibleBook, wifiOnly: Boolean): JobInfo =
+        job(book, wifiOnly).setUserInitiated(true).setEstimatedNetworkBytes(book.lengthMs * BYTES_PER_MS, 0).build()
 
     private fun job(book: AudibleBook, wifiOnly: Boolean): JobInfo.Builder {
         val about = PersistableBundle().apply {
             putString(ASIN, book.asin)
             putString(TITLE, book.title)
         }
-        val job = JobInfo.Builder(idOf(book.asin), ComponentName(context, DownloadJob::class.java))
+        return JobInfo.Builder(idOf(book.asin), ComponentName(context, DownloadJob::class.java))
             .setExtras(about)
             .setRequiredNetworkType(if (wifiOnly) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            job.setEstimatedNetworkBytes(book.lengthMs * BYTES_PER_MS, 0)
-        }
-        return job
+            .setBackoffCriteria(TRY_AGAIN_MS, JobInfo.BACKOFF_POLICY_LINEAR)
     }
 }
 

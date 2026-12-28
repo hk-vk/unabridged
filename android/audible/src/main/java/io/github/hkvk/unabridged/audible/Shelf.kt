@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.audible
 
+import android.media.MediaMetadataRetriever
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,6 +22,20 @@ internal class Shelf(val account: BridgeAccount, private val folder: File) {
     /** From the phone when it was asked for before, as the chapters of a book don't change. */
     suspend fun contents(asin: String): Contents = withContext(Dispatchers.IO) {
         savedContents(asin).read() ?: keep(asin, bridged { account.contents(asin) })
+    }
+
+    /** The length the downloaded file itself gives, or null without one. */
+    suspend fun lengthOnPhone(asin: String): Long? = withContext(Dispatchers.IO) {
+        val file = file(asin).takeIf(File::exists) ?: return@withContext null
+        val reader = MediaMetadataRetriever()
+        try {
+            reader.setDataSource(file.path)
+            reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+        } catch (_: RuntimeException) {
+            null
+        } finally {
+            reader.release()
+        }
     }
 
     fun keep(asin: String, contents: BridgeContents): Contents =

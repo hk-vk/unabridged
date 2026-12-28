@@ -10,7 +10,10 @@ import kotlinx.serialization.json.Json
 
 private val json = Json { ignoreUnknownKeys = true }
 
-/** One value kept in a file. A write either lands whole or leaves the old file as it was. */
+/**
+ * One value kept in a file. A write either lands whole or leaves the old file
+ * as it was, which is what happens on a full phone.
+ */
 internal class SavedJson<T>(private val file: File, private val serializer: KSerializer<T>) {
     fun read(): T? = try {
         json.decodeFromString(serializer, file.readText())
@@ -21,9 +24,13 @@ internal class SavedJson<T>(private val file: File, private val serializer: KSer
     }
 
     fun write(value: T) {
-        file.parentFile?.mkdirs()
         val draft = File(file.path + ".new")
-        draft.writeText(json.encodeToString(serializer, value))
-        Files.move(draft.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        try {
+            file.parentFile?.mkdirs()
+            draft.writeText(json.encodeToString(serializer, value))
+            Files.move(draft.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            draft.delete()
+        }
     }
 }

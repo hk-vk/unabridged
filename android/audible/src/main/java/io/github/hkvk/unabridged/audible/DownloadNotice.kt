@@ -34,7 +34,7 @@ internal class DownloadNotice(private val context: Context, private val asin: St
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp())
-            .addAction(pause())
+            .apply { if (download !is Download.Preparing) addAction(pause()) }
             .build()
     }
 

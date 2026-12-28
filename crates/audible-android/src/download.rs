@@ -4,6 +4,7 @@
 //! way there is `<asin>.<mark>.aaxc`, or the same with `.part`; the mark stands
 //! for the exact file and key, so a download only ever goes on with its own.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,33 +57,38 @@ pub async fn remove_download(directory: String, asin: String) -> Result<(), Brid
     run(async move {
         let asin = Asin::new(asin)?;
         let _finishing = FINISHING.lock().await;
-        remove_files(Path::new(&directory), &asin, |_| false).await
+        remove_files(Path::new(&directory), &asin, |_| false).await?;
+        Ok(())
     })
     .await
 }
 
-/// Deletes `asin`'s files, apart from the names `keep` picks.
+/// Deletes `asin`'s files, apart from the names `keep` picks. Returns how many
+/// bytes that freed.
 async fn remove_files(
     directory: &Path,
     asin: &Asin,
     keep: impl Fn(&str) -> bool,
-) -> Result<(), BridgeError> {
+) -> Result<u64, BridgeError> {
+    let mut freed = 0;
     let prefix = format!("{asin}.");
     let mut entries = match fs::read_dir(directory).await {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(audible::Error::from(error).into()),
     };
     while let Some(entry) = entries.next_entry().await.map_err(audible::Error::from)? {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with(&prefix) && !keep(&name) {
+            let size = length(&entry.path()).await;
             fs::remove_file(entry.path())
                 .await
                 .map_err(audible::Error::from)?;
+            freed += size;
         }
     }
-    Ok(())
+    Ok(freed)
 }
 
 /// Downloads `asin` to `directory`, going on from where an earlier try
@@ -106,7 +112,7 @@ pub(crate) async fn download(
         .unwrap_or(0);
     let fetched = directory.join(format!("{asin}.{}.aaxc", mark(&license.drm, size)));
     let part = Downloader::part_path(&fetched);
-    {
+    let freed = {
         let _finishing = FINISHING.lock().await;
         if is_finished(&output).await {
             return Ok(Some(license));
@@ -114,8 +120,9 @@ pub(crate) async fn download(
         remove_files(directory, asin, |name| {
             [&fetched, &part].iter().any(|file| file.ends_with(name))
         })
-        .await?;
-    }
+        .await?
+    };
+    let free_bytes = free_bytes + freed;
     let have = length(&fetched).await.max(length(&part).await);
     let copy = match license.drm {
         ContentDrm::Aaxc(_) => size,
@@ -171,10 +178,19 @@ async fn finish(
         ContentDrm::None => fs::rename(fetched, output).await?,
         ContentDrm::Aaxc(key) => {
             // Writes beside `output` and moves it there when it is whole.
-            NativeDecrypter
+            let made = NativeDecrypter
                 .decrypt(fetched, output, &key, Some(report))
-                .await?;
-            fs::remove_file(fetched).await?;
+                .await;
+            if made.is_err() {
+                fs::remove_file(output.with_extension("m4b.tmp")).await.ok();
+            }
+            // A damaged file would fail the same way every time, so it is
+            // fetched again. One there was no room to convert is fine.
+            if !matches!(&made, Err(audible::Error::Io(error)) if error.kind() != ErrorKind::UnexpectedEof)
+            {
+                fs::remove_file(fetched).await?;
+            }
+            made?;
         }
     }
     Ok(())
@@ -324,6 +340,40 @@ mod tests {
         let full = start(&account, books.path(), SPARE_BYTES, Arc::default()).await;
         assert!(matches!(full, Err(BridgeError::NoSpace(_))));
         assert!(names(books.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_file_is_fetched_again() {
+        let server = MockServer::start().await;
+        let account = account(&server).await;
+        let books = tempfile::tempdir().unwrap();
+        let license = account.license_for_test(ASIN).await;
+        let mark = mark(&license.drm, encrypted().len() as u64);
+        let fetched = books.path().join(format!("{ASIN}.{mark}.aaxc"));
+        std::fs::write(fetched, "not a book").unwrap();
+        let damaged = start(&account, books.path(), PLENTY, Arc::default()).await;
+        assert!(matches!(damaged, Err(BridgeError::Other(_))));
+        assert!(names(books.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_a_stopped_conversion_left_counts_as_room() {
+        let server = MockServer::start().await;
+        let account = account(&server).await;
+        let books = tempfile::tempdir().unwrap();
+        let license = account.license_for_test(ASIN).await;
+        let size = encrypted().len() as u64;
+        let mark = mark(&license.drm, size);
+        std::fs::write(
+            books.path().join(format!("{ASIN}.{mark}.aaxc")),
+            encrypted(),
+        )
+        .unwrap();
+        std::fs::write(books.path().join(format!("{ASIN}.m4b.tmp")), encrypted()).unwrap();
+        start(&account, books.path(), SPARE_BYTES, Arc::default())
+            .await
+            .unwrap();
+        assert_eq!(names(books.path()), [format!("{ASIN}.m4b")]);
     }
 
     #[tokio::test]

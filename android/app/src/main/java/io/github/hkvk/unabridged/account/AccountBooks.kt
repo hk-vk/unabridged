@@ -9,8 +9,8 @@ import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,9 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-
-private const val TRY_AGAIN_MS = 30_000L
 
 /** The account's books, for the pages, and the downloaded ones as books the player can open. */
 class AccountBooks(
@@ -46,13 +45,12 @@ class AccountBooks(
         }
     }
 
-    /** The chapters of a book may still have to come from Audible, so those that fail are tried again. */
+    /** Each book can be played as soon as it is ready, as another's chapters or cover may still have to come from Audible. */
     private suspend fun prepare(downloaded: List<AudibleBook>) {
-        while (true) {
-            val ready = downloaded.mapNotNull { onPhone.value.find { book -> book.id == it.id } ?: open(it) }
-            _onPhone.value = ready
-            if (ready.size == downloaded.size) return
-            delay(TRY_AGAIN_MS)
+        _onPhone.update { ready -> ready.filter { book -> downloaded.any { it.id == book.id } } }
+        for (book in downloaded) {
+            if (onPhone.value.any { it.id == book.id }) continue
+            open(book)?.let { opened -> _onPhone.update { it + opened } }
         }
     }
 
@@ -63,5 +61,7 @@ class AccountBooks(
         }
     } catch (_: AudibleException) {
         null
+    } catch (_: IOException) {
+        null // The phone has no room for the cover.
     }
 }

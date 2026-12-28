@@ -25,7 +25,7 @@ internal class DownloadJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val asin = params.extras.getString(ASIN) ?: return false
         val notice = DownloadNotice(this, asin, params.extras.getString(TITLE).orEmpty())
-        show(params, notice.of(Download.Waiting))
+        show(params, notice.of(Download.Waiting(0f)))
         val audible = Audible.get(this)
         running[params.jobId] = scope.launch {
             val telling = launch {

@@ -14,7 +14,9 @@ arm64-v8a. It needs Rust with the Android target, `cargo-ndk`, and NDK
 
 `./gradlew :audible:connectedDebugAndroidTest` runs the tests on a device
 against a mock server. Debug builds carry the `mock-server` switch those tests
-use; release builds don't have it.
+use; release builds don't have it. The download tests put an empty screen in
+front, and refuse to run anywhere but in this module's own test app.
+`./gradlew :audible:testDebugUnitTest` runs the rules that need no device.
 
 ## What the app needs
 
@@ -42,14 +44,45 @@ address and paste it into the app, which calls `finishSignIn`.
 When a call fails with `Problem.SignedOut`, Audible no longer accepts the
 sign-in: offer signing in again, which is `signOut()` and then `startSignIn`.
 
+## Downloading
+
+`audible.downloads.all` says where every download is, by ASIN. Call `start` for
+a tap, while the app shows: Android only then lets a transfer run until it is
+done. `start` also goes on with a paused one, `pause` keeps what was fetched,
+and `delete` takes everything of the book off the phone. Two run at a time, and
+the rest wait their turn.
+
+Each download is an Android job with its own notification, so it goes on when
+the app is closed. Before Android 14 the job is stopped now and then and picked
+up again. A restart of the phone leaves a download paused.
+
+- Without a connection it is `Waiting`, and tries again by itself. It does the
+  same when Audible is busy, or when the file's address ran out, and gives up
+  after five times in a row.
+- Everything else is `Paused` with the `Problem` to show. It keeps 200 MB of the
+  phone free, and needs room for the book twice while it makes it playable.
+- `Done` means `<asin>.m4b` is whole. It gets that name only when it is.
+
+## Playing
+
+`playable(book)` gives the address, the exact length and the chapters. The
+address is `audible:<asin>` and never changes; give the player
+`dataSources(others)` to open it. The length and chapters are kept with the
+download, so this works offline. When they can't be had, a downloaded book is one
+long chapter until the app starts again and asks for them.
+
+A book deleted while it plays can still be read by a player that has it open, so
+stop the player when its download is gone.
+
 ## What is kept, and where
 
 - The sign-in is one file in `noBackupFilesDir`, encrypted with an AES key from
   the Android Keystore. An attempt still in the browser is kept the same way for
   an hour at most. Signing out deletes both and takes the phone off the
   account's devices.
-- The library is in `filesDir/audible/<account>/`, and covers in
-  `filesDir/audible/covers/`. They stay after signing out.
+- The library, downloads and chapters are in `filesDir/audible/<account>/`, and
+  covers in `filesDir/audible/covers/`. They stay after signing out, and
+  downloads are back when the same account signs in.
 
 ## Licences to list in the app
 

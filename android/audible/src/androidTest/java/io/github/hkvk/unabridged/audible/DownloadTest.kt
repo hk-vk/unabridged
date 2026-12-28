@@ -1,5 +1,8 @@
 package io.github.hkvk.unabridged.audible
 
+import android.app.Activity
+import android.app.job.JobScheduler
+import android.content.Intent
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -10,6 +13,8 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.ByteBuffer
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -20,20 +25,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Goes through Android's own job scheduler, so it uses the app's one [Audible]. */
+/** This module's own test app. The tests sign in, sign out and delete, so they run nowhere else. */
+private const val TEST_APP = "io.github.hkvk.unabridged.audible.test"
+
+/** Goes through Android's own job scheduler, which finds the account with [Audible.get]. */
 @UnstableApi
 class DownloadTest {
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val phone = InstrumentationRegistry.getInstrumentation()
+    private val context = phone.targetContext.also { check(it.packageName == TEST_APP) { "not in ${it.packageName}" } }
+    private val folder = File(context.cacheDir, "download-test").apply { deleteRecursively() }
+    private val secrets = File(folder, "secrets").apply { mkdirs() }
     private val fake = FakeAudible()
+    private var scope = MainScope()
+    private lateinit var screen: Activity
     private lateinit var audible: Audible
     private lateinit var book: AudibleBook
 
     @Before
     fun signIn() = test {
-        File(context.filesDir, "audible").deleteRecursively()
+        context.getSystemService(JobScheduler::class.java).cancelAll()
+        screen = phone.startActivitySync(Intent(context, TestScreen::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val attempt = """{"store":"us","serial":"$SERIAL","verifier":"v"}"""
-        SecretFile(File(context.noBackupFilesDir, "audible-sign-in")).save(attempt.toByteArray())
-        audible = Audible.get(context)
+        SecretFile(File(secrets, "audible-sign-in")).save(attempt.toByteArray())
+        start()
         audible.finishSignIn(REDIRECT).join()
         book = audible.library.books.first { it != null }!!.first { it.asin == HOBBIT }
     }
@@ -41,7 +55,18 @@ class DownloadTest {
     @After
     fun signOut() = test {
         audible.signOut()
+        scope.cancel()
         fake.close()
+        screen.finish()
+        folder.deleteRecursively()
+    }
+
+    /** The app as it starts, with whatever an earlier start left on the phone. */
+    private fun start() {
+        scope.cancel()
+        scope = MainScope()
+        audible = Audible(context, File(folder, "files"), secrets, scope)
+        Audible.use(audible)
     }
 
     private fun test(work: suspend () -> Unit) = runBlocking { withTimeout(60_000) { work() } }
@@ -56,6 +81,8 @@ class DownloadTest {
         audible.downloads.pause(HOBBIT)
         assertTrue(reaches { it !is Download.Running } is Download.Paused)
 
+        start()
+        assertTrue(reaches { it != null } is Download.Paused)
         audible.downloads.start(book)
         reaches { it is Download.Done }
         val playable = audible.playable(book)
