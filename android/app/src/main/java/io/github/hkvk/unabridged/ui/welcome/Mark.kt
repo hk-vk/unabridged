@@ -36,6 +36,9 @@ private const val SPLASH_DP = 288f
 private const val MARK_SHARE = 60f / 108f
 private const val MARK_DP = 60f
 
+/** How long the system takes to put its splash screen away. */
+const val SPLASH_LEAVES_MS = 240
+
 /** From 0, the splash screen, to 1, the welcome. */
 @Composable
 fun rememberSettling(fromSplash: Boolean): State<Float> {
@@ -44,7 +47,7 @@ fun rememberSettling(fromSplash: Boolean): State<Float> {
     LaunchedEffect(Unit) {
         if (settled) return@LaunchedEffect
         // Lets the system take its own copy of the mark away first.
-        if (animationsOn()) delay(240)
+        if (animationsOn()) delay(SPLASH_LEAVES_MS.toLong())
         settled = true
         settle.animateTo(1f, tween(620, easing = Swap))
     }

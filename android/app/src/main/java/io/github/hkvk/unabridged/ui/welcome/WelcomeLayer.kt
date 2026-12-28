@@ -28,6 +28,12 @@ import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.pages.PageEdges
 import kotlinx.coroutines.delay
 
+/** How long the wall of covers waits for the books of a new account. After that the library shows them coming. */
+private const val WAIT_FOR_BOOKS_MS = 12_000L
+
+/** Time for the listener's own covers to take over the wall. */
+private const val OWN_COVERS_MS = 2_600L
+
 /** Whether the welcome covers the pages. */
 @Stable
 class WelcomeState {
@@ -51,14 +57,18 @@ fun WelcomeLayer(app: UnabridgedApp, state: WelcomeState, edges: PageEdges, onAd
     val nobody = books?.isEmpty() == true && account == Account.SignedOut
     // Stays for the last step after a sign-in, until the books are there or take too long.
     var holding by remember { mutableStateOf(false) }
-    LaunchedEffect(nobody, books.isNullOrEmpty()) {
+    val signedIn = account is Account.SignedIn
+    val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
+    LaunchedEffect(nobody, books.isNullOrEmpty(), fetchProblem != null) {
         if (nobody) holding = true
         else if (holding) {
-            if (books.isNullOrEmpty()) delay(SIGN_IN_HOLD_MS)
+            // The library behind it says what went wrong.
+            if (books.isNullOrEmpty()) { if (fetchProblem == null) delay(WAIT_FOR_BOOKS_MS) }
+            else if (signedIn) delay(OWN_COVERS_MS)
             holding = false
         }
     }
-    val open = nobody || (holding && books.isNullOrEmpty())
+    val open = nobody || holding
     SideEffect { state.open = open }
 
     var launching by rememberSaveable { mutableStateOf(true) }
@@ -83,6 +93,7 @@ fun WelcomeLayer(app: UnabridgedApp, state: WelcomeState, edges: PageEdges, onAd
             fromSplash,
             onAddFiles,
             onSettings,
+            own = if (signedIn) books.orEmpty().take(WALL_BOOKS).map { it.id } else emptyList(),
         )
     }
 }
