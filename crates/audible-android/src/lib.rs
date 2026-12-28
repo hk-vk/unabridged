@@ -14,6 +14,8 @@ mod download;
 mod error;
 mod explore;
 mod listening;
+#[cfg(test)]
+mod measure;
 #[cfg(feature = "mock-server")]
 mod mock_server;
 mod runtime;
