@@ -86,7 +86,7 @@ fun Pages(
         drawContent()
     }
     Box(Modifier.fillMaxSize().layerBackdrop(colorsBehind)) {
-        Ambience(shelf.cards) { cards.currentPage + cards.currentPageOffsetFraction }
+        Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }
     }
     val density = LocalDensity.current.density
     val fold = remember(stage, density) { DockFold(stage.dock, density) }

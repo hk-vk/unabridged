@@ -1,0 +1,77 @@
+package io.github.hkvk.unabridged.ui.bookpage
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.account.Fetched
+import io.github.hkvk.unabridged.account.asinOf
+import io.github.hkvk.unabridged.audible.BookDetails
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.BookActions
+import io.github.hkvk.unabridged.ui.Stage
+import io.github.hkvk.unabridged.ui.kit.rememberOnline
+import io.github.hkvk.unabridged.ui.pages.PageEdges
+
+/** A book's own page, whichever page it was opened from. */
+@Composable
+fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdges, actions: BookActions) {
+    val motion = stage.bookPage
+    val id = motion.bookId ?: return
+    if (motion.shown == 0f && !motion.isOpen) return
+    val shelf by app.shelf.collectAsStateWithLifecycle()
+    val speed by app.settings.speed.collectAsStateWithLifecycle()
+    val online = rememberOnline()
+    val details = remember(id) { Fetched<BookDetails>() }
+    var tries by remember(id) { mutableIntStateOf(0) }
+    LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
+
+    val listing = shelf?.books?.find { it.id == id }
+    val open = now?.takeIf { it.book.id == id }
+    val known = pageBook(id, listing, details.value ?: motion.fromStore, (listing?.book ?: open?.book)?.chapters.orEmpty())
+    var last by remember(id) { mutableStateOf(known) }
+    // A book that was taken off the shelf stays in sight while its page leaves.
+    LaunchedEffect(known) { if (known != null) last = known else motion.close() }
+    val book = known ?: last ?: return
+
+    val does = remember(id, listing, actions) {
+        BookPageActions(
+            back = motion::close,
+            more = { stage.sheet.showAbout(id) },
+            play = { atMs -> listing?.let { book -> actions.play(book, atMs) { plays -> if (plays) stage.showPlayer() } } },
+            pause = app.playback::pause,
+            download = { listing?.let(actions::download) },
+            pauseDownload = { listing?.let(actions::pauseDownload) },
+            tryAgain = { tries++ },
+        )
+    }
+    val missing = when {
+        !book.details?.summary.isNullOrEmpty() || asinOf(id) == null -> null
+        details.busy -> Missing.OnItsWay
+        details.problem != null || !online -> Missing.NotFetched(details.problem)
+        else -> null
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                translationX = (1 - motion.shown) * size.width * 0.35f
+                alpha = (motion.shown * 1.6f).coerceAtMost(1f)
+            }
+            // Taps must not fall through to the page below.
+            .pointerInput(Unit) { detectTapGestures {} }
+            .background(LocalPageColors.current.page),
+    ) { BookPageContent(book, BookMoment(open?.playing == true, actions.opening == id, online, speed), missing, edges, does) }
+}

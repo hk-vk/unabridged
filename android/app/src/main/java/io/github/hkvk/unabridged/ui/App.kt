@@ -23,8 +23,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -37,6 +41,8 @@ import io.github.hkvk.unabridged.audible.SignIn
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.bookpage.BookPage
+import io.github.hkvk.unabridged.ui.dock.DOCK_HEIGHT
 import io.github.hkvk.unabridged.ui.dock.Dock
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.dock.dockLayout
@@ -108,6 +114,10 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val height = maxHeight.value
     val dock = remember(width, height, bottom, keyboard) { dockLayout(width, height, maxOf(bottom, keyboard)) }
 
+    val lowPlayer = Rect(dock.left, dock.barTop, dock.left + dock.width, dock.barTop + DOCK_HEIGHT)
+    val focus = LocalFocusManager.current
+    LaunchedEffect(stage.bookPage.isOpen) { if (stage.bookPage.isOpen) focus.clearFocus() }
+
     val page = LocalPageColors.current.page
     val backdrop = rememberLayerBackdrop {
         drawRect(page)
@@ -115,9 +125,16 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
     Box(Modifier.fillMaxSize().silentWhen(stage.covered || welcome.open)) {
         Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop).fadeUnderDock(dock, page)) {
-            Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
+            Box(Modifier.silentWhen(stage.bookPage.isOpen)) {
+                Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
+            }
+            BookPage(app, stage, now, PageEdges(top, height - lowPlayer.top + 24), actions)
         }
-        Dock(stage.dock, dock, query, backdrop, pages::scrollToTop)
+        // The book page has no tabs, so the dock leaves and the player takes its place.
+        Box(
+            Modifier.fillMaxSize().silentWhen(stage.bookPage.isOpen)
+                .graphicsLayer { translationY = stage.bookPage.shown * (height - dock.barTop) * this.density },
+        ) { Dock(stage.dock, dock, query, backdrop, pages::scrollToTop) }
         Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = (dock.player(0f).top - height - 10).dp))
     }
 
@@ -138,8 +155,8 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         Box(Modifier.silentWhen(stage.sheet.isUp || stage.settings.isOpen)) {
             NowPlayingScreen(
                 playing, readAlong, playback, head, stage.player, layout, rememberBookColors(playing.book),
-                docked = { dock.player(stage.dock.shrunk) },
-                shrunk = { stage.dock.shrunk },
+                docked = { lerp(dock.player(stage.dock.shrunk), lowPlayer, stage.bookPage.shown) },
+                shrunk = { stage.dock.shrunk * (1 - stage.bookPage.shown) },
                 backdrop, stage.sheet,
             )
         }

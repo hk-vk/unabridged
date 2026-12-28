@@ -17,16 +17,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.arriving
 import io.github.hkvk.unabridged.ui.kit.rememberCoverColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** The colours of the front card's cover, spread softly behind the top of every page. */
+/** The colours of the front book's cover, spread softly behind the top of a page. */
 @Composable
-fun Ambience(books: List<Listing>, front: () -> Float) {
+fun Ambience(bookIds: List<String>, front: () -> Float) {
     val veil = LocalPageColors.current.veil
     Box(
         Modifier.fillMaxWidth().height(300.dp)
@@ -37,15 +36,15 @@ fun Ambience(books: List<Listing>, front: () -> Float) {
                 drawRect(Brush.verticalGradient(0.15f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
             },
     ) {
-        books.forEachIndexed { index, book ->
-            key(book.id) { Glow(book) { 1 - abs(index - front()) } }
+        bookIds.forEachIndexed { index, id ->
+            key(id) { Glow(id) { 1 - abs(index - front()) } }
         }
     }
 }
 
 @Composable
-private fun Glow(book: Listing, strength: () -> Float) {
-    val picture = rememberCoverColors(book.id)
+private fun Glow(bookId: String, strength: () -> Float) {
+    val picture = rememberCoverColors(bookId)
     val arriving = Modifier.arriving(picture)
     val colors = picture ?: return
     Canvas(arriving.fillMaxSize()) {

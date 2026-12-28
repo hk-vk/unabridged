@@ -17,22 +17,27 @@ import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.book.timeLeft
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToLong
 
 @Composable
-fun BookTile(book: Listing, note: String, onClick: () -> Unit, modifier: Modifier = Modifier) =
-    Column(modifier.pressable(onClick = onClick)) {
-        BookCover(book.id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(book.title, Type.bookTitle, Modifier.padding(top = 8.dp), maxLines = 1)
+fun BookTile(book: Listing, note: String, actions: BookActions, modifier: Modifier = Modifier) =
+    CoverTile(book.id, book.title, note, { actions.open(book) }, modifier) { actions.showMore(book) }
+
+@Composable
+fun CoverTile(id: String, title: String, note: String, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) =
+    Column(modifier.pressable(onLongClick = onLongClick, onClick = onClick)) {
+        BookCover(id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f))
+        Text(title, Type.bookTitle, Modifier.padding(top = 8.dp), maxLines = 1)
         Text(note, Type.caption, color = LocalPageColors.current.soft, maxLines = 1)
     }
 
 @Composable
-fun BookRow(book: Listing, onClick: () -> Unit, modifier: Modifier = Modifier, note: String? = null) = Row(
-    modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 20.dp, vertical = 7.dp),
+fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) = Row(
+    modifier.fillMaxWidth().pressable(pressedScale = 0.98f, onLongClick = { actions.showMore(book) }) { actions.open(book) }.padding(horizontal = 20.dp, vertical = 7.dp),
     Arrangement.spacedBy(14.dp),
     Alignment.CenterVertically,
 ) {

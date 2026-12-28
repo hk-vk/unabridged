@@ -3,7 +3,7 @@ package io.github.hkvk.unabridged.ui.pages
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,7 +73,12 @@ fun BookCard(
             .clip(shape)
             .background(Brush.verticalGradient(0.4f to colors.field, 1f to colors.deep))
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
-            .clickable(onClickLabel = "Open ${book.title}", onClick = { actions.open(book) }),
+            .combinedClickable(
+                onClickLabel = "Open ${book.title}",
+                onLongClickLabel = "More",
+                onLongClick = { actions.showMore(book) },
+                onClick = { actions.open(book) },
+            ),
     ) {
         val picture = rememberCover(book.id, LARGE_COVER)
         val arriving = Modifier.arriving(picture)

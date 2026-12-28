@@ -72,7 +72,7 @@ class StatesActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().background(LocalPageColors.current.page), Alignment.TopCenter) {
                 Box(if (asked.getBooleanExtra("small", false)) Modifier.size(320.dp, 568.dp) else Modifier.fillMaxSize()) {
                     val name = asked.getStringExtra("state")
-                    val known = states + dockStates + bookStates + settingsStates
+                    val known = states + dockStates + bookStates + bookPageStates + settingsStates
                     known[name]?.invoke() ?: Text(known.keys.joinToString("\n"), Type.row, Modifier.padding(60.dp))
                 }
             }

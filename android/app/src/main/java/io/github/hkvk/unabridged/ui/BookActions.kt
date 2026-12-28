@@ -32,12 +32,11 @@ class BookActions(
     var opening by mutableStateOf<String?>(null)
         private set
 
-    /** Opens the player, or what can be done with a book that isn't on this phone. */
-    fun open(listing: Listing) {
-        val book = playable(listing) ?: return stage.sheet.showAbout(listing)
-        app.playback.open(book)
-        stage.showPlayer()
-    }
+    /** Opens the book's own page. */
+    fun open(listing: Listing) = stage.bookPage.open(listing.id)
+
+    /** Brings up what else can be done with a book. */
+    fun showMore(listing: Listing) = stage.sheet.showAbout(listing.id)
 
     fun playOrPause(listing: Listing) {
         val now = app.playback.now.value
@@ -84,6 +83,10 @@ class BookActions(
     }
 
     fun showPlayer() = stage.showPlayer()
+
+    fun openPdf(listing: Listing) {
+        listing.audible?.let { book -> app.accountWork.companionPdf(book) { showPdf(app, it, listing.title) } }
+    }
 
     fun download(listing: Listing) {
         listing.audible?.let { app.audible.downloads.start(it) }

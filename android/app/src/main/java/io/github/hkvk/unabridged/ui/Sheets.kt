@@ -1,7 +1,6 @@
 package io.github.hkvk.unabridged.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -13,7 +12,6 @@ import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
 import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
 import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
-import io.github.hkvk.unabridged.ui.sheet.AccountBookSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
@@ -54,13 +52,8 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             return RemoveDownloadSheet(state, book.title, pageColors) { actions.removeDownload(book) }
         }
         Sheet.SignOut -> return SignOutSheet(state, pageColors, app.accountWork::signOut)
-        Sheet.AccountBook -> {
-            val shelf by app.shelf.collectAsStateWithLifecycle()
-            val book = shelf?.books?.find { it.id == state.about } ?: return
-            // Once it is here there is nothing left to choose.
-            LaunchedEffect(book.book) { if (book.book != null) state.hide() }
-            return AccountBookSheet(state, book, pageColors, actions)
-        }
+        Sheet.Book -> return AboutBook(app, stage, pageColors, actions)
+        Sheet.BookmarksOf -> return Bookmarks(app, stage, state.about, pageColors, actions)
         else -> Unit
     }
     val playing = now ?: return

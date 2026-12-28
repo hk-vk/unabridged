@@ -79,7 +79,7 @@ fun HomePage(
                 Text("Added recently", Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(shelf.books.take(RECENT), key = { it.id }) { book ->
-                        BookTile(book, book.author, { actions.open(book) }, Modifier.width(132.dp))
+                        BookTile(book, book.author, actions, Modifier.width(132.dp))
                     }
                 }
             }

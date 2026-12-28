@@ -4,7 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
@@ -59,6 +59,7 @@ fun Modifier.pressable(
     label: String? = null,
     role: Role = Role.Button,
     pressedScale: Float = 0.96f,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ): Modifier = composed {
     val interaction = remember { MutableInteractionSource() }
@@ -68,6 +69,6 @@ fun Modifier.pressable(
         scaleX = scale
         scaleY = scale
     }
-        .clickable(interaction, indication = null, role = role, onClick = onClick)
+        .combinedClickable(interaction, indication = null, role = role, onLongClickLabel = "More", onLongClick = onLongClick, onClick = onClick)
         .then(if (label == null) Modifier else Modifier.semantics { contentDescription = label })
 }

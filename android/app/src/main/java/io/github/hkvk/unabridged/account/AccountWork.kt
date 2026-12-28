@@ -6,6 +6,7 @@ import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +61,9 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
             then(ready)
         }
     }
+
+    /** Gets the PDF that comes with a book. */
+    fun companionPdf(book: AudibleBook, then: (File) -> Unit) = run { then(audible.catalogue.companionPdf(book.asin)) }
 
     fun removeDownload(asin: String) = run { audible.downloads.delete(asin) }
 

@@ -33,7 +33,7 @@ fun SearchPage(
     val found = shelf.matching(query)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp)) {
         item { PageHeader("Search", glassBehind, actions::openSettings, refreshing = refreshing) }
-        items(found, key = { it.id }) { book -> BookRow(book, { actions.open(book) }) }
+        items(found, key = { it.id }) { book -> BookRow(book, actions) }
         if (shelf.books.isEmpty()) {
             if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { SearchSkeleton() } }
             else item(key = "empty") { EmptyShelf(whyEmpty, actions) }

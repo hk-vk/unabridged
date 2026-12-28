@@ -79,11 +79,11 @@ fun LibraryPage(
         }
         if (view.asList) {
             items(books, key = { it.id }, span = { wide() }) { book ->
-                BookRow(book, { actions.open(book) }, Modifier.animateItem().acrossPadding(20), progressNote(book, speed))
+                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed))
             }
         } else {
             items(books, key = { it.id }) { book ->
-                BookTile(book, progressNote(book, speed), { actions.open(book) }, Modifier.animateItem())
+                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem())
             }
         }
     }

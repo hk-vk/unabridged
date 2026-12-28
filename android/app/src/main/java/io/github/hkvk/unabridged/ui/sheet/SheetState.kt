@@ -5,11 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class Sheet { Reading, Language, Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, AccountBook, SignOut, Place, View, Bookmarks, AllBookmarks, Finished, RemoveDownload }
+enum class Sheet { Reading, Language, Chapters, Speed, Sleep, More, AddBooks, LiveUpdatesOff, Book, SignOut, Place, View, Bookmarks, BookmarksOf, AllBookmarks, Finished, RemoveDownload }
 
 /** Whether a release leaves the sheet closed: it was past the middle, or heading there. */
 fun sheetCloses(open: Float, downPxPerSecond: Float, heightPx: Float): Boolean =
@@ -23,7 +22,7 @@ class SheetState(scope: CoroutineScope) {
     var sheet by mutableStateOf<Sheet?>(null)
         private set
 
-    /** The ID of the book [Sheet.AccountBook] or [Sheet.Finished] is about. */
+    /** The ID of the book [Sheet.Book], [Sheet.BookmarksOf] or [Sheet.Finished] is about. */
     var about by mutableStateOf<String?>(null)
         private set
     var heightPx by mutableFloatStateOf(1f)
@@ -42,9 +41,7 @@ class SheetState(scope: CoroutineScope) {
         slide.go(1f, 0f)
     }
 
-    fun showAbout(book: Listing) = showAbout(book.id, Sheet.AccountBook)
-
-    fun showAbout(bookId: String, sheet: Sheet) {
+    fun showAbout(bookId: String, sheet: Sheet = Sheet.Book) {
         about = bookId
         show(sheet)
     }

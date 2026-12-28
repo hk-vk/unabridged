@@ -6,6 +6,7 @@ import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.AccountWork
 import io.github.hkvk.unabridged.account.DownloadChoices
+import io.github.hkvk.unabridged.account.StoreBooks
 import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.book.Book
@@ -47,8 +48,9 @@ class UnabridgedApp : Application() {
     val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
     val covers by lazy {
-        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } }
+        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } ?: storeBooks.cover(id) }
     }
+    val storeBooks by lazy { StoreBooks(audible.catalogue) }
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }

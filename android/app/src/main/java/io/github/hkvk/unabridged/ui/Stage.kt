@@ -9,6 +9,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
+import io.github.hkvk.unabridged.ui.bookpage.BookPageMotion
 import io.github.hkvk.unabridged.ui.dock.DockMotion
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.FollowBack
@@ -25,8 +26,9 @@ class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
     val dock = DockMotion(scope)
     val player = PlayerMotion(scope)
     val sheet = SheetState(scope)
+    val bookPage = BookPageMotion(scope)
 
-    /** Whether something lies over the pages. */
+    /** Whether something lies over the pages and the book page. */
     val covered: Boolean get() = player.stage != DOCKED || sheet.isUp || settings.isOpen
 
     fun showPlayer() {
@@ -42,6 +44,7 @@ fun BackSteps(stage: Stage) {
     val dock = stage.dock
     BackHandler(dock.tab != Tab.Home && !dock.searching) { dock.choose(Tab.Home) }
     BackHandler(dock.searching) { dock.choose(dock.tab) }
+    FollowBack(stage.bookPage.isOpen, stage.bookPage::leanBack, stage.bookPage::close, stage.bookPage::stay)
     FollowBack(stage.player.stage != DOCKED, stage.player::leanBack, stage.player::back, stage.player::stay)
     FollowBack(stage.settings.isOpen, stage.settings::leanBack, stage.settings::back, stage.settings::stay)
     FollowBack(stage.sheet.isUp, stage.sheet::leanBack, { stage.sheet.hide() }, stage.sheet::stay)

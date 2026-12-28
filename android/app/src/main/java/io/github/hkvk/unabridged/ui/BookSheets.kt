@@ -6,11 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.account.Fetched
+import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.sheet.AllBookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.BookmarkActions
+import io.github.hkvk.unabridged.ui.sheet.BookSheet
 import io.github.hkvk.unabridged.ui.sheet.BookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.FinishedSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -35,6 +38,16 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
     if (bookId == null) return AllBookmarksSheet(stage.sheet, saved, books, colors, does)
     val (here, elsewhere) = saved.partition { it.bookId == bookId }
     BookmarksSheet(stage.sheet, here, colors, does, if (elsewhere.isEmpty()) null else ({ stage.sheet.show(Sheet.AllBookmarks) }))
+}
+
+@Composable
+fun AboutBook(app: UnabridgedApp, stage: Stage, colors: SheetColors, actions: BookActions) {
+    val shelf by app.shelf.collectAsStateWithLifecycle()
+    val book = shelf?.books?.find { it.id == stage.sheet.about } ?: return
+    val details = remember(book.id) { Fetched<BookDetails>() }
+    LaunchedEffect(book.id) { book.audible?.let { details.fetch(app.audible.catalogue.details(it.asin)) } }
+    val onItsPage = stage.bookPage.isOpen && stage.bookPage.bookId == book.id
+    BookSheet(stage.sheet, book, colors, onItsPage, details.value?.hasPdf == true, actions)
 }
 
 /** Shows the finished moment once a book has ended and no other sheet is in the way. */
@@ -62,6 +75,7 @@ fun Finished(app: UnabridgedApp, stage: Stage, actions: BookActions) {
         onLibrary = {
             stage.sheet.hide()
             stage.player.go(DOCKED)
+            stage.bookPage.close()
             stage.dock.choose(Tab.Library)
         },
     )
