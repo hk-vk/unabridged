@@ -1,6 +1,9 @@
 package io.github.hkvk.unabridged.ui.kit
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -25,9 +30,10 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 
 const val SMALL_COVER = 400
 const val LARGE_COVER = 1080
+private const val COVER_FADE_MS = 260
 
-/** What a book wears while its cover is on its way. */
-private val unknownColors = BookColors.from(Color(0xFF232A44))
+/** What a book wears while its cover is on its way: grey, so its own colour arrives rather than replaces another. */
+private val unknownColors = BookColors.from(Color.Gray)
 
 @Composable
 fun rememberBookColors(book: Book): BookColors = remember(book.coverColor) { BookColors.from(Color(book.coverColor)) }
@@ -36,10 +42,24 @@ fun rememberBookColors(book: Book): BookColors = remember(book.coverColor) { Boo
 fun rememberBookColors(listing: Listing): BookColors {
     listing.book?.let { return rememberBookColors(it) }
     val covers = LocalContext.current.app.covers
-    val colors by produceState(unknownColors, listing.id) {
-        covers.color(listing.id)?.let { value = BookColors.from(Color(it)) }
-    }
-    return colors
+    val known by produceState(covers.knownColor(listing.id), listing.id) { value = covers.color(listing.id) }
+    val arrived by animateFloatAsState(if (known == null) 0f else 1f, tween(COVER_FADE_MS), label = "book colours")
+    val own = remember(known) { known?.let { BookColors.from(Color(it)) } } ?: return unknownColors
+    return if (arrived == 1f) own else mix(unknownColors, own, arrived)
+}
+
+private fun mix(from: BookColors, to: BookColors, amount: Float) = BookColors(
+    lerp(from.field, to.field, amount),
+    lerp(from.deep, to.deep, amount),
+    lerp(from.onField, to.onField, amount),
+    lerp(from.glow, to.glow, amount),
+)
+
+/** Brings a picture in when it had to be loaded. One that is there from the start shows at once. */
+@Composable
+fun Modifier.arriving(picture: ImageBitmap?): Modifier {
+    val shown = animateFloatAsState(if (picture == null) 0f else 1f, tween(COVER_FADE_MS), label = "picture")
+    return graphicsLayer { alpha = shown.value }
 }
 
 /** The cover, or null for the moment it takes to load. */
@@ -64,7 +84,9 @@ fun rememberCoverColors(bookId: String): ImageBitmap? {
 fun BookCover(bookId: String, corner: Dp, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(corner)
     val cover = rememberCover(bookId, SMALL_COVER)
-    Box(modifier.clip(shape).border(1.dp, LocalPageColors.current.hairline, shape)) {
-        if (cover != null) Image(cover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    val colors = LocalPageColors.current
+    val arriving = Modifier.arriving(cover)
+    Box(modifier.clip(shape).background(colors.fill).border(1.dp, colors.hairline, shape)) {
+        if (cover != null) Image(cover, null, arriving.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }

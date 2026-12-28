@@ -1,6 +1,8 @@
 package io.github.hkvk.unabridged.ui.pages
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -23,6 +25,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.loading.HomeSkeleton
 
 private const val RECENT = 12
 
@@ -37,19 +40,24 @@ fun HomePage(
     cards: PagerState,
     glassBehind: Backdrop,
     actions: BookActions,
+    refreshing: Boolean,
 ) = LazyColumn(
     Modifier.fillMaxSize(),
     list,
     PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp),
 ) {
-    item { PageHeader(if (shelf.started) "Continue listening" else "Your books", glassBehind, actions::openSettings) }
+    item(key = "header") {
+        PageHeader(if (shelf.started) "Continue listening" else "Your books", glassBehind, actions::openSettings, refreshing = refreshing)
+    }
     if (shelf.books.isEmpty()) {
-        item { EmptyShelf(whyEmpty, actions) }
+        if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { HomeSkeleton() } }
+        else item(key = "empty") { Box(Modifier.animateItem()) { EmptyShelf(whyEmpty, actions) } }
         return@LazyColumn
     }
-    item {
+    item(key = "cards") {
         HorizontalPager(
             cards,
+            Modifier.animateItem(),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 34.dp),
             pageSize = PageSize.Fixed(CARD_WIDTH.dp),
             pageSpacing = 12.dp,
@@ -66,11 +74,13 @@ fun HomePage(
         }
     }
     if (shelf.started) {
-        item {
-            Text("Added recently", Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(shelf.books.take(RECENT), key = { it.id }) { book ->
-                    BookTile(book, book.author, { actions.open(book) }, Modifier.width(132.dp))
+        item(key = "recent") {
+            Column(Modifier.animateItem()) {
+                Text("Added recently", Type.section, Modifier.padding(start = 20.dp, bottom = 12.dp).semantics { heading() })
+                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(shelf.books.take(RECENT), key = { it.id }) { book ->
+                        BookTile(book, book.author, { actions.open(book) }, Modifier.width(132.dp))
+                    }
                 }
             }
         }

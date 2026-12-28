@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -33,11 +34,13 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.audible.SignIn
 import io.github.hkvk.unabridged.readalong.TimedText
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.dock.Dock
+import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.dock.dockLayout
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.pages.PageEdges
@@ -50,9 +53,15 @@ import io.github.hkvk.unabridged.ui.player.PlayerTravel
 import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.player.playerLayout
 import io.github.hkvk.unabridged.ui.player.rememberPlayHead
+import io.github.hkvk.unabridged.ui.settings.SettingsMotion
 import io.github.hkvk.unabridged.ui.settings.SettingsPage
+import io.github.hkvk.unabridged.ui.settings.SettingsScreen
 import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.welcome.WelcomeLayer
+import io.github.hkvk.unabridged.ui.welcome.WelcomeState
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 /** [playerRequests] goes up each time something outside the app asks for the full player. */
 @Composable
@@ -64,7 +73,8 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
         Appearance.Dark -> true
     }
     val scope = rememberCoroutineScope()
-    val stage = remember { Stage(scope) }
+    val settings = rememberSaveable(saver = SettingsMotion.saver(scope)) { SettingsMotion(scope) }
+    val stage = remember { Stage(scope, settings) }
     val requests by playerRequests.collectAsStateWithLifecycle()
     LaunchedEffect(requests) {
         if (requests > 0) stage.showPlayer()
@@ -83,6 +93,8 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val query = rememberTextFieldState()
     val pages = rememberPagesState()
     val actions = rememberBookActions(app, stage)
+    val welcome = remember { WelcomeState() }
+    FollowSignIn(app, stage, welcome)
 
     val density = LocalDensity.current
     val top = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density) / density.density
@@ -97,12 +109,16 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         drawRect(page)
         drawContent()
     }
-    Box(Modifier.fillMaxSize().silentWhen(stage.covered)) {
+    Box(Modifier.fillMaxSize().silentWhen(stage.covered || welcome.open)) {
         Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop)) {
             Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)
         }
         Dock(stage.dock, dock, query, backdrop, pages::scrollToTop)
         Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = (dock.player(0f).top - height - 10).dp))
+    }
+
+    Box(Modifier.silentWhen(stage.covered)) {
+        WelcomeLayer(app, welcome, PageEdges(top, bottom), actions::addBooks, actions::openSettings)
     }
 
     now?.let { playing ->
@@ -132,6 +148,20 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
     Sheets(app, stage, now, head, actions)
     BackSteps(stage)
+}
+
+/** Shows a sign-in that comes back from the browser, wherever the app was, and leaves Home underneath the welcome. */
+@Composable
+private fun FollowSignIn(app: UnabridgedApp, stage: Stage, welcome: WelcomeState) {
+    val signIn by app.audible.signIn.collectAsStateWithLifecycle()
+    LaunchedEffect(signIn is SignIn.Connecting) {
+        if (signIn !is SignIn.Connecting) return@LaunchedEffect
+        // Without books the welcome shows it. The app may have just started, so the shelf may still have to be read.
+        if (app.shelf.filterNotNull().first().books.isNotEmpty()) stage.settings.open(SettingsScreen.SignIn)
+    }
+    LaunchedEffect(welcome.open) {
+        if (welcome.open) stage.dock.choose(Tab.Home)
+    }
 }
 
 /** Keeps a screen reader out of what is hidden behind something else. */

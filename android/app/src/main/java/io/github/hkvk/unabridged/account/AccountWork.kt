@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.account
 
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Problem
@@ -17,19 +18,44 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     private val _problem = MutableStateFlow<Problem?>(null)
     val problem: StateFlow<Problem?> = _problem.asStateFlow()
 
-    fun signOut() = run { audible.signOut() }
+    private val _fetchProblem = MutableStateFlow<Problem?>(null)
+
+    /** Why the account's books couldn't be fetched. Stays until they are, so a page without books can say so. */
+    val fetchProblem: StateFlow<Problem?> = _fetchProblem.asStateFlow()
+
+    init {
+        // The library fetches its books on sign-in but keeps a failure to itself, so this asks again.
+        scope.launch {
+            audible.account.collect { account ->
+                _fetchProblem.value = null
+                if (account is Account.SignedIn) refresh()
+            }
+        }
+    }
+
+    fun signOut(then: () -> Unit = {}) = run {
+        audible.signOut()
+        then()
+    }
 
     /** Looks for new books. Without a connection the known ones still show, so that is nothing to report. */
-    fun refresh() = run(quietly = Problem.Offline) { audible.library.refresh() }
+    fun refresh() = run {
+        try {
+            audible.library.refresh()
+            _fetchProblem.value = null
+        } catch (error: AudibleException) {
+            _fetchProblem.value = error.problem
+            if (error.problem != Problem.Offline || audible.library.books.value == null) throw error
+        }
+    }
 
     fun removeDownload(asin: String) = run { audible.downloads.delete(asin) }
 
-    private fun run(quietly: Problem? = null, work: suspend () -> Unit) {
+    private fun run(work: suspend () -> Unit) {
         scope.launch {
             try {
                 work()
             } catch (error: AudibleException) {
-                if (error.problem == quietly) return@launch
                 _problem.value = error.problem
                 delay(SHOWN_MS)
                 _problem.value = null

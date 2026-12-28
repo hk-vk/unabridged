@@ -34,6 +34,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.arriving
 import io.github.hkvk.unabridged.ui.kit.rememberBookColors
 import io.github.hkvk.unabridged.ui.kit.rememberCover
 import io.github.hkvk.unabridged.ui.player.PlayButton
@@ -70,11 +71,13 @@ fun BookCard(
             .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
             .clickable(onClickLabel = "Open ${book.title}", onClick = { actions.open(book) }),
     ) {
-        rememberCover(book.id, LARGE_COVER)?.let { cover ->
+        val picture = rememberCover(book.id, LARGE_COVER)
+        val arriving = Modifier.arriving(picture)
+        picture?.let { cover ->
             Image(
                 cover,
                 null,
-                Modifier
+                arriving
                     .align(Alignment.TopCenter)
                     .offset(y = (-26).dp)
                     .requiredSize((CARD_WIDTH + 40).dp)

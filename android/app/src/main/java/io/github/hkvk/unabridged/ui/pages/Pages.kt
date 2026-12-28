@@ -21,15 +21,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.UnabridgedApp
-import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Stage
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.SoftOut
+import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+
+private val NO_BOOKS = Shelf(emptyList())
 
 /** Where the pages are scrolled to, kept while another one shows. */
 @Stable
@@ -62,12 +65,11 @@ fun Pages(
     val speed by app.settings.speed.collectAsStateWithLifecycle()
     val account by app.audible.account.collectAsStateWithLifecycle()
     val accountBooks by app.audible.library.books.collectAsStateWithLifecycle()
-    val shelf = shelved ?: return
-    val whyEmpty = when {
-        account !is Account.SignedIn -> Emptiness.SignedOut
-        accountBooks == null -> Emptiness.FetchingAccount
-        else -> Emptiness.NothingInAccount
-    }
+    val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
+    val refreshing by app.audible.library.refreshing.collectAsStateWithLifecycle()
+    val shelf = shelved ?: NO_BOOKS
+    val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing)
+    val showsRefresh = rememberTakingLong(refreshing && shelf.books.isNotEmpty())
     val cards = rememberPagerState { shelf.cards.size }
 
     val page = LocalPageColors.current.page
@@ -82,12 +84,12 @@ fun Pages(
     Box(Modifier.fillMaxSize().fadeUnderStatusBar(edges.top).nestedScroll(stage.dock.scrolling)) {
         val dock = stage.dock
         Showing(dock.tab == Tab.Home && !dock.searching) {
-            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions)
+            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)
         }
         Showing(dock.tab == Tab.Library && !dock.searching) {
-            LibraryPage(shelf, whyEmpty, speed, edges, state.library, colorsBehind, actions)
+            LibraryPage(shelf, whyEmpty, speed, edges, state.library, colorsBehind, actions, showsRefresh)
         }
-        Showing(dock.searching) { SearchPage(shelf, query, edges, colorsBehind, actions) }
+        Showing(dock.searching) { SearchPage(shelf, whyEmpty, query, edges, colorsBehind, actions, showsRefresh) }
     }
 }
 

@@ -1,5 +1,9 @@
 package io.github.hkvk.unabridged.ui.pages
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +19,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -25,19 +30,30 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.glass
+import io.github.hkvk.unabridged.ui.loading.WorkingArc
 
 /** What every page needs to place itself between the status bar and the dock. In dp. */
 data class PageEdges(val top: Float, val bottom: Float)
 
 /** The first row of a page: its name, and the account button at the end. */
 @Composable
-fun PageHeader(title: String, glassBehind: Backdrop, onAccount: () -> Unit, onAdd: (() -> Unit)? = null) = Row(
+fun PageHeader(
+    title: String,
+    glassBehind: Backdrop,
+    onAccount: () -> Unit,
+    onAdd: (() -> Unit)? = null,
+    /** Shows that newer books are being looked for while the known ones stay. */
+    refreshing: Boolean = false,
+) = Row(
     Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 46.dp),
     Arrangement.spacedBy(4.dp),
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
     Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
+    AnimatedVisibility(refreshing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        WorkingArc(colors.soft, Modifier.padding(end = 10.dp).semantics { contentDescription = "Looking for new books" })
+    }
     if (onAdd != null) IconButton(R.drawable.ic_plus, "Add books", colors.ink, onAdd, size = 48.dp, iconSize = 22.dp)
     IconButton(
         R.drawable.ic_account, "Settings", colors.ink, onAccount,

@@ -65,7 +65,10 @@ class BookActions(
 
     fun openSettings() = stage.settings.open()
 
-    fun signIn() = stage.settings.open(SettingsScreen.SignIn)
+    fun fetchAgain() = app.accountWork.refresh()
+
+    /** Audible takes no new sign-in while it still holds the old one. */
+    fun signInAgain() = app.accountWork.signOut { stage.settings.open(SettingsScreen.SignIn) }
 }
 
 @Composable

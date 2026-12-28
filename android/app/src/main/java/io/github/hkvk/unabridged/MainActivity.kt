@@ -3,6 +3,7 @@ package io.github.hkvk.unabridged
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,6 +11,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.playback.PlayerService
 import io.github.hkvk.unabridged.ui.App
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,13 +19,16 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+private const val SPLASH_AT_MOST_MS = 2_000L
+
 class MainActivity : ComponentActivity() {
     /** Counts requests from outside, such as the media controls, to show the full player. */
     private val playerRequests = MutableStateFlow(0)
     private var connection: ListenableFuture<MediaController>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen().setKeepOnScreenCondition { app.shelf.value == null }
+        val opened = SystemClock.uptimeMillis()
+        installSplashScreen().setKeepOnScreenCondition { !shelfSettled() && SystemClock.uptimeMillis() - opened < SPLASH_AT_MOST_MS }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) follow(intent)
@@ -44,6 +49,13 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         connection?.let(MediaController::releaseFuture)
         super.onStop()
+    }
+
+    /** Whether both the phone's own books and the account's saved ones have been read, so the first screen is the right one. */
+    private fun shelfSettled(): Boolean {
+        val shelf = app.shelf.value ?: return false
+        if (app.audible.account.value == Account.Loading) return false
+        return app.audible.library.books.value.isNullOrEmpty() || shelf.books.isNotEmpty()
     }
 
     private fun follow(intent: Intent) {

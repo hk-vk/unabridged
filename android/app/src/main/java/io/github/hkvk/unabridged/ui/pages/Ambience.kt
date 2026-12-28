@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.kit.arriving
 import io.github.hkvk.unabridged.ui.kit.rememberCoverColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -44,8 +45,10 @@ fun Ambience(books: List<Listing>, front: () -> Float) {
 
 @Composable
 private fun Glow(book: Listing, strength: () -> Float) {
-    val colors = rememberCoverColors(book.id) ?: return
-    Canvas(Modifier.fillMaxSize()) {
+    val picture = rememberCoverColors(book.id)
+    val arriving = Modifier.arriving(picture)
+    val colors = picture ?: return
+    Canvas(arriving.fillMaxSize()) {
         val alpha = strength()
         if (alpha <= 0) return@Canvas
         drawImage(

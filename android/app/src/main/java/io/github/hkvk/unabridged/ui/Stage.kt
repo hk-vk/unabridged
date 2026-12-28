@@ -21,11 +21,10 @@ import kotlinx.coroutines.CoroutineScope
 
 /** Everything that moves on the one screen the app has. */
 @Stable
-class Stage(scope: CoroutineScope) {
+class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
     val dock = DockMotion(scope)
     val player = PlayerMotion(scope)
     val sheet = SheetState(scope)
-    val settings = SettingsMotion(scope)
 
     /** Whether something lies over the pages. */
     val covered: Boolean get() = player.stage != DOCKED || sheet.isUp || settings.isOpen

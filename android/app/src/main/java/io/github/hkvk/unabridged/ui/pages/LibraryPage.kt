@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.ui.BookActions
+import io.github.hkvk.unabridged.ui.loading.LibrarySkeleton
 
 @Composable
 fun LibraryPage(
@@ -26,6 +27,7 @@ fun LibraryPage(
     grid: LazyGridState,
     glassBehind: Backdrop,
     actions: BookActions,
+    refreshing: Boolean,
 ) = LazyVerticalGrid(
     GridCells.Adaptive(130.dp),
     Modifier.fillMaxSize(),
@@ -34,14 +36,22 @@ fun LibraryPage(
     horizontalArrangement = Arrangement.spacedBy(14.dp),
     verticalArrangement = Arrangement.spacedBy(18.dp),
 ) {
-    item(span = { GridItemSpan(maxLineSpan) }) {
-        Box(Modifier.acrossPadding(20)) { PageHeader("Library", glassBehind, actions::openSettings, if (shelf.books.isEmpty()) null else actions::addBooks) }
+    item(key = "header", span = { GridItemSpan(maxLineSpan) }) {
+        Box(Modifier.acrossPadding(20)) {
+            PageHeader("Library", glassBehind, actions::openSettings, if (shelf.books.isEmpty()) null else actions::addBooks, refreshing)
+        }
     }
     if (shelf.books.isEmpty()) {
-        item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.acrossPadding(20)) { EmptyShelf(whyEmpty, actions) } }
+        if (whyEmpty == Emptiness.Loading) {
+            item(key = "loading", span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.animateItem()) { LibrarySkeleton() } }
+        } else {
+            item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.animateItem().acrossPadding(20)) { EmptyShelf(whyEmpty, actions) }
+            }
+        }
     }
     items(shelf.books, key = { it.id }) { book ->
-        BookTile(book, progressNote(book, speed), { actions.open(book) })
+        BookTile(book, progressNote(book, speed), { actions.open(book) }, Modifier.animateItem())
     }
 }
 

@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -37,6 +38,7 @@ import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
+import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.IconButton
@@ -57,14 +59,14 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, o
                 alpha = (motion.shown * 1.6f).coerceAtMost(1f)
             }
             // Taps must not fall through to the page below.
-            .pressable(role = Role.Image, pressedScale = 1f) {}
+            .pointerInput(Unit) {}
             .background(colors.page),
         Alignment.TopCenter,
     ) {
         val inside = PaddingValues(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp)
         when (motion.screen) {
             SettingsScreen.Main -> Main(app, motion, onSignOut, inside)
-            SettingsScreen.SignIn -> SignInPage(app.audible, inside, motion::back, onSignedIn = motion::close)
+            SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
             SettingsScreen.Licences -> Licences(app.assets, motion, inside)
         }
     }
@@ -92,7 +94,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Un
                 if (appearance == Appearance.Auto) Text("Follows your phone.", Type.small, color = LocalPageColors.current.soft)
             }
         }
-        item { AccountRows(app.audible, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
+        item { AccountRows(app, onSignIn = { motion.open(SettingsScreen.SignIn) }, onSignOut) }
         item { LiveUpdatesRow(app) }
         item { SettingsRow("Licences", "The fonts, icons and code this app uses") { motion.open(SettingsScreen.Licences) } }
         item {
@@ -107,8 +109,9 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, onSignOut: () -> Un
 }
 
 @Composable
-private fun AccountRows(audible: Audible, onSignIn: () -> Unit, onSignOut: () -> Unit) {
-    val account by audible.account.collectAsStateWithLifecycle()
+private fun AccountRows(app: UnabridgedApp, onSignIn: () -> Unit, onSignOut: () -> Unit) {
+    val account by app.audible.account.collectAsStateWithLifecycle()
+    val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
     Column(Modifier.padding(top = 28.dp)) {
         Text("Audible", Type.section, Modifier.padding(horizontal = 20.dp).semantics { heading() })
         when (val current = account) {
@@ -117,6 +120,9 @@ private fun AccountRows(audible: Audible, onSignIn: () -> Unit, onSignOut: () ->
             is Account.SignedIn -> {
                 val who = current.name?.let { "Signed in as $it" } ?: "Signed in"
                 Text("$who, ${current.store.name}", Type.body, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), LocalPageColors.current.soft)
+                if (fetchProblem == Problem.SignedOut) {
+                    SettingsRow("Sign in again", "Audible signed you out, so it sends no new books") { app.accountWork.signOut(onSignIn) }
+                }
                 SettingsRow("Sign out", "Your Audible books leave this app", onSignOut)
             }
         }

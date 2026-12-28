@@ -13,37 +13,76 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.account.inWords
+import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audible.AudibleBook
+import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 
-/** Why the shelf is empty, which decides what to offer. */
-enum class Emptiness { SignedOut, FetchingAccount, NothingInAccount }
+/** Why the shelf is empty, which decides what stands in for the books. */
+sealed interface Emptiness {
+    /** Still being read or fetched. */
+    data object Loading : Emptiness
 
-/** What a listener with no books sees, with the ways to get some. */
-@Composable
-fun EmptyShelf(why: Emptiness, actions: BookActions) {
-    val colors = LocalPageColors.current
-    Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp), Arrangement.spacedBy(10.dp)) {
-        val (title, text) = when (why) {
-            Emptiness.SignedOut -> "Add your first audiobook" to
-                "Sign in to Audible to see the books you own, or add M4B, M4A and MP3 books that are on this phone."
-            Emptiness.FetchingAccount -> "Getting your Audible books" to "This can take a minute the first time."
-            Emptiness.NothingInAccount -> "No books yet" to
-                "Your Audible library is empty. You can add M4B, M4A and MP3 books that are on this phone."
-        }
-        Text(title, Type.section)
-        Text(text, Type.body, Modifier.padding(bottom = 14.dp), colors.soft)
-        if (why == Emptiness.FetchingAccount) return@Column
-        if (why == Emptiness.SignedOut) SolidButton("Sign in to Audible", actions::signIn)
-        QuietButton("Choose files", actions.chooseFiles)
-        QuietButton("Choose a folder", actions.chooseFolder)
-    }
+    /** Nobody is signed in, so the welcome covers the pages. */
+    data object Welcoming : Emptiness
+
+    data class NotFetched(val problem: Problem, val trying: Boolean = false) : Emptiness
+    data object NothingInAccount : Emptiness
 }
+
+/** [shelf] is made from [accountBooks] a moment after they arrive, so books that are only in one of them are still loading. */
+fun whyEmpty(
+    shelf: Shelf?,
+    account: Account,
+    accountBooks: List<AudibleBook>?,
+    problem: Problem?,
+    refreshing: Boolean = false,
+): Emptiness = when {
+    shelf == null || account == Account.Loading -> Emptiness.Loading
+    account == Account.SignedOut -> Emptiness.Welcoming
+    accountBooks == null -> if (problem == null) Emptiness.Loading else Emptiness.NotFetched(problem, refreshing)
+    accountBooks.isEmpty() -> Emptiness.NothingInAccount
+    else -> Emptiness.Loading
+}
+
+/** What a listener whose books aren't there sees, with the way to get some. */
+@Composable
+fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
+    Emptiness.Loading, Emptiness.Welcoming -> Unit
+    is Emptiness.NotFetched -> if (why.problem == Problem.SignedOut) {
+        Explained("Audible signed you out", "Sign in again to get your books back.") {
+            SolidButton("Sign in again", actions::signInAgain)
+        }
+    } else {
+        Explained("Your books aren't here yet", why.problem.inWords()) {
+            SolidButton(if (why.trying) "Trying again" else "Try again", actions::fetchAgain)
+        }
+    }
+    Emptiness.NothingInAccount -> Explained(
+        "No books yet",
+        "Your Audible library is empty. You can add M4B, M4A and MP3 books that are on this phone.",
+    ) { SolidButton("Add books", actions::addBooks) }
+}
+
+@Composable
+private fun Explained(title: String, text: String, action: @Composable () -> Unit) =
+    Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp), Arrangement.spacedBy(10.dp)) {
+        Text(title, Type.section, Modifier.semantics { heading() })
+        Text(text, Type.body, Modifier.padding(bottom = 14.dp).semantics { liveRegion = LiveRegionMode.Polite }, LocalPageColors.current.soft)
+        action()
+    }
 
 /** The main thing to do on a page. */
 @Composable
