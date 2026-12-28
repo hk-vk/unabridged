@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's mark in place of the icons the libraries bring for their notifications. -->
+<resources>
+    <drawable name="media3_notification_small_icon">@drawable/ic_notification</drawable>
+    <drawable name="audible_notice">@drawable/ic_notification</drawable>
+</resources>

@@ -2,4 +2,7 @@
 <resources>
     <color name="page">#FFFFFF</color>
     <color name="mark">#241E2B</color>
+    <!-- Buttons, icons and progress in alerts. The same as the chosen tab. -->
+    <color name="brand">#9E2A14</color>
+    <color name="audible_notice">@color/brand</color>
 </resources>

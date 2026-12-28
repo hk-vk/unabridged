@@ -66,7 +66,7 @@ class UnabridgedApp : Application() {
     }
     val playback by lazy { Playback(this, audible, covers, books, places, settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
-    val sleepAlert by lazy { SleepAlert(this, playback, settings) }
+    val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }
 
     val readAlong by lazy { ReadAlongs(this, audible, playback, scope) }
 

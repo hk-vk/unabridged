@@ -8,7 +8,7 @@ import org.junit.Test
 
 class SleepAlertContentTest {
     private fun content(sleep: Sleep, playing: Boolean, clock: Long = 0) =
-        sleepAlertContent(sleep, 15 * MINUTE, playing, clock) { "at ${it / MINUTE}" }
+        sleepAlertContent(sleep, 15 * MINUTE, 60 * MINUTE, playing, clock) { "at ${it / MINUTE}" }
 
     private val countdown = Sleep.Countdown(15 * MINUTE, 0)
 
@@ -28,6 +28,12 @@ class SleepAlertContentTest {
         val content = content(countdown, playing = false)
         assertNull(content?.endsAt)
         assertEquals("15 min", content?.chip)
+    }
+
+    @Test
+    fun `the bar shows how much has passed, playing or not`() {
+        assertEquals(75, content(countdown, playing = true)?.passed)
+        assertEquals(75, content(countdown, playing = false)?.passed)
     }
 
     @Test

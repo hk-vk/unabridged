@@ -15,16 +15,23 @@ data class SleepAlertContent(
     /** Shown in the chip when nothing is counting down. */
     val chip: String? = null,
     val canAddTime: Boolean = true,
+    /** How much of the timer has passed, from 0 to 100. */
+    val passed: Int = 0,
+    val book: String = "",
+    val chapter: String = "",
 )
 
 fun sleepAlertContent(
     sleep: Sleep,
     /** Time left on the countdown, or to the end of the chapter. */
     leftMs: Long,
+    /** How long the timer runs in all. */
+    fullMs: Long,
     playing: Boolean,
     clock: Long,
     timeOfDay: (Long) -> String,
 ): SleepAlertContent? {
+    val passed = if (fullMs <= 0) 0 else (100 - leftMs * 100 / fullMs).toInt().coerceIn(0, 100)
     val end = (clock + leftMs + END_STEP_MS / 2) / END_STEP_MS * END_STEP_MS
     return when (sleep) {
         Sleep.Off -> null
@@ -34,13 +41,15 @@ fun sleepAlertContent(
             endsAt = end.takeIf { playing },
             chip = "Chapter",
             canAddTime = false,
+            passed = passed,
         )
         is Sleep.Countdown ->
-            if (playing) SleepAlertContent("Sleep timer", "Pauses at ${timeOfDay(end)}", endsAt = end)
+            if (playing) SleepAlertContent("Sleep timer", "Pauses at ${timeOfDay(end)}", endsAt = end, passed = passed)
             else SleepAlertContent(
                 "Sleep timer, ${spokenTime(leftMs)} left",
                 "Waits while the book is paused",
                 chip = spokenTime(leftMs),
+                passed = passed,
             )
     }
 }

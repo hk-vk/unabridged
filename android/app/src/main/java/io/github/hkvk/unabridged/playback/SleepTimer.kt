@@ -14,8 +14,8 @@ sealed interface Sleep {
 
     data object EndOfChapter : Sleep
 
-    /** [leftMs] was left at [since], or is standing still when that is null. */
-    data class Countdown(val leftMs: Long, val since: Long?) : Sleep {
+    /** [leftMs] of [fullMs] was left at [since], or is standing still when that is null. */
+    data class Countdown(val leftMs: Long, val since: Long?, val fullMs: Long = leftMs) : Sleep {
         fun leftAt(now: Long): Long = (leftMs - (now - (since ?: now))).coerceAtLeast(0)
     }
 }
@@ -35,7 +35,8 @@ class SleepTimer(private val now: () -> Long) {
 
     fun addMinutes(minutes: Int) {
         val countdown = _state.value as? Sleep.Countdown ?: return
-        count(countdown.leftAt(now()) + minutes * 60_000L)
+        val added = minutes * 60_000L
+        count(countdown.leftAt(now()) + added, countdown.fullMs + added)
     }
 
     /** The next longer timer, then off: what one button can do. */
@@ -51,13 +52,13 @@ class SleepTimer(private val now: () -> Long) {
 
     fun setPlaying(playing: Boolean) {
         this.playing = playing
-        (_state.value as? Sleep.Countdown)?.let { count(it.leftAt(now())) }
+        (_state.value as? Sleep.Countdown)?.let { count(it.leftAt(now()), it.fullMs) }
     }
 
     /** Time left on the clock, or null when no countdown is set. */
     fun leftMs(): Long? = (_state.value as? Sleep.Countdown)?.leftAt(now())
 
-    private fun count(leftMs: Long) {
-        _state.value = Sleep.Countdown(leftMs, now().takeIf { playing })
+    private fun count(leftMs: Long, fullMs: Long = leftMs) {
+        _state.value = Sleep.Countdown(leftMs, now().takeIf { playing }, fullMs)
     }
 }
