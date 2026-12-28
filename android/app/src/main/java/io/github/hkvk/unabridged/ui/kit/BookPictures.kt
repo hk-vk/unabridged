@@ -36,7 +36,12 @@ private const val COVER_FADE_MS = 260
 private val unknownColors = BookColors.from(Color.Gray)
 
 @Composable
-fun rememberBookColors(book: Book): BookColors = remember(book.coverColor) { BookColors.from(Color(book.coverColor)) }
+fun rememberBookColors(book: Book): BookColors {
+    val covers = LocalContext.current.app.covers
+    // The saved colour may be from an older way of picking it, so it only stands in until the cover has been looked at.
+    val color by produceState(covers.knownColor(book.id) ?: book.coverColor, book.id) { value = covers.color(book.id) ?: book.coverColor }
+    return remember(color) { BookColors.from(Color(color)) }
+}
 
 @Composable
 fun rememberBookColors(listing: Listing): BookColors {

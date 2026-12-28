@@ -5,10 +5,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 
-/**
- * The colours a book's card and player draw with, all from its cover. The rules
- * are the desktop app's: crates/ui/src/theme/book.rs.
- */
+/** The most and least colour a book's background holds. */
+internal const val MOST_CHROMA = 0.078f
+internal const val LEAST_CHROMA = 0.026f
+
+/** Colour as weak as this has no hue to speak of. */
+private const val GREY = 0.01f
+
+/** The colours a book's card and player draw with, all from its cover: as rich as the design's, and dark enough to read on. */
 @Immutable
 data class BookColors(
     /** Top and bottom of the background. */
@@ -26,34 +30,35 @@ data class BookColors(
     val panel: Color = lerp(field, Color.White, 0.08f)
 
     companion object {
+        /** [cover] says the hue and how colourful it is, as [dominantColor] finds them. */
         fun from(cover: Color): BookColors {
-            val (hue, coverSaturation) = cover.toHsl()
-            val saturation = coverSaturation.coerceIn(0.08f, 0.42f)
-            val onField = Color.hsl(hue, 0.2f, 0.95f)
+            val (_, coverChroma, coverHue) = cover.toOklch()
+            val isGrey = coverChroma < GREY
+            // Grey is kept a little warm, which goes with the gold on it.
+            val hue = if (isGrey) 60f else coverHue
+            val chroma = if (isGrey) 0.008f else coverChroma.coerceIn(LEAST_CHROMA, MOST_CHROMA)
+            val onField = Oklch(0.96f, 0.012f, hue).toColor()
             val muted = onField.copy(alpha = 0.68f)
 
             // Darken until the weakest text clears AA on the lighter end.
-            var lightness = 0.2f
-            var field = Color.hsl(hue, saturation, lightness)
-            while (contrast(muted.compositeOver(field), field) < 4.5f && lightness > 0.02f) {
-                lightness -= 0.02f
-                field = Color.hsl(hue, saturation, lightness)
+            var lightness = 0.345f
+            var field = Oklch(lightness, chroma, hue).toColor()
+            while (contrast(muted.compositeOver(field), field) < 4.5f && lightness > 0.1f) {
+                lightness -= 0.01f
+                field = Oklch(lightness, chroma, hue).toColor()
             }
-            val deep = Color.hsl(hue, saturation, minOf(0.13f, lightness * 0.13f / 0.2f))
-            return BookColors(field, deep, onField, glowOn(field))
+            val deep = Oklch(lightness * 0.66f, chroma * 0.6f, hue).toColor()
+            return BookColors(field, deep, onField, glow(if (isGrey) 85f else hue, chroma))
         }
 
-        private fun glowOn(field: Color): Color {
-            val (_, fieldChroma, fieldHue) = field.toOklch()
-            // Nearly grey has no hue worth lifting, so it gets gold.
-            val hue = if (fieldChroma < 0.016f) 88f else fieldHue
+        private fun glow(hue: Float, chroma: Float): Color {
             // Yellow-green looks sickly on a dark field; lean to gold or leaf.
             val kind = when (hue) {
                 in 100f..<120f -> 98f
                 in 120f..<145f -> 147f
                 else -> hue
             }
-            return Oklch(0.87f, (fieldChroma * 1.8f).coerceIn(0.095f, 0.145f) * 0.8f, kind).toColor()
+            return Oklch(0.87f, (chroma * 1.3f).coerceIn(0.07f, 0.115f), kind).toColor()
         }
     }
 }
