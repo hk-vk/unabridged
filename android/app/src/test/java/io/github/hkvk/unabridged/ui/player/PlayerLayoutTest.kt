@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.ui.player
 
+import io.github.hkvk.unabridged.ui.dock.dockLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,6 +26,15 @@ class PlayerLayoutTest {
     fun `a phone on its side puts the cover beside the controls`() {
         assertTrue(layout(800f, 360f).sideBySide)
         assertFalse(layout(360f, 790f).sideBySide)
+    }
+
+    @Test
+    fun `the docked cover is a square icon inside the player and before its title`() {
+        val player = dockLayout(360f, 790f, 24f).player(0f)
+        val cover = dockedCover(player)
+        assertEquals(cover.width, cover.height)
+        assertTrue(cover.top > player.top && cover.bottom < player.bottom)
+        assertTrue(cover.left > player.left && cover.right < player.left + 62)
     }
 
     @Test

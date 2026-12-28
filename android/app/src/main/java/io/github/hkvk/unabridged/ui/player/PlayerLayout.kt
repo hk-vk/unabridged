@@ -1,6 +1,8 @@
 package io.github.hkvk.unabridged.ui.player
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 
 /** Where the parts sit, in dp. The numbers are the design's, on a 360 by 790 phone, stretched to fit other screens. */
 data class PlayerLayout(
@@ -120,3 +122,6 @@ private fun besideCover(
         readingControlsShift = 0f,
     )
 }
+
+/** The book's icon at the start of the docked player, which fills [player]. */
+fun dockedCover(player: Rect): Rect = Rect(Offset(player.left + 12, player.top + 10), Size(40f, 40f))

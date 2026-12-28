@@ -30,7 +30,7 @@ import io.github.hkvk.unabridged.ui.kit.rememberCover
 import io.github.hkvk.unabridged.ui.kit.rememberCoverColors
 import kotlin.math.roundToInt
 
-/** One cover that is the small round one in the dock, the wide one in the player and the small square in read along. */
+/** One cover that is the small icon in the dock, the wide one in the player and the small square in read along. */
 @Composable
 fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: () -> Rect) {
     val cover = rememberCover(book.id, LARGE_COVER)
@@ -44,8 +44,8 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: 
         if (cover == null) return@Canvas
         val open = motion.open
         val reading = motion.reading
-        val at = lerp(lerp(docked(), layout.cover, open), layout.readingCover, reading).inPx(density)
-        val corner = lerp((1 - open) * at.width / 2, 10 * density, reading)
+        val at = lerp(lerp(dockedCover(docked()), layout.cover, open), layout.readingCover, reading).inPx(density)
+        val corner = lerp((1 - open) * at.width / 4, 10 * density, reading)
         val shape = Path().apply { addRoundRect(RoundRect(at, CornerRadius(corner))) }
         clipPath(shape) { drawCropped(cover, at) }
 
