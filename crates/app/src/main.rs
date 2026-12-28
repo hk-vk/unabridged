@@ -824,6 +824,9 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
 
 fn main() {
     whisper::prepare_environment();
+    if let Ok(folder) = paths::support() {
+        discord::keep_in(folder);
+    }
     let app = gpui_kit::application().with_assets(ui::Assets);
     app.on_reopen(reopen);
     app.run(|cx| {

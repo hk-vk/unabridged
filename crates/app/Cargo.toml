@@ -25,6 +25,7 @@ symphonia = { version = "0.5", features = ["aac", "aiff", "alac", "isomp4", "mp3
 num_cpus = "1"
 whisper-rs = "0.16"
 
+discord-presence.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 model.workspace = true

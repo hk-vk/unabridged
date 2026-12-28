@@ -713,6 +713,7 @@ version = "0.1.0"
 dependencies = [
  "audible",
  "chrono",
+ "discord-presence",
  "hex",
  "reqwest",
  "serde",
@@ -832,6 +833,7 @@ dependencies = [
  "base64 0.22.1",
  "cc",
  "chrono",
+ "discord-presence",
  "dunce",
  "embed-resource",
  "gpui",
@@ -1864,6 +1866,21 @@ dependencies = [
  "option-ext",
  "redox_users 0.5.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "discord-presence"
+version = "0.5.2"
+dependencies = [
+ "anyhow",
+ "hex",
+ "model",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "windows 0.61.3",
 ]
 
 [[package]]

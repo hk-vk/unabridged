@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use model::title::{same_title, title_words};
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -1267,33 +1268,6 @@ fn seed(title: &str) -> u64 {
         })
 }
 
-/// The words of a title, without edition notes like "(Unabridged)".
-pub(crate) fn title_words(title: &str) -> Vec<String> {
-    let mut plain = String::new();
-    let mut depth = 0;
-    for c in title.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = (depth - 1).max(0),
-            _ if depth == 0 => plain.push(c),
-            _ => {}
-        }
-    }
-    let plain = plain.split([':', '|']).next().unwrap_or_default();
-    plain
-        .split(|c: char| !c.is_alphanumeric())
-        .map(str::to_lowercase)
-        .filter(|w| !w.is_empty() && !["unabridged", "abridged", "audiobook"].contains(&w.as_str()))
-        .collect()
-}
-
-/// Whether a search result's title is this book's: the same words, allowing
-/// for a subtitle on either side.
-pub(crate) fn same_title(ours: &[String], theirs: &str) -> bool {
-    let theirs = title_words(theirs);
-    !ours.is_empty() && theirs.starts_with(ours)
-}
-
 async fn get(client: &reqwest::Client, url: reqwest::Url) -> anyhow::Result<Vec<u8>> {
     let mut response = client.get(url).send().await?.error_for_status()?;
     const LIMIT: usize = 8 * 1024 * 1024;
@@ -1729,16 +1703,6 @@ mod tests {
                 "B000000001"
             ]
         );
-    }
-
-    #[test]
-    fn titles_match_loosely() {
-        let ours = title_words("High Output Management (Unabridged)");
-        assert_eq!(ours, vec!["high", "output", "management"]);
-        assert!(same_title(&ours, "High output management"));
-        assert!(same_title(&ours, "High Output Management: A Guide"));
-        assert!(!same_title(&ours, "High Output"));
-        assert!(!same_title(&ours, "Management"));
     }
 
     #[test]
