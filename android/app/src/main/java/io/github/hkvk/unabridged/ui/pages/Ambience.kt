@@ -37,19 +37,22 @@ fun Ambience(books: List<Book>, front: () -> Float) {
             },
     ) {
         books.forEachIndexed { index, book ->
-            key(book.id) {
-                val colors = rememberCoverColors(book) ?: return@key
-                Canvas(Modifier.fillMaxSize()) {
-                    val alpha = 1 - abs(index - front())
-                    if (alpha <= 0) return@Canvas
-                    drawImage(
-                        colors,
-                        dstOffset = IntOffset((-size.width / 4).roundToInt(), (-size.height / 5).roundToInt()),
-                        dstSize = IntSize((size.width * 1.5f).roundToInt(), (size.width * 2.1f).roundToInt()),
-                        alpha = alpha,
-                    )
-                }
-            }
+            key(book.id) { Glow(book) { 1 - abs(index - front()) } }
         }
+    }
+}
+
+@Composable
+private fun Glow(book: Book, strength: () -> Float) {
+    val colors = rememberCoverColors(book) ?: return
+    Canvas(Modifier.fillMaxSize()) {
+        val alpha = strength()
+        if (alpha <= 0) return@Canvas
+        drawImage(
+            colors,
+            dstOffset = IntOffset((-size.width / 4).roundToInt(), (-size.height / 5).roundToInt()),
+            dstSize = IntSize((size.width * 1.5f).roundToInt(), (size.width * 2.1f).roundToInt()),
+            alpha = alpha,
+        )
     }
 }
