@@ -1,10 +1,10 @@
 package io.github.hkvk.unabridged.readalong
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.annotation.FontRes
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.edit
 import io.github.hkvk.unabridged.R
@@ -14,22 +14,36 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** The desktop app's reading fonts. */
-enum class ReadingFont(val label: String, val note: String, @FontRes file: Int, weight: Int = 400) {
-    Literata("Literata", "Literary serif", R.font.literata, 450),
-    SourceSerif("Source Serif 4", "Book serif for non-fiction", R.font.source_serif),
-    Newsreader("Newsreader", "Compact editorial serif", R.font.newsreader),
-    SourceSans("Source Sans 3", "Warm reading sans", R.font.source_sans),
-    Atkinson("Atkinson Hyperlegible", "High clarity for low vision", R.font.atkinson_hyperlegible),
-    Lexend("Lexend", "Made for reading fluency", R.font.lexend);
+enum class ReadingFont(val label: String, val note: String, @FontRes regular: Int, @FontRes bold: Int) {
+    Literata("Literata", "Literary serif", R.font.literata, R.font.literata_bold),
+    SourceSerif("Source Serif 4", "Book serif for non-fiction", R.font.source_serif, R.font.source_serif_bold),
+    Newsreader("Newsreader", "Compact editorial serif", R.font.newsreader, R.font.newsreader_bold),
+    SourceSans("Source Sans 3", "Warm reading sans", R.font.source_sans, R.font.source_sans_bold),
+    Atkinson("Atkinson Hyperlegible", "High clarity for low vision", R.font.atkinson_hyperlegible, R.font.atkinson_hyperlegible_bold),
+    Lexend("Lexend", "Made for reading fluency", R.font.lexend, R.font.lexend_bold);
 
-    val weight = FontWeight(weight)
-    val family = FontFamily(Font(file, this.weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight))))
+    val family = FontFamily(Font(regular), Font(bold, FontWeight.Bold))
 }
 
-val READING_SIZES = listOf(21f, 23f, 25f, 28f, 32f, 37f, 43f)
+/** As the desktop app's, against the usual size. */
+val READING_SIZES = listOf(0.85f, 1f, 1.15f, 1.3f, 1.5f, 1.75f, 2f, 2.3f)
+
+enum class LineStyle(val label: String) { WordByWord("Word by word"), Sentences("Sentences") }
+
+/** Where the spoken line rests, as a [share] of the text's height. */
+enum class LinePlace(val share: Float) { Top(0.12f), Middle(0.32f), Bottom(0.6f) }
+
+/** How the lines that are yet to be spoken look. */
+enum class LinesAhead { Show, Faded, Blurred, Dots, Blocks, Hidden }
 
 /** How the text looks. [size] counts into [READING_SIZES]. */
-data class ReadingLook(val font: ReadingFont = ReadingFont.Literata, val size: Int = 2)
+data class ReadingLook(
+    val font: ReadingFont = ReadingFont.Literata,
+    val size: Int = 1,
+    val style: LineStyle = LineStyle.WordByWord,
+    val place: LinePlace = LinePlace.Middle,
+    val ahead: LinesAhead = LinesAhead.Show,
+)
 
 /** What the listener chose for read along. */
 class ReadingChoices(context: Context) {
@@ -37,8 +51,11 @@ class ReadingChoices(context: Context) {
 
     private val _look = MutableStateFlow(
         ReadingLook(
-            ReadingFont.entries.find { it.name == saved.getString("font", null) } ?: ReadingFont.Literata,
-            saved.getInt("size", 2).coerceIn(READING_SIZES.indices),
+            saved.choice("font", ReadingFont.Literata),
+            saved.getInt("scale", 1).coerceIn(READING_SIZES.indices),
+            saved.choice("style", LineStyle.WordByWord),
+            saved.choice("place", LinePlace.Middle),
+            saved.choice("ahead", LinesAhead.Show),
         ),
     )
     val look: StateFlow<ReadingLook> = _look.asStateFlow()
@@ -54,7 +71,13 @@ class ReadingChoices(context: Context) {
 
     fun setLook(look: ReadingLook) {
         _look.value = look
-        saved.edit { putString("font", look.font.name).putInt("size", look.size) }
+        saved.edit {
+            putString("font", look.font.name)
+            putInt("scale", look.size)
+            putString("style", look.style.name)
+            putString("place", look.place.name)
+            putString("ahead", look.ahead.name)
+        }
     }
 
     fun setLanguage(bookId: String, language: SpokenLanguage) {
@@ -71,3 +94,6 @@ class ReadingChoices(context: Context) {
         const val LANGUAGE = "language:"
     }
 }
+
+private inline fun <reified T : Enum<T>> SharedPreferences.choice(key: String, usual: T): T =
+    enumValues<T>().find { it.name == getString(key, null) } ?: usual

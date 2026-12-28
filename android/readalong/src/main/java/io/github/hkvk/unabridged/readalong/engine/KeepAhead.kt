@@ -25,10 +25,14 @@ private const val LOOK_EVERY_MS = 1_000L
 private const val FIRST_RETRY_MS = 5_000L
 private const val LAST_RETRY_MS = 60_000L
 
-/** Keeps the text of a book ahead of [place]. While the player [needsPhone] it does nothing. */
+/**
+ * Keeps the text of a book ahead of [place], and when that is done, fills in the chapter up to there. [chapterStarts]
+ * is empty for a book that shouldn't be read back. While the player [needsPhone] it does nothing.
+ */
 internal fun keepAhead(
     saved: SavedText,
     partLengths: List<Long>,
+    chapterStarts: List<Long>,
     rest: () -> Rest?,
     ahead: () -> Ahead,
     place: suspend () -> Long,
@@ -41,6 +45,14 @@ internal fun keepAhead(
     var problem: IOException? = null
     var retryMs = FIRST_RETRY_MS
     var filling = true
+    fun plan(at: Long): NextPiece? {
+        val chapterStart = chapterStarts.lastOrNull { it <= at }
+        return when {
+            filling || text.heardUntil(at) - at < ahead().refillBelowMs -> nextPiece(text, at, partLengths)
+            chapterStart != null -> earlierPiece(text, chapterStart, at, partLengths)
+            else -> null
+        }
+    }
     while (true) {
         val resting = rest()
         emit(Following(text, resting, problem))
@@ -51,7 +63,7 @@ internal fun keepAhead(
         val goal = ahead()
         if (ready >= goal.wantedMs) filling = false
         if (ready < goal.refillBelowMs) filling = true
-        val next = if (filling && resting == null) nextPiece(text, at, partLengths) else null
+        val next = if (resting == null) plan(at) else null
         if (next == null) {
             problem = null
             scribe.pause()
@@ -59,7 +71,7 @@ internal fun keepAhead(
             continue
         }
         try {
-            val piece = givingWay(elsewhere, { needsPhone.first { it } }, { untilJump(place) { nextPiece(text, it, partLengths) != next } }) {
+            val piece = givingWay(elsewhere, { needsPhone.first { it } }, { untilJump(place) { plan(it) != next } }) {
                 scribe.write(next)
             } ?: continue
             saved.add(piece)

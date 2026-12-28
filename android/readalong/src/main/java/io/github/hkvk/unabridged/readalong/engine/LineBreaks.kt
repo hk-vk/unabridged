@@ -11,6 +11,8 @@ private const val SHORTEST = 14
 /** A silence this long is a natural place to break. */
 private const val PAUSE_MS = 250
 
+internal const val SENTENCE_ENDS = ".!?…"
+
 /** Words that open a clause. */
 private val OPENERS = setOf(
     "and", "as", "because", "before", "but", "for", "if", "in", "into", "like", "or", "so",
@@ -31,7 +33,7 @@ internal fun breakLines(words: List<HeardWord>): List<TimedLine> {
     var start = 0
     for (index in words.indices) {
         val sentence = words.subList(start, index + 1)
-        if (index == words.lastIndex || ending(words[index].text) in ".!?…" && lengthOf(sentence) >= SHORTEST) {
+        if (index == words.lastIndex || ending(words[index].text) in SENTENCE_ENDS && lengthOf(sentence) >= SHORTEST) {
             breakUp(sentence, lines)
             start = index + 1
         }
@@ -39,7 +41,7 @@ internal fun breakLines(words: List<HeardWord>): List<TimedLine> {
     return lines
 }
 
-private fun breakUp(words: List<HeardWord>, into: MutableList<TimedLine>) {
+private fun breakUp(words: List<HeardWord>, into: MutableList<TimedLine>, opens: Boolean = true) {
     val total = lengthOf(words)
     val best = if (total <= LONGEST) null else (1 until words.size).mapNotNull { at ->
         val left = lengthOf(words.subList(0, at))
@@ -48,10 +50,10 @@ private fun breakUp(words: List<HeardWord>, into: MutableList<TimedLine>) {
         if (minOf(left, right) < SHORTEST) null else at to breakQuality(words[at - 1], words[at]) - lopsided
     }.maxByOrNull { it.second }
     if (best == null) {
-        into += TimedLine(words.map { TimedWord(it.text, it.startMs) })
+        into += TimedLine(words.map { TimedWord(it.text, it.startMs, it.endMs) }, opens)
     } else {
-        breakUp(words.subList(0, best.first), into)
-        breakUp(words.subList(best.first, words.size), into)
+        breakUp(words.subList(0, best.first), into, opens)
+        breakUp(words.subList(best.first, words.size), into, opens = false)
     }
 }
 

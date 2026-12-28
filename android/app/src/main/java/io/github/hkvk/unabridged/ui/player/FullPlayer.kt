@@ -82,7 +82,11 @@ fun FullPlayer(
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
         if (readAlong != null && isUp && !layout.sideBySide) Box(Modifier.placedWhile { showsWords }) {
-            ReadAlong(readAlong, playback, head, motion, layout, colors) { sheet.show(Sheet.Language) }
+            ReadAlong(
+                readAlong, now.book.chapters, playback, head, motion, layout, colors,
+                onLook = { sheet.show(Sheet.Reading) },
+                onLanguage = { sheet.show(Sheet.Language) },
+            )
         }
         Scrubber(
             now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump,
@@ -141,7 +145,7 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, s
                 .graphicsLayer { alpha = (motion.reading * 3 - 2).coerceIn(0f, 1f) },
             Arrangement.End,
         ) {
-            Box(Modifier.pressable("Text size, font and language") { sheet.show(Sheet.Reading) }.size(48.dp), Alignment.Center) {
+            Box(Modifier.pressable("Text options") { sheet.show(Sheet.Reading) }.size(48.dp), Alignment.Center) {
                 Text("Aa", Type.button, Modifier.clearAndSetSemantics {}, color)
             }
             IconButton(R.drawable.ic_chevron_down, "Close read along", color, { motion.go(PLAYER) }, iconSize = 21.dp)

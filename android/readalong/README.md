@@ -9,7 +9,7 @@ engine.models.state(language.model)     // Missing, Downloading or Ready
 engine.models.download(language.model)  // goes on where it stopped, and checks the file
 engine.models.delete(language.model)
 
-val narration = Narration(book.id, SpokenLanguage.English, listOf(Narration.Part(uri, lengthMs)))
+val narration = Narration(book.id, SpokenLanguage.English, listOf(Narration.Part(uri, lengthMs)), chapterStarts)
 engine.follow(narration, needsPhone) { withContext(Dispatchers.Main) { player.positionMs } }.collect { (text, rest, problem) -> … }
 
 engine.forget(book.id)                  // deletes a book's text
@@ -20,7 +20,7 @@ engine.forget(book.id)                  // deletes a book's text
 - **`follow` works only while it is collected,** and only once the model is `Ready`.
 - **`problem` is set when the audio or the model can't be read,** for example without a connection. The text so far stays, and it tries again by itself after 5 seconds, then less often, up to once a minute.
 - **`needsPhone` is a flow that says when the player needs the connection or the processor.** The engine then stops at once, and does that piece again later. It also runs at low priority with two threads, because a test with four made a stream stall.
-- **Text can have gaps.** It starts at the listener's place and doesn't go back for what was skipped. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
+- **Text can have gaps.** It starts at the listener's place. Once there is enough ahead, it fills in the chapter up to there, except for a streamed book. Ask `text.covers(position)` before showing `text.lineAt(position)` as the spoken line.
 - **`rest` says why it paused** when it isn't yet far enough ahead: low battery, a hot phone or a dark screen.
 
 In the app, `readalong/ReadAlongs.kt` does all of this.

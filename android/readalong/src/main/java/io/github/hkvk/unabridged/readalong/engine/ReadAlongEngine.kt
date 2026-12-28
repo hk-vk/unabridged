@@ -48,7 +48,9 @@ class ReadAlongEngine(
         Work(narration).use { work ->
             val saved = SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
             val lengths = narration.parts.map { it.lengthMs }
-            emitAll(keepAhead(saved, lengths, phone::rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
+            // Streaming only fetches what will be played.
+            val chapterStarts = if (narration.streamed) emptyList() else narration.chapterStarts
+            emitAll(keepAhead(saved, lengths, chapterStarts, phone::rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
         }
     }.distinctUntilChanged().flowOn(worker)
 

@@ -22,6 +22,9 @@ class PlayerMotion(scope: CoroutineScope) {
     var stage by mutableStateOf(DOCKED)
         private set
 
+    /** Whether read along shows a search instead of the text. */
+    var searching by mutableStateOf(false)
+
     private var reach = DOCKED..PLAYER
 
     /** 0 in the dock, 1 as the full player. */
@@ -34,6 +37,7 @@ class PlayerMotion(scope: CoroutineScope) {
 
     fun go(to: Int, speed: Float = 0f) {
         stage = to
+        if (to != READING) searching = false
         slide.go(to.toFloat(), speed)
     }
 

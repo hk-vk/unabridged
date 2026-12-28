@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.readalong.engine
 
 import java.io.IOException
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -18,6 +19,7 @@ import org.junit.rules.TemporaryFolder
 
 private const val HOUR_MS = 3_600_000L
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class KeepAheadTest {
     @get:Rule
     val folder = TemporaryFolder()
@@ -26,6 +28,7 @@ class KeepAheadTest {
     private val needsPhone = MutableStateFlow(false)
     private var placeMs = 0L
     private var ahead = Ahead.OnMeteredData
+    private var chapterStarts = emptyList<Long>()
     private var latest: Following? = null
     private val text get() = latest!!.text
 
@@ -106,10 +109,24 @@ class KeepAheadTest {
         assertEquals(stream.furthestMs, stream.fetchedMs)
     }
 
+    @Test
+    fun `fills in the chapter up to the listener once there is enough ahead`() {
+        chapterStarts = listOf(0, 400_000, 900_000)
+        placeMs = 600_000
+        following {
+            advanceTimeBy(6_000)
+            assertTrue("what comes next goes first", stream.asked.all { it.first >= 594_000 })
+            advanceTimeBy(60_000)
+            assertEquals(stream.furthestMs, text.heardUntil(400_000))
+            assertTrue("other chapters are left alone", stream.kept.all { it >= 400_000 })
+            assertEquals(stream.kept.size * 1_000L, stream.fetchedMs)
+        }
+    }
+
     private fun following(test: suspend TestScope.() -> Unit) = runTest {
         val following = launch {
             val saved = SavedText.of(folder.root, "text", HOUR_MS)
-            keepAhead(saved, listOf(HOUR_MS), { null }, { ahead }, { placeMs }, needsPhone, stream, EmptyCoroutineContext)
+            keepAhead(saved, listOf(HOUR_MS), chapterStarts, { null }, { ahead }, { placeMs }, needsPhone, stream, EmptyCoroutineContext)
                 .collect { latest = it }
         }
         test()

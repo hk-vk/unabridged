@@ -2,6 +2,15 @@ package io.github.hkvk.unabridged.readalong.engine
 
 /** The words of a book transcribed so far, with the moment each is spoken, in order. */
 class TimedText internal constructor(val lines: List<TimedLine>, private val heard: List<Stretch>) {
+    /** The same text with a line for each sentence, however long. */
+    fun bySentence(): TimedText {
+        val sentences = mutableListOf<TimedLine>()
+        for (line in lines) {
+            if (line.opens || sentences.isEmpty()) sentences += line else sentences[sentences.lastIndex] = sentences.last() + line
+        }
+        return TimedText(sentences, heard)
+    }
+
     /** The line being read at [positionMs], or the first one before any has started. */
     fun lineAt(positionMs: Long): Int = lastStarted(lines.size, positionMs) { lines[it].startMs }.coerceAtLeast(0)
 
@@ -18,33 +27,50 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
     internal fun nextHeard(positionMs: Long): Long? = heard.firstOrNull { it.fromMs > positionMs }?.fromMs
 
     companion object {
+        val Empty = TimedText(emptyList(), emptyList())
+
+        /** Text made up by hand, which is all there is up to [untilMs]. */
+        fun of(lines: List<TimedLine>, untilMs: Long) = TimedText(lines, listOf(Stretch(0, untilMs)))
+
         internal const val SMALLEST_GAP_MS = 1_000L
 
         /** Puts [pieces] together. Stretches that nearly touch count as one, as such a gap holds no words. */
         internal fun of(pieces: List<Piece>): TimedText {
             val sorted = pieces.sortedBy { it.fromMs }
             val heard = mutableListOf<Stretch>()
+            val lines = mutableListOf<TimedLine>()
             for (piece in sorted) {
                 val last = heard.lastOrNull()
-                if (last != null && piece.fromMs <= last.toMs + SMALLEST_GAP_MS) {
+                val goesOn = last != null && piece.fromMs <= last.toMs + SMALLEST_GAP_MS
+                val cutsSentence = goesOn && lines.lastOrNull()?.closes == false
+                piece.lines.forEachIndexed { index, line -> lines += if (index == 0 && cutsSentence) line.copy(opens = false) else line }
+                if (last != null && goesOn) {
                     heard[heard.lastIndex] = Stretch(last.fromMs, maxOf(last.toMs, piece.toMs))
                 } else {
                     heard += Stretch(piece.fromMs, piece.toMs)
                 }
             }
-            return TimedText(sorted.flatMap { it.lines }, heard)
+            return TimedText(lines, heard)
         }
     }
 }
 
-data class TimedLine(val words: List<TimedWord>) {
+/** [opens] when a sentence starts with it. A long sentence takes several lines. */
+data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true) {
     val startMs: Long get() = words.first().startMs
+
+    val text: String get() = words.joinToString(" ") { it.text }
+
+    /** Whether a sentence stops with it, and not only the audio it was written from. */
+    internal val closes: Boolean get() = ending(words.last().text) in SENTENCE_ENDS
+
+    operator fun plus(next: TimedLine) = TimedLine(words + next.words, opens)
 
     /** The word being spoken at [positionMs], or -1 before the line starts. */
     fun wordAt(positionMs: Long): Int = lastStarted(words.size, positionMs) { words[it].startMs }
 }
 
-data class TimedWord(val text: String, val startMs: Long)
+data class TimedWord(val text: String, val startMs: Long, val endMs: Long)
 
 internal data class Stretch(val fromMs: Long, val toMs: Long)
 

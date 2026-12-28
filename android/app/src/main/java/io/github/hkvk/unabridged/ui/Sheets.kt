@@ -12,6 +12,7 @@ import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
 import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
+import io.github.hkvk.unabridged.ui.readalong.ReadingBook
 import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
@@ -49,7 +50,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             return Bookmarks(app, stage, null, colors, actions)
         }
         // From the settings it is about no book in particular.
-        Sheet.Reading -> if (stage.settings.isOpen) return ReadingSheet(state, app.readAlong.choices, null, pageColors) {}
+        Sheet.Reading -> if (stage.settings.isOpen) return ReadingSheet(state, app.readAlong.choices, null, pageColors)
         Sheet.Quality -> {
             val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
             return QualitySheet(state, quality, pageColors, app.downloadChoices::setQuality)
@@ -72,7 +73,13 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val speed by app.settings.speed.collectAsStateWithLifecycle()
             ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
         }
-        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, playing.book.id, colors) { state.show(Sheet.Language) }
+        Sheet.Reading -> {
+            val search = {
+                state.hide()
+                stage.player.searching = true
+            }
+            ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id, search) { state.show(Sheet.Language) }, colors)
+        }
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)

@@ -34,4 +34,19 @@ class TimedTextTest {
         assertEquals(50_000, text.heardUntil(50_000))
         assertTrue(text.covers(60_000))
     }
+
+    @Test
+    fun `puts the lines of a sentence together, also where the audio was cut`() {
+        val text = TimedText.of(
+            listOf(
+                piece(0, 30_000, "She" to 100, "ran." to 200, "But" to 20_000),
+                piece(30_000, 60_000, "not" to 30_100, "far." to 30_200),
+                piece(90_000, 120_000, "Later" to 90_100),
+            ),
+        )
+        assertEquals(listOf(true, false, true), text.lines.map { it.opens })
+        assertEquals(listOf("She ran. But not far.", "Later"), text.bySentence().lines.map { it.text })
+        assertEquals(100L, text.bySentence().lines.first().startMs)
+        assertTrue(text.bySentence().covers(59_000))
+    }
 }

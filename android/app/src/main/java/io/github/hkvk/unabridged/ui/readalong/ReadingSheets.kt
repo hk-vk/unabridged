@@ -18,12 +18,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.readalong.LinePlace
+import io.github.hkvk.unabridged.readalong.LineStyle
+import io.github.hkvk.unabridged.readalong.LinesAhead
 import io.github.hkvk.unabridged.readalong.READING_SIZES
 import io.github.hkvk.unabridged.readalong.ReadingChoices
 import io.github.hkvk.unabridged.readalong.ReadingFont
@@ -35,14 +40,22 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.SheetColors
 import io.github.hkvk.unabridged.ui.sheet.SheetHost
 import io.github.hkvk.unabridged.ui.sheet.SheetState
+import io.github.hkvk.unabridged.ui.sheet.Tiles
+
+/** Whole sentences are longer, so they are smaller. */
+private const val LINE_SP = 27f
+private const val SENTENCE_SP = 22f
 
 /** The book's words in the listener's font and size. */
-fun ReadingLook.textStyle(): TextStyle =
-    Type.readLine.copy(fontFamily = font.family, fontWeight = font.weight, fontSize = READING_SIZES[size].sp)
+fun ReadingLook.textStyle(): TextStyle = Type.readLine.copy(
+    fontFamily = font.family,
+    fontWeight = FontWeight.Bold,
+    fontSize = (READING_SIZES[size] * if (style == LineStyle.Sentences) SENTENCE_SP else LINE_SP).sp,
+)
 
-/** Without a [bookId] there is no spoken language to ask about. */
+/** Without a [book] in the player there is nothing to search and no spoken language to ask about. */
 @Composable
-fun ReadingSheet(state: SheetState, choices: ReadingChoices, bookId: String?, colors: SheetColors, onLanguage: () -> Unit) {
+fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?, colors: SheetColors) {
     val look by choices.look.collectAsStateWithLifecycle()
     val languages by choices.languages.collectAsStateWithLifecycle()
     SheetHost(state, "Text", colors) {
@@ -57,16 +70,34 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, bookId: String?, co
                     }
                 }
             }
+            item {
+                Column(Modifier.padding(bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
+                    Tiles(LineStyle.entries.map { it.label }, look.style.ordinal, colors) { choices.setLook(look.copy(style = LineStyle.entries[it])) }
+                    Label("Current line", colors)
+                    Tiles(LinePlace.entries.map { it.name }, look.place.ordinal, colors) { choices.setLook(look.copy(place = LinePlace.entries[it])) }
+                    Label("Lines ahead", colors)
+                    Tiles(LinesAhead.entries.map { it.name }, look.ahead.ordinal, colors) { choices.setLook(look.copy(ahead = LinesAhead.entries[it])) }
+                    Label("Font", colors)
+                }
+            }
             items(ReadingFont.entries) { font ->
-                val style = Type.section.copy(fontFamily = font.family, fontWeight = font.weight)
+                val style = Type.section.copy(fontFamily = font.family, fontWeight = FontWeight.Normal)
                 OneOf(font.label, font.note, font == look.font, colors, style) { choices.setLook(look.copy(font = font)) }
             }
-            if (bookId != null) item {
-                OneOf("Spoken language", (languages[bookId] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = onLanguage)
+            if (book != null) item {
+                OneOf("Search the text", null, false, colors, role = Role.Button, onClick = book.onSearch)
+                OneOf("Spoken language", (languages[book.id] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = book.onLanguage)
             }
         }
     }
 }
+
+/** What the listener can do with the text of the book in the player. */
+class ReadingBook(val id: String, val onSearch: () -> Unit, val onLanguage: () -> Unit)
+
+@Composable
+private fun Label(text: String, colors: SheetColors) =
+    Text(text, Type.small, Modifier.padding(start = 14.dp, top = 8.dp).semantics { heading() }, colors.text.copy(alpha = 0.76f))
 
 /** For a book that doesn't say what language it is in, or says it wrong. */
 @Composable

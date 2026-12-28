@@ -48,7 +48,7 @@ private val shelf = Shelf(
 private fun Library(view: LibraryView) = MadeUpPage(Tab.Library, shelf, Emptiness.Loading, view = view)
 
 @Composable
-private fun rememberSheet(sheet: Sheet): SheetState {
+internal fun rememberSheet(sheet: Sheet): SheetState {
     val scope = rememberCoroutineScope()
     return remember { SheetState(scope).apply { show(sheet) } }
 }

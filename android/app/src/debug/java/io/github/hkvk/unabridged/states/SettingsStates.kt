@@ -6,7 +6,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -34,7 +33,6 @@ import io.github.hkvk.unabridged.ui.settings.summed
 import io.github.hkvk.unabridged.ui.sheet.QualitySheet
 import io.github.hkvk.unabridged.ui.sheet.RemoveDownloadSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
-import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.forSheet
 
 private val inside = PaddingValues(top = 56.dp, bottom = 48.dp)
@@ -70,12 +68,6 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { AboutGroup("0.1.0", {}, {}, {}, {}) }
     }
-}
-
-@Composable
-private fun rememberSheet(sheet: Sheet): SheetState {
-    val scope = rememberCoroutineScope()
-    return remember { SheetState(scope).apply { show(sheet) } }
 }
 
 @Composable

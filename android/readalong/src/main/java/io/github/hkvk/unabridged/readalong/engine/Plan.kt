@@ -28,14 +28,23 @@ internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long) {
  */
 internal fun nextPiece(text: TimedText, placeMs: Long, partLengths: List<Long>): NextPiece? {
     val here = text.covers(placeMs)
-    var from = if (here) placeMs else (placeMs - LEAD_IN_MS).coerceAtLeast(0)
+    val from = if (here) placeMs else (placeMs - LEAD_IN_MS).coerceAtLeast(0)
+    return firstWithout(text, from, if (here) PIECE_MS else FIRST_PIECE_MS, partLengths)
+}
+
+/** The first stretch without text between [fromMs] and [placeMs], for whoever reads or searches back. */
+internal fun earlierPiece(text: TimedText, fromMs: Long, placeMs: Long, partLengths: List<Long>): NextPiece? =
+    firstWithout(text, fromMs, PIECE_MS, partLengths)?.takeIf { it.fromMs < placeMs }
+
+private fun firstWithout(text: TimedText, fromMs: Long, lengthMs: Long, partLengths: List<Long>): NextPiece? {
+    var from = fromMs
     var partStart = 0L
     for ((part, length) in partLengths.withIndex()) {
         val partEnd = partStart + length
         from = text.heardUntil(maxOf(from, partStart))
         if (from < partEnd - TimedText.SMALLEST_GAP_MS) {
             val limit = minOf(partEnd, text.nextHeard(from) ?: Long.MAX_VALUE)
-            val wanted = from + if (here) PIECE_MS else FIRST_PIECE_MS
+            val wanted = from + lengthMs
             return NextPiece(part, partStart, from, minOf(limit, wanted), open = wanted < limit)
         }
         partStart = partEnd
