@@ -229,7 +229,7 @@ mod tests {
 
     use super::*;
     use crate::account::Account;
-    use crate::testing::{MemoryVault, fixture, sign_in};
+    use crate::testing::{MemoryVault, encrypted, fixture, sign_in};
 
     const ASIN: &str = "B002V5D7RU";
     const PLENTY: u64 = 1 << 40;
@@ -241,14 +241,6 @@ mod tests {
         fn moved(&self, step: DownloadStep, done: u64, total: u64) {
             self.0.lock().unwrap().push((step, done, total));
         }
-    }
-
-    fn encrypted() -> Vec<u8> {
-        std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/sine.aaxc"
-        ))
-        .unwrap()
     }
 
     async fn account(server: &MockServer) -> Arc<Account> {

@@ -16,6 +16,7 @@ mod mock_server;
 mod runtime;
 mod sign_in;
 mod store;
+mod stream;
 #[cfg(test)]
 mod testing;
 mod vault;
@@ -29,4 +30,5 @@ pub use error::BridgeError;
 pub use mock_server::{http_status, use_mock_server};
 pub use sign_in::SignIn;
 pub use store::{Store, stores};
+pub use stream::BookStream;
 pub use vault::{Vault, VaultError};

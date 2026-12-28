@@ -39,6 +39,15 @@ pub(crate) fn fixture(name: &str) -> String {
     std::fs::read_to_string(format!("{folder}/{name}")).unwrap()
 }
 
+/// The file the recorded licence is for.
+pub(crate) fn encrypted() -> Vec<u8> {
+    std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/sine.aaxc"
+    ))
+    .unwrap()
+}
+
 /// An attempt with the serial the recorded answers were made for.
 pub(crate) fn attempt(server: &MockServer) -> SignIn {
     SignIn::at(

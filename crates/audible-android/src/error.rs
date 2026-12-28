@@ -40,7 +40,9 @@ impl From<Error> for BridgeError {
         match error {
             Error::Unauthorized { .. } | Error::MissingCredential(_) => Self::SignedOut(message),
             Error::Network(_) | Error::Incomplete { .. } => Self::Offline(message),
-            Error::RateLimited { .. } | Error::Throttled { .. } => Self::Busy(message),
+            Error::RateLimited { .. } | Error::Throttled { .. } | Error::UrlExpired { .. } => {
+                Self::Busy(message)
+            }
             Error::Api { status, .. } if status >= 500 => Self::Busy(message),
             Error::NotFound { .. } | Error::LicenseDenied { .. } | Error::UnsupportedDrm { .. } => {
                 Self::NotAvailable(message)

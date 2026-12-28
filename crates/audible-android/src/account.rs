@@ -14,6 +14,7 @@ use crate::download::{self, DownloadProgress};
 use crate::error::BridgeError;
 use crate::runtime::run;
 use crate::store::{self, Store};
+use crate::stream::{self, BookStream};
 use crate::vault::{PROFILE, Vault, VaultStore};
 
 /// How long signing out waits for Amazon before it only happens here.
@@ -106,6 +107,17 @@ impl Account {
             }
         })
         .await
+    }
+
+    /// Opens a book to play it while it arrives, keeping what was heard in
+    /// `directory`.
+    pub async fn stream(
+        &self,
+        asin: String,
+        directory: String,
+    ) -> Result<Arc<BookStream>, BridgeError> {
+        let client = self.client.clone();
+        run(async move { stream::open(client, Asin::new(asin)?, directory.into()).await }).await
     }
 
     /// Takes this phone off the account's devices and forgets the sign-in,
