@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.playback
 
 import io.github.hkvk.unabridged.MINUTE
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -40,6 +41,14 @@ class SleepTimerTest {
             timer.leftMs()?.let { left -> (left + 2_000) / MINUTE }
         }
         assertEquals(listOf(15L, 30L, 45L, 60L, null), lengths)
+    }
+
+    @Test
+    fun `several chapters are counted down to the last`() {
+        assertFalse(timer.chapterEnded())
+        timer.startEndOfChapter(3)
+        assertEquals(listOf(false, false, true), List(3) { timer.chapterEnded() })
+        assertEquals(Sleep.EndOfChapter(left = 1, of = 3), timer.state.value)
     }
 
     @Test

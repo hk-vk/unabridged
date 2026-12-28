@@ -64,7 +64,7 @@ class PlayerService : MediaLibraryService() {
             args: Bundle,
         ): ListenableFuture<SessionResult> {
             when (command) {
-                speedCommand -> app.playback.setSpeed(Speed.of(app.settings.speed.value).next.value)
+                speedCommand -> app.playback.setSpeed(Speed.after(app.settings.speed.value).value)
                 sleepCommand -> app.playback.sleep.step()
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))

@@ -101,7 +101,11 @@ class SleepAlert(
         val (left, full) = if (sleep is Sleep.Countdown) {
             (playback.sleep.leftMs() ?: 0) to sleep.fullMs
         } else {
-            ((now.chapter.endMs - playback.positionMs) / speed).toLong() to ((now.chapter.endMs - now.chapter.startMs) / speed).toLong()
+            val chapters = sleep as? Sleep.EndOfChapter ?: Sleep.EndOfChapter()
+            val all = now.book.chapters
+            val end = all[(now.chapterIndex + chapters.left - 1).coerceAtMost(all.lastIndex)].endMs
+            val start = all[(now.chapterIndex - chapters.of + chapters.left).coerceAtLeast(0)].startMs
+            ((end - playback.positionMs) / speed).toLong() to ((end - start) / speed).toLong()
         }
         return sleepAlertContent(sleep, left, full, now.playing, System.currentTimeMillis()) {
             DateFormat.getTimeFormat(context).format(Date(it))

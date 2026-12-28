@@ -14,7 +14,7 @@ val sleepCommand = SessionCommand("sleep", Bundle.EMPTY)
 fun mediaButtons(speed: Float, sleep: Sleep, leftMs: Long?): List<CommandButton> {
     val sleepName = when (sleep) {
         Sleep.Off -> "Sleep timer, off"
-        Sleep.EndOfChapter -> "Sleep timer, end of chapter"
+        is Sleep.EndOfChapter -> "Sleep timer, ${if (sleep.left == 1) "end of chapter" else "${sleep.left} chapters"}"
         is Sleep.Countdown -> "Sleep timer, ${spokenTime(leftMs ?: 0)} left"
     }
     return listOf(
@@ -30,8 +30,7 @@ fun mediaButtons(speed: Float, sleep: Sleep, leftMs: Long?): List<CommandButton>
             .setDisplayName("Forward 30 seconds")
             .setSlots(CommandButton.SLOT_FORWARD)
             .build(),
-        CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-            .setCustomIconResId(Speed.of(speed).icon)
+        speedButton(speed)
             .setSessionCommand(speedCommand)
             .setDisplayName("Speed, ${speedName(speed)}")
             .setSlots(CommandButton.SLOT_BACK_SECONDARY, CommandButton.SLOT_OVERFLOW)
@@ -43,4 +42,10 @@ fun mediaButtons(speed: Float, sleep: Sleep, leftMs: Long?): List<CommandButton>
             .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)
             .build(),
     )
+}
+
+/** With the speed in its picture, or a general one for a speed between those. */
+private fun speedButton(speed: Float): CommandButton.Builder {
+    val known = Speed.of(speed) ?: return CommandButton.Builder(CommandButton.ICON_PLAYBACK_SPEED)
+    return CommandButton.Builder(CommandButton.ICON_UNDEFINED).setCustomIconResId(known.icon)
 }

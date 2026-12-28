@@ -196,7 +196,7 @@ private fun sleepLabel(playback: Playback): String {
     val label by produceState("Sleep", sleep) {
         when (sleep) {
             Sleep.Off -> value = "Sleep"
-            Sleep.EndOfChapter -> value = "Chapter"
+            is Sleep.EndOfChapter -> value = (sleep as Sleep.EndOfChapter).left.let { if (it == 1) "Chapter" else "$it chapters" }
             is Sleep.Countdown -> while (true) {
                 value = clockTime(playback.sleep.leftMs() ?: 0)
                 delay(250)

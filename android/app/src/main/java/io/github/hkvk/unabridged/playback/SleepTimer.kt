@@ -12,7 +12,8 @@ private const val JUST_STARTED_MS = 60_000L
 sealed interface Sleep {
     data object Off : Sleep
 
-    data object EndOfChapter : Sleep
+    /** After the chapter being heard and those that follow it, [left] in all of the [of] it began with. */
+    data class EndOfChapter(val left: Int = 1, val of: Int = left) : Sleep
 
     /** [leftMs] of [fullMs] was left at [since], or is standing still when that is null. */
     data class Countdown(val leftMs: Long, val since: Long?, val fullMs: Long = leftMs) : Sleep {
@@ -29,8 +30,16 @@ class SleepTimer(private val now: () -> Long) {
 
     fun startMinutes(minutes: Int) = count(minutes * 60_000L)
 
-    fun startEndOfChapter() {
-        _state.value = Sleep.EndOfChapter
+    fun startEndOfChapter(chapters: Int = 1) {
+        _state.value = Sleep.EndOfChapter(chapters)
+    }
+
+    /** Counts a chapter that was heard to its end. True when it was the last one to hear. */
+    fun chapterEnded(): Boolean {
+        val chapters = _state.value as? Sleep.EndOfChapter ?: return false
+        if (chapters.left <= 1) return true
+        _state.value = chapters.copy(left = chapters.left - 1)
+        return false
     }
 
     fun addMinutes(minutes: Int) {
@@ -43,7 +52,7 @@ class SleepTimer(private val now: () -> Long) {
     fun step() {
         val left = leftMs() ?: 0
         val longer = SLEEP_MINUTES.firstOrNull { it * 60_000L > left + JUST_STARTED_MS }
-        if (_state.value == Sleep.EndOfChapter || longer == null) turnOff() else startMinutes(longer)
+        if (_state.value is Sleep.EndOfChapter || longer == null) turnOff() else startMinutes(longer)
     }
 
     fun turnOff() {

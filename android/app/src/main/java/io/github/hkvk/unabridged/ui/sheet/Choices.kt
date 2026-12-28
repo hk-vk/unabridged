@@ -14,14 +14,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Icon
+import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 
@@ -54,6 +58,19 @@ fun Tiles(labels: List<String>, chosen: Int, colors: SheetColors, onChoose: (Int
             }
         }
     }
+
+/** A value that goes up and down in steps. A side that is null can go no further. */
+@Composable
+fun Stepper(value: String, colors: SheetColors, less: String, more: String, onLess: (() -> Unit)?, onMore: (() -> Unit)?) = Row(
+    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+    Arrangement.SpaceBetween,
+    Alignment.CenterVertically,
+) {
+    val tint = { on: Boolean -> if (on) colors.text else colors.text.copy(alpha = 0.3f) }
+    IconButton(R.drawable.ic_minus, less, tint(onLess != null), { onLess?.invoke() })
+    Text(value, Type.sheetTitle.copy(fontFeatureSettings = "tnum"), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, colors.text)
+    IconButton(R.drawable.ic_plus, more, tint(onMore != null), { onMore?.invoke() })
+}
 
 /** One thing to do, as a full-width row. */
 @Composable

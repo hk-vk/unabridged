@@ -35,11 +35,11 @@ fun sleepAlertContent(
     val end = (clock + leftMs + END_STEP_MS / 2) / END_STEP_MS * END_STEP_MS
     return when (sleep) {
         Sleep.Off -> null
-        Sleep.EndOfChapter -> SleepAlertContent(
+        is Sleep.EndOfChapter -> SleepAlertContent(
             title = "Sleep timer",
-            text = "Stops at the end of the chapter",
+            text = if (sleep.left == 1) "Stops at the end of the chapter" else "Stops after ${sleep.left} chapters",
             endsAt = end.takeIf { playing },
-            chip = "Chapter",
+            chip = if (sleep.left == 1) "Chapter" else "${sleep.left} chapters",
             canAddTime = false,
             passed = passed,
         )

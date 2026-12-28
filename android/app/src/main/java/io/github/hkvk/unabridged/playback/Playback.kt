@@ -265,8 +265,7 @@ class Playback(
         val now = _now.value ?: return
         val chapterIndex = now.book.chapterIndexAt(positionMs)
         if (chapterIndex != now.chapterIndex) {
-            val stop = sleep.state.value == Sleep.EndOfChapter && chapterIndex == now.chapterIndex + 1
-            if (stop) stopForSleep()
+            if (chapterIndex == now.chapterIndex + 1 && sleep.chapterEnded()) stopForSleep()
             update()
         }
         if (sleep.leftMs() == 0L) stopForSleep()

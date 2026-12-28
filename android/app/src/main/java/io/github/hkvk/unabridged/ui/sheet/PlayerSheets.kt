@@ -11,9 +11,12 @@ import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.SLEEP_MINUTES
+import io.github.hkvk.unabridged.playback.SPEEDS
+import io.github.hkvk.unabridged.playback.SPEEDS_FROM
+import io.github.hkvk.unabridged.playback.SPEEDS_TO
 import io.github.hkvk.unabridged.playback.Sleep
-import io.github.hkvk.unabridged.playback.Speed
 import io.github.hkvk.unabridged.playback.speedName
+import io.github.hkvk.unabridged.playback.steppedSpeed
 import kotlinx.coroutines.delay
 
 private val sleepLabels = listOf("15 min", "30 min", "45 min", "1 hour", "Chapter", "Off")
@@ -24,8 +27,13 @@ private const val OFF = 5
 fun SpeedSheet(state: SheetState, playback: Playback, colors: SheetColors) {
     val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
     SheetHost(state, "Speed", colors) {
-        Tiles(Speed.entries.map { speedName(it.value) }, Speed.of(speed).ordinal, colors) {
-            playback.setSpeed(Speed.entries[it].value)
+        Stepper(
+            speedName(speed), colors, "Slower", "Faster",
+            onLess = if (speed > SPEEDS_FROM) ({ playback.setSpeed(steppedSpeed(speed, quicker = false)) }) else null,
+            onMore = if (speed < SPEEDS_TO) ({ playback.setSpeed(steppedSpeed(speed, quicker = true)) }) else null,
+        )
+        Tiles(SPEEDS.map(::speedName), SPEEDS.indexOf(speed), colors) {
+            playback.setSpeed(SPEEDS[it])
             state.hide()
         }
     }
@@ -43,17 +51,27 @@ fun SleepSheet(state: SheetState, playback: Playback, colors: SheetColors, onSta
     }
     val chosen = when (sleep) {
         Sleep.Off -> OFF
-        Sleep.EndOfChapter -> CHAPTER
+        is Sleep.EndOfChapter -> CHAPTER
         is Sleep.Countdown -> -1
     }
     SheetHost(state, "Sleep timer", colors, note = left) {
+        (sleep as? Sleep.EndOfChapter)?.let { chapters ->
+            val now by playback.now.collectAsStateWithLifecycle()
+            val most = now?.let { it.book.chapters.size - it.chapterIndex } ?: 1
+            Stepper(
+                if (chapters.left == 1) "After this chapter" else "After ${chapters.left} chapters", colors, "One chapter less", "One chapter more",
+                onLess = if (chapters.left > 1) ({ playback.sleep.startEndOfChapter(chapters.left - 1) }) else null,
+                onMore = if (chapters.left < most) ({ playback.sleep.startEndOfChapter(chapters.left + 1) }) else null,
+            )
+        }
         Tiles(sleepLabels, chosen, colors) {
             when (it) {
                 OFF -> playback.sleep.turnOff()
                 CHAPTER -> playback.sleep.startEndOfChapter()
                 else -> playback.sleep.startMinutes(SLEEP_MINUTES[it])
             }
-            state.hide()
+            // The number of chapters can be chosen next.
+            if (it != CHAPTER) state.hide()
             if (it != OFF) onStarted()
         }
     }
