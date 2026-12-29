@@ -15,7 +15,7 @@ endif()
 # Builds the JNI library for one level of the processor's instructions. Each has its own copy of the engine, because
 # ggml picks its kernels when it is compiled.
 function(add_engine name arch)
-    set(flags "-fvisibility=hidden -ffunction-sections -fdata-sections")
+    set(flags "-fvisibility=hidden -ffunction-sections -fdata-sections ${ARGN}")
     ExternalProject_Add(${name}-engine
         SOURCE_DIR ${transcribe_SOURCE_DIR}
         CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
@@ -44,5 +44,9 @@ function(add_engine name arch)
     target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--strip-all)
 endfunction()
 
-add_engine(readalong armv8-a)
-add_engine(readalong-dotprod armv8.2-a+fp16+dotprod)
+if(ANDROID_ABI STREQUAL "armeabi-v7a")
+    add_engine(readalong armv7-a -mfpu=neon-vfpv4)
+else()
+    add_engine(readalong armv8-a)
+    add_engine(readalong-dotprod armv8.2-a+fp16+dotprod)
+endif()

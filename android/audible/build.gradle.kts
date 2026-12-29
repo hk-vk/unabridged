@@ -40,6 +40,9 @@ abstract class BuildBridge @Inject constructor(private val exec: ExecOperations)
     @get:Input
     abstract val features: ListProperty<String>
 
+    @get:Input
+    abstract val abi: Property<String>
+
     @get:Internal
     abstract val repository: DirectoryProperty
 
@@ -56,13 +59,13 @@ abstract class BuildBridge @Inject constructor(private val exec: ExecOperations)
     fun build() {
         val output = libraries.get().asFile
         cargo(
-            listOf("ndk", "-t", "arm64-v8a", "-P", "26", "-o", output.path) +
+            listOf("ndk", "-t", abi.get(), "-P", "26", "-o", output.path) +
                 listOf("build", "--locked", "-p", "audible-android", "--profile", "android") +
                 listOf("--features", features.get().joinToString(",")),
         )
         cargo(
             listOf("run", "--locked", "-p", "audible-android", "--features", "bindgen", "--bin", "uniffi-bindgen", "--") +
-                listOf("generate", "--library", output.resolve("arm64-v8a/libaudible_android.so").path) +
+                listOf("generate", "--library", output.resolve("${abi.get()}/libaudible_android.so").path) +
                 listOf("--language", "kotlin", "--no-format", "--metadata-no-deps") +
                 listOf("--out-dir", kotlin.get().asFile.path),
         )
@@ -89,6 +92,7 @@ androidComponents {
             val root = rootProject.layout.projectDirectory.dir("..")
             repository = root
             ndk = sdkComponents.ndkDirectory
+            abi = providers.gradleProperty("abi").orElse("arm64-v8a")
             features = if (variant.buildType == "debug") listOf("mock-server") else emptyList()
             sources.from(
                 listOf("audible", "audible-android", "discord", "model").map { root.dir("crates/$it").asFileTree.matching { exclude("target") } },

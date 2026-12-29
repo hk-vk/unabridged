@@ -6,6 +6,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+// -Pabi=armeabi-v7a builds for older phones that run 32-bit Android.
+val phoneAbi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+
 val releaseKeystore = Properties().apply {
     val file = rootProject.file("keystore.properties")
     if (file.isFile) file.inputStream().use(::load)
@@ -43,7 +46,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += "arm64-v8a" }
+        ndk { abiFilters += phoneAbi }
         buildConfigField("String", "UPDATE_FEED", defaultUpdateFeed.asBuildConfigString())
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
     }
