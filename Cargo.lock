@@ -847,6 +847,7 @@ version = "0.5.3"
 dependencies = [
  "anyhow",
  "audible",
+ "audiobookshelf",
  "base64 0.22.1",
  "cc",
  "chrono",
