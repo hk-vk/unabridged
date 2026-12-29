@@ -51,13 +51,17 @@ pub async fn set(http: &HttpClient, asin: &Asin, finished: bool) -> Result<()> {
     })
 }
 
-/// The title's mark, or `None` when it was never marked.
+/// The title's mark, or `None` when it was never marked (including a read-back 404).
 async fn marked(http: &HttpClient, asin: &Asin) -> Result<Option<bool>> {
     let query = [
         ("asin", asin.to_string()),
         ("start_date", "2000-01-01T00:00:00Z".to_owned()),
     ];
-    let page: FinishedStatusPage = http.get_json("/1.0/stats/status/finished", &query).await?;
+    let page: FinishedStatusPage = match http.get_json("/1.0/stats/status/finished", &query).await {
+        Ok(page) => page,
+        Err(Error::NotFound { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     Ok(page
         .mark_as_finished_status_list
         .iter()

@@ -7,7 +7,7 @@ use gpui_kit::{Role, base::FocusTrapElement as _};
 use ui::components::{AccessibleControlExt as _, window_focus_ring};
 
 /// The changelog on the web, for everything in one place.
-const CHANGELOG_URL: &str = "https://unabridged.hari.works/changelog";
+const CHANGELOG_URL: &str = "https://unabridged.cc/changelog";
 
 impl Shell {
     /// The first launch after an update offers What's new in the sidebar,

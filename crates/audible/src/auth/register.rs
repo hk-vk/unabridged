@@ -65,11 +65,16 @@ pub async fn register_device(
     let status = resp.status();
     let bytes = resp.bytes().await?;
     if !status.is_success() {
-        return Err(Error::Auth(format!(
+        let message = format!(
             "device registration failed ({}): {}",
             status.as_u16(),
             auth_error_message(&bytes)
-        )));
+        );
+        return Err(if status.is_server_error() || status.as_u16() == 429 {
+            Error::SignInBusy(message)
+        } else {
+            Error::Auth(message)
+        });
     }
     let parsed: RegisterResponse =
         serde_json::from_slice(&bytes).map_err(|e| Error::decode("auth/register", e))?;

@@ -1,0 +1,42 @@
+package io.github.hkvk.unabridged.book
+
+import androidx.compose.runtime.Immutable
+
+private const val NEW_CARDS = 6
+private const val MOST_CARDS = 12
+private const val NEXT_BOOKS = 4
+
+/** Every book the pages can show, newest first. */
+@Immutable
+data class Shelf(val books: List<Listing>) {
+    private val inProgress = books.filter { it.inProgress }.sortedByDescending { it.place?.updatedAt }
+
+    /** Whether there is a book to carry on with. */
+    val started: Boolean = inProgress.isNotEmpty()
+
+    /** The big cards: books in progress, or the newest ones when none is. */
+    val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else books.take(NEW_CARDS)
+
+    /** What to go on to after the book [doneId]: books in progress, then ones not started. */
+    fun upNext(doneId: String): List<Listing> =
+        (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
+
+    /** Books with every word of [query] in the title, author, narrator or series. A series by its whole name comes in its order. */
+    fun matching(query: String): List<Listing> {
+        val words = query.trim().lowercase().split(Regex("""\s+"""))
+        val found = books.filter { book ->
+            val about = "${book.title} ${book.author} ${book.narrator} ${book.series.joinToString(" ") { it.title }}".lowercase()
+            words.all { it in about }
+        }
+        fun place(book: Listing) = book.series.find { it.title.equals(query.trim(), ignoreCase = true) }
+        val (inSeries, others) = found.partition { place(it) != null }
+        return inSeries.sortedBy { place(it)?.number?.toFloatOrNull() ?: Float.MAX_VALUE } + others
+    }
+}
+
+/** Puts the books on this phone together with the [account]'s. One that is in both is shown once, as it is on the phone. */
+fun shelf(onPhone: List<Book>, places: Map<String, Place>, account: List<Listing>): Shelf {
+    val ids = onPhone.mapTo(HashSet()) { it.id }
+    val all = onPhone.map { it.listed(places[it.id]) } + account.filterNot { it.id in ids }
+    return Shelf(all.sortedByDescending { it.addedAt })
+}

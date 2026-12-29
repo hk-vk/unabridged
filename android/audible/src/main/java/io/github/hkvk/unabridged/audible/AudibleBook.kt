@@ -1,0 +1,73 @@
+package io.github.hkvk.unabridged.audible
+
+import io.github.hkvk.unabridged.audible.bridge.LibraryBook
+import java.time.DateTimeException
+import java.time.Instant
+import kotlinx.serialization.Serializable
+
+/** A book in the listener's Audible library, whether or not it is on the phone. */
+@Serializable
+data class AudibleBook(
+    val asin: String,
+    val title: String,
+    val subtitle: String?,
+    val authors: List<String>,
+    val narrators: List<String>,
+    val series: List<Series>,
+    /** To the minute. The exact length comes with the chapters. */
+    val lengthMs: Long,
+    val coverUrl: String?,
+    /** How much was heard, from 0 to 1. */
+    val progress: Float,
+    val finished: Boolean,
+    val addedAt: Long,
+    /** Audible lets it be kept for listening offline. */
+    val downloadable: Boolean,
+    val largeCoverUrl: String? = null,
+    /** When it was last marked finished or unfinished, on any device. */
+    val markedAt: Long? = null,
+    /** A podcast or an episode of one. */
+    val podcast: Boolean = false,
+) {
+    val id: String get() = "audible:$asin"
+}
+
+/** A book's place in a series. The number is as Audible writes it: "1", "2.5". */
+@Serializable
+data class Series(val title: String, val number: String?)
+
+internal fun LibraryBook.toAudibleBook() = AudibleBook(
+    asin = asin,
+    title = title,
+    subtitle = subtitle,
+    authors = authors,
+    narrators = narrators,
+    series = series.map { Series(it.title, it.number) },
+    lengthMs = lengthMin.toLong() * 60_000,
+    coverUrl = coverUrl,
+    progress = (percent / 100).toFloat(),
+    finished = finished,
+    addedAt = added?.let(::timeOf) ?: 0,
+    downloadable = downloadable,
+    largeCoverUrl = largeCoverUrl,
+    markedAt = markedAtMs,
+    podcast = podcast,
+)
+
+/** These books, with the marks in [ours] for those whose [marks] Audible may not have yet. */
+internal fun List<AudibleBook>.keepingMarks(marks: Set<String>, ours: List<AudibleBook>): List<AudibleBook> {
+    val made = ours.filter { it.asin in marks }.associateBy { it.asin }
+    return map { book -> made[book.asin]?.let { book.copy(finished = it.finished, markedAt = it.markedAt) } ?: book }
+}
+
+/** Overlays pending offline marks onto a cached library list on cold start. */
+internal fun List<AudibleBook>.applyingWaitingMarks(waiting: Map<String, Boolean>): List<AudibleBook> {
+    if (waiting.isEmpty()) return this
+    return map { book -> waiting[book.asin]?.let { finished -> book.copy(finished = finished) } ?: book }
+}
+
+private fun timeOf(text: String): Long? = try {
+    Instant.parse(text).toEpochMilli()
+} catch (_: DateTimeException) {
+    null
+}

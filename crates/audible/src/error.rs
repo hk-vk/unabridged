@@ -108,6 +108,11 @@ pub enum Error {
     #[error("authentication failed: {0}")]
     Auth(String),
 
+    /// Amazon couldn't answer a sign-in right now. The same address may still
+    /// work.
+    #[error("authentication failed: {0}")]
+    SignInBusy(String),
+
     /// The operation needs credentials that are not available
     /// (for example no stored session, or no activation bytes).
     #[error("missing credential: {0}")]
@@ -154,7 +159,7 @@ impl Error {
             | Self::RateLimited { .. }
             | Self::Throttled { .. }
             | Self::Incomplete { .. } => true,
-            Self::Api { status, .. } => *status >= 500,
+            Self::Api { status, .. } => *status >= 500 || *status == 408,
             _ => false,
         }
     }
@@ -163,7 +168,10 @@ impl Error {
     pub fn requires_sign_in(&self) -> bool {
         matches!(
             self,
-            Self::Unauthorized { .. } | Self::MissingCredential(_) | Self::Auth(_)
+            Self::Unauthorized { .. }
+                | Self::MissingCredential(_)
+                | Self::Auth(_)
+                | Self::SignInBusy(_)
         )
     }
 }

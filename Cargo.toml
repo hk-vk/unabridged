@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/model", "crates/ui"]
+members = ["crates/app", "crates/audible-android", "crates/discord", "crates/model", "crates/ui"]
 # The Audible backend is developed as a standalone crate for now; it joins the
 # workspace once the app starts depending on it.
 exclude = ["crates/audible"]
@@ -14,6 +14,7 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1.0"
+discord-presence = { path = "crates/discord" }
 gpui-kit = "1.1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 model = { path = "crates/model" }
@@ -36,3 +37,10 @@ debug = false
 
 [profile.dev]
 debug = "line-tables-only"
+
+# The library inside the Android app. Panics must unwind, so the bridge can
+# turn one into an error instead of ending the app.
+[profile.android]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

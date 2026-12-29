@@ -14,6 +14,7 @@ use crate::api::catalog::{self, CatalogQuery};
 use crate::api::content::{self, ContentDrm, License};
 use crate::api::library::{self, LibraryQuery};
 use crate::api::position;
+use crate::api::stats::{self, ListeningEvent};
 use crate::auth::{self, LoginSession};
 use crate::credentials::{CredentialStore, Credentials, Secret};
 use crate::download::{Downloader, Progress};
@@ -432,6 +433,17 @@ impl Audible {
             .await
     }
 
+    /// Add an Audible Plus (Included) title to the listener's library.
+    pub async fn add_to_library(&self, asin: &Asin) -> Result<()> {
+        library::add_item(&self.http, asin).await
+    }
+
+    /// Record completed listening segments so playback counts toward Audible's
+    /// daily listening time, streaks and badges.
+    pub async fn record_listening(&self, events: &[ListeningEvent]) -> Result<()> {
+        stats::send(&self.http, events).await
+    }
+
     async fn fetch(
         &self,
         url: &str,
@@ -510,6 +522,13 @@ impl Audible {
         let key = (self.marketplace, asin.clone());
         self.acr_cache.lock().ok()?.get(&key).cloned()
     }
+
+    fn forget_acr(&self, asin: &Asin) {
+        let key = (self.marketplace, asin.clone());
+        if let Ok(mut cache) = self.acr_cache.lock() {
+            cache.remove(&key);
+        }
+    }
 }
 
 #[async_trait]
@@ -555,8 +574,10 @@ impl AudibleClient for Audible {
     async fn set_last_position(&self, asin: &Asin, position_ms: u64) -> Result<()> {
         if let Some(acr) = self.cached_acr(asin) {
             match position::set(&self.http, asin, &acr, position_ms).await {
-                // The title may have a new file since: look it up again.
-                Err(Error::NotFound { .. } | Error::Api { status: 400, .. }) => {}
+                // The title may have a new file since: evict the stale ACR and look it up again.
+                Err(Error::NotFound { .. } | Error::Api { status: 400, .. }) => {
+                    self.forget_acr(asin);
+                }
                 result => return result,
             }
         }

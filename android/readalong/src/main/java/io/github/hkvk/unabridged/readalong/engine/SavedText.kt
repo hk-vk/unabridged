@@ -1,0 +1,74 @@
+package io.github.hkvk.unabridged.readalong.engine
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import kotlin.math.abs
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+
+/**
+ * The pieces of one book, a line of JSON each. A new one goes at the end of the file, so whatever stops the app can
+ * only ever cost the piece being written.
+ */
+internal class SavedText(private val file: File) {
+    fun read(): List<Piece> {
+        if (!file.exists()) return emptyList()
+        return file.useLines { lines ->
+            lines.mapNotNull { line ->
+                try {
+                    json.decodeFromString<Piece>(line)
+                } catch (_: SerializationException) {
+                    null // It was cut off.
+                }
+            }.toList()
+        }
+    }
+
+    /** Reads directly into broken, chronologically sorted [TimedPiece]s so raw word lists can be GC'd line by line. */
+    fun readBroken(): List<TimedPiece> {
+        if (!file.exists()) return emptyList()
+        return file.useLines { lines ->
+            lines.mapNotNull { line ->
+                try {
+                    val piece = json.decodeFromString<Piece>(line)
+                    TimedPiece(piece.fromMs, piece.toMs, piece.lines)
+                } catch (_: SerializationException) {
+                    null // It was cut off.
+                }
+            }.sortedBy { it.fromMs }.toList()
+        }
+    }
+
+    @Throws(IOException::class)
+    fun add(piece: Piece) {
+        file.parentFile?.mkdirs()
+        val before = if (wasCutOff()) "\n" else ""
+        FileOutputStream(file, true).use { output ->
+            output.write((before + json.encodeToString(piece) + "\n").encodeToByteArray())
+            output.fd.sync()
+        }
+    }
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** Lengths this close are the same recording: a stream and a download of it can differ a little. */
+        private const val SAME_LENGTH_MS = 2_000L
+
+        /** The text in [folder] of the recording that [kind] was made from, or where to keep it. */
+        fun of(folder: File, kind: String, lengthMs: Long): SavedText {
+            val before = folder.listFiles().orEmpty().find { file ->
+                val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
+                length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+            }
+            return SavedText(before ?: File(folder, "$kind-$lengthMs.jsonl"))
+        }
+    }
+
+    private fun wasCutOff(): Boolean = file.length() > 0 && RandomAccessFile(file, "r").use {
+        it.seek(it.length() - 1)
+        it.read() != '\n'.code
+    }
+}

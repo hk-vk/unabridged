@@ -376,6 +376,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
             send_pending_finished_in_background(&library.account_key);
+            send_pending_stats_in_background(&library.account_key);
             Ok(library)
         }
         Err(error) => {
@@ -589,6 +590,136 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
         rt.block_on(client.set_finished(asin, finished))
     })?;
     Ok(())
+}
+
+/// Maximum offline listening segments kept on disk per account.
+const MAX_PENDING_STATS: usize = 200;
+
+static STATS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static STATS_SENDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn pending_stats_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("listening-stats-pending.json"))
+}
+
+fn pending_stats(key: &str) -> Vec<audible::api::stats::ListeningEvent> {
+    pending_stats_path(key)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn update_pending_stats(
+    key: &str,
+    change: impl FnOnce(&mut Vec<audible::api::stats::ListeningEvent>),
+) -> anyhow::Result<()> {
+    let _guard = STATS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut pending = pending_stats(key);
+    change(&mut pending);
+    if pending.len() > MAX_PENDING_STATS {
+        let drop_count = pending.len() - MAX_PENDING_STATS;
+        pending.drain(..drop_count);
+    }
+    let path = pending_stats_path(key)?;
+    if pending.is_empty() {
+        let _ = std::fs::remove_file(path);
+        Ok(())
+    } else {
+        write_json(&path, &pending)
+    }
+}
+
+/// Best-effort IANA timezone name for Audible's daily listening stats
+/// (e.g. `Asia/Kolkata`, `America/New_York`), falling back to `UTC`.
+pub(crate) fn local_iana_timezone() -> String {
+    if let Ok(tz) = std::env::var("TZ") {
+        let trimmed = tz.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with(':') {
+            return trimmed.to_owned();
+        }
+    }
+    if let Ok(target) = std::fs::read_link("/etc/localtime") {
+        let text = target.to_string_lossy();
+        if let Some((_, zone)) = text.split_once("zoneinfo/")
+            && !zone.is_empty()
+        {
+            return zone.to_owned();
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string("/etc/timezone") {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    "UTC".to_owned()
+}
+
+fn stats_permanently_refused(error: &audible::Error) -> bool {
+    matches!(
+        error,
+        audible::Error::NotFound { .. }
+            | audible::Error::Unauthorized { status: 403, .. }
+            | audible::Error::Api {
+                status: 400..=407 | 409..=499,
+                ..
+            }
+    )
+}
+
+/// Queues a completed listening segment on disk and flushes pending segments
+/// to Audible in the background so listening counts toward daily minutes and streaks.
+pub fn record_listening(key: &str, event: audible::api::stats::ListeningEvent) {
+    if crate::local::is_local(&event.asin) {
+        return;
+    }
+    if update_pending_stats(key, |pending| pending.push(event)).is_ok() {
+        send_pending_stats_in_background(key);
+    }
+}
+
+fn send_pending_stats_in_background(key: &str) {
+    if pending_stats(key).is_empty() {
+        return;
+    }
+    let key = key.to_owned();
+    std::thread::spawn(move || {
+        let _one_at_a_time = STATS_SENDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let batch = pending_stats(&key);
+        if batch.is_empty() {
+            return;
+        }
+        let result = (|| -> audible::Result<()> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(audible::Error::Io)?;
+            let _guard = rt.enter();
+            let Some(store) = store().ok() else {
+                return Ok(());
+            };
+            let Some(client) = Audible::from_store(store, PROFILE)? else {
+                return Ok(());
+            };
+            rt.block_on(client.record_listening(&batch))
+        })();
+        if result
+            .as_ref()
+            .map_or_else(stats_permanently_refused, |()| true)
+        {
+            let count = batch.len();
+            let _ = update_pending_stats(&key, |pending| {
+                if pending.len() >= count && pending[..count] == batch[..] {
+                    pending.drain(..count);
+                }
+            });
+        }
+    });
 }
 
 /// When Audible last received a place for each book in progress, from

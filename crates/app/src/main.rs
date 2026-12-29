@@ -381,6 +381,8 @@ struct Shell {
     download_notice: Option<String>,
     /// The last problem saving a place, so it's only said once.
     place_problem: Option<String>,
+    /// Active Audible listening segment for daily listening stats and streaks.
+    listening_span: Option<playback::ListeningSpan>,
     /// Where another device has the open book, while the listener is asked
     /// which place to keep.
     place_elsewhere: Option<(audible::Asin, u64)>,
@@ -824,6 +826,9 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
 
 fn main() {
     whisper::prepare_environment();
+    if let Ok(folder) = paths::support() {
+        discord::keep_in(folder);
+    }
     let app = gpui_kit::application().with_assets(ui::Assets);
     app.on_reopen(reopen);
     app.run(|cx| {
@@ -906,7 +911,7 @@ fn main() {
                 .try_global::<MainShell>()
                 .and_then(|main| main.0.upgrade())
             {
-                shell.read(cx).keep_own_place();
+                shell.update(cx, |shell, _| shell.keep_own_place());
             }
             async {
                 whisper::shutdown();

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="audible_finish_sign_in">Page not found? Tap to finish signing in</string>
+    <string name="audible_sign_in_first">Sign in to Amazon first. Tap this when the page can’t be found.</string>
+    <string name="audible_close_page">Finishing sign-in. Close this page to go back to Unabridged.</string>
+    <string name="audible_downloads">Downloads</string>
+    <string name="audible_waiting">Waiting to download</string>
+    <string name="audible_downloading">Downloading</string>
+    <string name="audible_preparing">Getting it ready to play</string>
+    <string name="audible_pause">Pause</string>
+</resources>

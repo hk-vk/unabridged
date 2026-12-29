@@ -8,11 +8,12 @@
 <h1 align="center">Unabridged</h1>
 
 <p align="center">
-  A better Audible client for Mac, Windows and Linux.<br>
+  A better Audible client for Mac, Windows, Linux and Android.<br>
   Your whole Audible library in a fast, native app.
 </p>
 
 <p align="center">
+  <a href="https://unabridged.cc">Website</a> ·
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#build-from-source">Build from source</a>
@@ -20,12 +21,14 @@
 
 <p align="center">
   <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/github/sponsors/hk-vk?label=Sponsor&logo=GitHub&color=ea4aaa" alt="Sponsor on GitHub"></a>
+  <a href="https://buymeacoffee.com/hkvk"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
 </p>
 
 <p align="center">
   <a href="#macos"><img src="docs/media/platforms/apple.svg" width="14" height="14" alt=""> macOS</a> ·
   <a href="#windows"><img src="docs/media/platforms/windows.svg" width="14" height="14" alt=""> Windows</a> ·
-  <a href="#linux"><img src="docs/media/platforms/linux.svg" width="14" height="14" alt=""> Linux</a>
+  <a href="#linux"><img src="docs/media/platforms/linux.svg" width="14" height="14" alt=""> Linux</a> ·
+  <a href="#android"><img src="docs/media/platforms/android.svg" width="14" height="14" alt=""> Android</a>
 </p>
 
 <p align="center">
@@ -38,7 +41,7 @@ player, read along and a floating mini player, with your place synced to your
 phone.
 
 Free and open source, for macOS 14 or later on Apple silicon, Windows 10 and 11,
-and Linux.
+Linux, and Android 8 or later.
 
 ## Features
 
@@ -149,6 +152,20 @@ sudo pacman -S gst-plugins-good gst-libav                        # Arch
 ```
 
 On any platform, running the install line again reinstalls the latest version.
+
+<a name="android"></a>
+
+### <img src="docs/media/platforms/android.svg" width="18" height="18" alt=""> Android
+
+Needs Android 8.0 (API 26) or later. Download the signed APK from
+[unabridged.cc](https://unabridged.cc) or the latest `android-v*` release on
+[Releases](https://github.com/hk-vk/unabridged/releases):
+
+- `Unabridged-<version>-android-arm64.apk` for modern 64-bit phones (most devices).
+- `Unabridged-<version>-android-armv7.apk` for older 32-bit phones.
+
+Updates check for new `android-v*` releases independently of desktop and install
+in-app after that.
 
 ## Privacy
 

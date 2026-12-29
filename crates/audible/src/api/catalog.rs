@@ -19,6 +19,7 @@ pub const DEFAULT_RESPONSE_GROUPS: &[&str] = &[
     "product_attrs",
     "product_desc",
     "product_extended_attrs",
+    "product_plans",
     "rating",
     "series",
     "category_ladders",
@@ -118,7 +119,8 @@ impl CatalogQuery {
                 "num_results",
                 self.page_size.clamp(1, MAX_PAGE_SIZE).to_string(),
             ),
-            ("page", self.page.max(1).to_string()),
+            // Audible's `/1.0/catalog/products` endpoint is 0-indexed (`page=0` is the first page).
+            ("page", self.page.saturating_sub(1).to_string()),
             ("products_sort_by", self.sort.as_str().to_owned()),
             ("response_groups", join_groups(&self.response_groups)),
             ("image_sizes", join_sizes(DEFAULT_IMAGE_SIZES)),

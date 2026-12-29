@@ -1,0 +1,116 @@
+package io.github.hkvk.unabridged.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.book.Filter
+import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
+import io.github.hkvk.unabridged.ui.player.DOCKED
+import io.github.hkvk.unabridged.ui.player.PlayHead
+import io.github.hkvk.unabridged.ui.player.READING
+import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
+import io.github.hkvk.unabridged.ui.readalong.ReadingBook
+import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
+import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
+import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
+import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
+import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
+import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
+import io.github.hkvk.unabridged.ui.sheet.MoreSheet
+import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
+import io.github.hkvk.unabridged.ui.sheet.QualitySheet
+import io.github.hkvk.unabridged.ui.sheet.QuestionSheet
+import io.github.hkvk.unabridged.ui.sheet.Sheet
+import io.github.hkvk.unabridged.ui.sheet.SleepSheet
+import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
+import io.github.hkvk.unabridged.ui.sheet.SupportSheet
+import io.github.hkvk.unabridged.ui.sheet.UpdateSheet
+import io.github.hkvk.unabridged.ui.sheet.ViewSheet
+import io.github.hkvk.unabridged.ui.sheet.forSheet
+
+/** The sheet that is up, if any. */
+@Composable
+fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, actions: BookActions) {
+    val state = stage.sheet
+    val onTimerStarted = rememberTimerAlertAccess(app, state)
+    AskWhichPlace(state, app.audible.listening, app.playback, now?.book)
+    if (!state.visible) return
+    val pageColors = LocalPageColors.current.forSheet()
+    when (state.sheet) {
+        Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
+        Sheet.View -> {
+            val view by app.settings.libraryView.collectAsStateWithLifecycle()
+            // Few libraries have podcasts, so the others aren't asked about them.
+            val filters = remember { Filter.entries.filter { it != Filter.Podcasts || it == view.filter || app.shelf.value?.books.orEmpty().any(it::keeps) } }
+            return ViewSheet(state, view, filters, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
+        }
+        Sheet.Finished -> return Finished(app, stage, actions)
+        Sheet.AllBookmarks -> {
+            val colors = if (now != null && stage.player.stage != DOCKED) rememberPlayerColors(now.book).forSheet() else pageColors
+            return Bookmarks(app, stage, null, colors, actions)
+        }
+        // From the settings it is about no book in particular.
+        Sheet.Reading -> if (stage.settings.isOpen) return ReadingSheet(state, app.readAlong.choices, null, pageColors)
+        Sheet.Quality -> {
+            val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
+            return QualitySheet(state, quality, pageColors, app.downloadChoices::setQuality)
+        }
+        Sheet.Question -> {
+            val colors = if (now != null && stage.player.stage != DOCKED && !stage.settings.isOpen) rememberPlayerColors(now.book).forSheet() else pageColors
+            return QuestionSheet(state, state.question ?: return, colors)
+        }
+        Sheet.Support -> return SupportSheet(state, pageColors)
+        Sheet.Update -> return UpdateSheet(state, app.updates, pageColors)
+        Sheet.Discord -> {
+            val sharing by app.discord.sharing.collectAsStateWithLifecycle()
+            val speed by app.settings.speed.collectAsStateWithLifecycle()
+            val (choices, status) = sharing ?: return
+            val listening = remember(now?.book?.id, now?.chapterIndex, now?.playing, speed) { now?.let { app.listening(it, speed) } }
+            return DiscordSheet(state, listening, choices, status.user, pageColors, app.discord::choose, app.discord::disconnect)
+        }
+        Sheet.Book -> return AboutBook(app, stage, pageColors, actions)
+        Sheet.BookmarksOf -> return Bookmarks(app, stage, state.about, pageColors, actions)
+        else -> Unit
+    }
+    val playing = now ?: return
+    val colors = rememberPlayerColors(playing.book).forSheet()
+    val playback = app.playback
+    when (state.sheet) {
+        Sheet.Chapters -> {
+            val speed by app.settings.speed.collectAsStateWithLifecycle()
+            ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
+        }
+        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
+        Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
+        Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, playing.book, colors)
+        Sheet.Speed -> SpeedSheet(state, playback, colors)
+        Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
+        Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
+        Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
+        Sheet.More -> {
+            val listing = remember(playing.book.id) { app.shelf.value?.books?.find { it.id == playing.book.id } }
+            MoreSheet(
+                state, playing.book, colors, actions.isDownload(playing.book),
+                onReadAlong = if (stage.player.last < READING) null else ({
+                    state.hide()
+                    stage.player.go(READING)
+                }),
+                onAddBookmark = {
+                    app.bookmarks.add(playing.book, playback.positionMs)
+                    state.show(Sheet.Bookmarks)
+                },
+                onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },
+                isFinished = remember(playing.book.id) { actions.isFinished(playing.book) },
+                onFinished = { finished ->
+                    actions.markFinished(playing.book.id, finished)
+                },
+                onRemove = if (actions.isStreamed(playing.book)) null else ({ actions.askToRemove(playing.book.id) }),
+            )
+        }
+        else -> Unit
+    }
+}

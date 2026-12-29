@@ -709,7 +709,6 @@ fn open_library(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
 
 #[gpui::test]
 fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContext) {
-    let _disk = crate::discord::worker_tests::disk();
     let (shell, cx) = open_library(cx);
     shell.update(cx, |shell, cx| {
         shell.update_discord_prefs(
