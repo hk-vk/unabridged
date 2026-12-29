@@ -26,5 +26,10 @@ fun Modifier.titleFade(colors: CardColors, textTop: () -> Float): Modifier = dra
         at(1f) to colors.field,
         1f to colors.deep,
     )
-    onDrawBehind { drawRect(fade) }
+    // Through the book's own colour first, which takes the lettering of a dark cover with it instead of turning it grey.
+    val melt = Brush.verticalGradient(at(-0.1f).coerceAtLeast(0f) to colors.melt.copy(alpha = 0f), at(0.55f) to colors.melt.copy(alpha = colors.melt.alpha * 0.8f))
+    onDrawBehind {
+        if (colors.melt.alpha > 0f) drawRect(melt)
+        drawRect(fade)
+    }
 }

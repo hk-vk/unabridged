@@ -64,14 +64,14 @@ data class BookColors(
         return Oklch(lightness, (if (isGrey) 0.02f else chroma) * share, darkHue(hue)).toColor()
     }
 
-    /** What the top of a light page is washed with. */
-    val wash: Color = inLight(0.90f, 0.8f)
+    /** What the top of a light page is washed with: paler than the cards, so they stand out on it. */
+    val wash: Color = inLight(0.94f, 0.45f)
 
     /** A card's colours. On a light page they are light, as the docked player's are, so the two always belong together. */
     fun card(onDark: Boolean): CardColors {
         if (onDark) return CardColors(field, deep, onField, Color.White.copy(alpha = 0.26f), light, deep)
-        val text = inInk(0.24f, 0.4f)
-        return CardColors(inLight(0.85f, 1.05f), inLight(0.80f, 1.1f), text, text.copy(alpha = 0.15f), inInk(0.40f, 0.9f), inLight(0.97f, 0.2f))
+        // The open player's, so a card and the player it opens are one colour.
+        return with(player(onDark = false)) { CardColors(field, deep, onField, onField.copy(alpha = 0.15f), light, onLight, melt) }
     }
 
     /** The docked player: the book's own dark on a dark page, and its light on a light one. */
@@ -131,4 +131,4 @@ data class DockedColors(val field: Color, val text: Color, val bars: Color)
 
 /** Text and buttons on a card, over [field] at the title and [deep] at the bottom edge. */
 @Immutable
-data class CardColors(val field: Color, val deep: Color, val text: Color, val track: Color, val button: Color, val onButton: Color)
+data class CardColors(val field: Color, val deep: Color, val text: Color, val track: Color, val button: Color, val onButton: Color, val melt: Color = Color.Transparent)

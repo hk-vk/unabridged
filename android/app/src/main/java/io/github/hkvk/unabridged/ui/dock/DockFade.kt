@@ -15,7 +15,9 @@ fun Modifier.fadeUnderDock(layout: DockLayout, page: Color) = drawWithContent {
     val fade = Brush.verticalGradient(
         0f to page.copy(alpha = 0f),
         0.4f to page.copy(alpha = 0.35f),
-        1f to page.copy(alpha = 0.8f),
+        0.8f to page.copy(alpha = 0.8f),
+        // Nothing is left to read under the bar.
+        1f to page,
         startY = start,
         endY = (layout.barTop + DOCK_HEIGHT) * density,
     )
