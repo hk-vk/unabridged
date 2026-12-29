@@ -81,7 +81,14 @@ private val LARGEST_NAME = 17.dp
 
 /** The floating tab bar and search, which share the bottom edge and trade width. */
 @Composable
-fun Dock(motion: DockMotion, layout: DockLayout, query: TextFieldState, behind: Backdrop, onSameTab: () -> Unit) {
+fun Dock(
+    motion: DockMotion,
+    layout: DockLayout,
+    query: TextFieldState,
+    behind: Backdrop,
+    showExplore: Boolean = true,
+    onSameTab: () -> Unit,
+) {
     val colors = LocalPageColors.current
     val shape = RoundedCornerShape((DOCK_HEIGHT / 2).dp)
     val bar = { Rect(layout.left, layout.barTop, layout.left + layout.barWidth(motion.small), layout.barTop + DOCK_HEIGHT) }
@@ -89,7 +96,7 @@ fun Dock(motion: DockMotion, layout: DockLayout, query: TextFieldState, behind: 
         val right = layout.left + layout.width
         Rect(right - layout.searchWidth(motion.searchOpen), layout.barTop, right, layout.barTop + DOCK_HEIGHT)
     }
-    Box(Modifier.placeAt(bar).glass(behind, colors, shape).clip(shape)) { Tabs(motion, layout, onSameTab) }
+    Box(Modifier.placeAt(bar).glass(behind, colors, shape).clip(shape)) { Tabs(motion, layout, showExplore, onSameTab) }
     Box(Modifier.placeAt(search).glass(behind, colors, shape).clip(shape)) { SearchField(motion, query) }
 }
 
@@ -97,10 +104,11 @@ fun Dock(motion: DockMotion, layout: DockLayout, query: TextFieldState, behind: 
 fun chosenPill(colors: PageColors): Color = colors.accent.copy(alpha = 0.14f).compositeOver(colors.page).copy(alpha = 0.8f)
 
 @Composable
-private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) {
+private fun Tabs(motion: DockMotion, layout: DockLayout, showExplore: Boolean, onSameTab: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val colors = LocalPageColors.current
-    val tabWidth = layout.tabWidth(Tab.entries.size)
+    val visibleTabs = remember(showExplore) { if (showExplore) Tab.entries else listOf(Tab.Home, Tab.Library) }
+    val tabWidth = layout.tabWidth(visibleTabs.size)
     val pillColor = chosenPill(colors)
     val choose by rememberUpdatedState { tab: Tab ->
         if (tab == motion.tab && !motion.searching) onSameTab() else haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -109,8 +117,8 @@ private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) 
     Row(
         Modifier
             .fillMaxSize()
-            .pointerInput(tabWidth) {
-                fun tabAt(x: Float) = ((x / density - DockLayout.TAB_INSET) / tabWidth - 0.5f).coerceIn(0f, Tab.entries.size - 1f)
+            .pointerInput(tabWidth, visibleTabs) {
+                fun tabAt(x: Float) = ((x / density - DockLayout.TAB_INSET) / tabWidth - 0.5f).coerceIn(0f, visibleTabs.size - 1f)
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     val small = motion.small > 0.5f
@@ -131,7 +139,7 @@ private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) 
                     }
                     motion.lift(false)
                     when {
-                        !small -> choose(Tab.entries[tabAt(at).roundToInt()])
+                        !small -> choose(visibleTabs[tabAt(at).roundToInt().coerceIn(0, visibleTabs.lastIndex)])
                         motion.searching -> choose(motion.tab)
                         else -> motion.setShrunk(false)
                     }
@@ -153,7 +161,7 @@ private fun Tabs(motion: DockMotion, layout: DockLayout, onSameTab: () -> Unit) 
                 }
             },
     ) {
-        Tab.entries.forEach { tab -> TabItem(tab, tab == motion.tab, tabWidth, motion) { choose(tab) } }
+        visibleTabs.forEach { tab -> TabItem(tab, tab == motion.tab, tabWidth, motion) { choose(tab) } }
     }
 }
 

@@ -92,20 +92,22 @@ fun SourceSheet(
             )
         }
         val localCount = counts[BookSource.Local] ?: 0
-        SourceRow(
-            title = "Your files",
-            subtitle = if (localCount == 1) "1 book on this phone" else "$localCount books on this phone",
-            selected = selectedSource == BookSource.Local,
-            badgeText = null,
-            badgeColor = colors.fill,
-            badgeInk = colors.text,
-            iconRes = R.drawable.ic_folder,
-            colors = colors,
-            onClick = {
-                onSelect(BookSource.Local)
-                state.hide()
-            },
-        )
+        if (localCount > 0 || selectedSource == BookSource.Local) {
+            SourceRow(
+                title = "Your files",
+                subtitle = if (localCount == 1) "1 book on this phone" else "$localCount books on this phone",
+                selected = selectedSource == BookSource.Local,
+                badgeText = null,
+                badgeColor = colors.fill,
+                badgeInk = colors.text,
+                iconRes = R.drawable.ic_folder,
+                colors = colors,
+                onClick = {
+                    onSelect(BookSource.Local)
+                    state.hide()
+                },
+            )
+        }
         Box(
             Modifier
                 .fillMaxWidth()
