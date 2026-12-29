@@ -137,8 +137,8 @@ impl Shell {
                 }
                 library.account_key.clone()
             }
-            // An own file can play on while an account is being connected.
-            _ if crate::local::is_local(&asin) => String::new(),
+            // An own file or Audiobookshelf book can play on while an account is being connected.
+            _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
             _ => return,
         };
         cx.notify();
@@ -155,6 +155,8 @@ impl Shell {
                 } else if let Err(error) = &result {
                     this.download_notice = Some(if crate::local::is_local(&asin_for_result) {
                         format!("Could not save that: {error}")
+                    } else if crate::abs::is_abs(&asin_for_result) {
+                        format!("Could not update Audiobookshelf yet: {error}")
                     } else if error
                         .downcast_ref::<audible::Error>()
                         .is_some_and(backend::mark_refused)

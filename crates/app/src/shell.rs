@@ -28,6 +28,14 @@ impl Shell {
         });
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
+        let abs_address =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://audiobookshelf:13378"));
+        let abs_username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let abs_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Password")
+                .masked(true)
+        });
         let transcript_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search this chapter and chapter names")
@@ -207,6 +215,15 @@ impl Shell {
             sign_in_address,
             sign_in_manual: false,
             connecting_after_sign_in: false,
+            abs_connecting: false,
+            abs_address,
+            abs_username,
+            abs_password,
+            abs_probed: None,
+            abs_working: false,
+            abs_error: None,
+            abs_connection: crate::abs::connection(),
+            source_menu_open: false,
             search,
             library_search,
             settings_search,

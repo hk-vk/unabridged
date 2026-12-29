@@ -203,7 +203,8 @@ pub struct Library {
 /// own files, which stay when an Audible account is connected or signed out.
 const OWN_FILES_KEY: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-/// The library without an Audible account: the listener's own files.
+/// The library without an Audible account: the listener's own files and any
+/// connected Audiobookshelf server.
 pub fn own_files() -> Library {
     let mut library = Library {
         items: crate::local::library_items(),
@@ -212,6 +213,7 @@ pub fn own_files() -> Library {
         offline: false,
         listened: Default::default(),
     };
+    crate::abs::merge(&mut library.items, &mut library.listened);
     apply_local_positions(&mut library);
     library
 }
@@ -268,6 +270,8 @@ fn record_path(
 ) -> anyhow::Result<std::path::PathBuf> {
     let key = if crate::local::is_local(asin) {
         OWN_FILES_KEY
+    } else if crate::abs::is_abs(asin) {
+        crate::abs::ABS_ACCOUNT_KEY
     } else {
         key
     };
@@ -372,7 +376,9 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             }
             remember_account(&library.account_key);
             send_pending_positions(rt, client, &library.account_key, &library.items);
+            let _ = crate::abs::refresh();
             crate::local::merge(&mut library.items);
+            crate::abs::merge(&mut library.items, &mut library.listened);
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
             send_pending_finished_in_background(&library.account_key);
@@ -386,6 +392,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             {
                 library.offline = true;
                 crate::local::merge(&mut library.items);
+                crate::abs::merge(&mut library.items, &mut library.listened);
                 apply_local_positions(&mut library);
                 apply_pending_finished(&mut library);
                 return Ok(library);
@@ -574,6 +581,9 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
     if crate::local::is_local(asin) {
         return crate::local::set_finished(asin, finished);
     }
+    if crate::abs::is_abs(asin) {
+        return crate::abs::set_finished(asin, finished);
+    }
     update_pending_finished(key, |pending| {
         pending.insert(asin.to_string(), finished);
     })?;
@@ -673,7 +683,7 @@ fn stats_permanently_refused(error: &audible::Error) -> bool {
 /// Queues a completed listening segment on disk and flushes pending segments
 /// to Audible in the background so listening counts toward daily minutes and streaks.
 pub fn record_listening(key: &str, event: audible::api::stats::ListeningEvent) {
-    if crate::local::is_local(&event.asin) {
+    if crate::local::is_local(&event.asin) || crate::abs::is_abs(&event.asin) {
         return;
     }
     if update_pending_stats(key, |pending| pending.push(event)).is_ok() {
@@ -818,14 +828,25 @@ pub fn cached() -> Option<Library> {
     if std::env::var_os("BETTER_AUDIBLE_SMOKE_TEST").is_some() {
         return None;
     }
-    let key = std::fs::read_to_string(last_account_path().ok()?).ok()?;
+    let Some(key) = last_account_path()
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+    else {
+        return crate::abs::is_connected().then(own_files);
+    };
     let key = key.trim();
-    let bytes = std::fs::read(account_directory(key).ok()?.join("library.json")).ok()?;
+    let Some(bytes) = account_directory(key)
+        .ok()
+        .and_then(|d| std::fs::read(d.join("library.json")).ok())
+    else {
+        return crate::abs::is_connected().then(own_files);
+    };
     let mut library = serde_json::from_slice::<Library>(&bytes).ok()?;
     if library.account_key != key {
-        return None;
+        return crate::abs::is_connected().then(own_files);
     }
     crate::local::merge(&mut library.items);
+    crate::abs::merge(&mut library.items, &mut library.listened);
     apply_local_positions(&mut library);
     apply_pending_finished(&mut library);
     Some(library)
@@ -839,6 +860,10 @@ pub fn refresh() -> anyhow::Result<Option<Library>> {
         .build()?;
     let _guard = rt.enter();
     let Some(client) = Audible::from_store(store()?, PROFILE)? else {
+        if crate::abs::is_connected() {
+            let _ = crate::abs::refresh();
+            return Ok(Some(own_files()));
+        }
         return Ok(None);
     };
     fetch_library(&rt, &client).map(Some)
@@ -877,6 +902,10 @@ pub fn restore() -> anyhow::Result<Option<Library>> {
     // Launch and "Try loading again" are the moments to ask the Keychain anew.
     session().retry();
     let Some(client) = Audible::from_store(store()?, PROFILE)? else {
+        if crate::abs::is_connected() {
+            let _ = crate::abs::refresh();
+            return Ok(Some(own_files()));
+        }
         return Ok(None);
     };
     fetch_library(&rt, &client).map(Some)
@@ -905,6 +934,9 @@ pub fn books_directory(key: &str) -> Option<std::path::PathBuf> {
 pub fn downloaded_path(key: &str, asin: &audible::Asin) -> Option<std::path::PathBuf> {
     if crate::local::is_local(asin) {
         return crate::local::file(asin);
+    }
+    if crate::abs::is_abs(asin) {
+        return crate::abs::downloaded_path(asin);
     }
     let directory = books_directory(key)?;
     playable_path(&directory, asin)
@@ -938,13 +970,10 @@ pub struct DownloadedBook {
 
 /// Every downloaded book for the account, largest first.
 pub fn downloaded_books(key: &str) -> Vec<DownloadedBook> {
-    let Some(directory) = books_directory(key) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut books: Vec<_> = entries
+    let mut books: Vec<_> = books_directory(key)
+        .and_then(|directory| std::fs::read_dir(directory).ok())
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -957,6 +986,7 @@ pub fn downloaded_books(key: &str) -> Vec<DownloadedBook> {
             Some(DownloadedBook { asin, bytes })
         })
         .collect();
+    books.extend(crate::abs::downloaded_books());
     books.sort_by_key(|book| std::cmp::Reverse(book.bytes));
     books
 }
@@ -965,6 +995,9 @@ pub fn downloaded_books(key: &str) -> Vec<DownloadedBook> {
 /// (`.aaxc`, `.aax`, `.part`). Positions, bookmarks and read-along
 /// transcripts stay, so a re-download picks up where it was.
 pub fn remove_download(key: &str, asin: &audible::Asin) -> anyhow::Result<u64> {
+    if crate::abs::is_abs(asin) {
+        return crate::abs::remove_download(asin);
+    }
     let directory = books_directory(key).ok_or_else(|| anyhow::anyhow!("No books folder"))?;
     let Ok(entries) = std::fs::read_dir(&directory) else {
         return Ok(0);
@@ -1006,6 +1039,9 @@ pub fn download(
     quality: DownloadQuality,
     progress: Arc<std::sync::Mutex<audible::DownloadEvent>>,
 ) -> anyhow::Result<std::path::PathBuf> {
+    if crate::abs::is_abs(&asin) {
+        return crate::abs::download(&asin, progress);
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -1099,6 +1135,24 @@ pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> 
     if crate::local::is_local(asin) {
         return Ok(local_position(key, asin).map(|place| place.millis));
     }
+    if crate::abs::is_abs(asin) {
+        let kept = kept_position(key, asin);
+        let remote = match crate::abs::remote_position(asin) {
+            Err(err) if kept.is_none() => return Err(err),
+            res => res.ok().flatten(),
+        };
+        let Some(there) = remote else {
+            return Ok(kept.map(|(saved, _)| saved.millis));
+        };
+        let start = match &kept {
+            Some((saved, _)) if !moved_elsewhere(key, asin, Some(saved), there) => saved.millis,
+            _ => {
+                place_seen(key, asin, there);
+                there
+            }
+        };
+        return Ok(Some(start));
+    }
     let kept = kept_position(key, asin);
     // With a place to fall back on, a slow connection isn't worth waiting for.
     let patience = std::time::Duration::from_secs(if kept.is_some() { 8 } else { 120 });
@@ -1134,6 +1188,17 @@ pub struct Elsewhere {
 pub fn position_elsewhere(key: &str, asin: &audible::Asin) -> Option<Elsewhere> {
     if crate::local::is_local(asin) {
         return None;
+    }
+    if crate::abs::is_abs(asin) {
+        let saved = local_position(key, asin)?;
+        let millis = crate::abs::remote_position(asin).ok()??;
+        if saved.pending {
+            unseen_place(key, asin, Some(&saved), saved.millis, Some(millis))?;
+        }
+        return moved_elsewhere(key, asin, Some(&saved), millis).then_some(Elsewhere {
+            millis,
+            both_moved: saved.pending,
+        });
     }
     let saved = local_position(key, asin)?;
     let place = audible_position(asin, std::time::Duration::from_secs(8)).ok()??;
@@ -1411,6 +1476,20 @@ pub fn save_position(
         )?;
         return Ok(PlaceSync::Synced);
     }
+    if crate::abs::is_abs(asin) {
+        let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
+        let send = || {
+            let saved = local_position(key, asin);
+            let there = crate::abs::remote_position(asin).ok().flatten();
+            if let Some(there) = unseen_place(key, asin, saved.as_ref(), millis, there) {
+                return Ok(PlaceSync::Elsewhere(there));
+            }
+            crate::abs::sync_position(asin, millis)?;
+            place_seen(key, asin, millis);
+            Ok(PlaceSync::Synced)
+        };
+        return keep_and_send(&path, millis, agreed, send, is_latest);
+    }
     let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
     let send = || {
         let saved = local_position(key, asin);
@@ -1453,6 +1532,9 @@ fn unseen_place(
 pub fn cover(asin: &audible::Asin, url: &str) -> anyhow::Result<std::path::PathBuf> {
     if crate::local::is_local(asin) {
         return crate::local::cover(asin).ok_or_else(|| anyhow::anyhow!("No cover"));
+    }
+    if crate::abs::is_abs(asin) {
+        return crate::abs::cover(asin);
     }
     let directory = crate::paths::cache()?.join("Covers");
     let path = directory.join(format!("{asin}.image"));
@@ -1512,6 +1594,9 @@ pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::model
     if crate::local::is_local(asin) {
         return crate::local::chapter_info(asin);
     }
+    if crate::abs::is_abs(asin) {
+        return crate::abs::chapter_info(asin);
+    }
     let bytes = std::fs::read(chapters_path(key, asin).ok()?).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -1519,6 +1604,9 @@ pub fn cached_chapters(key: &str, asin: &audible::Asin) -> Option<audible::model
 pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
     if crate::local::is_local(asin) {
         return crate::local::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
+    }
+    if crate::abs::is_abs(asin) {
+        return crate::abs::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
     }
     let path = chapters_path(key, asin)?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -1802,6 +1890,9 @@ pub struct PlaybackPrefs {
     /// How lists of books in the library look.
     #[serde(default)]
     pub library_view: crate::library_view::LibraryView,
+    /// Which book source Home and Library show.
+    #[serde(default)]
+    pub source_filter: crate::library_view::SourceFilter,
 }
 
 /// How good, and how big, new downloads are.

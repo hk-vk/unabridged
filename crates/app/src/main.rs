@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Better Audible's native application shell.
+mod abs;
 mod backend;
 mod books;
 mod browser_tab;
@@ -198,8 +199,9 @@ struct ActivePlayer {
     chapters_loading: bool,
     /// Set when the book plays from Audible instead of a download.
     stream: Option<std::sync::Arc<streaming::Stream>>,
-    /// Plays from Audible rather than a download (`stream` is set once it
-    /// connects).
+    /// Set when the book streams from an Audiobookshelf server.
+    abs_stream: Option<std::sync::Arc<abs::AbsStream>>,
+    /// Plays from Audible or Audiobookshelf rather than a download.
     streaming: bool,
     /// When the stream stalled on a failed read, and how many times it has
     /// been reopened since.
@@ -348,6 +350,17 @@ struct Shell {
     sign_in_manual: bool,
     /// The library is loading right after a sign-in, not a relaunch.
     connecting_after_sign_in: bool,
+    /// Audiobookshelf connection form is open (from Welcome, Switcher, or Settings).
+    abs_connecting: bool,
+    abs_address: Entity<InputState>,
+    abs_username: Entity<InputState>,
+    abs_password: Entity<InputState>,
+    abs_probed: Option<audiobookshelf::AbsServerStatus>,
+    abs_working: bool,
+    abs_error: Option<String>,
+    abs_connection: Option<abs::AbsConnection>,
+    /// The sidebar source-switcher popover is open.
+    source_menu_open: bool,
     search: Entity<InputState>,
     library_search: Entity<InputState>,
     settings_search: Entity<InputState>,

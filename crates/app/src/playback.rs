@@ -290,6 +290,7 @@ impl Shell {
                 && active.player.is_playing()
                 && !active.player.failed()
                 && !crate::local::is_local(&active.asin)
+                && !crate::abs::is_abs(&active.asin)
         }) else {
             return;
         };
@@ -364,6 +365,7 @@ impl Shell {
                     && active.player.is_playing()
                     && !active.player.failed()
                     && !crate::local::is_local(&active.asin)
+                    && !crate::abs::is_abs(&active.asin)
             })
             .map(|active| active.asin.clone());
         match (&self.listening_span, playing_asin) {
@@ -505,6 +507,7 @@ impl Shell {
             chapters_loading: true,
             streaming,
             stream: None,
+            abs_stream: None,
             stall: None,
         });
         self.read_along = None;
@@ -530,16 +533,31 @@ impl Shell {
                                 position => position?,
                             },
                         };
-                        let parts = crate::local::joined(&asin);
+                        let parts = if crate::abs::is_abs(&asin) {
+                            crate::abs::joined(&asin)
+                        } else {
+                            crate::local::joined(&asin)
+                        };
                         let stream = match local {
                             Some(_) if !parts.is_empty() => {
                                 Source::Parts(player::Composition::prepare(&parts)?)
                             }
                             Some(path) => Source::File(path),
+                            None if crate::abs::is_abs(&asin) => {
+                                match crate::abs::open_stream(&asin)? {
+                                    crate::abs::AbsPreparedStream::Single(s) => {
+                                        Source::AbsStream(s)
+                                    }
+                                    crate::abs::AbsPreparedStream::Multi(parts) => {
+                                        Source::Parts(player::Composition::prepare(&parts)?)
+                                    }
+                                }
+                            }
                             None => Source::Stream(streaming::Stream::open(&key, &asin, quality)?),
                         };
                         let length = match &stream {
                             Source::Stream(stream) => stream.duration(),
+                            Source::AbsStream(stream) => Some(stream.duration()).filter(|d| *d > 0.),
                             _ => backend::cached_chapters(&key, &asin)
                                 .and_then(|info| info.runtime_length_ms)
                                 .map(|millis| millis as f64 / 1000.),
@@ -563,9 +581,9 @@ impl Shell {
                     return;
                 };
                 let result = prepared.and_then(|(position, source)| {
-                    let (player, stream) = match source {
-                        Source::Parts(composition) => (composition.open()?, None),
-                        Source::File(path) => (player::Player::open(&path)?, None),
+                    let (player, stream, abs_stream) = match source {
+                        Source::Parts(composition) => (composition.open()?, None, None),
+                        Source::File(path) => (player::Player::open(&path)?, None, None),
                         Source::Stream(source) => {
                             let player = player::Player::open_stream(
                                 source.clone(),
@@ -573,7 +591,16 @@ impl Shell {
                                 source.content_type(),
                                 source.duration(),
                             )?;
-                            (player, Some(source))
+                            (player, Some(source), None)
+                        }
+                        Source::AbsStream(source) => {
+                            let player = player::Player::open_stream(
+                                source.clone(),
+                                source.len(),
+                                source.content_type(),
+                                source.duration(),
+                            )?;
+                            (player, None, Some(source))
                         }
                     };
                     active
@@ -581,6 +608,9 @@ impl Shell {
                         .fill(player, position.map(|millis| millis as f64 / 1000.))?;
                     if stream.is_some() {
                         active.stream = stream;
+                    }
+                    if abs_stream.is_some() {
+                        active.abs_stream = abs_stream;
                     }
                     Ok(())
                 });
@@ -1181,10 +1211,11 @@ impl PlayerSlot {
 
 /// Where a book's audio comes from.
 enum Source {
-    /// The listener's own files, joined.
+    /// The listener's own files, or downloaded/cached Audiobookshelf parts, joined.
     Parts(player::Composition),
     File(std::path::PathBuf),
     Stream(std::sync::Arc<streaming::Stream>),
+    AbsStream(std::sync::Arc<crate::abs::AbsStream>),
 }
 
 /// For a sleep timer at `position_ms`: how many playable short chapters are
