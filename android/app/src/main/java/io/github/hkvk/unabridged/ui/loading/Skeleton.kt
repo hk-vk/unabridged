@@ -53,15 +53,18 @@ fun rememberTakingLong(going: Boolean = true, afterMs: Long = TAKING_LONG_MS): B
 
 /** Stands in for books on their way. One band of light crosses all of [blocks] together. */
 @Composable
-fun Skeleton(modifier: Modifier = Modifier, blocks: @Composable () -> Unit) {
-    val shown by animateFloatAsState(if (rememberTakingLong()) 1f else 0f, tween(200), label = "skeleton")
+fun Skeleton(modifier: Modifier = Modifier, label: String = "Getting your books", blocks: @Composable () -> Unit) {
+    val takingLong = rememberTakingLong()
+    val shown by animateFloatAsState(if (takingLong) 1f else 0f, tween(200), label = "skeleton")
     val seconds = frameClock(running = shown > 0f)
     val light = LocalPageColors.current.ink.copy(alpha = 0.07f)
     Box(
         modifier
             .clearAndSetSemantics {
-                contentDescription = "Getting your books"
-                liveRegion = LiveRegionMode.Polite
+                if (takingLong) {
+                    contentDescription = label
+                    liveRegion = LiveRegionMode.Polite
+                }
             }
             .graphicsLayer {
                 alpha = shown

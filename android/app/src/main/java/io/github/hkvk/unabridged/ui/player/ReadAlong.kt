@@ -1,6 +1,5 @@
 package io.github.hkvk.unabridged.ui.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -47,17 +46,14 @@ import io.github.hkvk.unabridged.ui.readalong.TextSearch
 /** How much before a line starts it lights up, as the desktop app does it. */
 private const val LEAD_MS = 150
 
-/** Keeps the screen awake while reading live text, unless playback is paused or a sleep timer is running. */
+/** Keeps the screen awake while reading live text, unless searching, paused, or a sleep timer is running. */
 internal fun shouldKeepScreenAwake(
     stage: Int,
-    sideBySide: Boolean,
+    searching: Boolean,
     hasText: Boolean,
     playing: Boolean,
     sleep: Sleep,
-): Boolean {
-    val showingReadAlong = stage == READING || (sideBySide && stage == PLAYER)
-    return showingReadAlong && hasText && playing && sleep == Sleep.Off
-}
+): Boolean = stage == READING && !searching && hasText && playing && sleep == Sleep.Off
 
 /** The book's words on a card in its colour, following the voice. It comes up from below as the listener scrolls down. */
 @Composable
@@ -78,13 +74,14 @@ fun ReadAlong(
     val now by playback.now.collectAsStateWithLifecycle()
     val sleep by playback.sleep.state.collectAsStateWithLifecycle()
     val hasText = state is ReadAlongState.Reading && state.text.lines.isNotEmpty()
-    val keepAwake = shouldKeepScreenAwake(motion.stage, layout.sideBySide, hasText, now?.playing == true, sleep)
+    val keepAwake = shouldKeepScreenAwake(motion.stage, motion.searching, hasText, now?.playing == true, sleep)
     val view = LocalView.current
     DisposableEffect(view, keepAwake) {
         if (keepAwake) view.keepScreenOn = true
         onDispose { if (keepAwake) view.keepScreenOn = false }
     }
     val seen by remember(motion) { derivedStateOf { motion.reading > 0f } }
+    val innerHeight = (layout.panelHeight - layout.panelTopInset - layout.panelBottomInset).coerceAtLeast(1f)
     Box(
         Modifier
             .offset(y = layout.panelTop.dp)
@@ -93,14 +90,18 @@ fun ReadAlong(
             .graphicsLayer { translationY = -motion.reading * layout.readTravel * density }
             .background(colors.panel, if (layout.sideBySide) RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
     ) {
-        Box(Modifier.fillMaxWidth().height(layout.panelHeight.dp)) {
+        Box(
+            Modifier.fillMaxWidth()
+                .height(layout.panelHeight.dp)
+                .padding(top = layout.panelTopInset.dp, bottom = layout.panelBottomInset.dp),
+        ) {
             val reading = state as? ReadAlongState.Reading
             if (motion.searching) {
                 TextSearch(reading?.text ?: TimedText.Empty, chapters, colors, layout.panelSide.dp, playback::jumpTo) { motion.searching = false }
             } else if (reading != null && reading.text.lines.isNotEmpty()) {
                 Lines(
                     reading.text, { head.positionMs + (LEAD_MS * speed).toLong() }, reading.timesWords, look, colors,
-                    layout.panelSide.dp, layout.panelHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
+                    layout.panelSide.dp, innerHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
                 )
                 val hasWords by remember(reading.text) { derivedStateOf { reading.text.covers(head.positionMs) } }
                 if (!hasWords) Waiting(reading.note ?: "Catching up…", colors, Modifier.align(Alignment.BottomStart))
@@ -117,7 +118,6 @@ fun ReadAlong(
             }
         }
     }
-    BackHandler(motion.searching) { motion.searching = false }
 }
 
 @Composable

@@ -74,7 +74,7 @@ fun StorePage(
                 }
                 if (all != null) {
                     val languages = remember(all, choice.language) { languagesOf(all, choice.language) }
-                    if (languages.size > 1) {
+                    if (languages.size > 1 || (choice.language != null && shown.size < all.size)) {
                         Chips(listOf(null) + languages, choice.language, { it?.let(::languageLabel) ?: "All languages" }) { shelf.choose(choice.copy(language = it)) }
                     }
                 }

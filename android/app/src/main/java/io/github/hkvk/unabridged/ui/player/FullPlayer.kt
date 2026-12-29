@@ -34,7 +34,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.clockTime
@@ -68,7 +71,8 @@ fun FullPlayer(
 ) {
     val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
     val undoFrom by playback.undo.from.collectAsStateWithLifecycle()
-    val sleep = sleepLabel(playback)
+    val isShown by remember(motion) { derivedStateOf { motion.open > 0f } }
+    val sleep = sleepLabel(playback, isShown)
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             translationY = (1 - motion.open) * docked().top * density
@@ -77,7 +81,6 @@ fun FullPlayer(
     ) {
         TopIcons(motion, layout, colors.onField, sheet)
         Heading(now, motion, layout, colors.onField)
-        val isShown by remember(motion) { derivedStateOf { motion.open > 0f } }
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
         if (isUp && layout.canRead) Box(Modifier.placedWhile { showsWords }) {
@@ -194,17 +197,25 @@ private fun Modifier.shrinking(scale: () -> Float) = graphicsLayer {
     scaleY = scale()
 }
 
-/** "Sleep", or what the timer has left. */
+/** "Sleep", or what the timer has left. Only ticks while the player is on screen and started. */
 @Composable
-private fun sleepLabel(playback: Playback): String {
+private fun sleepLabel(playback: Playback, isShown: Boolean): String {
     val sleep by playback.sleep.state.collectAsStateWithLifecycle()
-    val label by produceState("Sleep", sleep) {
-        when (sleep) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val label by produceState("Sleep", sleep, isShown, lifecycle) {
+        when (val current = sleep) {
             Sleep.Off -> value = "Sleep"
-            is Sleep.EndOfChapter -> value = (sleep as Sleep.EndOfChapter).left.let { if (it == 1) "Chapter" else "$it chapters" }
-            is Sleep.Countdown -> while (true) {
+            is Sleep.EndOfChapter -> value = current.left.let { if (it == 1) "Chapter" else "$it chapters" }
+            is Sleep.Countdown -> {
                 value = clockTime(playback.sleep.leftMs() ?: 0)
-                delay(250)
+                if (isShown) {
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (true) {
+                            value = clockTime(playback.sleep.leftMs() ?: 0)
+                            delay(250)
+                        }
+                    }
+                }
             }
         }
     }
@@ -215,7 +226,7 @@ private fun sleepLabel(playback: Playback): String {
 @Composable
 private fun ChapterTick(now: NowPlaying, isOpen: () -> Boolean) {
     val haptics = LocalHapticFeedback.current
-    val last = remember { intArrayOf(now.chapterIndex) }
+    val last = remember(now.book.id) { intArrayOf(now.chapterIndex) }
     LaunchedEffect(now.book.id, now.chapterIndex) {
         if (last[0] != now.chapterIndex && isOpen()) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
         last[0] = now.chapterIndex

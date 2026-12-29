@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -105,6 +107,13 @@ fun SheetHost(state: SheetState, title: String, colors: SheetColors, note: Strin
                     dismiss { state.hide(); true }
                 }
                 .nestedScroll(remember(state) { PullDownToClose(state) })
+                .pointerInput(state.isUp) {
+                    if (!state.isUp) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                        }
+                    }
+                }
                 .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = SPARE.dp)
                 .navigationBarsPadding()
                 .heightIn(max = tallest)
@@ -130,9 +139,13 @@ private class PullDownToClose(private val state: SheetState) : NestedScrollConne
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         if (!pulling || source != NestedScrollSource.UserInput) return Offset.Zero
-        if (state.open >= 1 && available.y < 0) {
-            pulling = false
-            return Offset.Zero
+        if (available.y < 0) {
+            val leftPx = ((1f - state.open).coerceAtLeast(0f)) * state.heightPx
+            if (leftPx <= 0f || -available.y >= leftPx) {
+                pulling = false
+                state.stay()
+                return Offset(0f, -leftPx)
+            }
         }
         state.drag(available.y)
         return available

@@ -247,6 +247,24 @@ mod tests {
 
         let sparse = parse(serde_json::json!({"asin": "B006", "title": "Sparse Book"}));
         assert!(sparse.audiobook && !sparse.podcast && !sparse.included);
+
+        let lecture = parse(serde_json::json!({
+            "asin": "B007",
+            "title": "The Great Courses",
+            "content_type": "Lecture",
+            "content_delivery_type": "SinglePartBook"
+        }));
+        assert!(lecture.audiobook && !lecture.podcast);
+
+        let multi_pod = parse(serde_json::json!({
+            "asin": "B008",
+            "title": "Multi-Part Podcast",
+            "content_delivery_type": "MultiPartPodcast"
+        }));
+        assert!(!multi_pod.audiobook && multi_pod.podcast);
+
+        let blank_type = parse(serde_json::json!({"asin": "B009", "title": "Blank", "content_type": ""}));
+        assert!(blank_type.audiobook && !blank_type.podcast);
     }
 
     #[tokio::test]

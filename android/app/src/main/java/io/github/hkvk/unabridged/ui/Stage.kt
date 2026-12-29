@@ -53,6 +53,7 @@ fun BackSteps(stage: Stage) {
     BackHandler(dock.searching) { dock.choose(dock.tab) }
     FollowBack(stage.bookPage.isOpen, stage.bookPage::leanBack, stage.bookPage::close, stage.bookPage::stay)
     FollowBack(stage.player.stage != DOCKED, stage.player::leanBack, stage.player::back, stage.player::stay)
+    BackHandler(stage.player.searching) { stage.player.searching = false }
     FollowBack(stage.settings.isOpen, stage.settings::leanBack, stage.settings::back, stage.settings::stay)
     FollowBack(stage.sheet.isUp, stage.sheet::leanBack, { stage.sheet.hide() }, stage.sheet::stay)
 }

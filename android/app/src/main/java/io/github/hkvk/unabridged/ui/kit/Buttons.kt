@@ -19,8 +19,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -113,11 +115,25 @@ fun LetterButton(
     onClick: () -> Unit,
 ) = Box(
     modifier
-        .then(if (enabled) Modifier.pressable(label, onClick = onClick) else Modifier.semantics { contentDescription = label; disabled() })
+        .then(
+            if (enabled) Modifier.pressable(label, onClick = onClick)
+            else Modifier.semantics(mergeDescendants = true) {
+                contentDescription = label
+                role = Role.Button
+                disabled()
+            },
+        )
         .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
         .widthIn(min = BUTTON_HEIGHT).pill(colors.fill),
     Alignment.Center,
-) { Text("A", Type.section.copy(fontSize = (size / LocalDensity.current.fontScale).sp), color = colors.onFill) }
+) {
+    Text(
+        "A",
+        Type.section.copy(fontSize = (size / LocalDensity.current.fontScale).sp),
+        Modifier.clearAndSetSemantics {},
+        color = colors.onFill,
+    )
+}
 
 /** Something small to do, beside or under what it is about. [says] is for a screen reader when the label alone isn't clear. */
 @Composable
@@ -127,4 +143,6 @@ fun TextButton(
     color: Color = LocalPageColors.current.accent,
     says: String? = null,
     onClick: () -> Unit,
-) = Box(modifier.pressable(says, onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) { Text(label, Type.button, color = color) }
+) = Box(modifier.pressable(says, onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) {
+    Text(label, Type.button, if (says != null) Modifier.clearAndSetSemantics {} else Modifier, color = color)
+}

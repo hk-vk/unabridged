@@ -8,15 +8,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,8 +98,10 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
     val shown = chaptersShown(book.chapters.size, current, allChapters)
     val facts = factsOf(book)
     val series = book.details?.series?.firstOrNull()?.title
+    val list = key(book.id) { rememberLazyListState() }
     LazyColumn(
         Modifier.fillMaxSize().fadeUnderStatusBar(edges.top),
+        state = list,
         contentPadding = PaddingValues(top = (edges.top + 8).dp, bottom = edges.bottom.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -151,7 +156,15 @@ private fun Head(book: PageBook, onSearch: (String) -> Unit) = Column(
     book.subtitle?.let { Text(it, middle, Modifier.padding(top = 6.dp), colors.soft) }
     if (book.author.isNotEmpty()) {
         val search = { onSearch(book.author.substringBefore(",").trim()) }
-        Text(book.author, middle, Modifier.padding(top = 2.dp).pressable(onClick = search).padding(horizontal = 12.dp, vertical = 8.dp), colors.accent)
+        Box(
+            Modifier.padding(top = 2.dp)
+                .pressable("Search books by ${book.author}", onClick = search)
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            Alignment.Center,
+        ) {
+            Text(book.author, middle, color = colors.accent)
+        }
     }
     if (book.narrator.isNotEmpty()) Text("Read by ${book.narrator}", middle, color = colors.soft)
 }

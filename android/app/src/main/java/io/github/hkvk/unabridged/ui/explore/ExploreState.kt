@@ -82,7 +82,7 @@ fun inLanguage(books: List<BookDetails>, language: String?): List<BookDetails> =
 /** The [books] under headings by age, in the order they came. One still to come out counts as new. */
 fun byWeek(books: List<BookDetails>, today: LocalDate): List<Pair<String?, List<BookDetails>>> = books.groupBy { book ->
     val days = try {
-        book.releaseDate?.let { ChronoUnit.DAYS.between(LocalDate.parse(it), today) }
+        book.releaseDate?.take(10)?.let { ChronoUnit.DAYS.between(LocalDate.parse(it), today) }
     } catch (_: DateTimeParseException) {
         null
     }

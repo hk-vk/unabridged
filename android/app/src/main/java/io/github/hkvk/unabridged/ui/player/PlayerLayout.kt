@@ -23,6 +23,9 @@ data class PlayerLayout(
     val panelWidth: Float,
     /** The room beside the words. */
     val panelSide: Float,
+    /** Insets inside the read-along panel (used in edge-to-edge side-by-side mode). */
+    val panelTopInset: Float = 0f,
+    val panelBottomInset: Float = 0f,
     val readingCover: Rect,
     val readingTitleTop: Float,
     /** How far the scrubber and controls move down to clear the text. */
@@ -127,6 +130,8 @@ private fun besideCover(
         panelHeight = height,
         panelWidth = coverWidth,
         panelSide = SIDE_OF_TEXT,
+        panelTopInset = topInset,
+        panelBottomInset = bottomInset,
         readingCover = Rect(0f, 0f, coverWidth, height),
         readingTitleTop = title,
         readingScrubShift = 0f,

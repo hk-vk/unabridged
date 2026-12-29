@@ -104,7 +104,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                     state.show(Sheet.Bookmarks)
                 },
                 onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },
-                isFinished = remember { actions.isFinished(playing.book) },
+                isFinished = remember(playing.book.id) { actions.isFinished(playing.book) },
                 onFinished = { finished ->
                     actions.markFinished(playing.book.id, finished)
                 },

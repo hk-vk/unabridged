@@ -20,6 +20,7 @@ class Question(
 fun QuestionSheet(state: SheetState, question: Question, colors: SheetColors) = SheetHost(state, question.title, colors) {
     val haptics = LocalHapticFeedback.current
     ActionRow(question.icon, question.yes, question.note, colors) {
+        if (!state.isUp) return@ActionRow
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         state.hide()
         question.onYes()

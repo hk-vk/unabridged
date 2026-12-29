@@ -23,7 +23,7 @@ sealed interface StoreSearch {
     /** Nothing to ask, or nobody signed in to ask for. */
     data object Off : StoreSearch
     data object Looking : StoreSearch
-    data class Found(val books: List<BookDetails>) : StoreSearch
+    data class Found(val query: String, val books: List<BookDetails>, val looking: Boolean = false) : StoreSearch
     data class Failed(val problem: Problem) : StoreSearch
 }
 
@@ -38,11 +38,18 @@ fun rememberStoreSearch(app: UnabridgedApp, query: String): StoreSearch {
             value = StoreSearch.Off
             return@produceState
         }
-        // The last answer stays until the next one is here, so the list doesn't blink with every letter.
-        if ((value as? StoreSearch.Found)?.books.isNullOrEmpty()) value = StoreSearch.Looking
+        val held = value as? StoreSearch.Found
+        // Keep valid results for this exact query even if connectivity flickers briefly.
+        if (held != null && held.query.equals(words, ignoreCase = true) && !held.looking) return@produceState
+        if (!online && held != null && held.query.equals(words, ignoreCase = true)) return@produceState
+
+        // Keep results visible while refining the same prefix; show a fresh spinner for unrelated queries.
+        val refining = held != null && held.books.isNotEmpty() &&
+            (words.startsWith(held.query, ignoreCase = true) || held.query.startsWith(words, ignoreCase = true))
+        value = if (refining) held.copy(looking = true) else StoreSearch.Looking
         delay(REST_MS)
         value = try {
-            StoreSearch.Found(app.audible.catalogue.search(words).distinctBy { it.asin }.also(app.storeBooks::saw))
+            StoreSearch.Found(words, app.audible.catalogue.search(words).distinctBy { it.asin }.also(app.storeBooks::saw))
         } catch (error: AudibleException) {
             StoreSearch.Failed(error.problem)
         }

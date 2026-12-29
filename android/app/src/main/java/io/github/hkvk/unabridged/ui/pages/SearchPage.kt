@@ -1,28 +1,40 @@
 package io.github.hkvk.unabridged.ui.pages
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.account.bookId
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.BookDetails
@@ -34,8 +46,9 @@ import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
-import io.github.hkvk.unabridged.ui.kit.ChoiceButton
+import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.SearchSkeleton
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
 
@@ -90,7 +103,7 @@ fun SearchPage(
     refreshing: Boolean,
 ) {
     var filter by remember { mutableStateOf(SearchFilter.Audiobooks) }
-    var language by remember { mutableStateOf<String?>(null) }
+    var language by remember(query) { mutableStateOf<String?>(null) }
     val rawMine = remember(shelf, query) { shelf.matching(query) }
     val rawOthers = remember(shelf, store) {
         val ids = shelf.books.mapTo(HashSet()) { it.id }
@@ -102,32 +115,22 @@ fun SearchPage(
     }
     val activeFilter = if (filter in filters) filter else SearchFilter.Audiobooks
     val mine = remember(rawMine, activeFilter) { rawMine.filter(activeFilter::keepsOwned) }
-    val kindFilteredOthers = remember(rawOthers, activeFilter) { rawOthers.filter(activeFilter::keepsStore) }
-    val languages = remember(kindFilteredOthers, language) { languagesOf(kindFilteredOthers, language) }
+    val kindFilteredOthers = remember(rawOthers, activeFilter) { filterStoreResults(rawOthers, activeFilter, null) }
+    val languages = remember(kindFilteredOthers) { languagesOf(kindFilteredOthers, null) }
     val activeLanguage = language?.takeIf { it in languages }
-    val others = remember(kindFilteredOthers, activeLanguage) {
-        if (activeLanguage == null) kindFilteredOthers else kindFilteredOthers.filter { it.language == activeLanguage }
-    }
-    val showChips = query.isNotBlank() || rawMine.any { it.audible?.podcast == true }
+    val others = remember(rawOthers, activeFilter, activeLanguage) { filterStoreResults(rawOthers, activeFilter, activeLanguage) }
+    // Keep chips visible whenever a non-default filter is active so the user can never get trapped.
+    val showChips = activeFilter != SearchFilter.Audiobooks || rawOthers.isNotEmpty() || rawMine.any { it.audible?.podcast == true }
+    var choosesLanguage by remember(query) { mutableStateOf(false) }
     val list = rememberLazyListState()
-    LaunchedEffect(query) {
-        language = null
-        list.scrollToItem(0)
-    }
+    LaunchedEffect(query) { list.scrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp)) {
         item { PageHeader("Search", glassBehind, actions::openSettings, refreshing = refreshing) }
         if (showChips) {
             item(key = "filters") {
-                Column(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) {
-                    FilterChips(filters, activeFilter, SearchFilter::label) {
-                        filter = it
-                        language = null
-                    }
-                    if (languages.size > 1) {
-                        FilterChips(listOf(null) + languages, activeLanguage, { it?.let(::languageLabel) ?: "All languages" }) {
-                            language = it
-                        }
-                    }
+                SmallChoices(filters, activeFilter, SearchFilter::label) {
+                    filter = it
+                    language = null
                 }
             }
         }
@@ -145,7 +148,19 @@ fun SearchPage(
                 item(key = "looking") { WorkingArc(LocalPageColors.current.soft, Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) }
             }
             is StoreSearch.Found -> if (others.isNotEmpty()) {
-                item(key = "store") { Head("On Audible") }
+                item(key = "store") {
+                    Head("On Audible") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (store.looking) WorkingArc(LocalPageColors.current.soft)
+                            if (languages.size > 1) LanguageButton(activeLanguage, choosesLanguage) { choosesLanguage = !choosesLanguage }
+                        }
+                    }
+                }
+                if (choosesLanguage && languages.size > 1) {
+                    item(key = "languages") {
+                        SmallChoices(listOf(null) + languages, activeLanguage, { it?.let(::languageLabel) ?: "All" }) { language = it }
+                    }
+                }
                 items(others, key = { it.bookId }) { book ->
                     CoverRow(book.bookId, book.title, book.authors.joinToString(", "), { actions.open(book) }, note = storeResultNote(book))
                 }
@@ -174,18 +189,52 @@ private fun emptyMessage(filter: SearchFilter, language: String?, hiddenByFilter
     }
 }
 
+/** Choices small enough to stay out of the books' way. Each still takes a whole finger. */
 @Composable
-private fun <T> FilterChips(choices: List<T>, chosen: T, name: (T) -> String, onChoose: (T) -> Unit) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun <T> SmallChoices(choices: List<T>, chosen: T, name: (T) -> String, onChoose: (T) -> Unit) {
+    val colors = LocalPageColors.current
+    LazyRow(contentPadding = PaddingValues(horizontal = 10.dp)) {
         items(choices) { choice ->
-            ChoiceButton(name(choice), choice == chosen, side = 20.dp) { onChoose(choice) }
+            val isChosen = choice == chosen
+            Box(
+                Modifier.pressable(role = Role.RadioButton) { onChoose(choice) }.semantics { selected = isChosen }.height(48.dp),
+                Alignment.Center,
+            ) {
+                Text(
+                    name(choice),
+                    Type.small.copy(fontWeight = if (isChosen) FontWeight.SemiBold else FontWeight.Medium),
+                    Modifier.background(if (isChosen) colors.fill else Color.Transparent, CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
+                    if (isChosen) colors.accent else colors.soft,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
 
+/** Says which language the store's books are in, and opens the others. */
 @Composable
-private fun Head(name: String) =
-    Text(name, Type.section, Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp).semantics { heading() })
+private fun LanguageButton(language: String?, open: Boolean, onClick: () -> Unit) {
+    val colors = LocalPageColors.current
+    Row(
+        Modifier.pressable(onClick = onClick).height(48.dp).padding(horizontal = 4.dp),
+        Arrangement.spacedBy(4.dp),
+        Alignment.CenterVertically,
+    ) {
+        Text(language?.let(::languageLabel) ?: "All languages", Type.small, color = if (language == null) colors.soft else colors.accent, maxLines = 1)
+        Icon(R.drawable.ic_chevron_down, colors.soft, 16.dp, Modifier.rotate(if (open) 180f else 0f))
+    }
+}
+
+@Composable
+private fun Head(name: String, end: @Composable () -> Unit = {}) = Row(
+    Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 16.dp, top = 4.dp),
+    Arrangement.SpaceBetween,
+    Alignment.CenterVertically,
+) {
+    Text(name, Type.section, Modifier.semantics { heading() })
+    end()
+}
 
 @Composable
 private fun Said(words: String) = Text(

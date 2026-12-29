@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -93,9 +94,9 @@ fun PlayerTools(
     modifier: Modifier = Modifier,
 ) = Row(modifier.fillMaxWidth().height(48.dp)) {
     val tint = color.copy(alpha = 0.86f)
-    Tool("Speed, $speed", onSpeed) { Text(speed, Type.button, color = tint, maxLines = 1) }
+    Tool("Speed, $speed", onSpeed) { Text(speed, Type.button, Modifier.clearAndSetSemantics {}, color = tint, maxLines = 1) }
     if (sleep == "Sleep") Tool("Sleep timer", onSleep) { Icon(R.drawable.ic_moon, tint, 23.dp) }
-    else Tool("Sleep timer, $sleep", onSleep) { Text(sleep, Type.button, color = color, maxLines = 1) }
+    else Tool("Sleep timer, $sleep", onSleep) { Text(sleep, Type.button, Modifier.clearAndSetSemantics {}, color = color, maxLines = 1) }
     Tool("Chapters", onChapters) { Icon(R.drawable.ic_chapters, tint, 23.dp) }
     if (onReadAlong != null) Tool("Read along", onReadAlong) { Icon(R.drawable.ic_read_along, tint, 23.dp) }
 }
