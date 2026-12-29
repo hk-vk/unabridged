@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -38,9 +40,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.hasUpdateBadge
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.glassBar
@@ -95,15 +99,29 @@ fun PageHeader(
         combine(app.updates.state, app.updates.dismissedVersion, ::hasUpdateBadge).distinctUntilChanged()
     }
     val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
+    val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
+    val switcherIcon = when (sourceFilter) {
+        BookSource.Audiobookshelf -> R.drawable.ic_hard_drive
+        BookSource.Local -> R.drawable.ic_folder
+        BookSource.Audible, null -> R.drawable.ic_account
+    }
     Box {
-        IconButton(
-            R.drawable.ic_account,
-            if (hasUpdate) "Settings, an update is ready" else "Settings",
-            colors.ink,
-            onAccount,
-            Modifier.glassBar(glassBehind, colors),
-            size = 44.dp, iconSize = 21.dp,
-        )
+        Row(
+            Modifier
+                .glassBar(glassBehind, colors)
+                .clip(CircleShape)
+                .clickable(onClick = onAccount)
+                .semantics {
+                    contentDescription = if (hasUpdate) "Switch library or open settings, an update is ready" else "Switch library or open settings"
+                }
+                .heightIn(min = 44.dp)
+                .padding(start = 12.dp, end = 8.dp),
+            Arrangement.spacedBy(2.dp),
+            Alignment.CenterVertically,
+        ) {
+            Icon(switcherIcon, colors.ink, 20.dp)
+            Icon(R.drawable.ic_chevron_down, colors.soft, 14.dp)
+        }
         if (hasUpdate) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(1.dp).size(11.dp)

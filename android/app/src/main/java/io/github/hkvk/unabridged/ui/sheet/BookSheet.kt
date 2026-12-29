@@ -23,6 +23,7 @@ import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.pages.downloadNote
+import io.github.hkvk.unabridged.ui.pages.sourceShortLabel
 
 /**
  * What can be done with a book. [onItsPage] leaves out what the page behind the
@@ -76,7 +77,7 @@ private fun About(book: Listing, colors: SheetColors) {
         Column {
             Text(book.title, Type.rowTitle, color = colors.text, maxLines = 3)
             Text(book.author, Type.small, Modifier.padding(top = 4.dp), quiet, maxLines = 2)
-            Text(spokenTime(book.lengthMs), Type.small, color = quiet)
+            Text("${spokenTime(book.lengthMs)} · ${sourceShortLabel(book)}", Type.small, color = quiet)
         }
     }
     val about = aboutDownload(book)

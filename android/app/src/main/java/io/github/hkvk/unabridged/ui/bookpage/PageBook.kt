@@ -5,6 +5,8 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+import io.github.hkvk.unabridged.audiobookshelf.serverHostKey
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.percent
@@ -109,6 +111,14 @@ const val SERIES = "Series"
 /** What there is to know about a book, by name. */
 fun factsOf(book: PageBook): List<Pair<String, String>> = buildList {
     (book.listing?.lengthMs ?: book.details?.lengthMs)?.takeIf { it > 0 }?.let { add("Length" to spokenTime(it)) }
+    book.listing?.let { listing ->
+        val from = when (listing.source) {
+            BookSource.Audible -> "Audible"
+            BookSource.Audiobookshelf -> listing.absBook?.let { "Audiobookshelf (${serverHostKey(it.serverUrl)})" } ?: "Audiobookshelf"
+            BookSource.Local -> "Your files"
+        }
+        add("From" to from)
+    }
     val details = book.details
     if (details != null) {
         details.series.firstOrNull()?.let { series -> add(SERIES to (series.number?.let { "${series.title}, book $it" } ?: series.title)) }

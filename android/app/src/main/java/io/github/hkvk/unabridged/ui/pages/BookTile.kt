@@ -1,16 +1,23 @@
 package io.github.hkvk.unabridged.ui.pages
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.audiobookshelf.serverHostKey
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.percent
 import io.github.hkvk.unabridged.book.spokenTime
@@ -19,25 +26,70 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.BookCover
+import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToLong
 
 @Composable
 fun BookTile(book: Listing, note: String, actions: BookActions, modifier: Modifier = Modifier) =
-    CoverTile(book.id, book.title, note, { actions.open(book) }, modifier) { actions.showMore(book) }
+    CoverTile(
+        book.id, book.title, note, { actions.open(book) }, modifier,
+        onLongClick = { actions.showMore(book) },
+        source = book.source,
+    )
 
 @Composable
-fun CoverTile(id: String, title: String, note: String, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) =
-    Column(modifier.pressable(onLongClick = onLongClick, onClick = onClick)) {
+fun CoverTile(
+    id: String,
+    title: String,
+    note: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    source: BookSource? = null,
+) = Column(modifier.pressable(onLongClick = onLongClick, onClick = onClick)) {
+    Box(Modifier.fillMaxWidth()) {
         BookCover(id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f))
-        Text(title, Type.bookTitle, Modifier.padding(top = 8.dp), maxLines = 1)
-        Text(note, Type.caption, color = LocalPageColors.current.soft, maxLines = 1)
+        if (source == BookSource.Audiobookshelf || source == BookSource.Local) {
+            SourceBadge(
+                source,
+                Modifier.align(Alignment.TopEnd).padding(8.dp),
+            )
+        }
     }
+    Text(title, Type.bookTitle, Modifier.padding(top = 8.dp), maxLines = 1)
+    Text(note, Type.caption, color = LocalPageColors.current.soft, maxLines = 1)
+}
 
 @Composable
-fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) =
-    CoverRow(book.id, book.title, book.author, { actions.open(book) }, modifier, note) { actions.showMore(book) }
+private fun SourceBadge(source: BookSource, modifier: Modifier = Modifier) {
+    val icon = when (source) {
+        BookSource.Audiobookshelf -> R.drawable.ic_hard_drive
+        BookSource.Local -> R.drawable.ic_folder
+        BookSource.Audible -> R.drawable.ic_headphones
+    }
+    Box(
+        modifier.size(24.dp).background(Color(0xA616141C), CircleShape),
+        Alignment.Center,
+    ) {
+        Icon(icon, Color.White, 13.dp)
+    }
+}
+
+@Composable
+fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) {
+    val label = sourceShortLabel(book)
+    val fullNote = listOfNotNull(note, label).joinToString(" · ").ifBlank { null }
+    CoverRow(book.id, book.title, book.author, { actions.open(book) }, modifier, fullNote) { actions.showMore(book) }
+}
+
+/** Short label naming where a book lives. */
+fun sourceShortLabel(book: Listing): String = when (book.source) {
+    BookSource.Audible -> "Audible"
+    BookSource.Audiobookshelf -> book.absBook?.let { serverHostKey(it.serverUrl) } ?: "Audiobookshelf"
+    BookSource.Local -> "Your files"
+}
 
 @Composable
 fun CoverRow(

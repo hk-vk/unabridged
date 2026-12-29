@@ -81,9 +81,10 @@ fun SourceSheet(
                 title = absAccount.host,
                 subtitle = "$status, $n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audiobookshelf,
-                badgeText = "S",
+                badgeText = null,
                 badgeColor = colors.chosen,
                 badgeInk = colors.onChosen,
+                iconRes = R.drawable.ic_hard_drive,
                 colors = colors,
                 onClick = {
                     onSelect(BookSource.Audiobookshelf)
