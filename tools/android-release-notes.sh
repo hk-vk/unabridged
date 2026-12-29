@@ -6,7 +6,7 @@
 # usage: tools/android-release-notes.sh android-v0.1.0 [path/to/Unabridged-0.1.0-android-arm64.apk]
 set -eu
 
-tag=$1
+tag=${1:?usage: tools/android-release-notes.sh android-v<version> [apk]}
 apk=${2:-}
 version=${tag#android-v}
 if [ "$version" = "$tag" ]; then
@@ -43,7 +43,9 @@ if [ -n "$apk" ]; then
     printf '\nSHA-256: `%s`\n' "$sum"
 fi
 if [ -n "$previous" ]; then
-    printf '\n## Commits\n\n'
-    git log --no-merges --reverse --format='- %s (%h)' "$previous..$tag" -- android crates
-    printf '\nFull list of changes: %s/compare/%s...%s\n' "$repo_url" "$previous" "$tag"
+    commits=$(git log --no-merges --reverse --format='- %s (%h)' "$previous..$tag" -- android crates)
+    if [ -n "$commits" ]; then
+        printf '\n## Commits\n\n%s\n' "$commits"
+        printf '\nFull list of changes: %s/compare/%s...%s\n' "$repo_url" "$previous" "$tag"
+    fi
 fi

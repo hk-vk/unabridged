@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -43,6 +44,8 @@ import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.glassBar
 import io.github.hkvk.unabridged.ui.loading.WorkingArc
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** What every page needs to place itself between the status bar and the dock. In dp. */
 data class PageEdges(val top: Float, val bottom: Float)
@@ -80,9 +83,10 @@ fun PageHeader(
         }
     }
     val app = LocalContext.current.app
-    val update by app.updates.state.collectAsStateWithLifecycle()
-    val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
-    val hasUpdate = hasUpdateBadge(update, dismissedUpdate)
+    val hasUpdateFlow = remember(app) {
+        combine(app.updates.state, app.updates.dismissedVersion, ::hasUpdateBadge).distinctUntilChanged()
+    }
+    val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
     Box {
         IconButton(
             R.drawable.ic_account,

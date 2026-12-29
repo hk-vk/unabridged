@@ -206,9 +206,16 @@ private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) 
     UpdateState.Checking -> RowFrame(R.drawable.ic_download, "Checking for updates", null, null) {}
     UpdateState.UpToDate -> SettingsRow(R.drawable.ic_tick, "Up to date", version, onClick = onClick)
     is UpdateState.Available -> SettingsRow(R.drawable.ic_download, "Update available", state.info.version, "Tap to view and update", onClick = onClick)
-    is UpdateState.Downloading -> SettingsRow(R.drawable.ic_download, "Downloading ${state.info.version}", "${(state.progress * 100).toInt()}%", onClick = onClick)
+    is UpdateState.Downloading -> {
+        val status = when {
+            state.verifying -> "Verifying…"
+            state.progress != null -> "${(state.progress * 100).toInt()}%"
+            else -> "…"
+        }
+        SettingsRow(R.drawable.ic_download, "Downloading ${state.info.version}", status, onClick = onClick)
+    }
     is UpdateState.Ready -> SettingsRow(R.drawable.ic_download, "Install update", state.info.version, "Verified · tap to install", onClick = onClick)
-    is UpdateState.Failed -> SettingsRow(R.drawable.ic_download, "Check for updates", note = state.message, onClick = onClick)
+    is UpdateState.Failed -> SettingsRow(R.drawable.ic_download, if (state.info != null) "Update didn’t finish" else "Check for updates", note = state.message, onClick = onClick)
 }
 
 /** Promoted at the top of Settings when an update is pending, with an × button to dismiss until a newer version ships. */
@@ -218,19 +225,28 @@ fun UpdateBanner(state: UpdateState, onClick: () -> Unit, onDismiss: () -> Unit)
     val haptics = LocalHapticFeedback.current
     val (title, subtitle, trailingText, canDismiss) = when (state) {
         is UpdateState.Available -> UpdateBannerText("Update available · ${state.info.version}", "See what’s new and update", null, canDismiss = true)
-        is UpdateState.Downloading -> UpdateBannerText("Downloading ${state.info.version}", "Verifying once finished", "${(state.progress * 100).toInt()}%", canDismiss = false)
+        is UpdateState.Downloading -> UpdateBannerText(
+            "Downloading ${state.info.version}",
+            if (state.verifying) "Verifying signature…" else "Verifying once finished",
+            if (state.verifying) "…" else state.progress?.let { "${(it * 100).toInt()}%" },
+            canDismiss = false,
+        )
         is UpdateState.Ready -> UpdateBannerText("Ready to install · ${state.info.version}", "Verified · tap to install", null, canDismiss = true)
+        is UpdateState.Failed -> {
+            val info = state.info ?: return
+            UpdateBannerText("Update didn’t finish · ${info.version}", state.message, null, canDismiss = false)
+        }
         else -> return
     }
     Row(
         Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
             .fillMaxWidth()
+            .pressable(pressedScale = 0.98f, onClick = onClick)
             .clip(RoundedCornerShape(24.dp))
             .background(colors.fill)
             .border(1.dp, colors.hairline, RoundedCornerShape(24.dp))
-            .pressable(pressedScale = 0.98f, onClick = onClick)
             .heightIn(min = 64.dp)
-            .padding(start = 16.dp, end = if (canDismiss) 8.dp else 16.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = if (canDismiss) 6.dp else 16.dp, top = 10.dp, bottom = 10.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
@@ -261,7 +277,7 @@ fun UpdateBanner(state: UpdateState, onClick: () -> Unit, onDismiss: () -> Unit)
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     onDismiss()
                 },
-                size = 40.dp,
+                size = 48.dp,
                 iconSize = 16.dp,
             )
         }

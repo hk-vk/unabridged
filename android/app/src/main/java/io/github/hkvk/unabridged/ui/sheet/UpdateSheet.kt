@@ -25,7 +25,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.AppUpdate
 import io.github.hkvk.unabridged.R
@@ -35,6 +34,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.QuietButton
 import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.loading.WorkingArc
 
 /** Shows what is in an Android update, downloads it with progress, and opens Android's installer automatically. */
 @Composable
@@ -45,23 +45,19 @@ fun UpdateSheet(state: SheetState, updates: AppUpdate, colors: SheetColors) {
     var autoInstall by remember { mutableStateOf(false) }
 
     // Once a download started from this sheet finishes and verifies, launch Android's installer automatically.
-    LaunchedEffect(update, autoInstall, state.isUp) {
-        if (autoInstall && state.isUp && update is UpdateState.Ready) {
+    val isReady = update is UpdateState.Ready
+    LaunchedEffect(isReady, autoInstall, state.isUp) {
+        if (autoInstall && state.isUp && isReady) {
             autoInstall = false
             updates.install(context)
         }
-    }
-
-    // If Android sent the user to "Install unknown apps" for their first update, resume automatically on return.
-    LifecycleResumeEffect(updates, context) {
-        updates.resumeInstallIfPermitted(context)
-        onPauseOrDispose {}
     }
 
     val info = when (val current = update) {
         is UpdateState.Available -> current.info
         is UpdateState.Downloading -> current.info
         is UpdateState.Ready -> current.info
+        is UpdateState.Failed -> current.info
         else -> null
     }
     val highlights = remember(info?.notes) { extractUpdateHighlights(info?.notes) }
@@ -107,16 +103,26 @@ fun UpdateSheet(state: SheetState, updates: AppUpdate, colors: SheetColors) {
                     QuietButton("Not now", colors = buttons) { state.hide() }
                 }
                 is UpdateState.Downloading -> {
-                    val pct = (current.progress * 100).toInt().coerceIn(0, 100)
+                    val progress = current.progress
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(colors.track)) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(current.progress.coerceIn(0.04f, 1f)).background(colors.chosen, CircleShape))
+                        if (progress != null) {
+                            Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(colors.track)) {
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0.04f, 1f)).background(colors.chosen, CircleShape))
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                WorkingArc(colors.chosen)
+                                Text("Downloading ${current.info.version}…", Type.small, color = colors.text.copy(alpha = 0.76f))
+                            }
                         }
-                        Text(
-                            if (pct >= 100) "Verifying signature…" else "Downloading ${current.info.version} · $pct%",
-                            Type.small,
-                            color = colors.text.copy(alpha = 0.76f),
-                        )
+                        if (progress != null || current.verifying) {
+                            val pct = ((progress ?: 1f) * 100).toInt().coerceIn(0, 100)
+                            Text(
+                                if (current.verifying) "Verifying signature…" else "Downloading ${current.info.version} · $pct%",
+                                Type.small,
+                                color = colors.text.copy(alpha = 0.76f),
+                            )
+                        }
                     }
                     QuietButton("Keep downloading in background", colors = buttons) { state.hide() }
                 }
@@ -136,7 +142,12 @@ fun UpdateSheet(state: SheetState, updates: AppUpdate, colors: SheetColors) {
                     Text(current.message, Type.body, color = colors.text.copy(alpha = 0.85f))
                     SolidButton("Try again", colors = buttons) {
                         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        updates.checkNow()
+                        if (current.info != null) {
+                            autoInstall = true
+                            updates.download(current.info)
+                        } else {
+                            updates.checkNow()
+                        }
                     }
                     QuietButton("Close", colors = buttons) { state.hide() }
                 }

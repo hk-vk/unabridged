@@ -10,10 +10,12 @@ import org.junit.Test
 
 class AppUpdateTest {
     @Test
-    fun `only strictly newer versions count`() {
+    fun `only strictly newer versions count including prerelease precedence`() {
         assertTrue(isNewerVersion("0.1.1", "0.1.0"))
         assertTrue(isNewerVersion("v0.10.0", "0.9.9"))
         assertTrue(isNewerVersion("1.0.0", "0.9.9"))
+        assertTrue(isNewerVersion("0.2.0", "0.2.0-rc.1"))
+        assertFalse(isNewerVersion("0.2.0-rc.1", "0.2.0"))
         assertFalse(isNewerVersion("0.1.0", "0.1.0"))
         assertFalse(isNewerVersion("0.0.9", "0.1.0"))
         assertFalse(isNewerVersion("garbage", "0.1.0"))
@@ -23,6 +25,7 @@ class AppUpdateTest {
     fun `android tags are kept separate from desktop tags`() {
         assertEquals("0.1.1", androidTagVersion("android-v0.1.1"))
         assertEquals("1.2.0", androidTagVersion("ANDROID-V1.2.0"))
+        assertNull(androidTagVersion("android-vv0.1.1"))
         assertNull(androidTagVersion("v0.5.3"))
         assertNull(androidTagVersion("0.5.3"))
         assertNull(androidTagVersion("android-v"))
@@ -87,22 +90,22 @@ class AppUpdateTest {
 
     @Test
     fun `ignores desktop releases, drafts, missing apks, and same or older versions`() {
-        val desktopWithApk = """{"tag_name":"v0.6.0","assets":[{"name":"Unabridged-0.6.0-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        val desktopWithApk = """{"tag_name":"v0.6.0","assets":[{"name":"Unabridged-0.6.0-android-arm64.apk","browser_download_url":"https://github.com/a.apk"}]}"""
         assertNull(parseRelease(desktopWithApk, "0.1.0", allowLocalHttp = false))
 
-        val draft = """{"tag_name":"android-v0.1.2","draft":true,"assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        val draft = """{"tag_name":"android-v0.1.2","draft":true,"assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://github.com/a.apk"}]}"""
         assertNull(parseRelease(draft, "0.1.0", allowLocalHttp = false))
 
-        val noApk = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2.zip","browser_download_url":"https://example.com/a.zip"}]}"""
+        val noApk = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2.zip","browser_download_url":"https://github.com/a.zip"}]}"""
         assertNull(parseRelease(noApk, "0.1.0", allowLocalHttp = false))
 
-        val same = """{"tag_name":"android-v0.1.0","assets":[{"name":"Unabridged-0.1.0-android-arm64.apk","browser_download_url":"https://example.com/a.apk"}]}"""
+        val same = """{"tag_name":"android-v0.1.0","assets":[{"name":"Unabridged-0.1.0-android-arm64.apk","browser_download_url":"https://github.com/a.apk"}]}"""
         assertNull(parseRelease(same, "0.1.0", allowLocalHttp = false))
     }
 
     @Test
     fun `dismissing a version hides its badge and top banner until a newer version arrives`() {
-        val v1 = UpdateInfo("0.1.1", androidAssetName("0.1.1"), "https://example.com/a.apk")
+        val v1 = UpdateInfo("0.1.1", androidAssetName("0.1.1"), "https://github.com/a.apk")
         val available = UpdateState.Available(v1)
         assertTrue(hasUpdateBadge(available, dismissedVersion = null))
         assertTrue(isUpdatePromoted(available, dismissedVersion = null))
@@ -110,13 +113,17 @@ class AppUpdateTest {
         assertFalse(hasUpdateBadge(available, dismissedVersion = "0.1.1"))
         assertFalse(isUpdatePromoted(available, dismissedVersion = "0.1.1"))
 
-        val newer = UpdateState.Available(UpdateInfo("0.1.2", androidAssetName("0.1.2"), "https://example.com/b.apk"))
+        val newer = UpdateState.Available(UpdateInfo("0.1.2", androidAssetName("0.1.2"), "https://github.com/b.apk"))
         assertTrue(hasUpdateBadge(newer, dismissedVersion = "0.1.1"))
         assertTrue(isUpdatePromoted(newer, dismissedVersion = "0.1.1"))
 
         val downloading = UpdateState.Downloading(v1, 0.4f)
         assertFalse(hasUpdateBadge(downloading, dismissedVersion = "0.1.1"))
         assertTrue(isUpdatePromoted(downloading, dismissedVersion = "0.1.1"))
+
+        val failedWithInfo = UpdateState.Failed("Network lost", v1)
+        assertTrue(isUpdatePromoted(failedWithInfo, dismissedVersion = "0.1.1"))
+        assertFalse(isUpdatePromoted(UpdateState.Failed("Offline"), dismissedVersion = null))
 
         val ready = UpdateState.Ready(v1, File("a.apk"))
         assertTrue(hasUpdateBadge(ready, dismissedVersion = null))
@@ -145,8 +152,18 @@ class AppUpdateTest {
     }
 
     @Test
-    fun `rejects cleartext http except localhost when local rehearsal is allowed`() {
-        assertTrue(isAllowedUpdateUrl("https://api.github.com/repos/hk-vk/unabridged/releases?per_page=20", allowLocalHttp = false))
+    fun `parseNextLink extracts rel next url from github Link header`() {
+        val header = """<https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100&page=2>; rel="next", <https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100&page=4>; rel="last""""
+        assertEquals("https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100&page=2", parseNextLink(header))
+        assertNull(parseNextLink("""<https://api.github.com/repos/hk-vk/unabridged/releases?page=1>; rel="prev""""))
+        assertNull(parseNextLink(null))
+    }
+
+    @Test
+    fun `restricts production urls to github release hosts and allows localhost only in local rehearsal`() {
+        assertTrue(isAllowedUpdateUrl("https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100", allowLocalHttp = false))
+        assertTrue(isAllowedUpdateUrl("https://objects.githubusercontent.com/release/app.apk", allowLocalHttp = false))
+        assertFalse(isAllowedUpdateUrl("https://evil.example.com/app.apk", allowLocalHttp = false))
         assertFalse(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = false))
         assertTrue(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = true))
         assertFalse(isAllowedUpdateUrl("http://example.com/app.apk", allowLocalHttp = true))

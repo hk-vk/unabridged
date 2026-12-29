@@ -41,12 +41,19 @@ jobs:
       - name: Name the version
         run: |
           TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          VERSION="${TAG#android-v}"
-          if [ "$VERSION" = "$TAG" ] || [ -z "$VERSION" ]; then
+          if ! [[ "$TAG" =~ ^android-v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             echo "::error::Android release tags must look like android-v0.1.0 (got $TAG)"
             exit 1
           fi
-          VERSION_CODE="$(git rev-list --count HEAD)"
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          if [ "$MINOR" -ge 1000 ] || [ "$PATCH" -ge 1000 ]; then
+            echo "::error::Minor and patch versions must be under 1000 (got $TAG)"
+            exit 1
+          fi
+          VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          VERSION_CODE=$((MAJOR * 1000000 + MINOR * 1000 + PATCH))
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
@@ -68,7 +75,7 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: >
-            platforms;android-37
+            platforms;android-37.2
             build-tools;36.0.0
             ndk;27.3.13750724
             cmake;3.22.1
@@ -105,12 +112,13 @@ jobs:
             echo "Dry run without release keystore secrets; will build preview APK instead."
             echo "HAS_KEYSTORE=false" >> "$GITHUB_ENV"
           else
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/release.jks"
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
             echo "HAS_KEYSTORE=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Build APK
+      - name: Build & verify APK
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -124,6 +132,7 @@ jobs:
             ./gradlew :app:assemblePreview -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
             APK="app/build/outputs/apk/preview/app-preview.apk"
           fi
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
           mkdir -p ../upload
           OUT="../upload/Unabridged-$VERSION-android-arm64.apk"
           cp "$APK" "$OUT"

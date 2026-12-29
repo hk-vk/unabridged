@@ -85,7 +85,7 @@ fun SettingsPage(app: UnabridgedApp, motion: SettingsMotion, edges: PageEdges, s
 @Composable
 private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLayer, above: SettingsLayer?, edges: PageEdges, sheet: SheetState, actions: BookActions) = Box(
     Modifier.fillMaxSize()
-        .silentWhen(above?.isOpen == true)
+        .silentWhen(above?.isOpen == true || sheet.isUp)
         .pageUnder { above?.shown ?: 0f }
         .pageOver { layer.shown }
         // Taps must not fall through to the page below.
@@ -128,8 +128,9 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
     val update by app.updates.state.collectAsStateWithLifecycle()
     val dismissedUpdate by app.updates.dismissedVersion.collectAsStateWithLifecycle()
     val triggerUpdate = {
-        when (update) {
+        when (val current = update) {
             is UpdateState.Available, is UpdateState.Downloading, is UpdateState.Ready -> sheet.show(Sheet.Update)
+            is UpdateState.Failed -> if (current.info != null) sheet.show(Sheet.Update) else app.updates.checkNow()
             else -> app.updates.checkNow()
         }
     }
