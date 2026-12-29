@@ -102,7 +102,7 @@ fun AbsSignInPage(
                         try {
                             probed = abs.probe(address)
                         } catch (e: AbsException) {
-                            error = e.message ?: "Couldn't reach that server."
+                            error = e.userMessage("Couldn't reach that server.")
                         } finally {
                             working = false
                         }
@@ -177,7 +177,7 @@ fun AbsSignInPage(
                             password = ""
                             onDone()
                         } catch (e: AbsException) {
-                            error = e.message ?: "Couldn't sign in."
+                            error = e.userMessage("Couldn't sign in.")
                         } finally {
                             working = false
                         }
@@ -187,6 +187,17 @@ fun AbsSignInPage(
         }
     }
 }
+
+private fun AbsException.userMessage(fallback: String): String = when (this) {
+    is AbsException.Offline -> "Couldn't reach the server. Check the address and connection."
+    is AbsException.Unauthorized -> reason.replaceFirstChar(Char::uppercase)
+    is AbsException.CleartextRefused -> "Refused an insecure connection to $host."
+    is AbsException.NotAudiobookshelf -> "That address didn't answer like an Audiobookshelf server."
+    is AbsException.Http -> "Server returned $status${if (detail.isNotBlank()) ": $detail" else "."}"
+    is AbsException.InvalidUrl -> reason.replaceFirstChar(Char::uppercase)
+    is AbsException.Vault -> reason.replaceFirstChar(Char::uppercase)
+    is AbsException.Other -> reason.replaceFirstChar(Char::uppercase)
+}.ifBlank { fallback }
 
 @Composable
 private fun InputField(
