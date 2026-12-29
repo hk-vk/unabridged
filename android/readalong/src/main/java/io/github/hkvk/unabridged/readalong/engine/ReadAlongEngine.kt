@@ -9,8 +9,10 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -37,8 +39,13 @@ class ReadAlongEngine(
     private val folder = File(context.filesDir, "readalong")
     private val phone = Phone(context)
 
-    /** Two books at once would only slow each other down. */
-    private val worker = Dispatchers.IO.limitedParallelism(1)
+    /** Dedicated low-priority thread so Whisper/decode never leak low priority into Dispatchers.IO. */
+    private val worker = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            Process.setThreadPriority(LOW)
+            task.run()
+        }, "readalong-worker").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     /**
      * Gives the text saved before, then keeps it ahead of [place] for as long as it is collected. Needs the model of
@@ -50,13 +57,16 @@ class ReadAlongEngine(
             val lengths = narration.parts.map { it.lengthMs }
             // Streaming only fetches what will be played.
             val chapterStarts = if (narration.streamed) emptyList() else narration.chapterStarts
-            val rest = { phone.rest() ?: Rest.LowMemory.takeIf { !work.holdsModel && !phone.hasRoomForModel() } }
+            val rest = {
+                phone.rest()
+                    ?: Rest.LowMemory.takeIf { phone.isLowMemory || (!work.holdsModel && !phone.hasRoomForModel()) }
+            }
             emitAll(keepAhead(saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
         }
     }.distinctUntilChanged().flowOn(worker)
 
     /** The text written before. It takes no model to read. */
-    suspend fun saved(narration: Narration): TimedText = withContext(worker) { TimedText.of(savedText(narration).read()) }
+    suspend fun saved(narration: Narration): TimedText = withContext(worker) { TimedText.ofBroken(savedText(narration).readBroken()) }
 
     private fun savedText(narration: Narration) =
         SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
@@ -76,14 +86,14 @@ class ReadAlongEngine(
 
         val holdsModel: Boolean get() = transcriber != null
 
-        override suspend fun write(next: NextPiece): Piece = quietly {
+        override suspend fun write(next: NextPiece): Piece {
             val heard = read(next)
             val used = if (next.open) quietestEnd(heard) else heard.size
             val toMs = if (used < heard.size) next.fromMs + used * 1000L / SPEECH_RATE else next.toMs
-            if (used < SHORTEST || isSilent(heard, used)) return@quietly Piece(next.fromMs, toMs, emptyList())
+            if (used < SHORTEST || isSilent(heard, used)) return Piece(next.fromMs, toMs, emptyList())
             val transcriber = transcriber ?: Transcriber.open(models.file(narration.language.model), THREADS).also { transcriber = it }
             val transcript = transcriber.transcribe(heard, narration.language, used)
-            Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
+            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
         }
 
         /** The model takes the most memory. An open book stays open, as finding the way around it again costs more. */
@@ -117,18 +127,6 @@ class ReadAlongEngine(
             reader?.close()
             reader = null
             pause()
-        }
-    }
-
-    /** Lets playback and the screen go first. The model's own threads take this priority over. */
-    private inline fun <T> quietly(work: () -> T): T {
-        val thread = Process.myTid()
-        val usual = Process.getThreadPriority(thread)
-        Process.setThreadPriority(thread, LOW)
-        try {
-            return work()
-        } finally {
-            Process.setThreadPriority(thread, usual)
         }
     }
 

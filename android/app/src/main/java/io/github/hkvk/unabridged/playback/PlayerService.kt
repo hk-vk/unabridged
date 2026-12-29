@@ -15,10 +15,12 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.hkvk.unabridged.MainActivity
 import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.book.chapterIndexAt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Keeps the book playing in the background and gives the system its media controls. */
 class PlayerService : MediaLibraryService() {
@@ -81,8 +83,9 @@ class PlayerService : MediaLibraryService() {
             val position = app.places.startOf(book)
             val index = book.chapterIndexAt(position)
             // The system can't read the app's files here, so the cover goes along as data.
+            val artwork = withContext(Dispatchers.IO) { app.covers.thumbnail(book.id) }
             val item = chapterItem(book, index) {
-                app.covers.thumbnail(book.id)?.let { setArtworkData(it, null) }
+                artwork?.let { setArtworkData(it, null) }
             }
             MediaItemsWithStartPosition(listOf(item), 0, position - book.chapters[index].startMs)
         }

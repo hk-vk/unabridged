@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -163,9 +165,10 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         val layout = remember(width, height, top, bottom, density) {
             playerLayout(width, height, top, bottom, density.fontScale)
         }
-        remember(layout, dock) {
+        LaunchedEffect(layout, dock) {
             stage.player.travel = PlayerTravel(dock.player(0f).top * density.density, layout.readTravel.coerceAtLeast(1f) * density.density)
             stage.player.last = if (layout.canRead) READING else PLAYER
+            if (!layout.canRead && stage.player.stage == READING) stage.player.go(PLAYER)
         }
         Box(Modifier.fillMaxSize().drawBehind { drawRect(Color(0xFF120E18), alpha = stage.player.open * 0.5f) })
         // Out of the way of the welcome, and of what is typed in search.
@@ -187,8 +190,10 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
 
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
     SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet, actions)
-    LifecycleResumeEffect(app) {
+    val context = LocalContext.current
+    LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()
+        app.updates.resumeInstallIfPermitted(context)
         onPauseOrDispose {}
     }
     Sheets(app, stage, now, head, actions)
@@ -199,8 +204,8 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
 @Composable
 private fun readAlongWhileOpen(app: UnabridgedApp, bookId: String, player: PlayerMotion): ReadAlongState {
     var shown by remember(bookId) { mutableStateOf(GettingReady) }
-    val isOpen = player.stage == READING
-    val isVisible = isOpen || player.reading > 0f
+    val isOpen by remember(player) { derivedStateOf { player.stage == READING } }
+    val isVisible by remember(player) { derivedStateOf { player.stage == READING || player.reading > 0f } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(bookId, isOpen, lifecycle) {
         if (isOpen) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { app.readAlong.state.collect { shown = it } }

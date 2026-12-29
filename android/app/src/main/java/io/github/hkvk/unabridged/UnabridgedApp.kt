@@ -56,9 +56,10 @@ class UnabridgedApp : Application() {
     val audible by lazy { Audible.get(this) }
     val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
-    val covers by lazy {
+    private val coversDelegate = lazy {
         Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } ?: storeBooks.cover(id) }
     }
+    val covers by coversDelegate
     val storeBooks by lazy { StoreBooks(audible.catalogue) }
 
     private val disk = Dispatchers.IO.limitedParallelism(1)
@@ -112,6 +113,7 @@ class UnabridgedApp : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (!coversDelegate.isInitialized()) return
         when {
             level >= TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_RUNNING_CRITICAL || level == TRIM_MEMORY_RUNNING_LOW -> covers.freeMemory()
             level == TRIM_MEMORY_RUNNING_MODERATE -> covers.trimMemory()

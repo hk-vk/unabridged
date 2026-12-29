@@ -10,6 +10,7 @@ import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.inspector.MediaExtractorCompat
 import java.io.Closeable
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -45,6 +46,7 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
     /** The samples from [fromMs] up to [toMs], fewer when the file ends first. */
     @Throws(IOException::class)
     fun read(fromMs: Long, toMs: Long): FloatArray {
+        if (toMs <= fromMs) return FloatArray(0)
         sources.failure = null
         extractor.seekTo(fromMs * 1000, MediaExtractorCompat.SEEK_TO_PREVIOUS_SYNC)
         val codec = try {
@@ -87,6 +89,7 @@ class AudioReader(extractors: ExtractorsFactory, sources: DataSource.Factory, ur
         var wanted = Int.MAX_VALUE
         var fed = false
         while (size < wanted) {
+            if (Thread.interrupted()) throw InterruptedIOException("Cancelled")
             if (!fed) fed = feed(codec, toUs)
             val index = codec.dequeueOutputBuffer(info, WAIT_US)
             if (index < 0) continue

@@ -26,6 +26,21 @@ internal class SavedText(private val file: File) {
         }
     }
 
+    /** Reads directly into broken [TimedPiece]s so raw word lists can be GC'd line by line. */
+    fun readBroken(): List<TimedPiece> {
+        if (!file.exists()) return emptyList()
+        return file.useLines { lines ->
+            lines.mapNotNull { line ->
+                try {
+                    val piece = json.decodeFromString<Piece>(line)
+                    TimedPiece(piece.fromMs, piece.toMs, piece.lines)
+                } catch (_: SerializationException) {
+                    null // It was cut off.
+                }
+            }.toList()
+        }
+    }
+
     @Throws(IOException::class)
     fun add(piece: Piece) {
         file.parentFile?.mkdirs()

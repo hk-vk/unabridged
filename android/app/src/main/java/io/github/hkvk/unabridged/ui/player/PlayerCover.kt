@@ -83,14 +83,13 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, docked: 
             } else {
                 Brush.verticalGradient(0f to edge, 0.14f to Color.Black, 0.66f to Color.Black, 1f to edge, startY = at.top, endY = at.bottom)
             }
-            // Keep the saveLayer size steady during the open/close animation so Skia reuses one scratch surface instead of allocating a new one per frame.
+            // Keep the saveLayer size steady and inside the viewport so Skia reuses one scratch surface per animation.
             val fullCover = layout.cover.inPx(density)
-            val layerBounds = Rect(
-                at.left,
-                at.top,
-                at.left + maxOf(at.width, fullCover.width),
-                at.top + maxOf(at.height, fullCover.height),
-            )
+            val w = maxOf(at.width, fullCover.width).coerceAtMost(size.width)
+            val h = maxOf(at.height, fullCover.height).coerceAtMost(size.height)
+            val left = at.left.coerceIn(0f, (size.width - w).coerceAtLeast(0f))
+            val top = at.top.coerceIn(0f, (size.height - h).coerceAtLeast(0f))
+            val layerBounds = Rect(left, top, left + w, top + h)
             drawContext.canvas.withSaveLayer(layerBounds, layerPaint) {
                 clipPath(clip) { drawCropped(cover, at) }
                 drawRect(fade, at.topLeft, at.size, blendMode = BlendMode.DstIn)

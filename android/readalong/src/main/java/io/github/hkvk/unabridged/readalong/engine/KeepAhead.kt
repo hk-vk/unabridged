@@ -46,8 +46,8 @@ internal fun keepAhead(
     elsewhere: CoroutineContext,
     time: TimeSource = TimeSource.Monotonic,
 ): Flow<Following> = flow {
-    // Drop raw HeardWords right away so a long book doesn't keep every word twice in memory.
-    val pieces = saved.read().sortedBy { it.fromMs }.mapTo(mutableListOf()) { TimedPiece(it.fromMs, it.toMs, it.lines) }
+    // Stream JSONL straight into TimedPieces so raw HeardWords are never kept alongside broken lines.
+    val pieces = saved.readBroken().sortedBy { it.fromMs }.toMutableList()
     var text = TimedText.ofBroken(pieces)
     var problem: IOException? = null
     var retryMs = FIRST_RETRY_MS
@@ -62,6 +62,7 @@ internal fun keepAhead(
     }
     while (true) {
         val resting = rest()
+        if (resting != null) scribe.pause()
         emit(Following(text, resting, problem))
         // Planned only once there is room for it, as the listener may be somewhere else by then.
         needsPhone.first { !it }
@@ -79,9 +80,18 @@ internal fun keepAhead(
         }
         val began = time.markNow()
         try {
-            val piece = givingWay(elsewhere, { needsPhone.first { it } }, { untilJump(place) { plan(it) != next } }) {
+            var yieldedToPhone = false
+            val piece = givingWay(
+                elsewhere,
+                { needsPhone.first { it }; yieldedToPhone = true },
+                { untilJump(place) { plan(it) != next } },
+            ) {
                 scribe.write(next)
-            } ?: continue
+            }
+            if (piece == null) {
+                if (yieldedToPhone) scribe.pause()
+                continue
+            }
             saved.add(piece)
             val broken = TimedPiece(piece.fromMs, piece.toMs, piece.lines)
             val atEnd = pieces.isEmpty() || pieces.last().fromMs <= broken.fromMs

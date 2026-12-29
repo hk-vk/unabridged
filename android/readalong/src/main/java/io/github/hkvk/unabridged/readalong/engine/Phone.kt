@@ -38,6 +38,10 @@ internal class Phone(context: Context) {
         else -> null
     }
 
+    /** Whether Android itself reports low memory right now (even if the model is already loaded). */
+    val isLowMemory: Boolean
+        get() = ActivityManager.MemoryInfo().also(activities::getMemoryInfo).lowMemory
+
     /** Whether a speech model fits beside everything else. Without the room, Android would close apps, this one too. */
     fun hasRoomForModel(): Boolean {
         val memory = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)

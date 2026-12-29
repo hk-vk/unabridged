@@ -62,7 +62,18 @@ class Covers(
             titleCover(id, title, author)
         }
         try {
-            file(id).outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            val target = file(id)
+            val tmp = File(directory, "$id.jpg.tmp")
+            try {
+                tmp.outputStream().use { cover.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (error: Exception) {
+                tmp.delete()
+                throw error
+            }
             letGo(id)
             return colorOf(cover)
         } finally {
@@ -96,7 +107,21 @@ class Covers(
 
     /** Saves a fetched cover for the media controls, which can't ask for one, and returns its characteristic colour. */
     suspend fun keep(id: String, fetch: suspend () -> File?): Int = withContext(Dispatchers.IO) {
-        if (!file(id).exists()) fetch()?.copyTo(file(id), overwrite = true)
+        val target = file(id)
+        if (!target.exists()) {
+            fetch()?.let { source ->
+                val tmp = File(directory, "$id.jpg.tmp")
+                try {
+                    source.copyTo(tmp, overwrite = true)
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (_: Exception) {
+                    tmp.delete()
+                }
+            }
+        }
         color(id) ?: Color.Gray.toArgb()
     }
 
@@ -131,6 +156,8 @@ class Covers(
     }
 
     fun cachedCover(id: String, px: Int): ImageBitmap? = cache["$id/$px"]
+
+    fun cachedGlow(id: String): ImageBitmap? = cache["$id/glow"]
 
     /** A small cover bitmap for notifications and shortcuts. The caller owns it and should recycle it when done. */
     fun thumbnailBitmap(id: String): Bitmap? = file(id).takeIf { it.exists() }?.let { decode(it, 192, rgb565 = true) }

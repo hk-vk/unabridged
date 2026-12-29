@@ -76,8 +76,10 @@ fun Modifier.arriving(picture: ImageBitmap?): Modifier {
 @Composable
 fun rememberCover(bookId: String, px: Int): ImageBitmap? {
     val covers = LocalContext.current.app.covers
+    val cached = covers.cachedCover(bookId, px)
+    if (cached != null) return cached
     // Starts from null on each new book, so one book never shows another's cover.
-    val loaded by produceState(covers.cachedCover(bookId, px)?.let { bookId to it }, bookId, px) {
+    val loaded by produceState<Pair<String, ImageBitmap>?>(null, bookId, px) {
         value = covers.load(bookId, px)?.let { bookId to it }
     }
     return loaded?.takeIf { it.first == bookId }?.second
@@ -86,8 +88,12 @@ fun rememberCover(bookId: String, px: Int): ImageBitmap? {
 @Composable
 fun rememberGlow(bookId: String): ImageBitmap? {
     val covers = LocalContext.current.app.covers
-    val glow by produceState<ImageBitmap?>(null, bookId) { value = covers.glow(bookId) }
-    return glow
+    val cached = covers.cachedGlow(bookId)
+    if (cached != null) return cached
+    val loaded by produceState<Pair<String, ImageBitmap>?>(null, bookId) {
+        value = covers.glow(bookId)?.let { bookId to it }
+    }
+    return loaded?.takeIf { it.first == bookId }?.second
 }
 
 @Composable

@@ -24,20 +24,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
@@ -81,7 +77,8 @@ fun Lines(
     val shown = remember(text, look.style) { if (look.style == LineStyle.Sentences) text.bySentence() else text }
     val lines = shown.lines
     val keys = remember(shown) { keysOf(shown) }
-    val current by remember(shown) { derivedStateOf { shown.lineAt(voiceMs()) } }
+    val latestVoiceMs by rememberUpdatedState(voiceMs)
+    val current by remember(shown) { derivedStateOf { shown.lineAt(latestVoiceMs()) } }
     val glides by produceState(true) { value = animationsOn() }
     val style = remember(look) { look.textStyle() }
     val list = rememberLazyListState()
@@ -97,7 +94,7 @@ fun Lines(
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize().fadingEdges(),
+            Modifier.fillMaxSize().fadingEdges(colors.panel),
             list,
             PaddingValues(side, height * look.place.share, side, height),
             userScrollEnabled = canScroll,
@@ -156,30 +153,17 @@ private suspend fun LazyListState.bring(index: Int, centre: Boolean, glides: Boo
     }
 }
 
-/** Fades only the top and bottom edges in offscreen strips, leaving the middle drawn directly. */
-private fun Modifier.fadingEdges() = drawWithCache {
+/** Fades the top and bottom edges over the solid panel colour in a single draw pass with zero offscreen layers. */
+private fun Modifier.fadingEdges(panelColor: Color) = drawWithCache {
     val topH = size.height * 0.1f
     val bottomY = size.height * 0.84f
     val bottomH = size.height - bottomY
-    val paint = Paint()
-    val topRect = Rect(0f, 0f, size.width, topH)
-    val bottomRect = Rect(0f, bottomY, size.width, size.height)
-    val topFade = Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = topH)
-    val bottomFade = Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = bottomY, endY = size.height)
+    val topScrim = Brush.verticalGradient(0f to panelColor, 1f to panelColor.copy(alpha = 0f), startY = 0f, endY = topH)
+    val bottomScrim = Brush.verticalGradient(0f to panelColor.copy(alpha = 0f), 1f to panelColor, startY = bottomY, endY = size.height)
     onDrawWithContent {
-        if (topH > 0f) {
-            drawContext.canvas.withSaveLayer(topRect, paint) {
-                clipRect(bottom = topH) { this@onDrawWithContent.drawContent() }
-                drawRect(topFade, Offset.Zero, Size(size.width, topH), blendMode = BlendMode.DstIn)
-            }
-        }
-        clipRect(top = topH, bottom = bottomY) { this@onDrawWithContent.drawContent() }
-        if (bottomH > 0f) {
-            drawContext.canvas.withSaveLayer(bottomRect, paint) {
-                clipRect(top = bottomY) { this@onDrawWithContent.drawContent() }
-                drawRect(bottomFade, Offset(0f, bottomY), Size(size.width, bottomH), blendMode = BlendMode.DstIn)
-            }
-        }
+        drawContent()
+        if (topH > 0f) drawRect(topScrim, Offset.Zero, Size(size.width, topH))
+        if (bottomH > 0f) drawRect(bottomScrim, Offset(0f, bottomY), Size(size.width, bottomH))
     }
 }
 

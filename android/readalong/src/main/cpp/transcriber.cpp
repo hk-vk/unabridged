@@ -12,6 +12,7 @@ struct Engine {
 };
 
 static void fail(JNIEnv *env, const char *message) {
+    if (env->ExceptionCheck()) return;
     env->ThrowNew(env->FindClass("java/io/IOException"), message);
 }
 
@@ -48,6 +49,7 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_load(JNIEnv *env, jc
 
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclass, jlong handle) {
+    if (!handle) return;
     auto engine = reinterpret_cast<Engine *>(handle);
     transcribe_close(engine->session);
     delete engine;
@@ -57,9 +59,16 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclas
 #endif
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_clearStop(JNIEnv *, jclass, jlong handle) {
+    if (!handle) return;
+    reinterpret_cast<Engine *>(handle)->stopped.store(false);
+}
+
 // From any thread. The run ends as soon as the model next asks.
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_stop(JNIEnv *, jclass, jlong handle) {
+    if (!handle) return;
     reinterpret_cast<Engine *>(handle)->stopped.store(true);
 }
 
@@ -74,21 +83,33 @@ static void add_row(std::string &rows, char kind, int64_t start, int64_t end, co
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
                                                                 jint count, jstring language) {
+    if (!handle) {
+        fail(env, "Closed");
+        return nullptr;
+    }
     auto engine = reinterpret_cast<Engine *>(handle);
+    if (engine->stopped.load()) {
+        env->ThrowNew(env->FindClass("java/util/concurrent/CancellationException"), "Stopped");
+        return nullptr;
+    }
     auto session = engine->session;
-    engine->stopped.store(false);
     transcribe_run_params params;
     transcribe_run_params_init(&params);
     params.timestamps = TRANSCRIBE_TIMESTAMPS_AUTO;
     const char *spoken = env->GetStringUTFChars(language, nullptr);
+    if (!spoken) return nullptr;
     params.language = spoken;
     const jint total = env->GetArrayLength(samples);
     const jint used = (count >= 0 && count < total) ? count : total;
     jfloat *pcm = env->GetFloatArrayElements(samples, nullptr);
-    const transcribe_status status =
-        pcm ? transcribe_run(session, pcm, used, &params) : TRANSCRIBE_ERR_OOM;
-    if (pcm) env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);
-    if (spoken) env->ReleaseStringUTFChars(language, spoken);
+    if (!pcm) {
+        env->ReleaseStringUTFChars(language, spoken);
+        if (!env->ExceptionCheck()) fail(env, "Out of memory");
+        return nullptr;
+    }
+    const transcribe_status status = transcribe_run(session, pcm, used, &params);
+    env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);
+    env->ReleaseStringUTFChars(language, spoken);
     if (status == TRANSCRIBE_ERR_ABORTED) {
         env->ThrowNew(env->FindClass("java/util/concurrent/CancellationException"), "Stopped");
         return nullptr;

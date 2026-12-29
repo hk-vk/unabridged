@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         connection?.let(MediaController::releaseFuture)
+        connection = null
         app.covers.trimMemory()
         showAppIcon(this, app.settings.appIcon.value)
         super.onStop()
