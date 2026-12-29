@@ -59,7 +59,7 @@ class AbsBooks(
     suspend fun stream(book: AbsBook): Book {
         val session = abs.startPlay(book.itemId)
         activeSessions[book.itemId] = session.sessionId
-        val color = covers.keep(book.id) { abs.cover(book.itemId) }
+        val color = covers.keep(book.id) { abs.coverFile(book.itemId) }
         return book.playedFromStream(session, color).also { ready ->
             streamed.update { all -> (all.filterNot { it.id == ready.id } + ready).takeLast(4) }
         }
@@ -111,7 +111,7 @@ class AbsBooks(
         onPhone.update { existing -> existing.filter { it.id in ids } }
         for ((book, files) in items) {
             if (onPhone.value.any { it.id == book.id }) continue
-            val color = runCatching { covers.keep(book.id) { abs.cover(book.itemId) } }.getOrDefault(0xFF4A4458.toInt())
+            val color = runCatching { covers.keep(book.id) { abs.coverFile(book.itemId) } }.getOrDefault(0xFF4A4458.toInt())
             val opened = book.playedFromFiles(files, color)
             onPhone.update { it + opened }
         }

@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.ui.sheet
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -26,8 +28,6 @@ import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
 import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.ColorFilter
 
 /** Sheet that switches Home and Library between All books, each account, and Your files. */
 @Composable
@@ -41,17 +41,16 @@ fun SourceSheet(
     onSelect: (BookSource?) -> Unit,
     onConnectAbs: () -> Unit,
     onOpenSettings: () -> Unit,
-) = SheetHost(state, colors) {
+) = SheetHost(state, "Show books from", colors) {
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        Text("Show books from", Type.section, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), colors.ink)
         val total = counts.values.sum()
         SourceRow(
             title = "All books",
             subtitle = if (total == 1) "1 book" else "$total books",
             selected = selectedSource == null,
             badgeText = "A",
-            badgeColor = colors.ink,
-            badgeInk = colors.surface,
+            badgeColor = colors.chosen,
+            badgeInk = colors.onChosen,
             colors = colors,
             onClick = {
                 onSelect(null)
@@ -60,13 +59,14 @@ fun SourceSheet(
         )
         if (audibleAccount is Account.SignedIn) {
             val n = counts[BookSource.Audible] ?: 0
+            val accountName = audibleAccount.name.orEmpty().ifBlank { "Audible" }
             SourceRow(
-                title = audibleAccount.name.ifBlank { "Audible" },
+                title = accountName,
                 subtitle = "${audibleAccount.store.name}, $n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audible,
-                badgeText = audibleAccount.name.firstOrNull()?.uppercase() ?: "A",
-                badgeColor = colors.accent,
-                badgeInk = colors.surface,
+                badgeText = accountName.firstOrNull()?.uppercase() ?: "A",
+                badgeColor = colors.chosen,
+                badgeInk = colors.onChosen,
                 colors = colors,
                 onClick = {
                     onSelect(BookSource.Audible)
@@ -82,8 +82,8 @@ fun SourceSheet(
                 subtitle = "$status, $n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audiobookshelf,
                 badgeText = "S",
-                badgeColor = colors.ink,
-                badgeInk = colors.surface,
+                badgeColor = colors.chosen,
+                badgeInk = colors.onChosen,
                 colors = colors,
                 onClick = {
                     onSelect(BookSource.Audiobookshelf)
@@ -98,7 +98,7 @@ fun SourceSheet(
             selected = selectedSource == BookSource.Local,
             badgeText = null,
             badgeColor = colors.fill,
-            badgeInk = colors.ink,
+            badgeInk = colors.text,
             iconRes = R.drawable.ic_folder,
             colors = colors,
             onClick = {
@@ -111,7 +111,7 @@ fun SourceSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .height(1.dp)
-                .background(colors.line),
+                .background(colors.fill),
         )
         if (absAccount is AbsAccount.SignedOut) {
             ActionRow(
@@ -167,11 +167,11 @@ private fun SourceRow(
         }
     }
     Column(Modifier.weight(1f)) {
-        Text(title, Type.body, color = colors.ink)
-        Text(subtitle, Type.caption, color = colors.soft)
+        Text(title, Type.body, color = colors.text)
+        Text(subtitle, Type.caption, color = colors.text.copy(alpha = 0.72f))
     }
     if (selected) {
-        Image(painterResource(R.drawable.ic_tick), "Selected", Modifier.size(20.dp), colorFilter = ColorFilter.tint(colors.accent))
+        Image(painterResource(R.drawable.ic_tick), "Selected", Modifier.size(20.dp), colorFilter = ColorFilter.tint(colors.chosen))
     }
 }
 
@@ -190,7 +190,7 @@ private fun ActionRow(
     Alignment.CenterVertically,
 ) {
     Box(Modifier.size(42.dp), Alignment.Center) {
-        Image(painterResource(iconRes), null, Modifier.size(21.dp), colorFilter = ColorFilter.tint(colors.ink))
+        Image(painterResource(iconRes), null, Modifier.size(21.dp), colorFilter = ColorFilter.tint(colors.text))
     }
-    Text(title, Type.body, color = colors.ink)
+    Text(title, Type.body, color = colors.text)
 }

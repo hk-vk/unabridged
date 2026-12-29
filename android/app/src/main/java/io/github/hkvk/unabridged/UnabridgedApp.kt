@@ -63,7 +63,7 @@ class UnabridgedApp : Application() {
     private val coversDelegate = lazy {
         Covers(this) { id ->
             audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) }
-                ?: abs.books.value?.find { it.id == id }?.let { abs.cover(it.itemId) }
+                ?: abs.books.value?.find { it.id == id }?.let { abs.coverFile(it.itemId) }
                 ?: storeBooks.cover(id)
         }
     }

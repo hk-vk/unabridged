@@ -189,6 +189,21 @@ class AbsManager(
         }
     }
 
+    /** Downloads and caches the cover for [itemId], returning its local [File] or null. */
+    suspend fun coverFile(itemId: String, width: Int = 600): File? = withContext(Dispatchers.IO) {
+        val dir = File(context.cacheDir, "abs_covers").apply { mkdirs() }
+        val file = File(dir, "$itemId.jpg")
+        if (file.isFile && file.length() > 0L) return@withContext file
+        val bytes = cover(itemId, width) ?: return@withContext null
+        if (bytes.isEmpty()) return@withContext null
+        runCatching {
+            val tmp = File(file.path + ".tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(file)
+            file
+        }.getOrNull()
+    }
+
     /** Starts a streaming session for [itemId]. */
     suspend fun startPlay(itemId: String): AbsPlaySession = withContext(Dispatchers.IO) {
         val active = client ?: throw AbsException.Unauthorized("sign in to Audiobookshelf first")
