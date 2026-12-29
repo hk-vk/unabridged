@@ -94,8 +94,8 @@ fun Pages(
     val shelf = remember(fullShelf, sourceFilter) { fullShelf.fromSource(sourceFilter) }
     val sourceLabel = when (sourceFilter) {
         null -> null
-        BookSource.Audible -> (account as? Account.SignedIn)?.name?.takeIf { it.isNotBlank() } ?: "Audible"
-        BookSource.Audiobookshelf -> (absAccount as? AbsAccount.Connected)?.host ?: "Audiobookshelf"
+        BookSource.Audible -> "Audible"
+        BookSource.Audiobookshelf -> "Audiobookshelf"
         BookSource.Local -> "Your files"
     }
     val absOfflineHost = (absAccount as? AbsAccount.Connected)?.takeIf { it.offline }?.host

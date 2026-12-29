@@ -59,12 +59,11 @@ fun SourceSheet(
         )
         if (audibleAccount is Account.SignedIn) {
             val n = counts[BookSource.Audible] ?: 0
-            val accountName = audibleAccount.name.orEmpty().ifBlank { "Audible" }
             SourceRow(
-                title = accountName,
-                subtitle = "${audibleAccount.store.name}, $n ${if (n == 1) "book" else "books"}",
+                title = "Audible",
+                subtitle = "$n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audible,
-                badgeText = accountName.firstOrNull()?.uppercase() ?: "A",
+                badgeText = "A",
                 badgeColor = colors.chosen,
                 badgeInk = colors.onChosen,
                 colors = colors,
@@ -76,10 +75,10 @@ fun SourceSheet(
         }
         if (absAccount is AbsAccount.Connected) {
             val n = counts[BookSource.Audiobookshelf] ?: 0
-            val status = if (absAccount.offline) "Offline" else "Audiobookshelf"
+            val status = if (absAccount.offline) "Offline · " else ""
             SourceRow(
-                title = absAccount.host,
-                subtitle = "$status, $n ${if (n == 1) "book" else "books"}",
+                title = "Audiobookshelf",
+                subtitle = "$status$n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audiobookshelf,
                 badgeText = null,
                 badgeColor = colors.chosen,

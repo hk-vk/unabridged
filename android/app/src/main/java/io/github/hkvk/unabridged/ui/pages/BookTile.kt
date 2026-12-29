@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
-import io.github.hkvk.unabridged.audiobookshelf.serverHostKey
 import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.percent
@@ -87,7 +86,7 @@ fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, 
 /** Short label naming where a book lives. */
 fun sourceShortLabel(book: Listing): String = when (book.source) {
     BookSource.Audible -> "Audible"
-    BookSource.Audiobookshelf -> book.absBook?.let { serverHostKey(it.serverUrl) } ?: "Audiobookshelf"
+    BookSource.Audiobookshelf -> "Audiobookshelf"
     BookSource.Local -> "Your files"
 }
 

@@ -5,7 +5,6 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
-import io.github.hkvk.unabridged.audiobookshelf.serverHostKey
 import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.Listing
@@ -114,7 +113,7 @@ fun factsOf(book: PageBook): List<Pair<String, String>> = buildList {
     book.listing?.let { listing ->
         val from = when (listing.source) {
             BookSource.Audible -> "Audible"
-            BookSource.Audiobookshelf -> listing.absBook?.let { "Audiobookshelf (${serverHostKey(it.serverUrl)})" } ?: "Audiobookshelf"
+            BookSource.Audiobookshelf -> "Audiobookshelf"
             BookSource.Local -> "Your files"
         }
         add("From" to from)
