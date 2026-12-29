@@ -513,7 +513,7 @@ impl Shell {
         });
         // Source badge (Audiobookshelf or Your file) on the cover corner.
         let source_badge = if is_abs_badge {
-            Some((Icon::HardDrive, "Audiobookshelf"))
+            Some((Icon::Audiobookshelf, "Audiobookshelf"))
         } else if is_your_file {
             Some((Icon::Folder, super::YOUR_FILE))
         } else {

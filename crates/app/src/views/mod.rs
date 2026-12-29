@@ -399,7 +399,7 @@ impl Shell {
                                 .child(
                                     Button::new("connect-abs-welcome")
                                         .label("Connect Audiobookshelf")
-                                        .icon(Icon::HardDrive)
+                                        .icon(Icon::Audiobookshelf)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_abs_connect(cx)
                                         })),

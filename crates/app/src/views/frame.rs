@@ -775,8 +775,9 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Sidebar library source switcher with icon + chevron arrow, remembering
-    /// the chosen source across launches.
+    /// Sidebar library source switcher matching native macOS sidebar chrome:
+    /// hairline separator, clean row alignment with Settings, crisp source icon,
+    /// up/down switcher chevrons, and an elevated upward menu.
     fn sidebar_source_switcher(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let Account::Ready(library) = &self.account else {
             return None;
@@ -786,12 +787,14 @@ impl Shell {
         let has_abs = self.abs_connection.is_some();
         let has_local = library.items.iter().any(|i| crate::local::is_local(&i.asin));
         let current = self.prefs.source_filter;
-        let current_icon = match current {
-            library_view::SourceFilter::Audiobookshelf => Icon::HardDrive,
+        let icon_for = |opt: library_view::SourceFilter| match opt {
+            library_view::SourceFilter::All => Icon::Layers,
+            library_view::SourceFilter::Audible => Icon::Headphones,
+            library_view::SourceFilter::Audiobookshelf => Icon::Audiobookshelf,
             library_view::SourceFilter::Local => Icon::Folder,
-            library_view::SourceFilter::All | library_view::SourceFilter::Audible => {
-                Icon::UserCircle
-            }
+        };
+        let count_for = |opt: library_view::SourceFilter| {
+            library.items.iter().filter(|item| opt.keeps(item)).count()
         };
         let mut options: Vec<library_view::SourceFilter> = vec![library_view::SourceFilter::All];
         if has_audible {
@@ -804,34 +807,41 @@ impl Shell {
             options.push(library_view::SourceFilter::Local);
         }
 
+        let is_open = self.source_menu_open;
         let button = div()
             .id("source-switcher")
             .cursor_pointer()
+            .h(px(ui::metrics::size::SIDEBAR_ROW))
             .px(px(10.))
-            .py(px(7.))
-            .rounded(px(8.))
-            .bg(theme.colors.fill)
-            .hover(|s| s.bg(theme.colors.surface_raised))
+            .rounded(px(ui::metrics::radius::ROW))
+            .when(is_open, |el| el.bg(theme.colors.fill))
+            .hover(|s| s.bg(theme.colors.fill))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(10.))
             .child(
-                ui::icon(current_icon)
-                    .size(px(15.))
-                    .text_color(theme.colors.ink),
+                ui::icon(icon_for(current))
+                    .flex_none()
+                    .size(px(16.))
+                    .text_color(if current == library_view::SourceFilter::All {
+                        theme.colors.ink_secondary
+                    } else {
+                        theme.accent.text
+                    }),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .type_style(ui::text::CAPTION_MEDIUM)
+                    .type_style(ui::text::BODY_MEDIUM)
                     .text_color(theme.colors.ink)
                     .child(current.label()),
             )
             .child(
-                ui::icon(Icon::ChevronDown)
-                    .size(px(13.))
+                ui::icon(Icon::SwitchVertical)
+                    .flex_none()
+                    .size(px(14.))
                     .text_color(theme.colors.ink_secondary),
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -839,19 +849,20 @@ impl Shell {
                 cx.notify();
             }));
 
-        let menu = self.source_menu_open.then(|| {
+        let menu = is_open.then(|| {
             let mut list = div()
-                .mt(px(4.))
-                .p(px(4.))
-                .rounded(px(8.))
-                .bg(theme.colors.surface)
+                .p(px(5.))
+                .rounded(px(10.))
+                .bg(theme.colors.surface_raised)
                 .border_1()
                 .border_color(theme.colors.hairline)
+                .shadow_md()
                 .flex()
                 .flex_col()
                 .gap(px(2.));
             for option in options {
                 let selected = option == current;
+                let count = count_for(option);
                 list = list.child(
                     div()
                         .id(("source-opt", option as usize))
@@ -859,20 +870,44 @@ impl Shell {
                         .px(px(8.))
                         .py(px(6.))
                         .rounded(px(6.))
+                        .when(selected, |row| row.bg(theme.colors.fill))
                         .hover(|s| s.bg(theme.colors.fill))
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .child(
+                            ui::icon(icon_for(option))
+                                .flex_none()
+                                .size(px(14.))
+                                .text_color(if selected {
+                                    theme.accent.text
+                                } else {
+                                    theme.colors.ink_secondary
+                                }),
+                        )
+                        .child(
                             div()
                                 .flex_1()
-                                .type_style(ui::text::CAPTION)
+                                .min_w_0()
+                                .truncate()
+                                .type_style(if selected {
+                                    ui::text::CAPTION_MEDIUM
+                                } else {
+                                    ui::text::CAPTION
+                                })
                                 .text_color(theme.colors.ink)
                                 .child(option.label()),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::FOOTNOTE.tabular())
+                                .text_color(theme.colors.ink_secondary)
+                                .child(count.to_string()),
                         )
                         .when(selected, |row| {
                             row.child(
                                 ui::icon(Icon::Tick)
+                                    .flex_none()
                                     .size(px(13.))
                                     .text_color(theme.accent.text),
                             )
@@ -898,8 +933,9 @@ impl Shell {
                             .gap(px(8.))
                             .child(
                                 ui::icon(Icon::Plus)
-                                    .size(px(13.))
-                                    .text_color(theme.colors.ink_secondary),
+                                    .flex_none()
+                                    .size(px(14.))
+                                    .text_color(theme.accent.text),
                             )
                             .child(
                                 div()
@@ -915,11 +951,14 @@ impl Shell {
 
         Some(
             div()
-                .mt(px(8.))
-                .mb(px(6.))
+                .pt(px(8.))
+                .pb(px(4.))
+                .mt(px(4.))
+                .border_t_1()
+                .border_color(theme.colors.hairline)
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(6.))
                 .children(menu)
                 .child(button)
                 .into_any_element(),

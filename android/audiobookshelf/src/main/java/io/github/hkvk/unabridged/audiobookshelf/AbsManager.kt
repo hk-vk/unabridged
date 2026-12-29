@@ -137,7 +137,17 @@ class AbsManager(
             val serverUrl = active.serverUrl()
             for (lib in libs) {
                 val items = active.items(lib.id)
-                for (item in items) {
+                for (raw in items) {
+                    val item = if (raw.chapters.isEmpty()) {
+                        try {
+                            val expanded = active.item(raw.id)
+                            if (expanded.chapters.isNotEmpty()) expanded else raw
+                        } catch (_: AbsException) {
+                            raw
+                        }
+                    } else {
+                        raw
+                    }
                     val p = progressById[item.id]
                     allItems.add(
                         AbsBook(

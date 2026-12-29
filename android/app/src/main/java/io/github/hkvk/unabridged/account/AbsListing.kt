@@ -24,19 +24,46 @@ fun AbsBook.listed(book: Book?, place: Place?, download: AbsDownload?): Listing 
     absDownload = download,
 )
 
+private const val PART_MS = 20L * 60L * 1000L
+
+/** Builds chapters from server metadata, or splits chapterless long books into 20-minute parts. */
+internal fun absChaptersOrParts(
+    raw: List<io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter>,
+    title: String,
+    durationMs: Long,
+): List<Chapter> {
+    if (raw.isNotEmpty()) {
+        return raw.mapIndexed { idx, c ->
+            Chapter(
+                title = c.title.ifBlank { "Chapter ${idx + 1}" },
+                startMs = c.startMs.toLong(),
+                lengthMs = (c.endMs - c.startMs).toLong().coerceAtLeast(0L),
+            )
+        }
+    }
+    if (durationMs > PART_MS) {
+        val count = ((durationMs + PART_MS - 1) / PART_MS).toInt()
+        return (0 until count).map { i ->
+            val start = i * PART_MS
+            val len = (durationMs - start).coerceAtMost(PART_MS)
+            Chapter("Part ${i + 1}", start, len)
+        }
+    }
+    return listOf(Chapter(title, 0, durationMs))
+}
+
 /** Maps a streaming [AbsPlaySession] into a playable [Book] with multi-file [AudioPart]s and chapters. */
 fun AbsBook.playedFromStream(session: AbsPlaySession, coverColor: Int): Book {
     val parts = session.tracks.map { AudioPart(it.url, it.durationMs.toLong()) }
-    val chapList = session.chapters.ifEmpty { chapters }.map {
-        Chapter(it.title, it.startMs.toLong(), (it.endMs - it.startMs).toLong().coerceAtLeast(0L))
-    }
+    val totalMs = session.durationMs.toLong().coerceAtLeast(durationMs)
+    val chapList = absChaptersOrParts(session.chapters.ifEmpty { chapters }, title, totalMs)
     return Book(
         id = id,
         title = title,
         author = author.ifEmpty { "Unknown author" },
         narrator = narrator,
         parts = parts,
-        chapters = chapList.ifEmpty { listOf(Chapter(title, 0, session.durationMs.toLong().coerceAtLeast(durationMs))) },
+        chapters = chapList,
         coverColor = coverColor,
         addedAt = addedAt,
     )
@@ -47,16 +74,14 @@ fun AbsBook.playedFromFiles(files: List<String>, coverColor: Int): Book {
     val parts = files.map { path ->
         AudioPart(File(path).toURI().toString(), if (files.size == 1) durationMs else durationMs / files.size)
     }
-    val chapList = chapters.map {
-        Chapter(it.title, it.startMs.toLong(), (it.endMs - it.startMs).toLong().coerceAtLeast(0L))
-    }
+    val chapList = absChaptersOrParts(chapters, title, durationMs)
     return Book(
         id = id,
         title = title,
         author = author.ifEmpty { "Unknown author" },
         narrator = narrator,
         parts = parts,
-        chapters = chapList.ifEmpty { listOf(Chapter(title, 0, durationMs)) },
+        chapters = chapList,
         coverColor = coverColor,
         addedAt = addedAt,
     )

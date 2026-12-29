@@ -359,7 +359,15 @@ pub fn refresh() -> anyhow::Result<()> {
         let mut records = Vec::new();
         for lib in libs {
             let items = client.clone().items(lib.id).await?;
-            for item in items {
+            for mut item in items {
+                // `/api/libraries/:id/items` omits chapters on some server versions;
+                // fetch expanded details when missing so chapters show immediately.
+                if item.chapters.is_empty()
+                    && let Ok(expanded) = client.clone().item(item.id.clone()).await
+                    && !expanded.chapters.is_empty()
+                {
+                    item.chapters = expanded.chapters;
+                }
                 let prog = progress_by_id.get(&item.id);
                 records.push(record_from_item(&server_url, item, prog));
             }
@@ -573,24 +581,85 @@ pub fn cover(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
 /// Chapters for an Audiobookshelf book as `audible::models::ChapterInfo`.
 pub fn chapter_info(asin: &audible::Asin) -> Option<audible::models::ChapterInfo> {
     let record = find_record(asin)?;
-    let chapters: Vec<_> = if record.chapters.is_empty() {
-        vec![serde_json::json!({
-            "title": record.title,
-            "start_offset_ms": 0,
-            "length_ms": record.duration_ms,
-        })]
-    } else {
+    chapter_info_from_record(&record)
+}
+
+/// Fetches full chapters from `/api/items/:id?expanded=1` when not yet cached.
+pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
+    let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
+    if !record.chapters.is_empty()
+        && let Some(info) = chapter_info_from_record(&record)
+    {
+        return Ok(info);
+    }
+    if let Ok(client) = active_client()
+        && let Ok(Ok(full)) = block_on(client.item(record.item_id.clone()))
+        && !full.chapters.is_empty()
+    {
+        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
+            cached.chapters = full
+                .chapters
+                .into_iter()
+                .map(|c| CachedChapter {
+                    title: c.title,
+                    start_ms: c.start_ms,
+                    end_ms: c.end_ms,
+                })
+                .collect();
+            let updated = cached.clone();
+            let snapshot = guard.books.clone();
+            drop(guard);
+            save_books_cache(&snapshot);
+            if let Some(info) = chapter_info_from_record(&updated) {
+                return Ok(info);
+            }
+        }
+    }
+    chapter_info_from_record(&record).ok_or_else(|| anyhow::anyhow!("No chapters"))
+}
+
+fn chapter_info_from_record(record: &AbsBookRecord) -> Option<audible::models::ChapterInfo> {
+    let chapters: Vec<_> = if !record.chapters.is_empty() {
         record
             .chapters
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(idx, c)| {
+                let title = if c.title.trim().is_empty() {
+                    format!("Chapter {}", idx + 1)
+                } else {
+                    c.title.clone()
+                };
                 serde_json::json!({
-                    "title": c.title,
+                    "title": title,
                     "start_offset_ms": c.start_ms,
                     "length_ms": c.end_ms.saturating_sub(c.start_ms),
                 })
             })
             .collect()
+    } else if record.duration_ms > crate::local::PART_MS {
+        // Books with no chapter tags on the server split cleanly into 20-minute parts,
+        // matching local files so chapter skipping, sleep timer, and read along work.
+        let part_ms = crate::local::PART_MS;
+        let count = record.duration_ms.div_ceil(part_ms);
+        (0..count)
+            .map(|i| {
+                let start = i * part_ms;
+                let len = (record.duration_ms - start).min(part_ms);
+                serde_json::json!({
+                    "title": format!("Part {}", i + 1),
+                    "start_offset_ms": start,
+                    "length_ms": len,
+                })
+            })
+            .collect()
+    } else {
+        vec![serde_json::json!({
+            "title": record.title,
+            "start_offset_ms": 0,
+            "length_ms": record.duration_ms,
+        })]
     };
     serde_json::from_value(serde_json::json!({
         "brandIntroDurationMs": 0,
@@ -863,17 +932,38 @@ fn extension_for_mime(mime: &str) -> &'static str {
     }
 }
 
+fn uti_for_mime(mime: &str) -> &'static str {
+    let lower = mime.to_ascii_lowercase();
+    if lower.contains("mpeg") || lower.contains("mp3") {
+        "public.mp3"
+    } else if lower.contains("mp4")
+        || lower.contains("m4a")
+        || lower.contains("m4b")
+        || lower.contains("aac")
+    {
+        "com.apple.m4a-audio"
+    } else if lower.contains("flac") {
+        "org.xiph.flac"
+    } else if lower.contains("wav") {
+        "com.microsoft.waveform-audio"
+    } else if lower.contains("ogg") {
+        "org.xiph.ogg-vorbis"
+    } else {
+        "public.mp3"
+    }
+}
+
 /// Authenticated random-access HTTP Range stream for a single-file
 /// Audiobookshelf book, implementing [`crate::player::StreamRead`].
 pub struct AbsStream {
     client: Arc<AbsClient>,
     url: String,
-    mime_type: String,
+    uti: &'static str,
     total_len: u64,
     duration_secs: f64,
     http: reqwest::Client,
     runtime: tokio::runtime::Runtime,
-    /// Small in-memory block cache (256 KiB) to avoid tiny range requests.
+    /// Small in-memory block cache (512 KiB) to avoid tiny range requests.
     block: Mutex<Option<(u64, Vec<u8>)>>,
 }
 
@@ -925,7 +1015,7 @@ impl AbsStream {
         Ok(Self {
             client,
             url,
-            mime_type,
+            uti: uti_for_mime(&mime_type),
             total_len,
             duration_secs,
             http,
@@ -938,8 +1028,8 @@ impl AbsStream {
         self.total_len
     }
 
-    pub fn content_type(&self) -> &str {
-        &self.mime_type
+    pub fn content_type(&self) -> &'static str {
+        self.uti
     }
 
     pub fn duration(&self) -> f64 {
@@ -957,7 +1047,7 @@ impl crate::player::StreamRead for AbsStream {
         if offset >= self.total_len || buf.is_empty() || closed() {
             return Ok(0);
         }
-        // Check 256 KiB read-ahead block cache first.
+        // Check 512 KiB read-ahead block cache first.
         if let Ok(guard) = self.block.lock()
             && let Some((start, data)) = guard.as_ref()
             && offset >= *start
@@ -968,7 +1058,7 @@ impl crate::player::StreamRead for AbsStream {
             buf[..n].copy_from_slice(&data[rel..rel + n]);
             return Ok(n);
         }
-        const BLOCK_SIZE: u64 = 256 * 1024;
+        const BLOCK_SIZE: u64 = 512 * 1024;
         let fetch_len = (buf.len() as u64).max(BLOCK_SIZE);
         let end = (offset + fetch_len - 1).min(self.total_len - 1);
         let range = format!("bytes={offset}-{end}");
@@ -1175,5 +1265,13 @@ mod tests {
         assert_eq!(host_of("http://audiobookshelf:13378"), "audiobookshelf:13378");
         assert_eq!(host_of("https://books.example.com"), "books.example.com");
         assert_eq!(host_of("https://books.example.com:443/abs"), "books.example.com");
+    }
+
+    #[test]
+    fn uti_for_mime_maps_audio_formats_for_avplayer() {
+        assert_eq!(uti_for_mime("audio/mpeg"), "public.mp3");
+        assert_eq!(uti_for_mime("audio/mp4"), "com.apple.m4a-audio");
+        assert_eq!(uti_for_mime("audio/x-m4b"), "com.apple.m4a-audio");
+        assert_eq!(uti_for_mime("audio/flac"), "org.xiph.flac");
     }
 }

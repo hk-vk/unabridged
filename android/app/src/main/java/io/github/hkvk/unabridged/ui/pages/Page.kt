@@ -101,9 +101,10 @@ fun PageHeader(
     val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
     val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
     val switcherIcon = when (sourceFilter) {
-        BookSource.Audiobookshelf -> R.drawable.ic_hard_drive
+        BookSource.Audiobookshelf -> R.drawable.ic_audiobookshelf
         BookSource.Local -> R.drawable.ic_folder
-        BookSource.Audible, null -> R.drawable.ic_account
+        BookSource.Audible -> R.drawable.ic_headphones
+        null -> R.drawable.ic_account
     }
     Box {
         Row(
@@ -120,7 +121,7 @@ fun PageHeader(
             Alignment.CenterVertically,
         ) {
             Icon(switcherIcon, colors.ink, 20.dp)
-            Icon(R.drawable.ic_chevron_down, colors.soft, 14.dp)
+            Icon(R.drawable.ic_switch_vertical, colors.soft, 14.dp)
         }
         if (hasUpdate) {
             Box(

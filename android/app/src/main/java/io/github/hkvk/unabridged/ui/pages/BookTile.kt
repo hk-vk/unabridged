@@ -64,7 +64,7 @@ fun CoverTile(
 @Composable
 private fun SourceBadge(source: BookSource, modifier: Modifier = Modifier) {
     val icon = when (source) {
-        BookSource.Audiobookshelf -> R.drawable.ic_hard_drive
+        BookSource.Audiobookshelf -> R.drawable.ic_audiobookshelf
         BookSource.Local -> R.drawable.ic_folder
         BookSource.Audible -> R.drawable.ic_headphones
     }

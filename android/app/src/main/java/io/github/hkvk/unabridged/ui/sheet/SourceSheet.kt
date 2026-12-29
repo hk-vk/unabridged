@@ -83,7 +83,7 @@ fun SourceSheet(
                 badgeText = null,
                 badgeColor = colors.chosen,
                 badgeInk = colors.onChosen,
-                iconRes = R.drawable.ic_hard_drive,
+                iconRes = R.drawable.ic_audiobookshelf,
                 colors = colors,
                 onClick = {
                     onSelect(BookSource.Audiobookshelf)

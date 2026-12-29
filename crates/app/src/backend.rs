@@ -1606,7 +1606,7 @@ pub fn chapters(key: &str, asin: &audible::Asin) -> anyhow::Result<audible::mode
         return crate::local::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
     }
     if crate::abs::is_abs(asin) {
-        return crate::abs::chapter_info(asin).ok_or_else(|| anyhow::anyhow!("Book not found"));
+        return crate::abs::fetch_chapters(asin);
     }
     let path = chapters_path(key, asin)?;
     let rt = tokio::runtime::Builder::new_current_thread()

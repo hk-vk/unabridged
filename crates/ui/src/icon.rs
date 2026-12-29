@@ -148,6 +148,10 @@ icons! {
     List => "list",
     /// Back to the usual setting (drawn for this app).
     Reset => "reset",
+    /// Audiobookshelf library server (books on a shelf).
+    Audiobookshelf => "audiobookshelf",
+    /// Up/down switcher indicator (macOS pop-up / account switcher).
+    SwitchVertical => "switch-vertical",
 }
 
 /// An SVG element drawing `icon`. Give it a size and a `text_color`.

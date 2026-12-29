@@ -54,8 +54,8 @@ data class Listing(
 
     val chapters: List<Chapter>
         get() = book?.chapters
-            ?: absBook?.chapters?.takeIf { it.isNotEmpty() }?.map {
-                Chapter(it.title, it.startMs.toLong(), (it.endMs - it.startMs).toLong().coerceAtLeast(0L))
+            ?: absBook?.let { abs ->
+                io.github.hkvk.unabridged.account.absChaptersOrParts(abs.chapters, title, lengthMs)
             }
             ?: listOf(Chapter(title, 0, lengthMs))
 }
