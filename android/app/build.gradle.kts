@@ -114,6 +114,7 @@ kotlin {
 
 dependencies {
     implementation(project(":audible"))
+    implementation(project(":audiobookshelf"))
     implementation(project(":readalong"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)

@@ -4,6 +4,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.os.Build
 import androidx.core.content.edit
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.LibraryView
 import io.github.hkvk.unabridged.book.Sort
@@ -54,6 +55,19 @@ class Settings(private val context: Context) {
         ),
     )
     val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
+
+    private val _sourceFilter = MutableStateFlow(
+        saved.getString("sourceFilter", null)?.let { name -> BookSource.entries.find { it.name == name } },
+    )
+    /** Null means All books; otherwise shows only books from the selected source on Home and Library. */
+    val sourceFilter: StateFlow<BookSource?> = _sourceFilter.asStateFlow()
+
+    fun setSourceFilter(source: BookSource?) {
+        _sourceFilter.value = source
+        saved.edit {
+            if (source == null) remove("sourceFilter") else putString("sourceFilter", source.name)
+        }
+    }
 
     var lastBookId: String?
         get() = saved.getString("lastBook", null)

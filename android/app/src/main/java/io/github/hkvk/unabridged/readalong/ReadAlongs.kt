@@ -7,6 +7,10 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+import io.github.hkvk.unabridged.audiobookshelf.AbsManager
+import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
+import io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.audible.languageLabel
 import io.github.hkvk.unabridged.book.Book
@@ -75,7 +79,13 @@ private const val ASK_FOR_MS = 3_000L
 
 /** Keeps the text of the book in the player ahead of the listener. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ReadAlongs(context: Context, private val audible: Audible, private val playback: Playback, private val scope: CoroutineScope) {
+class ReadAlongs(
+    context: Context,
+    private val audible: Audible,
+    private val abs: AbsManager,
+    private val playback: Playback,
+    private val scope: CoroutineScope,
+) {
     val choices = ReadingChoices(context)
 
     // Opens files as the player does, so the times agree.
@@ -92,11 +102,15 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
      * model. What was written stays on the phone.
      */
     val state: StateFlow<ReadAlongState> = combine(
-        playback.now.map { it?.book }.distinctUntilChanged(), audible.downloads.all, choices.languages, tries,
-    ) { book, downloads, languages, tries ->
+        playback.now.map { it?.book }.distinctUntilChanged(), audible.downloads.all, abs.downloads, choices.languages, tries,
+    ) { book, downloads, absDownloads, languages, tries ->
         if (book == null) return@combine null
-        val streamed = book.id.startsWith(AUDIBLE) && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done
-        Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English.takeIf { !book.id.startsWith(AUDIBLE) }, tries)
+        val isAudible = book.id.startsWith(AUDIBLE)
+        val isAbs = isAbsBookId(book.id)
+        val absItemId = if (isAbs) parseAbsBookId(book.id)?.second else null
+        val streamed = (isAudible && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done) ||
+            (isAbs && absDownloads[absItemId] !is AbsDownload.Done)
+        Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English.takeIf { !isAudible }, tries)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
             wanted == null -> flowOf(GettingReady)

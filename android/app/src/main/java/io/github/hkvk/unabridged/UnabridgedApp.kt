@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged
 
 import android.app.Application
 import android.content.Context
+import io.github.hkvk.unabridged.account.AbsBooks
 import io.github.hkvk.unabridged.account.AccountBooks
 import io.github.hkvk.unabridged.account.AccountPlaces
 import io.github.hkvk.unabridged.account.AccountWork
@@ -14,6 +15,8 @@ import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.Discord
 import io.github.hkvk.unabridged.audible.bridge.Listening
 import io.github.hkvk.unabridged.audible.storePage
+import io.github.hkvk.unabridged.audiobookshelf.AbsManager
+import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Bookmarks
 import io.github.hkvk.unabridged.book.Covers
@@ -54,10 +57,15 @@ class UnabridgedApp : Application() {
     val scope = MainScope()
     val settings by lazy { Settings(this) }
     val audible by lazy { Audible.get(this) }
+    val abs by lazy { AbsManager(this, scope) { downloadChoices.wifiOnly.value } }
     val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
     private val coversDelegate = lazy {
-        Covers(this) { id -> audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) } ?: storeBooks.cover(id) }
+        Covers(this) { id ->
+            audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) }
+                ?: abs.books.value?.find { it.id == id }?.let { abs.cover(it.itemId) }
+                ?: storeBooks.cover(id)
+        }
     }
     val covers by coversDelegate
     val storeBooks by lazy { StoreBooks(audible.catalogue) }
@@ -68,37 +76,56 @@ class UnabridgedApp : Application() {
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
+    val absBooks by lazy { AbsBooks(abs, covers, scope) }
 
     /**
      * Everything the pages show. Null for the blink it takes to read the library. The place in the book being played
      * changes every few seconds, so it is only kept up to date while a page is there to show it.
      */
     val shelf: StateFlow<Shelf?> by lazy {
-        combine(library.books, places.all, accountBooks.listings) { onPhone, places, account ->
-            onPhone?.let { shelf(it, places, account(places)) }
+        combine(library.books, places.all, accountBooks.listings, absBooks.listings) { onPhone, places, account, absList ->
+            onPhone?.let { shelf(it, places, account(places), absList(places)) }
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 
     /** Everything that can be played. */
     private val books by lazy {
-        combine(library.books.filterNotNull(), accountBooks.playable) { added, account -> added + account }
+        combine(library.books.filterNotNull(), accountBooks.playable, absBooks.playable) { added, account, absPlayable ->
+            added + account + absPlayable
+        }
     }
     private val accountPlaces by lazy {
         val heardAgain = HeardAgain(
             isFinished = { asin -> audible.library.books.value?.find { it.asin == asin }?.finished == true },
             onAgain = { audible.library.setFinished(it, false) },
         )
-        AccountPlaces(places, audible.listening, heardAgain) { asin ->
+        AccountPlaces(
+            places = places,
+            listening = audible.listening,
+            heardAgain = heardAgain,
+            onAbsListening = absBooks::recordListening,
+        ) { asin ->
             audible.library.books.value?.find { it.asin == asin }?.let { it.finished to it.markedAt }
         }
     }
-    val playback by lazy { Playback(this, audible, covers, books, accountPlaces, settings, scope) { markFinished(it.id, it.durationMs, true) } }
+    val playback by lazy {
+        Playback(
+            context = this,
+            audible = audible,
+            covers = covers,
+            books = books,
+            places = accountPlaces,
+            settings = settings,
+            scope = scope,
+            absAuthHeader = abs::authHeaderFor,
+        ) { markFinished(it.id, it.durationMs, true) }
+    }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
     val sleepAlert by lazy { SleepAlert(this, playback, settings, covers) }
 
     val discord by lazy { Discord(this, scope) }
 
-    val readAlong by lazy { ReadAlongs(this, audible, playback, scope) }
+    val readAlong by lazy { ReadAlongs(this, audible, abs, playback, scope) }
 
     val updates by lazy { AppUpdate(this, scope) }
 
@@ -135,10 +162,11 @@ class UnabridgedApp : Application() {
         return listeningTo(now, playback.positionMs, speed, book?.coverUrl, page)
     }
 
-    /** Marks a book finished or not, here and on Audible. Every way to do so ends up here, playing to the end too. */
+    /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */
     fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
         if (finished) places.finish(id, lengthMs) else places.startOver(id)
         asinOf(id)?.let { audible.library.setFinished(it, finished) }
+        if (isAbsBookId(id)) absBooks.setFinished(id, if (finished) lengthMs else 0L, lengthMs, finished)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */

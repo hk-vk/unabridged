@@ -17,6 +17,10 @@ data class Shelf(val books: List<Listing>) {
     /** The big cards: books in progress, or the newest ones when none is. */
     val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else books.take(NEW_CARDS)
 
+    /** Returns a shelf containing only books from [source], or this shelf if null (All books). */
+    fun fromSource(source: BookSource?): Shelf =
+        if (source == null) this else Shelf(books.filter { it.source == source })
+
     /** What to go on to after the book [doneId]: books in progress, then ones not started. */
     fun upNext(doneId: String): List<Listing> =
         (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
@@ -35,8 +39,15 @@ data class Shelf(val books: List<Listing>) {
 }
 
 /** Puts the books on this phone together with the [account]'s. One that is in both is shown once, as it is on the phone. */
-fun shelf(onPhone: List<Book>, places: Map<String, Place>, account: List<Listing>): Shelf {
+fun shelf(
+    onPhone: List<Book>,
+    places: Map<String, Place>,
+    account: List<Listing>,
+    extra: List<Listing> = emptyList(),
+): Shelf {
     val ids = onPhone.mapTo(HashSet()) { it.id }
-    val all = onPhone.map { it.listed(places[it.id]) } + account.filterNot { it.id in ids }
+    val all = onPhone.map { it.listed(places[it.id]) } +
+        account.filterNot { it.id in ids } +
+        extra.filterNot { it.id in ids }
     return Shelf(all.sortedByDescending { it.addedAt })
 }

@@ -32,8 +32,8 @@ enum class Filter(val label: String) {
         Finished -> book.finished
         NotStarted -> !book.inProgress && !book.finished
         OnThisPhone -> book.book != null
-        YourFiles -> book.audible == null
-        Podcasts -> book.audible?.podcast == true
+        YourFiles -> book.source == BookSource.Local
+        Podcasts -> book.audible?.podcast == true || book.absBook?.podcast == true
     }
 }
 

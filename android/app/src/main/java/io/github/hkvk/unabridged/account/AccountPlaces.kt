@@ -10,6 +10,8 @@ class AccountPlaces(
     private val places: Places,
     private val listening: Listening,
     private val heardAgain: HeardAgain,
+    /** Optional hook for Audiobookshelf listening sync. */
+    private val onAbsListening: (bookId: String, startAtMs: Long, endAtMs: Long, startPosMs: Long, endPosMs: Long, lengthMs: Long, speed: Float) -> Unit = { _, _, _, _, _, _, _ -> },
     /** Returns `(finished, markedAt)` for an Audible ASIN, if known. */
     private val finishedState: (asin: String) -> Pair<Boolean, Long?>? = { null },
 ) {
@@ -82,19 +84,23 @@ class AccountPlaces(
         online: Boolean,
         speed: Float,
     ) {
-        val asin = asinOf(book.id) ?: return
-        listening.recordListening(
-            asin = asin,
-            startAtMs = startAtMs,
-            endAtMs = endAtMs,
-            startPositionMs = startPositionMs,
-            endPositionMs = endPositionMs,
-            lengthMs = book.durationMs,
-            timezone = java.util.TimeZone.getDefault().id,
-            streaming = streaming,
-            online = online,
-            speed = speed,
-        )
+        val asin = asinOf(book.id)
+        if (asin != null) {
+            listening.recordListening(
+                asin = asin,
+                startAtMs = startAtMs,
+                endAtMs = endAtMs,
+                startPositionMs = startPositionMs,
+                endPositionMs = endPositionMs,
+                lengthMs = book.durationMs,
+                timezone = java.util.TimeZone.getDefault().id,
+                streaming = streaming,
+                online = online,
+                speed = speed,
+            )
+            return
+        }
+        onAbsListening(book.id, startAtMs, endAtMs, startPositionMs, endPositionMs, book.durationMs, speed)
     }
 }
 

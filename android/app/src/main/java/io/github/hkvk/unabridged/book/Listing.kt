@@ -4,6 +4,15 @@ import androidx.compose.runtime.Immutable
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audible.Series
+import io.github.hkvk.unabridged.audiobookshelf.AbsBook
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+
+/** Where a book comes from, used by the Home/Library switcher and filters. */
+enum class BookSource {
+    Audible,
+    Audiobookshelf,
+    Local,
+}
 
 /**
  * A book as the pages list it, whether or not its audio is on this phone. One
@@ -23,15 +32,32 @@ data class Listing(
     /** The same book in the listener's Audible account, for those that come from there. */
     val audible: AudibleBook? = null,
     val download: Download? = null,
+    /** The same book on the listener's Audiobookshelf server, for those that come from there. */
+    val absBook: AbsBook? = null,
+    val absDownload: AbsDownload? = null,
 ) {
-    val series: List<Series> get() = audible?.series.orEmpty()
+    val source: BookSource
+        get() = when {
+            audible != null -> BookSource.Audible
+            absBook != null -> BookSource.Audiobookshelf
+            else -> BookSource.Local
+        }
+
+    val series: List<Series>
+        get() = audible?.series ?: absBook?.series?.map { Series(it.name, it.sequence) }.orEmpty()
+
     val finished: Boolean get() = place?.finished == true
     val inProgress: Boolean get() = positionMs > 0
 
     /** How far into the book the listener is. A finished book starts over. */
     val positionMs: Long get() = place?.takeUnless { it.finished }?.positionMs ?: 0
 
-    val chapters: List<Chapter> get() = book?.chapters ?: listOf(Chapter(title, 0, lengthMs))
+    val chapters: List<Chapter>
+        get() = book?.chapters
+            ?: absBook?.chapters?.takeIf { it.isNotEmpty() }?.map {
+                Chapter(it.title, it.startMs.toLong(), (it.endMs - it.startMs).toLong().coerceAtLeast(0L))
+            }
+            ?: listOf(Chapter(title, 0, lengthMs))
 }
 
 fun Book.listed(place: Place?) = Listing(id, title, author, narrator, durationMs, addedAt, place, this)

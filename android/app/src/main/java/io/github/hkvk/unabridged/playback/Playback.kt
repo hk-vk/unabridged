@@ -24,6 +24,7 @@ import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audiobookshelf.AbsDataSourceFactory
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.chapterIndexAt
@@ -74,6 +75,8 @@ class Playback(
     private val places: AccountPlaces,
     private val settings: Settings,
     private val scope: CoroutineScope,
+    /** Supplies `Authorization` headers for Audiobookshelf stream URLs. */
+    private val absAuthHeader: (String) -> Pair<String, String>? = { null },
     /** Keeps the finished mark of a book that ended or was marked here. */
     private val onFinished: (Book) -> Unit,
 ) {
@@ -81,7 +84,7 @@ class Playback(
     val sleep = SleepTimer(SystemClock::elapsedRealtime)
     val undo = JumpUndo(scope)
 
-    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))).setLoadErrorHandlingPolicy(Reconnect()))
+    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, AbsDataSourceFactory(audible.dataSources(DefaultDataSource.Factory(context)), absAuthHeader)).setLoadErrorHandlingPolicy(Reconnect()))
         .setLoadControl(
             // Audiobooks are low-bitrate speech, so a 4 MB pool holds minutes of audio (even for lossless local files) without ExoPlayer's 13 MB default.
             // A stream fills it in one go and then leaves the network alone, as small top-ups never let the radio rest.
