@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -164,6 +165,9 @@ fun SearchPage(
                 items(others, key = { it.bookId }) { book ->
                     CoverRow(book.bookId, book.title, book.authors.joinToString(", "), { actions.open(book) }, note = storeResultNote(book))
                 }
+            } else if (store.looking) {
+                item(key = "store") { Head("On Audible") }
+                item(key = "looking") { WorkingArc(LocalPageColors.current.soft, Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) }
             } else if (mine.isEmpty()) {
                 val hidden = rawMine.isNotEmpty() || rawOthers.isNotEmpty()
                 item(key = "none") { Said(emptyMessage(activeFilter, activeLanguage, hiddenByFilter = hidden)) }
@@ -197,7 +201,7 @@ private fun <T> SmallChoices(choices: List<T>, chosen: T, name: (T) -> String, o
         items(choices) { choice ->
             val isChosen = choice == chosen
             Box(
-                Modifier.pressable(role = Role.RadioButton) { onChoose(choice) }.semantics { selected = isChosen }.height(48.dp),
+                Modifier.pressable(role = Role.RadioButton) { onChoose(choice) }.semantics { selected = isChosen }.widthIn(min = 48.dp).height(48.dp),
                 Alignment.Center,
             ) {
                 Text(

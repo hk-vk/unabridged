@@ -142,6 +142,7 @@ private class PullDownToClose(private val state: SheetState) : NestedScrollConne
         if (available.y < 0) {
             val leftPx = ((1f - state.open).coerceAtLeast(0f)) * state.heightPx
             if (leftPx <= 0f || -available.y >= leftPx) {
+                if (leftPx > 0f) state.drag(-leftPx)
                 pulling = false
                 state.stay()
                 return Offset(0f, -leftPx)

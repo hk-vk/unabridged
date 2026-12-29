@@ -38,9 +38,24 @@ class StoreShelfTest {
     @Test
     fun `new books stand under the week they came out`() {
         fun out(asin: String, date: String?) = book(asin, null).copy(releaseDate = date)
-        val books = listOf(out("soon", "2027-01-02"), out("new", "2026-12-22"), out("week", "2026-12-21"), out("old", "2026-12-14"), out("unknown", null))
+        val books = listOf(
+            out("soon", "2027-01-02"),
+            out("new", "2026-12-22"),
+            out("iso", "2026-12-22T00:00:00Z"),
+            out("week", "2026-12-21T18:30:00+05:30"),
+            out("old", "2026-12-14"),
+            out("bad", "invalid"),
+            out("unknown", null),
+        )
         val weeks = byWeek(books, LocalDate.of(2026, 12, 28)).map { (week, found) -> week to found.map { it.asin } }
-        assertEquals(listOf("This week" to listOf("soon", "new"), "Last week" to listOf("week"), "Earlier" to listOf("old", "unknown")), weeks)
+        assertEquals(
+            listOf(
+                "This week" to listOf("soon", "new", "iso"),
+                "Last week" to listOf("week"),
+                "Earlier" to listOf("old", "bad", "unknown"),
+            ),
+            weeks,
+        )
     }
 
     @Test

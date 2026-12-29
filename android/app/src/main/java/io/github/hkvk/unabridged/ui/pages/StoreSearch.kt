@@ -39,9 +39,11 @@ fun rememberStoreSearch(app: UnabridgedApp, query: String): StoreSearch {
             return@produceState
         }
         val held = value as? StoreSearch.Found
-        // Keep valid results for this exact query even if connectivity flickers briefly.
-        if (held != null && held.query.equals(words, ignoreCase = true) && !held.looking) return@produceState
-        if (!online && held != null && held.query.equals(words, ignoreCase = true)) return@produceState
+        // Keep valid results for this exact query even if connectivity flickers or user backspaced to it.
+        if (held != null && held.query.equals(words, ignoreCase = true)) {
+            if (held.looking) value = held.copy(looking = false)
+            return@produceState
+        }
 
         // Keep results visible while refining the same prefix; show a fresh spinner for unrelated queries.
         val refining = held != null && held.books.isNotEmpty() &&

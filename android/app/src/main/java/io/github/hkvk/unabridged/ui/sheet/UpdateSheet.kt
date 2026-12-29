@@ -106,22 +106,24 @@ fun UpdateSheet(state: SheetState, updates: AppUpdate, colors: SheetColors) {
                     val progress = current.progress
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (progress != null) {
+                            val pct = (progress * 100).toInt().coerceIn(0, 100)
                             Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(colors.track)) {
                                 Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0.04f, 1f)).background(colors.chosen, CircleShape))
                             }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                WorkingArc(colors.chosen)
-                                Text("Downloading ${current.info.version}…", Type.small, color = colors.text.copy(alpha = 0.76f))
-                            }
-                        }
-                        if (progress != null || current.verifying) {
-                            val pct = ((progress ?: 1f) * 100).toInt().coerceIn(0, 100)
                             Text(
                                 if (current.verifying) "Verifying signature…" else "Downloading ${current.info.version} · $pct%",
                                 Type.small,
                                 color = colors.text.copy(alpha = 0.76f),
                             )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                WorkingArc(colors.chosen)
+                                Text(
+                                    if (current.verifying) "Verifying signature…" else "Downloading ${current.info.version}…",
+                                    Type.small,
+                                    color = colors.text.copy(alpha = 0.76f),
+                                )
+                            }
                         }
                     }
                     QuietButton("Keep downloading in background", colors = buttons) { state.hide() }

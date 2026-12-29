@@ -26,7 +26,7 @@ internal class SavedText(private val file: File) {
         }
     }
 
-    /** Reads directly into broken [TimedPiece]s so raw word lists can be GC'd line by line. */
+    /** Reads directly into broken, chronologically sorted [TimedPiece]s so raw word lists can be GC'd line by line. */
     fun readBroken(): List<TimedPiece> {
         if (!file.exists()) return emptyList()
         return file.useLines { lines ->
@@ -37,7 +37,7 @@ internal class SavedText(private val file: File) {
                 } catch (_: SerializationException) {
                     null // It was cut off.
                 }
-            }.toList()
+            }.sortedBy { it.fromMs }.toList()
         }
     }
 

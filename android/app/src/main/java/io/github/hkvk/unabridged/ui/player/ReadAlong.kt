@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -82,13 +83,15 @@ fun ReadAlong(
     }
     val seen by remember(motion) { derivedStateOf { motion.reading > 0f } }
     val innerHeight = (layout.panelHeight - layout.panelTopInset - layout.panelBottomInset).coerceAtLeast(1f)
+    val panelShape = if (layout.sideBySide) RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     Box(
         Modifier
             .offset(y = layout.panelTop.dp)
             .width(layout.panelWidth.dp)
             .fillMaxHeight()
             .graphicsLayer { translationY = -motion.reading * layout.readTravel * density }
-            .background(colors.panel, if (layout.sideBySide) RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)),
+            .clip(panelShape)
+            .background(colors.panel),
     ) {
         Box(
             Modifier.fillMaxWidth()

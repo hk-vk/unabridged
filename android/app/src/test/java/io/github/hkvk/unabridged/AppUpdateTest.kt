@@ -163,9 +163,24 @@ class AppUpdateTest {
     fun `restricts production urls to github release hosts and allows localhost only in local rehearsal`() {
         assertTrue(isAllowedUpdateUrl("https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100", allowLocalHttp = false))
         assertTrue(isAllowedUpdateUrl("https://objects.githubusercontent.com/release/app.apk", allowLocalHttp = false))
+        assertTrue(isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/app.apk", allowLocalHttp = false))
+        assertFalse(isAllowedUpdateUrl("https://github.com.evil.com/app.apk", allowLocalHttp = false))
+        assertFalse(isAllowedUpdateUrl("https://evilgithub.com/app.apk", allowLocalHttp = false))
         assertFalse(isAllowedUpdateUrl("https://evil.example.com/app.apk", allowLocalHttp = false))
         assertFalse(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = false))
         assertTrue(isAllowedUpdateUrl("http://127.0.0.1:8787/latest.json", allowLocalHttp = true))
+        assertFalse(isAllowedUpdateUrl("http://localhost.evil.com/app.apk", allowLocalHttp = true))
         assertFalse(isAllowedUpdateUrl("http://example.com/app.apk", allowLocalHttp = true))
+    }
+
+    @Test
+    fun `rejects off-host apk urls in production and ignores malformed sha256 digests`() {
+        val offHost = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://evil.example.com/a.apk"}]}"""
+        assertNull(parseRelease(offHost, "0.1.0", allowLocalHttp = false))
+
+        val badDigest = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://github.com/a.apk","digest":"sha256:not-hex"}]}"""
+        val parsed = parseRelease(badDigest, "0.1.0", allowLocalHttp = false)
+        assertNotNull(parsed)
+        assertNull(parsed!!.sha256)
     }
 }

@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -72,28 +75,25 @@ fun Modifier.arriving(picture: ImageBitmap?): Modifier {
     return graphicsLayer { alpha = shown.value }
 }
 
-/** The cover, or null for the moment it takes to load. */
+/** The cover, or null for the moment it takes to load. Keeps a loaded cover even if the LRU cache evicts on background. */
 @Composable
 fun rememberCover(bookId: String, px: Int): ImageBitmap? {
     val covers = LocalContext.current.app.covers
-    val cached = covers.cachedCover(bookId, px)
-    if (cached != null) return cached
-    // Starts from null on each new book, so one book never shows another's cover.
-    val loaded by produceState<Pair<String, ImageBitmap>?>(null, bookId, px) {
-        value = covers.load(bookId, px)?.let { bookId to it }
+    var cover by remember(bookId, px) { mutableStateOf(covers.cachedCover(bookId, px)) }
+    LaunchedEffect(bookId, px) {
+        if (cover == null) cover = covers.load(bookId, px)
     }
-    return loaded?.takeIf { it.first == bookId }?.second
+    return cover
 }
 
 @Composable
 fun rememberGlow(bookId: String): ImageBitmap? {
     val covers = LocalContext.current.app.covers
-    val cached = covers.cachedGlow(bookId)
-    if (cached != null) return cached
-    val loaded by produceState<Pair<String, ImageBitmap>?>(null, bookId) {
-        value = covers.glow(bookId)?.let { bookId to it }
+    var glow by remember(bookId) { mutableStateOf(covers.cachedGlow(bookId)) }
+    LaunchedEffect(bookId) {
+        if (glow == null) glow = covers.glow(bookId)
     }
-    return loaded?.takeIf { it.first == bookId }?.second
+    return glow
 }
 
 @Composable

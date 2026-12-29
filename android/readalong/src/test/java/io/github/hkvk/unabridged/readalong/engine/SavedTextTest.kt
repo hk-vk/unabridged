@@ -40,4 +40,20 @@ class SavedTextTest {
 
     @Test
     fun `a new book has no text`() = assertEquals(emptyList<Piece>(), SavedText(file).read())
+
+    @Test
+    fun `readBroken sorts out-of-order pieces chronologically and ignores truncated lines`() {
+        val late = Piece(60_000, 90_000, listOf(HeardWord("Later.", 60_500, 61_000)))
+        SavedText(file).add(late)
+        SavedText(file).add(first)
+        file.appendText("""{"from":90000,"to":""")
+
+        val broken = SavedText(file).readBroken()
+        assertEquals(listOf(0L, 60_000L), broken.map { it.fromMs })
+        val text = TimedText.ofBroken(broken)
+        assertEquals(true, text.covers(500L))
+        assertEquals(true, text.covers(60_700L))
+        assertEquals(0, text.lineAt(500L))
+        assertEquals(1, text.lineAt(60_700L))
+    }
 }

@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -163,7 +164,7 @@ private fun Head(book: PageBook, onSearch: (String) -> Unit) = Column(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             Alignment.Center,
         ) {
-            Text(book.author, middle, color = colors.accent)
+            Text(book.author, middle, Modifier.clearAndSetSemantics {}, color = colors.accent)
         }
     }
     if (book.narrator.isNotEmpty()) Text("Read by ${book.narrator}", middle, color = colors.soft)

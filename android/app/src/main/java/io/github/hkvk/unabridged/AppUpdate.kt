@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +79,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val folder = File(context.cacheDir, UPDATES_DIR)
     private val work = Mutex()
+    private val initialized = CompletableDeferred<Unit>()
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
@@ -89,19 +91,23 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
 
     init {
         scope.launch(Dispatchers.IO) {
-            work.withLock {
-                val restored = restorePendingUpdate()
-                if (restored != null) {
-                    _state.value = restored
-                    return@withLock
+            try {
+                work.withLock {
+                    val restored = restorePendingUpdate()
+                    if (restored != null) {
+                        _state.value = restored
+                        return@withLock
+                    }
+                    folder.deleteRecursively()
+                    clearPendingPrefs()
+                    val lastCheck = prefs.getLong("checkedAt", 0L)
+                    val isLocalFeed = BuildConfig.ALLOW_LOCAL_UPDATE_FEED && BuildConfig.UPDATE_FEED.startsWith("http://")
+                    if (isLocalFeed || System.currentTimeMillis() - lastCheck >= CHECK_EVERY_MS) {
+                        runCheckLocked(quiet = true)
+                    }
                 }
-                folder.deleteRecursively()
-                clearPendingPrefs()
-                val lastCheck = prefs.getLong("checkedAt", 0L)
-                val isLocalFeed = BuildConfig.ALLOW_LOCAL_UPDATE_FEED && BuildConfig.UPDATE_FEED.startsWith("http://")
-                if (isLocalFeed || System.currentTimeMillis() - lastCheck >= CHECK_EVERY_MS) {
-                    runCheckLocked(quiet = true)
-                }
+            } finally {
+                initialized.complete(Unit)
             }
         }
     }
@@ -190,15 +196,19 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
     }
 
     /**
-     * Continues launching the installer automatically once the user returns from granting "Install unknown apps".
-     * Always clears the awaiting flag on return so declining permission never arms a surprise install later.
+     * Continues launching the installer automatically once the user returns from granting "Install unknown apps",
+     * waiting for initial pending-APK restoration after an Android 11+ process kill before checking or clearing state.
      */
-    fun resumeInstallIfPermitted(from: Context): Boolean {
-        if (!prefs.getBoolean("awaitingInstallPermission", false)) return false
-        prefs.edit { putBoolean("awaitingInstallPermission", false) }
-        if (_state.value !is UpdateState.Ready) return false
-        if (!from.packageManager.canRequestPackageInstalls()) return false
-        return install(from)
+    fun resumeInstallIfPermitted(from: Context) {
+        if (!prefs.getBoolean("awaitingInstallPermission", false)) return
+        scope.launch {
+            initialized.await()
+            if (!prefs.getBoolean("awaitingInstallPermission", false)) return@launch
+            prefs.edit { putBoolean("awaitingInstallPermission", false) }
+            if (_state.value !is UpdateState.Ready) return@launch
+            if (!from.packageManager.canRequestPackageInstalls()) return@launch
+            install(from)
+        }
     }
 
     private fun savePendingUpdate(info: UpdateInfo) {
