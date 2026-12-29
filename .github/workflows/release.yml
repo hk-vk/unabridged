@@ -197,7 +197,7 @@ jobs:
         run: |
           mkdir -p dist/Unabridged upload
           cp "$CARGO_TARGET_DIR/release/better-audible.exe" dist/Unabridged/Unabridged.exe
-          cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md dist/Unabridged/
+          cp LICENSE THIRD-PARTY.md dist/Unabridged/
           (cd dist && 7z a -tzip "../upload/Unabridged-$VERSION-windows-x64.zip" Unabridged >/dev/null)
 
       - name: Build the installer

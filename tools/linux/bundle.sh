@@ -16,7 +16,7 @@ install -m755 target/release/better-audible "$app/bin/unabridged"
 strip "$app/bin/unabridged"
 install -m644 assets/linux/unabridged.desktop "$app/share/applications/unabridged.desktop"
 install -m644 assets/macos/AppIcon.png "$app/share/icons/hicolor/1024x1024/apps/unabridged.png"
-install -m644 LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md "$app/share/doc/unabridged/"
+install -m644 LICENSE THIRD-PARTY.md "$app/share/doc/unabridged/"
 archive="dist/Unabridged-$version-linux-$arch.tar.gz"
 tar -C dist -czf "$archive" unabridged.app
 echo "$archive"

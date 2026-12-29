@@ -207,8 +207,13 @@ Releases: [docs/releasing.md](docs/releasing.md).
 
 ## License
 
-MIT or Apache-2.0, at your option. Bundled fonts, icons and libraries keep
-their own licenses; see [THIRD-PARTY.md](THIRD-PARTY.md).
+Copyright (c) 2026 Harikrishnan V K. Unabridged is licensed under the
+[GNU General Public License v3.0](LICENSE): you can use, change and share it,
+and if you share a changed version, you share its code under the same license.
+Releases up to 0.5.3, and Android 0.1.0, stay under MIT or Apache-2.0.
+
+Bundled fonts, icons and libraries keep their own licenses; see
+[THIRD-PARTY.md](THIRD-PARTY.md).
 
 <sub>Not made, endorsed or supported by Audible or Amazon. "Audible" is a
 trademark of Audible, Inc. Books shown are made up.</sub>

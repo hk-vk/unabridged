@@ -1,6 +1,6 @@
 # Third-party software
 
-Unabridged is MIT OR Apache-2.0 (see `LICENSE-MIT` and `LICENSE-APACHE`). It
+Unabridged is GPL-3.0 (see `LICENSE`). It
 includes or builds on the following, each under its own license.
 
 ## Shipped in the app
