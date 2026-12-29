@@ -80,6 +80,8 @@ fun Scrubber(
     onUndo: () -> Unit,
     /** The player is kept ready while it is closed, where nothing should move. */
     shown: Boolean,
+    /** The animated sine wave pauses while the listener is focused on Read Along text. */
+    animateWave: Boolean = shown,
     modifier: Modifier = Modifier,
 ) {
     val onColor = colors.onField
@@ -87,21 +89,30 @@ fun Scrubber(
     val current by rememberUpdatedState(now)
     val fraction = { dragged ?: current.chapter.fractionAt(head.positionMs) }
     val jump by rememberUpdatedState { to: Float -> onJump(now.chapter.startMs + (now.chapter.lengthMs * to).toLong()) }
+    val passed by remember(now) { derivedStateOf { clockTime((fraction() * now.chapter.lengthMs).toLong()) } }
+    val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - fraction()) * now.chapter.lengthMs / speed).toLong()) } }
+    val movedBy by remember(now) {
+        derivedStateOf {
+            dragged?.let { ((it - now.chapter.fractionAt(head.positionMs)) * now.chapter.lengthMs).toLong() / 1000 }
+        }
+    }
+    val semanticsFraction by remember(now) {
+        derivedStateOf { ((current.chapter.fractionAt(head.positionMs) * 200f).toInt() / 200f) }
+    }
 
     Column(modifier) {
         val length = now.chapter.lengthMs
         Wave(
             fraction,
-            moving = shown && now.playing && dragged == null,
+            moving = animateWave && now.playing && dragged == null,
             held = dragged != null,
             color = colors.wave,
             track = colors.track,
             modifier = Modifier
                 .semantics {
                     contentDescription = "Place in chapter"
-                    val at = current.chapter.fractionAt(head.positionMs)
-                    stateDescription = "${clockTime((at * length).toLong())} of ${clockTime(length)}"
-                    progressBarRangeInfo = ProgressBarRangeInfo(at, 0f..1f)
+                    stateDescription = "$passed of ${clockTime(length)}"
+                    progressBarRangeInfo = ProgressBarRangeInfo(semanticsFraction, 0f..1f)
                     setProgress { jump(it); true }
                 }
                 .pointerInput(Unit) {
@@ -130,13 +141,6 @@ fun Scrubber(
                     }
                 },
         )
-        val passed by remember(now) { derivedStateOf { clockTime((fraction() * length).toLong()) } }
-        val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - fraction()) * length / speed).toLong()) } }
-        val movedBy by remember(now) {
-            derivedStateOf {
-                dragged?.let { ((it - now.chapter.fractionAt(head.positionMs)) * length).toLong() / 1000 }
-            }
-        }
         Row(Modifier.fillMaxWidth().height(26.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             val grown by animateFloatAsState(if (dragged != null) 1.3f else 1f, tween(200), label = "time")
             Text(
@@ -195,27 +199,35 @@ private fun BackTo(now: NowPlaying, from: Long, colors: BookColors, onUndo: () -
 
 @Composable
 private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: Color, track: Color, modifier: Modifier) {
-    val clock by frameClock(moving, calm = true)
-    val swell by animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
-    val grip by animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
+    // Keep State objects and read .value only inside Canvas draw phase so Wave never recomposes at 30fps.
+    val clockState = frameClock(moving, calm = true)
+    val swellState = animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
+    val gripState = animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
     val line = remember { Path() }
-    Canvas(modifier.calmScreen().fillMaxWidth().height(36.dp)) {
+    Canvas(modifier.calmScreen().fillMaxWidth().height(36.dp).graphicsLayer {}) {
+        val clock = clockState.value
+        val swell = swellState.value
+        val grip = gripState.value
         val unit = density
         val middle = size.height / 2
         val end = size.width / unit
         val x = 6 + fraction() * (end - 12)
         val stroke = Stroke(4 * unit, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-        line.reset()
-        line.moveTo(4 * unit, middle)
-        var at = 4f
-        while (at <= x - 7) {
-            // Flat at both ends, so the wave meets the start and the thumb cleanly.
-            val height = minOf(1f, (at - 4) / 18, (x - 7 - at) / 18).coerceAtLeast(0f)
-            line.lineTo(at * unit, middle + sin(at / 6.2f - clock * 3.2f) * 4.2f * swell * height * unit)
-            at += 2
+        if (swell > 0.01f) {
+            line.reset()
+            line.moveTo(4 * unit, middle)
+            var at = 4f
+            while (at <= x - 7) {
+                // Flat at both ends, so the wave meets the start and the thumb cleanly.
+                val height = minOf(1f, (at - 4) / 18, (x - 7 - at) / 18).coerceAtLeast(0f)
+                line.lineTo(at * unit, middle + sin(at / 6.2f - clock * 3.2f) * 4.2f * swell * height * unit)
+                at += 2
+            }
+            drawPath(line, color, style = stroke)
+        } else if (x > 11f) {
+            drawLine(color, Offset(4 * unit, middle), Offset((x - 7) * unit, middle), 4 * unit, StrokeCap.Round)
         }
-        drawPath(line, color, style = stroke)
         if (x < end - 16) {
             drawLine(
                 track,

@@ -19,8 +19,8 @@ internal data class NextPiece(val part: Int, val partStartMs: Long, val fromMs: 
  */
 internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long, val paced: Boolean) {
     companion object {
-        /** Work comes in bursts, letting the speech model close and free its memory between refills. */
-        val OnBattery = Ahead(wantedMs = 10 * 60_000L, refillBelowMs = 3 * 60_000L, paced = true)
+        /** Work comes in shorter bursts on battery so the phone stays cool while keeping plenty of text ahead. */
+        val OnBattery = Ahead(wantedMs = 5 * 60_000L, refillBelowMs = 2 * 60_000L, paced = true)
         val Charging = Ahead(wantedMs = 30 * 60_000L, refillBelowMs = 10 * 60_000L, paced = false)
 
         /** Where data costs money, hardly more is fetched than the player fetches for itself. */

@@ -17,7 +17,10 @@ private const val KEPT = 256
  * need no microphone. Audio passes here well before it is heard, so each level
  * is kept with its place in the file and looked up when that place plays.
  */
-class SoundLevels : BaseAudioProcessor() {
+class SoundLevels(
+    /** Disabled when no sound bars are visible (full player, read along, or screen off) to avoid per-sample RMS work. */
+    @Volatile var active: Boolean = false,
+) : BaseAudioProcessor() {
     private val times = LongArray(KEPT) { -1 }
     private val levels = FloatArray(KEPT)
 
@@ -49,7 +52,7 @@ class SoundLevels : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         // The player often sends nothing, in a shared buffer that can't be copied onto itself.
         if (!inputBuffer.hasRemaining()) return
-        measure(inputBuffer.duplicate().order(inputBuffer.order()))
+        if (active) measure(inputBuffer.duplicate().order(inputBuffer.order()))
         replaceOutputBuffer(inputBuffer.remaining()).put(inputBuffer).flip()
     }
 

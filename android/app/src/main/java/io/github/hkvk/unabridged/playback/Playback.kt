@@ -36,13 +36,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 const val SKIP_MS = 30_000L
-private const val SAVE_EVERY_MS = 5_000L
-private const val LOOK_EVERY_MS = 250L
+private const val SAVE_EVERY_MS = 10_000L
 /** Flush an active listening stats segment at least this often so long sessions aren't lost on process death. */
 private const val STATS_FLUSH_EVERY_MS = 5 * 60_000L
 
@@ -149,12 +146,6 @@ class Playback(
         exo.addListener(SoundWaits())
         exo.setPlaybackSpeed(settings.speed.value)
         scope.launch { books.collect(::follow) }
-        scope.launch {
-            // Only a book that comes over the network needs Wi-Fi awake.
-            combine(now, audible.downloads.all) { now, downloads -> now?.let { asinOf(it.book.id) }?.let { downloads[it] !is Download.Done } == true }
-                .distinctUntilChanged()
-                .collect { streams -> exo.setWakeMode(if (streams) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL) }
-        }
     }
 
     /** Loads a book at its saved place. A different book carries on playing if one already was. */
@@ -215,7 +206,10 @@ class Playback(
         if (wasPlaying) finishSpan()
         settings.setSpeed(speed)
         exo.setPlaybackSpeed(speed)
-        if (wasPlaying) _now.value?.book?.let(::beginSpan)
+        if (wasPlaying) {
+            _now.value?.book?.let(::beginSpan)
+            scheduleWatch()
+        }
     }
 
     fun markFinished() {
@@ -275,7 +269,10 @@ class Playback(
         _seeks.value++
         update()
         savePlace()
-        if (wasPlaying) beginSpan(book, toMs.coerceIn(0L, book.durationMs))
+        if (wasPlaying) {
+            beginSpan(book, toMs.coerceIn(0L, book.durationMs))
+            scheduleWatch()
+        }
     }
 
     private fun update() {
@@ -322,15 +319,20 @@ class Playback(
         sleep.setPlaying(playing)
         if (playing) {
             _now.value?.book?.let(::beginSpan)
-            watching = scope.launch {
-                while (true) {
-                    look()
-                    delay(untilNextLook())
-                }
-            }
+            scheduleWatch()
         } else {
             finishSpan()
             savePlace()
+        }
+    }
+
+    private fun scheduleWatch() {
+        watching?.cancel()
+        watching = scope.launch {
+            while (true) {
+                look()
+                delay(untilNextLook())
+            }
         }
     }
 
@@ -354,11 +356,20 @@ class Playback(
         pause()
     }
 
-    /** Looks right when the chapter or the sleep timer runs out, so neither is heard to overrun. */
+    /** Sleeps until the next save, chapter boundary, sleep timer, or stats flush instead of waking 4×/sec. */
     private fun untilNextLook(): Long {
-        val now = _now.value ?: return LOOK_EVERY_MS
-        val chapterLeft = ((now.chapter.endMs - positionMs) / settings.speed.value).toLong() + 1
-        return minOf(LOOK_EVERY_MS, chapterLeft, sleep.leftMs() ?: LOOK_EVERY_MS).coerceAtLeast(10)
+        val now = _now.value ?: return SAVE_EVERY_MS
+        val hasNextChapter = now.chapterIndex + 1 < now.book.chapters.size
+        val chapterRemaining = if (hasNextChapter) (now.chapter.endMs - positionMs).takeIf { it > 0L } else null
+        val sinceSave = (SystemClock.elapsedRealtime() - savedAt).coerceAtLeast(0L)
+        val sinceSpan = if (spanBook != null) (System.currentTimeMillis() - spanStartedAtMs).coerceAtLeast(0L) else 0L
+        return nextLookDelayMs(
+            chapterRemainingMs = chapterRemaining,
+            speed = settings.speed.value,
+            sleepLeftMs = sleep.leftMs(),
+            sinceSaveMs = sinceSave,
+            sinceStatsFlushMs = sinceSpan,
+        )
     }
 
     private inner class ExoEvents : Player.Listener {
@@ -400,6 +411,21 @@ private fun describe(error: PlaybackException): String = audibleProblem(error)?.
 /** What went wrong with Audible, when that is why something couldn't be played or read. */
 fun audibleProblem(error: Throwable): Problem? =
     generateSequence<Throwable>(error) { it.cause }.filterIsInstance<AudibleException>().firstOrNull()?.problem
+
+/** Delay until the next periodic playback check: wakes right on chapter end or sleep timer, otherwise sleeps up to [SAVE_EVERY_MS]. */
+internal fun nextLookDelayMs(
+    chapterRemainingMs: Long?,
+    speed: Float,
+    sleepLeftMs: Long?,
+    sinceSaveMs: Long,
+    sinceStatsFlushMs: Long,
+): Long {
+    val safeSpeed = speed.coerceAtLeast(0.5f)
+    val chapterLeft = chapterRemainingMs?.takeIf { it > 0L }?.let { (it / safeSpeed).toLong() + 1L } ?: Long.MAX_VALUE
+    val untilSave = (SAVE_EVERY_MS - sinceSaveMs).coerceAtLeast(250L)
+    val untilStats = (STATS_FLUSH_EVERY_MS - sinceStatsFlushMs).coerceAtLeast(1_000L)
+    return minOf(untilSave, chapterLeft, sleepLeftMs ?: Long.MAX_VALUE, untilStats).coerceIn(50L, SAVE_EVERY_MS)
+}
 
 private fun renderers(context: Context, levels: SoundLevels) = object : DefaultRenderersFactory(context) {
     override fun buildAudioSink(

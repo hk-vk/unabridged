@@ -7,6 +7,7 @@ import androidx.media3.common.audio.AudioProcessor.StreamMetadata
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -29,5 +30,21 @@ class SoundLevelsTest {
 
         levels.queueInput(AudioProcessor.EMPTY_BUFFER)
         assertEquals(0, levels.output.remaining())
+    }
+
+    @Test
+    fun `skips metering when inactive and measures loudness when active`() {
+        val loud = ByteBuffer.allocate(8_820 * 4).order(ByteOrder.nativeOrder())
+        while (loud.hasRemaining()) loud.putShort(12_000)
+        loud.flip()
+
+        levels.active = false
+        levels.queueInput(loud.duplicate())
+        assertEquals(0f, levels.at(50L), 0.0001f)
+
+        levels.flush(StreamMetadata.DEFAULT)
+        levels.active = true
+        levels.queueInput(loud.duplicate())
+        assertTrue("expected non-zero RMS when active", levels.at(50L) > 0.1f)
     }
 }

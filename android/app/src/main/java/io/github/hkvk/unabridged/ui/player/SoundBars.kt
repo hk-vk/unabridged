@@ -5,16 +5,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.ui.kit.animationsOn
 import io.github.hkvk.unabridged.ui.kit.calmFrame
@@ -37,28 +37,33 @@ private const val FALL_MS = 240f
 /** Four bars that rise and settle with the voice, and rest as dots. [levelAgo] gives the loudness some milliseconds ago. */
 @Composable
 fun SoundBars(playing: Boolean, color: Color, levelAgo: (Long) -> Float, modifier: Modifier = Modifier) {
-    var heights by remember { mutableStateOf(List(shares.size) { 0f }) }
+    // Mutate in-place and invalidate only the Canvas draw phase (zero per-frame allocations or recompositions).
+    val heights = remember { FloatArray(shares.size) }
+    val frame = remember { mutableIntStateOf(0) }
     val level by rememberUpdatedState(levelAgo)
     LaunchedEffect(playing) {
         if (!animationsOn()) {
-            heights = shares.map { if (playing) it * 0.6f else 0f }
+            for (i in heights.indices) heights[i] = if (playing) shares[i] * 0.6f else 0f
+            frame.intValue++
             return@LaunchedEffect
         }
         var last = withFrameNanos { it }
         while (playing || heights.any { it > 0.01f }) {
-            // Each step redraws the glass around the bars.
             val time = calmFrame(last)
             val ms = (time - last) / 1e6f
             last = time
-            heights = heights.mapIndexed { i, height ->
-                follow(height, if (playing) shares[i] * smoothed(level, trailMs[i]) else 0f, ms)
+            for (i in heights.indices) {
+                heights[i] = follow(heights[i], if (playing) shares[i] * smoothed(level, trailMs[i]) else 0f, ms)
             }
+            frame.intValue++
         }
-        heights = heights.map { 0f }
+        heights.fill(0f)
+        frame.intValue++
     }
-    Canvas(modifier.calmScreen().size(SOUND_BARS_WIDTH.dp, HEIGHT.dp)) {
-        heights.forEachIndexed { i, height ->
-            val tall = lerp(BAR, HEIGHT, height) * density
+    Canvas(modifier.calmScreen().size(SOUND_BARS_WIDTH.dp, HEIGHT.dp).graphicsLayer {}) {
+        frame.intValue
+        for (i in heights.indices) {
+            val tall = lerp(BAR, HEIGHT, heights[i]) * density
             drawRoundRect(
                 color,
                 Offset(i * STEP * density, (size.height - tall) / 2),

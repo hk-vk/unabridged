@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -77,8 +78,13 @@ fun MiniPlayer(
             )
         }
         val showsBars by remember(motion) { derivedStateOf { motion.open < 0.14f && shrinks() < 0.25f } }
+        val barsPlaying = now.playing && !now.loading && showsBars
+        DisposableEffect(playback, barsPlaying) {
+            playback.levels.active = barsPlaying
+            onDispose { playback.levels.active = false }
+        }
         SoundBars(
-            now.playing && !now.loading && showsBars,
+            barsPlaying,
             colors.bars,
             playback::levelAgo,
             Modifier.align(Alignment.CenterStart).graphicsLayer {

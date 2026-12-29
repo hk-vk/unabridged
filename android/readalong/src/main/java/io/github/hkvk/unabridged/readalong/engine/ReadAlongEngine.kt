@@ -137,8 +137,8 @@ class ReadAlongEngine(
     }
 
     private companion object {
-        /** The lowest that isn't confined to the slowest cores. */
-        const val LOW = Process.THREAD_PRIORITY_BACKGROUND - 1
+        /** Android background priority so transcription favours efficiency cores and avoids thermal spikes. */
+        const val LOW = Process.THREAD_PRIORITY_BACKGROUND
 
         /** More made a stream stall. */
         const val THREADS = 2

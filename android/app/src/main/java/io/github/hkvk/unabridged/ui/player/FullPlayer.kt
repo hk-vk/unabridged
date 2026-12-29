@@ -93,8 +93,10 @@ fun FullPlayer(
                 onLanguage = { sheet.show(Sheet.Language) },
             )
         }
+        val showsWave by remember(motion) { derivedStateOf { motion.open > 0f && motion.stage != READING } }
         Scrubber(
             now, head, speed, undoFrom, colors, playback::jumpTo, playback::undoJump, isShown,
+            animateWave = showsWave,
             Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
                 .graphicsLayer { if (!layout.sideBySide) hop(motion.reading, layout.readingScrubShift) },
         )

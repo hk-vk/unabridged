@@ -142,7 +142,8 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         drawRect(page)
         drawContent()
     }
-    Box(Modifier.fillMaxSize().silentWhen(stage.covered || welcome.open)) {
+    val playerCoversScreen by remember(stage) { derivedStateOf { stage.player.open >= 1f } }
+    Box(Modifier.fillMaxSize().placedWhile { !playerCoversScreen }.silentWhen(stage.covered || welcome.open)) {
         Box(Modifier.fillMaxSize().background(page).layerBackdrop(backdrop).fadeUnderDock(dock, page)) {
             Box(Modifier.silentWhen(stage.bookPage.isOpen).pageUnder { stage.bookPage.shown }) {
                 Pages(app, stage, pages, query.text.toString(), now, PageEdges(top, dock.clearance(height)), actions)

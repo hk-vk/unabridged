@@ -22,8 +22,8 @@ internal interface Scribe {
 
 private const val LOOK_EVERY_MS = 1_000L
 
-/** With less than this ready there is no time to rest. */
-private const val ENOUGH_TO_REST_MS = 60_000L
+/** With less than this ready there is no time to rest; once 30s is ready, pace work to keep the phone cool. */
+private const val ENOUGH_TO_REST_MS = 30_000L
 private const val LONGEST_REST_MS = 10_000L
 
 /** After a problem it tries again this soon, then waits twice as long each time. */
