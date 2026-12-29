@@ -1,13 +1,13 @@
 #!/bin/sh
 # Prints the GitHub release notes for an Android tag (android-v<version>):
 # its section from android/app/src/main/assets/whats_new.md, install steps,
-# APK SHA-256, and commits since the previous android-v* tag.
+# APK SHA-256 checksums, and commits since the previous android-v* tag.
 #
-# usage: tools/android-release-notes.sh android-v0.1.0 [path/to/Unabridged-0.1.0-android-arm64.apk]
+# usage: tools/android-release-notes.sh android-v0.1.0 [apk1 apk2 ...]
 set -eu
 
-tag=${1:?usage: tools/android-release-notes.sh android-v<version> [apk]}
-apk=${2:-}
+tag=${1:?usage: tools/android-release-notes.sh android-v<version> [apk ...]}
+shift
 version=${tag#android-v}
 if [ "$version" = "$tag" ]; then
     echo "error: Android release tags must start with android-v (got $tag)" >&2
@@ -29,18 +29,25 @@ printf '%s\n\n' "$(printf '%s\n' "$notes" | sed -e '/./,$!d')"
 cat <<NOTES
 ## Install on Android
 
-Download **Unabridged-$version-android-arm64.apk** below on your phone (Android 8.0 or later, arm64) and open it to install.
+Download the APK for your phone (Android 8.0 or later) and open it to install:
+
+- **Most phones (64-bit):** \`Unabridged-$version-android-arm64.apk\`
+- **Older 32-bit phones:** \`Unabridged-$version-android-armv7.apk\`
 
 - First time installing: Android asks once to allow installing apps from your browser or Files app.
-- Updating from an earlier Unabridged release: open **Settings** inside Unabridged to download and install the update in-app, keeping your library, downloads and reading places.
+- Updating from an earlier Unabridged release: open **Settings** inside Unabridged to download and install the update in-app — it picks the right build for your phone and keeps your library, downloads and reading places.
 NOTES
-if [ -n "$apk" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-        sum=$(sha256sum "$apk" | cut -d' ' -f1)
-    else
-        sum=$(shasum -a 256 "$apk" | cut -d' ' -f1)
-    fi
-    printf '\nSHA-256: `%s`\n' "$sum"
+if [ "$#" -gt 0 ]; then
+    printf '\n## Checksums (SHA-256)\n\n'
+    for apk in "$@"; do
+        [ -f "$apk" ] || continue
+        if command -v sha256sum >/dev/null 2>&1; then
+            sum=$(sha256sum "$apk" | cut -d' ' -f1)
+        else
+            sum=$(shasum -a 256 "$apk" | cut -d' ' -f1)
+        fi
+        printf -- '- `%s`: `%s`\n' "$(basename "$apk")" "$sum"
+    done
 fi
 if [ -n "$previous" ]; then
     commits=$(git log --no-merges --reverse --format='- %s (%h)' "$previous..$tag" -- android crates)

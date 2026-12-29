@@ -183,4 +183,40 @@ class AppUpdateTest {
         assertNotNull(parsed)
         assertNull(parsed!!.sha256)
     }
+
+    @Test
+    fun `picks the matching arm64 or armv7 apk for the phone abi and never offers the wrong abi`() {
+        val multiAbi = """
+            {
+              "tag_name": "android-v0.1.2",
+              "assets": [
+                {
+                  "name": "Unabridged-0.1.2-android-arm64.apk",
+                  "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/android-v0.1.2/Unabridged-0.1.2-android-arm64.apk"
+                },
+                {
+                  "name": "Unabridged-0.1.2-android-armv7.apk",
+                  "browser_download_url": "https://github.com/hk-vk/unabridged/releases/download/android-v0.1.2/Unabridged-0.1.2-android-armv7.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val phone64 = parseRelease(multiAbi, "0.1.0", allowLocalHttp = false, supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("Unabridged-0.1.2-android-arm64.apk", phone64?.assetName)
+
+        val phone32 = parseRelease(multiAbi, "0.1.0", allowLocalHttp = false, supportedAbis = arrayOf("armeabi-v7a", "armeabi"))
+        assertEquals("Unabridged-0.1.2-android-armv7.apk", phone32?.assetName)
+
+        val x86Only = parseRelease(multiAbi, "0.1.0", allowLocalHttp = false, supportedAbis = arrayOf("x86_64", "x86"))
+        assertNull(x86Only)
+
+        // A 32-bit phone must never be offered an arm64-only release.
+        val arm64Only = """{"tag_name":"android-v0.1.2","assets":[{"name":"Unabridged-0.1.2-android-arm64.apk","browser_download_url":"https://github.com/a.apk"}]}"""
+        assertNull(parseRelease(arm64Only, "0.1.0", allowLocalHttp = false, supportedAbis = arrayOf("armeabi-v7a")))
+
+        // A generic local preview APK still works for local rehearsal feeds.
+        val localGeneric = """{"tag_name":"android-v0.1.2","assets":[{"name":"app-preview.apk","browser_download_url":"http://127.0.0.1:8787/app-preview.apk"}]}"""
+        assertEquals("app-preview.apk", parseRelease(localGeneric, "0.1.0", allowLocalHttp = true, supportedAbis = arrayOf("armeabi-v7a"))?.assetName)
+    }
 }

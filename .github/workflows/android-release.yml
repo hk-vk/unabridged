@@ -83,7 +83,7 @@ jobs:
       - name: Install Rust & cargo-ndk
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 
       - uses: Swatinem/rust-cache@v2
@@ -118,25 +118,42 @@ jobs:
             echo "HAS_KEYSTORE=true" >> "$GITHUB_ENV"
           fi
 
-      - name: Build & verify APK
+      - name: Build & verify APKs (arm64 + armv7)
         working-directory: android
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ "$HAS_KEYSTORE" = "true" ]; then
-            ./gradlew :app:assembleRelease -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
-            APK="app/build/outputs/apk/release/app-release.apk"
-          else
-            ./gradlew :app:assemblePreview -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
-            APK="app/build/outputs/apk/preview/app-preview.apk"
-          fi
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
           mkdir -p ../upload
-          OUT="../upload/Unabridged-$VERSION-android-arm64.apk"
-          cp "$APK" "$OUT"
-          ../tools/android-release-notes.sh "$TAG" "$OUT" > ../upload/notes.md
+          for PAIR in "arm64-v8a:arm64" "armeabi-v7a:armv7"; do
+            ABI="${PAIR%%:*}"
+            ARCH="${PAIR##*:}"
+            if [ "$HAS_KEYSTORE" = "true" ]; then
+              rm -rf app/build/outputs/apk/release app/build/intermediates/incremental/packageRelease
+              ./gradlew :app:assembleRelease -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+              APK="app/build/outputs/apk/release/app-release.apk"
+            else
+              rm -rf app/build/outputs/apk/preview app/build/intermediates/incremental/packagePreview
+              ./gradlew :app:assemblePreview -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+              APK="app/build/outputs/apk/preview/app-preview.apk"
+            fi
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+            unzip -l "$APK" | grep -q "lib/$ABI/libaudible_android.so"
+            unzip -l "$APK" | grep -q "lib/$ABI/libreadalong.so"
+            if [ "$ABI" = "arm64-v8a" ]; then
+              unzip -l "$APK" | grep -q "lib/$ABI/libreadalong-dotprod.so"
+            fi
+            OTHER_SO=$(unzip -l "$APK" | awk '/\.so$/ {print $4}' | grep -v "^lib/$ABI/" || true)
+            if [ -n "$OTHER_SO" ]; then
+              echo "::error::Unexpected cross-ABI native library in $ARCH APK: $OTHER_SO"
+              exit 1
+            fi
+            cp "$APK" "../upload/Unabridged-$VERSION-android-$ARCH.apk"
+          done
+          ../tools/android-release-notes.sh "$TAG" \
+            "../upload/Unabridged-$VERSION-android-arm64.apk" \
+            "../upload/Unabridged-$VERSION-android-armv7.apk" > ../upload/notes.md
           cat ../upload/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean up keystore
@@ -159,4 +176,5 @@ jobs:
             --notes-file upload/notes.md \
             --latest=false \
             --verify-tag \
-            "upload/Unabridged-$VERSION-android-arm64.apk"
+            "upload/Unabridged-$VERSION-android-arm64.apk" \
+            "upload/Unabridged-$VERSION-android-armv7.apk"

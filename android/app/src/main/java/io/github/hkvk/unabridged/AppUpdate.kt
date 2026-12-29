@@ -242,7 +242,8 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
         if (!verifyDownloadedArchive(file)) return null
         val info = UpdateInfo(
             version = version,
-            assetName = prefs.getString("pendingAsset", null) ?: androidAssetName(version),
+            assetName = prefs.getString("pendingAsset", null)
+                ?: androidAssetName(version, androidAssetArch(Build.SUPPORTED_ABIS) ?: "arm64"),
             downloadUrl = prefs.getString("pendingUrl", null).orEmpty(),
             notes = prefs.getString("pendingNotes", null),
         )
@@ -283,7 +284,7 @@ class AppUpdate(private val context: Context, private val scope: CoroutineScope)
             val pageResult = fetchPage(url, allowLocal)
             if (pageResult.isFailure) return Result.failure(pageResult.exceptionOrNull()!!)
             val (body, nextLink) = pageResult.getOrNull() ?: return Result.success(best)
-            val candidate = parseRelease(body, BuildConfig.VERSION_NAME, allowLocal)
+            val candidate = parseRelease(body, BuildConfig.VERSION_NAME, allowLocal, Build.SUPPORTED_ABIS)
             if (candidate != null && (best == null || isNewerVersion(candidate.version, best.version))) {
                 best = candidate
             }
@@ -524,8 +525,19 @@ private data class GitHubAsset(
     val digest: String? = null,
 )
 
+/** Maps Android's preferred `Build.SUPPORTED_ABIS` order to our release asset arch name, or null if unsupported. */
+fun androidAssetArch(supportedAbis: Array<String>): String? {
+    for (abi in supportedAbis) {
+        when (abi.lowercase()) {
+            "arm64-v8a" -> return "arm64"
+            "armeabi-v7a" -> return "armv7"
+        }
+    }
+    return null
+}
+
 /** Matches desktop's `Unabridged-<version>-<platform>` release asset naming. */
-fun androidAssetName(version: String): String = "Unabridged-$version-android-arm64.apk"
+fun androidAssetName(version: String, arch: String = "arm64"): String = "Unabridged-$version-android-$arch.apk"
 
 /** Extracts the `rel="next"` URL from a GitHub `Link` response header, if present. */
 fun parseNextLink(header: String?): String? = header?.let { NEXT_LINK.find(it)?.groupValues?.getOrNull(1) }
@@ -616,9 +628,14 @@ fun isAllowedUpdateUrl(raw: String, allowLocalHttp: Boolean): Boolean = try {
 
 /**
  * Parses either a GitHub Releases list (`/releases?per_page=100`) or a single release JSON object and returns the
- * newest published `android-v*` release with a matching Android APK. Desktop `v*` releases are ignored.
+ * newest published `android-v*` release with a matching Android APK for [supportedAbis]. Desktop `v*` releases are ignored.
  */
-fun parseRelease(body: String, currentVersion: String, allowLocalHttp: Boolean): UpdateInfo? {
+fun parseRelease(
+    body: String,
+    currentVersion: String,
+    allowLocalHttp: Boolean,
+    supportedAbis: Array<String> = arrayOf("arm64-v8a"),
+): UpdateInfo? {
     val trimmed = body.trimStart()
     val releases = try {
         if (trimmed.startsWith('[')) {
@@ -631,7 +648,7 @@ fun parseRelease(body: String, currentVersion: String, allowLocalHttp: Boolean):
     }
     var best: UpdateInfo? = null
     for (release in releases) {
-        val candidate = release.toUpdateInfo(currentVersion, allowLocalHttp) ?: continue
+        val candidate = release.toUpdateInfo(currentVersion, allowLocalHttp, supportedAbis) ?: continue
         if (best == null || isNewerVersion(candidate.version, best.version)) {
             best = candidate
         }
@@ -639,14 +656,23 @@ fun parseRelease(body: String, currentVersion: String, allowLocalHttp: Boolean):
     return best
 }
 
-private fun GitHubRelease.toUpdateInfo(currentVersion: String, allowLocalHttp: Boolean): UpdateInfo? {
+private val ARCH_SPECIFIC_APK = Regex("""-(arm64|arm64-v8a|armv7|armeabi-v7a|arm32|x86|x86_64)\.apk$""", RegexOption.IGNORE_CASE)
+
+private fun GitHubRelease.toUpdateInfo(
+    currentVersion: String,
+    allowLocalHttp: Boolean,
+    supportedAbis: Array<String>,
+): UpdateInfo? {
     if (draft || prerelease) return null
     val version = androidTagVersion(tagName) ?: return null
     if (!isNewerVersion(version, currentVersion)) return null
-    val expected = androidAssetName(version)
+    val arch = androidAssetArch(supportedAbis) ?: return null
+    val expected = androidAssetName(version, arch)
+    val universal = "Unabridged-$version-android.apk"
     val asset = assets.firstOrNull { it.name == expected }
-        ?: assets.firstOrNull { it.name.endsWith("-android-arm64.apk", ignoreCase = true) }
-        ?: assets.singleOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+        ?: assets.firstOrNull { it.name.endsWith("-android-$arch.apk", ignoreCase = true) }
+        ?: assets.firstOrNull { it.name.equals(universal, ignoreCase = true) }
+        ?: assets.singleOrNull { it.name.endsWith(".apk", ignoreCase = true) && !ARCH_SPECIFIC_APK.containsMatchIn(it.name) }
         ?: return null
     if (!isAllowedUpdateUrl(asset.downloadUrl, allowLocalHttp)) return null
     val sha256 = asset.digest?.trim()?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
