@@ -1,0 +1,93 @@
+package io.github.hkvk.unabridged.audiobookshelf
+
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSeries
+import java.net.URI
+import kotlinx.serialization.Serializable
+
+const val ABS_PREFIX = "abs:"
+
+/** Builds the canonical Unabridged book ID for an Audiobookshelf item. */
+fun absBookId(serverUrl: String, itemId: String): String = "$ABS_PREFIX${serverHostKey(serverUrl)}:$itemId"
+
+/** Extracts `(serverKey, itemId)` from an `abs:<host>:<itemId>` ID, or null. */
+fun parseAbsBookId(bookId: String): Pair<String, String>? {
+    if (!bookId.startsWith(ABS_PREFIX)) return null
+    val rest = bookId.removePrefix(ABS_PREFIX)
+    val sep = rest.lastIndexOf(':')
+    if (sep <= 0 || sep == rest.lastIndex) return null
+    return rest.substring(0, sep) to rest.substring(sep + 1)
+}
+
+/** True when [bookId] belongs to an Audiobookshelf server. */
+fun isAbsBookId(bookId: String): Boolean = bookId.startsWith(ABS_PREFIX)
+
+/** Stable display host key for a server URL (e.g. `books.example.com`). */
+fun serverHostKey(serverUrl: String): String = try {
+    val uri = URI(serverUrl)
+    val host = uri.host ?: serverUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+    val port = uri.port
+    if (port > 0 && port != 80 && port != 443) "$host:$port" else host
+} catch (_: Exception) {
+    serverUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+}
+
+/** Current connection state for the configured Audiobookshelf server. */
+sealed interface AbsAccount {
+    data object SignedOut : AbsAccount
+    data class Connected(
+        val serverUrl: String,
+        val host: String,
+        val username: String,
+        val isHttp: Boolean,
+        val offline: Boolean = false,
+    ) : AbsAccount
+}
+
+/** One book item from an Audiobookshelf server ready for Unabridged's shelf. */
+data class AbsBook(
+    val serverUrl: String,
+    val itemId: String,
+    val libraryId: String,
+    val title: String,
+    val author: String,
+    val narrator: String,
+    val series: List<AbsSeries>,
+    val description: String?,
+    val durationMs: Long,
+    val addedAt: Long,
+    val updatedAt: Long,
+    val sizeBytes: Long,
+    val hasCover: Boolean,
+    val podcast: Boolean,
+    val hasEbook: Boolean,
+    val chapters: List<AbsChapter>,
+    /** Remote progress snapshot from `/api/me`, if any. */
+    val positionMs: Long = 0,
+    val finished: Boolean = false,
+    val progressUpdatedAt: Long = 0,
+) {
+    val id: String get() = absBookId(serverUrl, itemId)
+}
+
+/** Download state for one Audiobookshelf book on this device. */
+sealed interface AbsDownload {
+    data object Waiting : AbsDownload
+    data class Running(val downloadedBytes: Long, val totalBytes: Long) : AbsDownload
+    data object Paused : AbsDownload
+    data class Done(val files: List<String>) : AbsDownload
+    data class Failed(val message: String) : AbsDownload
+}
+
+/** Offline listening session queued until the server is reachable again. */
+@Serializable
+data class QueuedLocalSession(
+    val id: String,
+    val itemId: String,
+    val durationMs: Long,
+    val currentTimeMs: Long,
+    val timeListenedSecs: Long,
+    val startTimeMs: Long,
+    val startedAtMs: Long,
+    val updatedAtMs: Long,
+)

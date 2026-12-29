@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "io.github.hkvk.unabridged.audiobookshelf.bridge"
+android = true
+generate_immutable_records = true
