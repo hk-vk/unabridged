@@ -4,35 +4,52 @@ import android.net.Uri
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 
 /**
  * Adds the Audiobookshelf Bearer token to Media3 HTTP requests that target
- * the listener's configured server origin. All other URIs pass through untouched.
+ * the listener's configured server origin. Automatically refreshes the token
+ * once on HTTP 401 so streaming survives 1-hour access token expiry.
  */
 @UnstableApi
 class AbsDataSourceFactory(
     private val upstream: DataSource.Factory,
     private val authHeader: (String) -> Pair<String, String>?,
+    private val onUnauthorized: (String) -> Pair<String, String>? = { null },
 ) : DataSource.Factory {
-    override fun createDataSource(): DataSource = AbsDataSource(upstream.createDataSource(), authHeader)
+    override fun createDataSource(): DataSource =
+        AbsDataSource(upstream.createDataSource(), authHeader, onUnauthorized)
 }
 
 @UnstableApi
 private class AbsDataSource(
     private val upstream: DataSource,
     private val authHeader: (String) -> Pair<String, String>?,
+    private val onUnauthorized: (String) -> Pair<String, String>?,
 ) : DataSource {
-    override fun addTransferListener(transferListener: TransferListener) = upstream.addTransferListener(transferListener)
+    override fun addTransferListener(transferListener: TransferListener) =
+        upstream.addTransferListener(transferListener)
 
     override fun open(dataSpec: DataSpec): Long {
-        val header = authHeader(dataSpec.uri.toString())
+        val url = dataSpec.uri.toString()
+        val header = authHeader(url)
         val spec = if (header != null) {
             dataSpec.withRequestHeaders(mapOf(header.first to header.second))
         } else {
             dataSpec
         }
-        return upstream.open(spec)
+        return try {
+            upstream.open(spec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode == 401 && header != null) {
+                val refreshed = onUnauthorized(url) ?: throw e
+                upstream.close()
+                upstream.open(dataSpec.withRequestHeaders(mapOf(refreshed.first to refreshed.second)))
+            } else {
+                throw e
+            }
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = upstream.read(buffer, offset, length)

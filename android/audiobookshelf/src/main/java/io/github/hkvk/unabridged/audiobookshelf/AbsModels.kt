@@ -70,12 +70,19 @@ data class AbsBook(
     val id: String get() = absBookId(serverUrl, itemId)
 }
 
+/** One downloaded audio file of an Audiobookshelf book with its exact duration. */
+@Serializable
+data class AbsDownloadedPart(
+    val path: String,
+    val durationMs: Long,
+)
+
 /** Download state for one Audiobookshelf book on this device. */
 sealed interface AbsDownload {
     data object Waiting : AbsDownload
     data class Running(val downloadedBytes: Long, val totalBytes: Long) : AbsDownload
     data object Paused : AbsDownload
-    data class Done(val files: List<String>) : AbsDownload
+    data class Done(val parts: List<AbsDownloadedPart>) : AbsDownload
     data class Failed(val message: String) : AbsDownload
 }
 

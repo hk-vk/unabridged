@@ -201,6 +201,12 @@ struct ActivePlayer {
     stream: Option<std::sync::Arc<streaming::Stream>>,
     /// Set when the book streams from an Audiobookshelf server.
     abs_stream: Option<std::sync::Arc<abs::AbsStream>>,
+    /// Set when a multi-file Audiobookshelf book is streaming track-by-track.
+    abs_multi: Option<std::sync::Arc<abs::AbsMultiStream>>,
+    /// Currently loaded track index inside `abs_multi`.
+    abs_track_index: usize,
+    /// True while a background track swap is in flight for `abs_multi`.
+    abs_switching_track: bool,
     /// Plays from Audible or Audiobookshelf rather than a download.
     streaming: bool,
     /// When the stream stalled on a failed read, and how many times it has
@@ -541,6 +547,9 @@ fn smoke_open_mini(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App)
                 streaming: false,
                 stream: None,
                 abs_stream: None,
+                abs_multi: None,
+                abs_track_index: 0,
+                abs_switching_track: false,
                 stall: None,
             });
             shell.open_player(cx);

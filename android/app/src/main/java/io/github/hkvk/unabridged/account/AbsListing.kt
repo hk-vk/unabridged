@@ -69,10 +69,12 @@ fun AbsBook.playedFromStream(session: AbsPlaySession, coverColor: Int): Book {
     )
 }
 
-/** Maps downloaded local files for an Audiobookshelf book into a playable [Book]. */
-fun AbsBook.playedFromFiles(files: List<String>, coverColor: Int): Book {
-    val parts = files.map { path ->
-        AudioPart(File(path).toURI().toString(), if (files.size == 1) durationMs else durationMs / files.size)
+/** Maps downloaded local parts for an Audiobookshelf book into a playable [Book]. */
+fun AbsBook.playedFromParts(downloaded: List<io.github.hkvk.unabridged.audiobookshelf.AbsDownloadedPart>, coverColor: Int): Book {
+    val fallbackPartMs = if (downloaded.isNotEmpty()) durationMs / downloaded.size else durationMs
+    val parts = downloaded.map { part ->
+        val len = if (part.durationMs > 0L) part.durationMs else fallbackPartMs
+        AudioPart(File(part.path).toURI().toString(), len)
     }
     val chapList = absChaptersOrParts(chapters, title, durationMs)
     return Book(

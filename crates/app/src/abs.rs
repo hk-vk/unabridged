@@ -198,13 +198,6 @@ fn downloads_dir(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
     Ok(root_dir()?.join("Downloads").join(asin.as_str()))
 }
 
-fn streams_cache_dir(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
-    Ok(crate::paths::cache()?
-        .join("Audiobookshelf")
-        .join("Streams")
-        .join(asin.as_str()))
-}
-
 fn ensure_loaded() {
     let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
     if guard.loaded_from_disk {
@@ -836,14 +829,76 @@ pub fn download(
 pub enum AbsPreparedStream {
     /// Single-file HTTP range stream played directly by `Player::open_stream`.
     Single(Arc<AbsStream>),
-    /// Multi-file cached tracks played seamlessly by `Composition::prepare`.
-    Multi(Vec<crate::local::AudioPart>),
+    /// Multi-file book streamed one track at a time on demand (starts in <1s).
+    Multi {
+        multi: Arc<AbsMultiStream>,
+        track_index: usize,
+        stream: Arc<AbsStream>,
+    },
 }
 
-/// Starts an Audiobookshelf streaming session. Single-file books stream on
-/// demand via HTTP Range requests; multi-file books cache their tracks into
-/// the disposable stream cache directory and open via `Composition`.
-pub fn open_stream(asin: &audible::Asin) -> anyhow::Result<AbsPreparedStream> {
+/// Multi-file Audiobookshelf streaming session: opens only the active track via
+/// HTTP Range requests and swaps tracks on seek or track end, so a 30-file
+/// audiobook starts playing in under a second with zero full-book download.
+pub struct AbsMultiStream {
+    client: Arc<AbsClient>,
+    tracks: Vec<audiobookshelf::AbsAudioTrack>,
+    total_duration_secs: f64,
+}
+
+impl AbsMultiStream {
+    pub fn track_count(&self) -> usize {
+        self.tracks.len()
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.total_duration_secs
+    }
+
+    pub fn track_start_secs(&self, index: usize) -> f64 {
+        self.tracks
+            .get(index)
+            .map_or(0.0, |t| t.start_offset_ms as f64 / 1000.0)
+    }
+
+    pub fn track_duration_secs(&self, index: usize) -> f64 {
+        self.tracks
+            .get(index)
+            .map_or(0.0, |t| t.duration_ms as f64 / 1000.0)
+    }
+
+    pub fn track_index_at(&self, book_secs: f64) -> usize {
+        if self.tracks.is_empty() {
+            return 0;
+        }
+        let target_ms = (book_secs.max(0.0) * 1000.0) as u64;
+        for (i, t) in self.tracks.iter().enumerate() {
+            if target_ms < t.start_offset_ms.saturating_add(t.duration_ms) {
+                return i;
+            }
+        }
+        self.tracks.len() - 1
+    }
+
+    pub fn open_track(&self, index: usize) -> anyhow::Result<Arc<AbsStream>> {
+        let track = self
+            .tracks
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("Track {index} out of range"))?;
+        let stream = AbsStream::open(
+            self.client.clone(),
+            track.url.clone(),
+            track.mime_type.clone(),
+            track.duration_ms as f64 / 1000.0,
+        )?;
+        Ok(Arc::new(stream))
+    }
+}
+
+/// Starts an Audiobookshelf streaming session at `start_secs`. Both single-file
+/// and multi-file books stream on demand via HTTP Range requests and start
+/// playing immediately without downloading the whole book.
+pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsPreparedStream> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
     let device = std::env::consts::OS.to_string();
@@ -870,6 +925,9 @@ pub fn open_stream(asin: &audible::Asin) -> anyhow::Result<AbsPreparedStream> {
                     end_ms: c.end_ms,
                 })
                 .collect();
+            let snapshot = guard.books.clone();
+            drop(guard);
+            save_books_cache(&snapshot);
         }
     }
 
@@ -884,52 +942,20 @@ pub fn open_stream(asin: &audible::Asin) -> anyhow::Result<AbsPreparedStream> {
         return Ok(AbsPreparedStream::Single(Arc::new(stream)));
     }
 
-    // Multi-file book: fetch tracks into disposable cache and play via Composition.
-    let dir = streams_cache_dir(asin)?;
-    std::fs::create_dir_all(&dir)?;
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
-    let mut parts = Vec::with_capacity(session.tracks.len());
-    for track in &session.tracks {
-        let ext = extension_for_mime(&track.mime_type);
-        let file = dir.join(format!("track_{:03}.{ext}", track.index));
-        if !file.is_file() || std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 {
-            let url = track.url.clone();
-            let token = client.access_token();
-            let bytes = block_on(async {
-                let mut resp = http.get(&url).bearer_auth(&token).send().await?;
-                if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-                    let fresh = client.clone().refresh_auth().await?;
-                    resp = http.get(&url).bearer_auth(&fresh).send().await?;
-                }
-                let resp = resp.error_for_status()?;
-                Ok::<_, anyhow::Error>(resp.bytes().await?)
-            })??;
-            let tmp = file.with_extension("part");
-            std::fs::write(&tmp, &bytes)?;
-            std::fs::rename(tmp, &file)?;
-        }
-        parts.push(crate::local::AudioPart {
-            path: file,
-            start_ms: track.start_offset_ms,
-            length_ms: track.duration_ms,
-        });
-    }
-    Ok(AbsPreparedStream::Multi(parts))
-}
-
-fn extension_for_mime(mime: &str) -> &'static str {
-    if mime.contains("mp4") || mime.contains("m4a") || mime.contains("m4b") || mime.contains("aac")
-    {
-        "m4b"
-    } else if mime.contains("flac") {
-        "flac"
-    } else if mime.contains("wav") {
-        "wav"
-    } else {
-        "mp3"
-    }
+    let computed_total_ms: u64 = session.tracks.iter().map(|t| t.duration_ms).sum();
+    let total_duration_secs = session.duration_ms.max(computed_total_ms) as f64 / 1000.0;
+    let multi = Arc::new(AbsMultiStream {
+        client,
+        tracks: session.tracks,
+        total_duration_secs,
+    });
+    let track_index = multi.track_index_at(start_secs);
+    let stream = multi.open_track(track_index)?;
+    Ok(AbsPreparedStream::Multi {
+        multi,
+        track_index,
+        stream,
+    })
 }
 
 fn uti_for_mime(mime: &str) -> &'static str {

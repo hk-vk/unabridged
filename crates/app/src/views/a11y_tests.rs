@@ -508,6 +508,9 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
                 chapters_loading: false,
                 stream: None,
                 abs_stream: None,
+                abs_multi: None,
+                abs_track_index: 0,
+                abs_switching_track: false,
                 streaming: true,
                 stall: None,
             });
@@ -751,6 +754,9 @@ fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut T
             chapters_loading: false,
             stream: None,
             abs_stream: None,
+            abs_multi: None,
+            abs_track_index: 0,
+            abs_switching_track: false,
             streaming: true,
             stall: None,
         });

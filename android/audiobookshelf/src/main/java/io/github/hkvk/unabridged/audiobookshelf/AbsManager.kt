@@ -97,6 +97,19 @@ class AbsManager(
         return "Authorization" to "Bearer ${current.accessToken()}"
     }
 
+    /** Refreshes the access token synchronously when Media3 hits HTTP 401. */
+    fun refreshAuthHeaderFor(url: String): Pair<String, String>? {
+        val current = client ?: return null
+        val server = current.serverUrl()
+        if (!url.startsWith(server)) return null
+        return try {
+            val token = kotlinx.coroutines.runBlocking { current.refreshAuth() }
+            "Authorization" to "Bearer $token"
+        } catch (_: AbsException) {
+            null
+        }
+    }
+
     /** Probes an address before asking for credentials. */
     suspend fun probe(address: String): AbsServerStatus = withContext(Dispatchers.IO) {
         probeServer(address)
@@ -304,16 +317,20 @@ class AbsManager(
                 val dir = File(downloadsRoot, itemId).apply { mkdirs() }
                 val total = full.audioFiles.sumOf { it.sizeBytes.toLong() }.coerceAtLeast(1L)
                 var doneBytes = 0L
-                val savedPaths = mutableListOf<String>()
+                val savedParts = mutableListOf<AbsDownloadedPart>()
                 for (audioFile in full.audioFiles) {
                     val safeName = audioFile.filename.ifEmpty { "part_${audioFile.index}.audio" }.replace("/", "_")
                     val target = File(dir, safeName)
                     _downloads.update { it + (itemId to AbsDownload.Running(doneBytes, total)) }
                     val ev = active.downloadFile(itemId, audioFile.ino, target.absolutePath)
                     doneBytes += ev.downloadedBytes.toLong()
-                    savedPaths.add(target.absolutePath)
+                    savedParts.add(AbsDownloadedPart(target.absolutePath, audioFile.durationMs.toLong()))
                 }
-                _downloads.update { it + (itemId to AbsDownload.Done(savedPaths)) }
+                val manifest = File(dir, "parts.json")
+                val tmp = File(dir, "parts.json.tmp")
+                tmp.writeText(json.encodeToString(savedParts))
+                tmp.renameTo(manifest)
+                _downloads.update { it + (itemId to AbsDownload.Done(savedParts)) }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 _downloads.update { it + (itemId to AbsDownload.Paused) }
             } catch (e: AbsException) {
@@ -337,8 +354,8 @@ class AbsManager(
         }
     }
 
-    /** Returns local downloaded file paths for [itemId], if complete. */
-    fun downloadedFiles(itemId: String): List<String>? = (_downloads.value[itemId] as? AbsDownload.Done)?.files
+    /** Returns local downloaded parts for [itemId], if complete. */
+    fun downloadedParts(itemId: String): List<AbsDownloadedPart>? = (_downloads.value[itemId] as? AbsDownload.Done)?.parts
 
     /** Signs out of Audiobookshelf without touching Audible or local files. */
     fun signOut() {
@@ -363,9 +380,24 @@ class AbsManager(
         val dirs = downloadsRoot.listFiles()?.filter { it.isDirectory } ?: return
         val found = mutableMapOf<String, AbsDownload>()
         for (dir in dirs) {
-            val files = dir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name } ?: continue
-            if (files.isNotEmpty()) {
-                found[dir.name] = AbsDownload.Done(files.map { it.absolutePath })
+            val manifest = File(dir, "parts.json")
+            val parts = if (manifest.isFile) {
+                runCatching { json.decodeFromString<List<AbsDownloadedPart>>(manifest.readText()) }
+                    .getOrNull()
+                    ?.filter { File(it.path).isFile }
+            } else {
+                null
+            }
+            if (!parts.isNullOrEmpty()) {
+                found[dir.name] = AbsDownload.Done(parts)
+            } else {
+                val files = dir.listFiles()
+                    ?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".json") && !it.name.endsWith(".tmp") }
+                    ?.sortedBy { it.name }
+                    ?: continue
+                if (files.isNotEmpty()) {
+                    found[dir.name] = AbsDownload.Done(files.map { AbsDownloadedPart(it.absolutePath, 0L) })
+                }
             }
         }
         if (found.isNotEmpty()) {

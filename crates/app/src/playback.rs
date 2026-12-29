@@ -508,6 +508,9 @@ impl Shell {
             streaming,
             stream: None,
             abs_stream: None,
+            abs_multi: None,
+            abs_track_index: 0,
+            abs_switching_track: false,
             stall: None,
         });
         self.read_along = None;
@@ -544,13 +547,21 @@ impl Shell {
                             }
                             Some(path) => Source::File(path),
                             None if crate::abs::is_abs(&asin) => {
-                                match crate::abs::open_stream(&asin)? {
+                                let initial_secs =
+                                    position.map_or(0.0, |ms| ms as f64 / 1000.0);
+                                match crate::abs::open_stream(&asin, initial_secs)? {
                                     crate::abs::AbsPreparedStream::Single(s) => {
                                         Source::AbsStream(s)
                                     }
-                                    crate::abs::AbsPreparedStream::Multi(parts) => {
-                                        Source::Parts(player::Composition::prepare(&parts)?)
-                                    }
+                                    crate::abs::AbsPreparedStream::Multi {
+                                        multi,
+                                        track_index,
+                                        stream,
+                                    } => Source::AbsMulti {
+                                        multi,
+                                        track_index,
+                                        stream,
+                                    },
                                 }
                             }
                             None => Source::Stream(streaming::Stream::open(&key, &asin, quality)?),
@@ -558,6 +569,9 @@ impl Shell {
                         let length = match &stream {
                             Source::Stream(stream) => stream.duration(),
                             Source::AbsStream(stream) => Some(stream.duration()).filter(|d| *d > 0.),
+                            Source::AbsMulti { multi, .. } => {
+                                Some(multi.duration()).filter(|d| *d > 0.)
+                            }
                             _ => backend::cached_chapters(&key, &asin)
                                 .and_then(|info| info.runtime_length_ms)
                                 .map(|millis| millis as f64 / 1000.),
@@ -581,9 +595,9 @@ impl Shell {
                     return;
                 };
                 let result = prepared.and_then(|(position, source)| {
-                    let (player, stream, abs_stream) = match source {
-                        Source::Parts(composition) => (composition.open()?, None, None),
-                        Source::File(path) => (player::Player::open(&path)?, None, None),
+                    let (player, stream, abs_stream, abs_multi) = match source {
+                        Source::Parts(composition) => (composition.open()?, None, None, None),
+                        Source::File(path) => (player::Player::open(&path)?, None, None, None),
                         Source::Stream(source) => {
                             let player = player::Player::open_stream(
                                 source.clone(),
@@ -591,7 +605,7 @@ impl Shell {
                                 source.content_type(),
                                 source.duration(),
                             )?;
-                            (player, Some(source), None)
+                            (player, Some(source), None, None)
                         }
                         Source::AbsStream(source) => {
                             let player = player::Player::open_stream(
@@ -600,12 +614,38 @@ impl Shell {
                                 source.content_type(),
                                 Some(source.duration()).filter(|d| *d > 0.),
                             )?;
-                            (player, None, Some(source))
+                            (player, None, Some(source), None)
+                        }
+                        Source::AbsMulti {
+                            multi,
+                            track_index,
+                            stream,
+                        } => {
+                            let player = player::Player::open_stream(
+                                stream.clone(),
+                                stream.len(),
+                                stream.content_type(),
+                                Some(stream.duration()).filter(|d| *d > 0.),
+                            )?;
+                            (player, None, Some(stream), Some((multi, track_index)))
                         }
                     };
-                    active
-                        .player
-                        .fill(player, position.map(|millis| millis as f64 / 1000.))?;
+                    if let Some((multi, track_index)) = abs_multi {
+                        let offset = multi.track_start_secs(track_index);
+                        let total = multi.duration();
+                        active.abs_multi = Some(multi);
+                        active.abs_track_index = track_index;
+                        active.player.fill_track(
+                            player,
+                            offset,
+                            total,
+                            position.map(|millis| millis as f64 / 1000.),
+                        )?;
+                    } else {
+                        active
+                            .player
+                            .fill(player, position.map(|millis| millis as f64 / 1000.))?;
+                    }
                     if stream.is_some() {
                         active.stream = stream;
                     }
@@ -634,6 +674,22 @@ impl Shell {
     /// dropped), so a stalled stream is opened again where it was: after 5
     /// seconds, then waiting twice as long each time, up to a minute.
     pub(crate) fn recover_stream(&mut self, cx: &mut Context<Self>) {
+        // Advance to the next track when a multi-file Audiobookshelf stream ends a track.
+        if let Some(active) = &self.player
+            && let Some(multi) = active.abs_multi.clone()
+            && !active.abs_switching_track
+            && active.player.is_ready()
+            && active.abs_track_index + 1 < multi.track_count()
+        {
+            let offset = multi.track_start_secs(active.abs_track_index);
+            let track_dur = multi.track_duration_secs(active.abs_track_index);
+            let local_pos = (active.player.position() - offset).max(0.0);
+            if track_dur > 1.0 && local_pos >= track_dur - 0.5 && active.was_playing {
+                let next_index = active.abs_track_index + 1;
+                self.switch_abs_track(next_index, 0.0, cx);
+                return;
+            }
+        }
         let Some(active) = &mut self.player else {
             return;
         };
@@ -814,6 +870,19 @@ impl Shell {
             self.finish_listening_span(None);
         }
         if let Some(active) = &self.player {
+            if let Some(multi) = active.abs_multi.clone()
+                && active.player.is_ready()
+            {
+                let target = (active.player.position() + seconds).clamp(0.0, multi.duration());
+                let idx = multi.track_index_at(target);
+                if idx != active.abs_track_index {
+                    let local_secs = (target - multi.track_start_secs(idx)).max(0.0);
+                    self.switch_abs_track(idx, local_secs, cx);
+                    self.seek_generation += 1;
+                    cx.notify();
+                    return;
+                }
+            }
             active.player.skip(seconds);
             self.seek_generation += 1;
             self.sync_position(cx);
@@ -827,9 +896,20 @@ impl Shell {
         }
         self.finish_listening_span(None);
         let Some(active) = &self.player else { return };
-        active
-            .player
-            .seek(active.player.duration() * f64::from(fraction.clamp(0., 1.)));
+        let target = active.player.duration() * f64::from(fraction.clamp(0., 1.));
+        if let Some(multi) = active.abs_multi.clone()
+            && active.player.is_ready()
+        {
+            let idx = multi.track_index_at(target);
+            if idx != active.abs_track_index {
+                let local_secs = (target - multi.track_start_secs(idx)).max(0.0);
+                self.switch_abs_track(idx, local_secs, cx);
+                self.seek_generation += 1;
+                cx.notify();
+                return;
+            }
+        }
+        active.player.seek(target);
         let asin = active.asin.clone();
         self.seek_generation += 1;
         let generation = self.seek_generation;
@@ -844,6 +924,65 @@ impl Shell {
                 {
                     this.sync_position(cx);
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Switches a multi-file Audiobookshelf stream to `track_index` at `local_secs`.
+    fn switch_abs_track(
+        &mut self,
+        track_index: usize,
+        local_secs: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active) = &mut self.player else {
+            return;
+        };
+        let Some(multi) = active.abs_multi.clone() else {
+            return;
+        };
+        let asin = active.asin.clone();
+        let was_playing = active.was_playing || active.player.is_playing();
+        active.abs_switching_track = true;
+        active.abs_track_index = track_index;
+        active.player.pause();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let opened = cx
+                .background_spawn({
+                    let multi = multi.clone();
+                    async move { multi.open_track(track_index) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(active) = this.player.as_mut().filter(|p| p.asin == asin) else {
+                    return;
+                };
+                active.abs_switching_track = false;
+                if active.abs_track_index != track_index {
+                    return;
+                }
+                match opened.and_then(|stream| {
+                    let player = player::Player::open_stream(
+                        stream.clone(),
+                        stream.len(),
+                        stream.content_type(),
+                        Some(stream.duration()).filter(|d| *d > 0.),
+                    )?;
+                    let offset = multi.track_start_secs(track_index);
+                    active.abs_stream = Some(stream);
+                    active
+                        .player
+                        .swap_track(player, offset, multi.duration(), local_secs, was_playing)?;
+                    Ok(())
+                }) {
+                    Ok(()) => this.sync_position(cx),
+                    Err(err) => {
+                        this.download_notice = Some(format!("Couldn’t switch chapter: {err}"));
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1014,6 +1153,10 @@ pub(crate) struct PlayerSlot {
     /// once that's known: before then the place is only an estimate.
     skipped: std::cell::Cell<f64>,
     duration: f64,
+    /// Non-zero for multi-file streaming: book offset of the active track (s).
+    track_offset: std::cell::Cell<f64>,
+    /// Non-zero for multi-file streaming: total book duration across all tracks (s).
+    total_duration: f64,
     rate: std::cell::Cell<f32>,
     volume: std::cell::Cell<f32>,
     wants_play: std::cell::Cell<bool>,
@@ -1039,6 +1182,8 @@ impl PlayerSlot {
             moved: std::cell::Cell::new(false),
             skipped: std::cell::Cell::new(0.),
             duration,
+            track_offset: std::cell::Cell::new(0.),
+            total_duration: 0.,
             rate: std::cell::Cell::new(rate),
             volume: std::cell::Cell::new(volume),
             wants_play: std::cell::Cell::new(true),
@@ -1059,6 +1204,48 @@ impl PlayerSlot {
         audio.set_volume(self.volume.get());
         audio.seek(self.start(saved));
         if self.wants_play.get() {
+            audio.play()?;
+        }
+        self.audio = Some(audio);
+        Ok(())
+    }
+
+    fn fill_track(
+        &mut self,
+        audio: player::Player,
+        track_offset: f64,
+        total_duration: f64,
+        saved: Option<f64>,
+    ) -> anyhow::Result<()> {
+        self.track_offset.set(track_offset);
+        self.total_duration = total_duration;
+        audio.set_rate(self.rate.get());
+        audio.set_volume(self.volume.get());
+        let local = (self.start(saved) - track_offset).max(0.);
+        audio.seek(local);
+        if self.wants_play.get() {
+            audio.play()?;
+        }
+        self.audio = Some(audio);
+        Ok(())
+    }
+
+    fn swap_track(
+        &mut self,
+        audio: player::Player,
+        track_offset: f64,
+        total_duration: f64,
+        local_secs: f64,
+        play: bool,
+    ) -> anyhow::Result<()> {
+        let rate = self.rate();
+        let volume = self.volume();
+        self.track_offset.set(track_offset);
+        self.total_duration = total_duration;
+        audio.set_rate(rate);
+        audio.set_volume(volume);
+        audio.seek(local_secs.max(0.));
+        if play {
             audio.play()?;
         }
         self.audio = Some(audio);
@@ -1103,7 +1290,7 @@ impl PlayerSlot {
 
     pub(crate) fn position(&self) -> f64 {
         match &self.audio {
-            Some(audio) => audio.position(),
+            Some(audio) => self.track_offset.get() + audio.position(),
             None => self.start(None),
         }
     }
@@ -1112,13 +1299,16 @@ impl PlayerSlot {
     /// relative, so it applies to the saved place rather than the estimate.
     pub(crate) fn skip(&self, seconds: f64) {
         match &self.audio {
-            Some(audio) => audio.seek(audio.position() + seconds),
+            Some(audio) => audio.seek((audio.position() + seconds).max(0.)),
             None if self.moved.get() => self.seek(self.position.get() + seconds),
             None => self.skipped.set(self.skipped.get() + seconds),
         }
     }
 
     pub(crate) fn duration(&self) -> f64 {
+        if self.total_duration > 0. {
+            return self.total_duration;
+        }
         self.audio
             .as_ref()
             .map_or(self.duration, player::Player::duration)
@@ -1131,7 +1321,7 @@ impl PlayerSlot {
 
     pub(crate) fn seek(&self, seconds: f64) {
         match &self.audio {
-            Some(audio) => audio.seek(seconds),
+            Some(audio) => audio.seek((seconds - self.track_offset.get()).max(0.)),
             None => {
                 let end = if self.duration > 0. {
                     self.duration
@@ -1211,11 +1401,16 @@ impl PlayerSlot {
 
 /// Where a book's audio comes from.
 enum Source {
-    /// The listener's own files, or downloaded/cached Audiobookshelf parts, joined.
+    /// The listener's own files, or downloaded Audiobookshelf parts, joined.
     Parts(player::Composition),
     File(std::path::PathBuf),
     Stream(std::sync::Arc<streaming::Stream>),
     AbsStream(std::sync::Arc<crate::abs::AbsStream>),
+    AbsMulti {
+        multi: std::sync::Arc<crate::abs::AbsMultiStream>,
+        track_index: usize,
+        stream: std::sync::Arc<crate::abs::AbsStream>,
+    },
 }
 
 /// For a sleep timer at `position_ms`: how many playable short chapters are

@@ -118,6 +118,7 @@ class UnabridgedApp : Application() {
             settings = settings,
             scope = scope,
             absAuthHeader = abs::authHeaderFor,
+            absRefreshHeader = abs::refreshAuthHeaderFor,
         ) { markFinished(it.id, it.durationMs, true) }
     }
     val liveUpdates by lazy { LiveUpdateAccess(this) }

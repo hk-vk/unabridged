@@ -49,7 +49,7 @@ class AbsBooks(
             combine(abs.books, abs.downloads) { books, downloads ->
                 books.orEmpty().mapNotNull { book ->
                     val done = downloads[book.itemId] as? AbsDownload.Done ?: return@mapNotNull null
-                    book to done.files
+                    book to done.parts
                 }
             }.distinctUntilChanged().collectLatest(::prepareDownloaded)
         }
@@ -106,13 +106,13 @@ class AbsBooks(
         abs.setFinished(itemId, positionMs, durationMs, finished)
     }
 
-    private suspend fun prepareDownloaded(items: List<Pair<AbsBook, List<String>>>) {
+    private suspend fun prepareDownloaded(items: List<Pair<AbsBook, List<io.github.hkvk.unabridged.audiobookshelf.AbsDownloadedPart>>>) {
         val ids = items.mapTo(HashSet()) { it.first.id }
         onPhone.update { existing -> existing.filter { it.id in ids } }
-        for ((book, files) in items) {
+        for ((book, parts) in items) {
             if (onPhone.value.any { it.id == book.id }) continue
             val color = runCatching { covers.keep(book.id) { abs.coverFile(book.itemId) } }.getOrDefault(0xFF4A4458.toInt())
-            val opened = book.playedFromFiles(files, color)
+            val opened = book.playedFromParts(parts, color)
             onPhone.update { it + opened }
         }
     }
