@@ -61,7 +61,13 @@ class ReadAlongEngine(
                 phone.rest()
                     ?: Rest.LowMemory.takeIf { phone.isLowMemory || (!work.holdsModel && !phone.hasRoomForModel()) }
             }
-            emitAll(keepAhead(saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work, Dispatchers.Default))
+            val longestMs = if (phone.isSmall && narration.language.model == SpeechModel.English) SHORT_PIECE_MS else PIECE_MS
+            emitAll(
+                keepAhead(
+                    saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work,
+                    Dispatchers.Default, longestMs = longestMs,
+                ),
+            )
         }
     }.distinctUntilChanged().flowOn(worker)
 

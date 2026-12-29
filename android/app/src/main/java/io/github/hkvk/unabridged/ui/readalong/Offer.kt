@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.audible.Download
@@ -20,6 +22,7 @@ import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
+import io.github.hkvk.unabridged.readalong.engine.mayLackMemory
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
@@ -95,6 +98,10 @@ private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, c
         }
         is ModelState.Missing -> {
             Line(problemInWords(state.problem) ?: "Your phone writes the words down as you listen. Nothing leaves it.", colors)
+            val context = LocalContext.current
+            if (remember { mayLackMemory(context) }) {
+                Text("Your phone has little memory, so the words may pause or fall behind.", Type.body, color = colors.onField)
+            }
             val left = ((1 - state.fraction) * model.megabytes).toInt()
             val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
             SolidButton(add, colors = colors.forButtons()) { does.addSpeech(model) }

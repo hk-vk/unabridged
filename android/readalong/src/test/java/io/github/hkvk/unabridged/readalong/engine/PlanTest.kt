@@ -16,6 +16,13 @@ class PlanTest {
     }
 
     @Test
+    fun `takes no piece longer than a small phone can hold`() {
+        assertEquals(NextPiece(0, 0, 94_000, 109_000, open = true), nextPiece(text(), 100_000, hour, SHORT_PIECE_MS))
+        assertEquals(NextPiece(0, 0, 109_000, 124_000, open = true), nextPiece(text(94_000L to 109_000L), 100_000, hour, SHORT_PIECE_MS))
+        assertEquals(NextPiece(0, 0, 0, 15_000, open = true), earlierPiece(text(), 0, 100_000, hour, SHORT_PIECE_MS))
+    }
+
+    @Test
     fun `goes on where the text ends, up to text that is there already`() {
         val text = text(94_000L to 200_000L, 210_000L to 300_000L)
         assertEquals(NextPiece(0, 0, 200_000, 210_000, open = false), nextPiece(text, 100_000, hour))

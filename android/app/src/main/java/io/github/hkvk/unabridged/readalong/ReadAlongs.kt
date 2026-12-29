@@ -190,7 +190,7 @@ private fun noteOn(now: Following, waitsForPlay: Boolean): String? {
         }
         now.rest == Rest.LowBattery -> "Paused to save battery"
         now.rest == Rest.TooHot -> "Paused until your phone cools down"
-        now.rest == Rest.LowMemory -> "Paused, as your phone is low on memory"
+        now.rest == Rest.LowMemory -> "Read along needs more free memory than your phone has now. Your book keeps playing."
         waitsForPlay -> "Press play to see the words"
         else -> null
     }

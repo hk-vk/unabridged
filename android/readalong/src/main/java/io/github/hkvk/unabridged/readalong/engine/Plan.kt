@@ -5,7 +5,10 @@ private const val LEAD_IN_MS = 6_000L
 
 /** The first piece is short, so there is something to read soon. */
 private const val FIRST_PIECE_MS = 20_000L
-private const val PIECE_MS = 30_000L
+internal const val PIECE_MS = 30_000L
+
+/** Takes the English model a third less memory of its own, and is as accurate. Whisper makes many more mistakes with it. */
+internal const val SHORT_PIECE_MS = 15_000L
 
 /** What to transcribe next. [open] when it may end a little earlier, at a pause. */
 internal data class NextPiece(val part: Int, val partStartMs: Long, val fromMs: Long, val toMs: Long, val open: Boolean)
@@ -32,15 +35,20 @@ internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long, val paced
  * The first stretch without text from [placeMs] on, never across two files. What the listener has already passed is
  * left out, so falling behind doesn't mean staying behind. Null at the end of the book.
  */
-internal fun nextPiece(text: TimedText, placeMs: Long, partLengths: List<Long>): NextPiece? {
+internal fun nextPiece(text: TimedText, placeMs: Long, partLengths: List<Long>, longestMs: Long = PIECE_MS): NextPiece? {
     val here = text.covers(placeMs)
     val from = if (here) placeMs else (placeMs - LEAD_IN_MS).coerceAtLeast(0)
-    return firstWithout(text, from, if (here) PIECE_MS else FIRST_PIECE_MS, partLengths)
+    return firstWithout(text, from, if (here) longestMs else minOf(FIRST_PIECE_MS, longestMs), partLengths)
 }
 
 /** The first stretch without text between [fromMs] and [placeMs], for whoever reads or searches back. */
-internal fun earlierPiece(text: TimedText, fromMs: Long, placeMs: Long, partLengths: List<Long>): NextPiece? =
-    firstWithout(text, fromMs, PIECE_MS, partLengths)?.takeIf { it.fromMs < placeMs }
+internal fun earlierPiece(
+    text: TimedText,
+    fromMs: Long,
+    placeMs: Long,
+    partLengths: List<Long>,
+    longestMs: Long = PIECE_MS,
+): NextPiece? = firstWithout(text, fromMs, longestMs, partLengths)?.takeIf { it.fromMs < placeMs }
 
 private fun firstWithout(text: TimedText, fromMs: Long, lengthMs: Long, partLengths: List<Long>): NextPiece? {
     var from = fromMs

@@ -26,7 +26,7 @@ engine.forget(book.id)                  // deletes a book's text
 In the app, `readalong/ReadAlongs.kt` does all of this, and only while the listener has read along open on the screen.
 
 ## How it works
-It takes 30 seconds at a time (20 for the first piece), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 10 minutes ahead, then rests until 3 are left, and once a minute is ready it rests as long as it works. While charging it writes 30 minutes ahead. A phone that is getting warm gets 2. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
+It takes 30 seconds at a time (20 for the first piece, and at most 15 in English on phones with 4 GB of memory or less), cut at pauses in the speech, and saves each piece as a line in a file. After a restart it goes on from there. On battery it writes 10 minutes ahead, then rests until 3 are left, and once a minute is ready it rests as long as it works. While charging it writes 30 minutes ahead. A phone that is getting warm gets 2. After a jump it starts at the new place and leaves out what lies between. `Plan.kt` has the numbers.
 
 ## What can do it
 Checked on 2026-12-28 against each project's own documentation.
@@ -61,6 +61,15 @@ With the screen on, unplugged and cool, Parakeet 110M with 2 threads takes 18 se
 Whether a locked phone really is that slow is still being measured.
 
 The idea of Parakeet through transcribe.cpp comes from [Hex](https://github.com/anomalyco/hex) (MIT); no code was copied.
+
+Shorter pieces take less memory. Measured on a computer with `Plain` and 2 threads, the engine's own memory at its peak, without the model's file, and the share of words it got wrong:
+
+| | 30 seconds | 15 seconds | 10 seconds |
+|---|---|---|---|
+| Parakeet 110M | 241 MB, 2.2 % | 157 MB, 2.1 % | 139 MB, 3.3 % |
+| Whisper small | 143 MB, 3.1 % | 142 MB, 11.4 % | |
+
+A build for 32-bit phones (`-Pabi=armeabi-v7a`) has only `Plain`. Its speed has not been measured.
 
 The engine is built twice: `Plain` for any arm64 processor and `DotProduct` for those with faster eight-bit arithmetic. There is no third build for i8mm, because ggml leaves out tinyBLAS there and transcribe.cpp measured that as slower.
 

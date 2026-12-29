@@ -45,6 +45,7 @@ internal fun keepAhead(
     scribe: Scribe,
     elsewhere: CoroutineContext,
     time: TimeSource = TimeSource.Monotonic,
+    longestMs: Long = PIECE_MS,
 ): Flow<Following> = flow {
     // Stream JSONL straight into TimedPieces so raw HeardWords are never kept alongside broken lines.
     val pieces = saved.readBroken().sortedBy { it.fromMs }.toMutableList()
@@ -55,8 +56,8 @@ internal fun keepAhead(
     fun plan(at: Long): NextPiece? {
         val chapterStart = chapterStarts.lastOrNull { it <= at }
         return when {
-            filling || text.heardUntil(at) - at < ahead().refillBelowMs -> nextPiece(text, at, partLengths)
-            chapterStart != null -> earlierPiece(text, chapterStart, at, partLengths)
+            filling || text.heardUntil(at) - at < ahead().refillBelowMs -> nextPiece(text, at, partLengths, longestMs)
+            chapterStart != null -> earlierPiece(text, chapterStart, at, partLengths, longestMs)
             else -> null
         }
     }
