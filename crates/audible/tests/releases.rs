@@ -24,7 +24,7 @@ async fn store(ahead: u64, titles: u64) -> MockServer {
                 pair.1.parse().unwrap()
             };
             let (page, size) = (get("page").min(10), get("num_results"));
-            let start = (page - 1) * size;
+            let start = page * size;
             let products: Vec<_> = (start..(start + size).min(titles))
                 .map(|n| {
                     let date = today() + Days::new(ahead) - Days::new(n);

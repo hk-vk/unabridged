@@ -114,16 +114,20 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
     }
 }
 
-/** The way to a book of the store. It turns into the listener's own book once they have bought it and come back. */
+/** The way to a book of the store. It turns into the listener's own book once they have added or bought it and come back. */
 @Composable
-fun NotYours(buying: Buying, does: BookPageActions) = Column(
+fun NotYours(buying: Buying, included: Boolean, does: BookPageActions) = Column(
     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
     Arrangement.spacedBy(10.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    SolidButton("Buy on Audible", onClick = does.buy)
+    SolidButton(if (included) "Add on Audible" else "Buy on Audible", Modifier.fillMaxWidth(), onClick = does.buy)
+    if (included) {
+        Text("Included with membership", Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), LocalPageColors.current.soft)
+    }
     when (buying) {
         Buying.No -> Unit
-        Buying.Went -> QuietButton("I bought it", onClick = does.checkBought)
-        Buying.Checking -> QuietButton("Checking…") {}
+        Buying.Went -> QuietButton(if (included) "I added it" else "I bought it", Modifier.fillMaxWidth(), onClick = does.checkBought)
+        Buying.Checking -> QuietButton("Checking…", Modifier.fillMaxWidth()) {}
     }
 }

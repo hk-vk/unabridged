@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::ids::{Asin, CategoryId};
@@ -122,6 +123,59 @@ pub struct ListeningStatus {
     pub time_remaining_seconds: Option<u64>,
 }
 
+/// A subscription plan a title is offered under (`product_plans` group).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProductPlan {
+    /// Plan identifier, e.g. `Audible-AYCL`, `US Minerva`, `AccessViaMusic`.
+    #[serde(default)]
+    pub plan_name: Option<String>,
+    /// When inclusion starts (RFC 3339).
+    #[serde(default)]
+    pub start_date: Option<String>,
+    /// When inclusion ends (RFC 3339).
+    #[serde(default)]
+    pub end_date: Option<String>,
+}
+
+impl ProductPlan {
+    /// Whether this entry represents an active Audible Plus ("Included") plan at `now`.
+    pub fn is_active_plus_at(&self, now: DateTime<Utc>) -> bool {
+        let Some(name) = self.plan_name.as_deref() else {
+            return false;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("music") {
+            return false;
+        }
+        let is_plus = lower.contains("aycl")
+            || lower.contains("ayce")
+            || lower.contains("allyoucaneat")
+            || lower.contains("minerva")
+            || lower.contains("rodizio")
+            || lower.contains("plus");
+        if !is_plus {
+            return false;
+        }
+        if let Some(start) = self.start_date.as_deref().and_then(parse_utc)
+            && now < start
+        {
+            return false;
+        }
+        if let Some(end) = self.end_date.as_deref().and_then(parse_utc)
+            && now >= end
+        {
+            return false;
+        }
+        true
+    }
+}
+
+fn parse_utc(timestamp: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
 /// Title metadata common to library items and catalog products.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Product {
@@ -185,9 +239,12 @@ pub struct Product {
     /// Rights (`customer_rights` group).
     #[serde(default)]
     pub customer_rights: Option<CustomerRights>,
-    /// Part of the Plus catalog ("all you can eat").
+    /// Part of the Plus catalog ("all you can eat"), usually populated on library items.
     #[serde(default)]
     pub is_ayce: Option<bool>,
+    /// Subscription plans offering this title (`product_plans` group).
+    #[serde(default, deserialize_with = "super::de::null_default")]
+    pub plans: Vec<ProductPlan>,
     /// Sample audio URL (`sample` group).
     #[serde(default)]
     pub sample_url: Option<String>,
@@ -218,6 +275,16 @@ impl Product {
     /// Comma-separated narrator names.
     pub fn narrator_names(&self) -> String {
         join_names(&self.narrators)
+    }
+
+    /// Whether this title is currently included in the Audible Plus catalog.
+    pub fn is_included(&self) -> bool {
+        self.is_included_at(Utc::now())
+    }
+
+    /// Whether this title is included in the Audible Plus catalog at `now`.
+    pub fn is_included_at(&self, now: DateTime<Utc>) -> bool {
+        self.is_ayce == Some(true) || self.plans.iter().any(|plan| plan.is_active_plus_at(now))
     }
 
     /// Whether Audible allows downloading this title for offline playback.

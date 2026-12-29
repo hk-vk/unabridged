@@ -14,8 +14,9 @@ use crate::error::Result;
 use crate::http::HttpClient;
 use crate::models::{CategoryId, Product};
 
-/// The last page of a listing. Audible answers later ones with this one again.
-const LAST_PAGE: u32 = 10;
+/// The last 1-based page of a listing (Audible's 0-based `page=10`). Later
+/// pages repeat this one.
+const LAST_PAGE: u32 = 11;
 
 /// How long a title counts as a new release in [`popular`].
 const RECENT_DAYS: i64 = 28;

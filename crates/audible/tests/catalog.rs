@@ -17,7 +17,7 @@ async fn keyword_search_sends_expected_params() {
         .and(query_param("keywords", "dune herbert"))
         .and(query_param("products_sort_by", "Relevance"))
         .and(query_param("num_results", "50"))
-        .and(query_param("page", "2"))
+        .and(query_param("page", "1"))
         .respond_with(ResponseTemplate::new(200).set_body_string(fixture("catalog_search.json")))
         .expect(1)
         .mount(&server)
@@ -38,6 +38,7 @@ async fn genre_browse_omits_empty_keywords() {
     Mock::given(path("/1.0/catalog/products"))
         .and(query_param("category_id", "18580606011"))
         .and(query_param("products_sort_by", "BestSellers"))
+        .and(query_param("page", "0"))
         .respond_with(ResponseTemplate::new(200).set_body_string(fixture("catalog_search.json")))
         .mount(&server)
         .await;

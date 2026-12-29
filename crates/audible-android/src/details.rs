@@ -55,7 +55,7 @@ impl From<Product> for BookDetails {
     fn from(product: Product) -> Self {
         let audiobook = is_audiobook(&product);
         let podcast = is_podcast(&product);
-        let included = product.is_ayce == Some(true);
+        let included = product.is_included();
         let summary = product
             .merchandising_summary
             .as_deref()
@@ -265,6 +265,57 @@ mod tests {
 
         let blank_type = parse(serde_json::json!({"asin": "B009", "title": "Blank", "content_type": ""}));
         assert!(blank_type.audiobook && !blank_type.podcast);
+
+        let aycl = parse(serde_json::json!({
+            "asin": "B010",
+            "title": "Sherlock Holmes",
+            "content_type": "Product",
+            "plans": [
+                {"plan_name": "Audible-AYCL", "start_date": "2021-09-14T22:18:00Z", "end_date": "2099-12-31T12:00:00Z"},
+                {"plan_name": "AccessViaMusic", "start_date": "1970-01-01T00:00:00Z", "end_date": "2099-12-31T00:00:00Z"}
+            ]
+        }));
+        assert!(aycl.audiobook && aycl.included);
+
+        let minerva = parse(serde_json::json!({
+            "asin": "B011",
+            "title": "1984",
+            "content_type": "Product",
+            "plans": [
+                {"plan_name": "US Minerva", "start_date": "2024-01-09T07:53:00Z", "end_date": "2099-12-31T00:00:00Z"}
+            ]
+        }));
+        assert!(minerva.audiobook && minerva.included);
+
+        let music_only = parse(serde_json::json!({
+            "asin": "B012",
+            "title": "Atomic Habits",
+            "content_type": "Product",
+            "plans": [
+                {"plan_name": "AccessViaMusic", "start_date": "1970-01-01T00:00:00Z", "end_date": "2099-12-31T00:00:00Z"}
+            ]
+        }));
+        assert!(music_only.audiobook && !music_only.included);
+
+        let expired_plus = parse(serde_json::json!({
+            "asin": "B013",
+            "title": "Left Plus",
+            "content_type": "Product",
+            "plans": [
+                {"plan_name": "Audible-AYCL", "start_date": "2020-01-01T00:00:00Z", "end_date": "2021-01-01T00:00:00Z"}
+            ]
+        }));
+        assert!(expired_plus.audiobook && !expired_plus.included);
+
+        let future_plus = parse(serde_json::json!({
+            "asin": "B014",
+            "title": "Coming to Plus",
+            "content_type": "Product",
+            "plans": [
+                {"plan_name": "Audible-AYCL", "start_date": "2099-01-01T00:00:00Z", "end_date": "2099-12-31T00:00:00Z"}
+            ]
+        }));
+        assert!(future_plus.audiobook && !future_plus.included);
     }
 
     #[tokio::test]

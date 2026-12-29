@@ -23,5 +23,5 @@ pub(crate) use position::LastPositionsResponse;
 pub use position::{LastPositionHeard, TitlePosition};
 pub use product::{
     CategoryLadder, CategoryRef, Codec, Contributor, CustomerRights, ListeningStatus, Product,
-    Rating, RatingDistribution, SeriesRef,
+    ProductPlan, Rating, RatingDistribution, SeriesRef,
 };
