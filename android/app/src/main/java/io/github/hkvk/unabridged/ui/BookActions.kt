@@ -113,7 +113,14 @@ class BookActions(
         app.scope.launch {
             val book = try {
                 app.absBooks.stream(absWanted)
-            } catch (_: AbsException) {
+            } catch (e: AbsException) {
+                app.abs.showNotice(
+                    when (e) {
+                        is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
+                        is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
+                        else -> "Couldn’t start streaming ${absWanted.title}."
+                    },
+                )
                 null
             }
             opening = null
@@ -185,7 +192,7 @@ class BookActions(
             if (remote) removeDownload(listing) else listing.book?.let { app.remove(it.id) }
         }
         stage.sheet.ask(
-            if (remote) removeDownload(listing.title, arrived = listing.book != null) { away() }
+            if (remote) removeDownload(listing.title, arrived = listing.book != null, fromAbs = listing.absBook != null) { away() }
             else removeFromLibrary(listing.title) { away() },
         )
     }

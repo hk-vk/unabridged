@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -33,7 +34,12 @@ data class DownloadedBook(val id: String, val title: String, val bytes: Long)
 
 /** The largest first, as they are looked at to make room. */
 fun downloadedBooks(books: List<Listing>): List<DownloadedBook> = books
-    .mapNotNull { book -> (book.download as? Download.Done)?.let { DownloadedBook(book.id, book.title, it.bytes) } }
+    .mapNotNull { book ->
+        val audibleBytes = (book.download as? Download.Done)?.bytes
+        val absBytes = (book.absDownload as? AbsDownload.Done)?.totalBytes
+        val bytes = audibleBytes ?: absBytes ?: return@mapNotNull null
+        DownloadedBook(book.id, book.title, bytes)
+    }
     .sortedByDescending { it.bytes }
 
 /** "4 books, 1.2 GB", or null when there are none. */

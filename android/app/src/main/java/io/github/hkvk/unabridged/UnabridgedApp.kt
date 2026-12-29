@@ -76,7 +76,7 @@ class UnabridgedApp : Application() {
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
-    val absBooks by lazy { AbsBooks(abs, covers, scope) }
+    val absBooks by lazy { AbsBooks(abs, covers, places, scope) }
 
     /**
      * Everything the pages show. Null for the blink it takes to read the library. The place in the book being played
@@ -104,6 +104,8 @@ class UnabridgedApp : Application() {
             listening = audible.listening,
             heardAgain = heardAgain,
             onAbsListening = absBooks::recordListening,
+            onAbsCheckRemote = absBooks::checkRemote,
+            onAbsFollow = { absBooks.follow(it)?.positionMs },
         ) { asin ->
             audible.library.books.value?.find { it.asin == asin }?.let { it.finished to it.markedAt }
         }
@@ -119,6 +121,11 @@ class UnabridgedApp : Application() {
             scope = scope,
             absAuthHeader = abs::authHeaderFor,
             absRefreshHeader = abs::refreshAuthHeaderFor,
+            isAbsDownloaded = { bookId ->
+                io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(bookId)?.second
+                    ?.let { abs.downloadedParts(it) != null } == true
+            },
+            onAbsCloseSession = absBooks::closeSession,
         ) { markFinished(it.id, it.durationMs, true) }
     }
     val liveUpdates by lazy { LiveUpdateAccess(this) }
@@ -136,6 +143,7 @@ class UnabridgedApp : Application() {
         updates
         sleepAlert.start(scope)
         scope.launch { audible.library.books.filterNotNull().collect { books -> accountPlaces.catchUp(books.map { it.asin }) } }
+        absBooks.mergeBookmarksInto(bookmarks)
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
     }

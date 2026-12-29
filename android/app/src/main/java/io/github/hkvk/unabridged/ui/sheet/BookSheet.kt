@@ -22,7 +22,7 @@ import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.pages.downloadNote
+import io.github.hkvk.unabridged.ui.pages.listingDownloadNote
 import io.github.hkvk.unabridged.ui.pages.sourceShortLabel
 
 /**
@@ -39,7 +39,7 @@ fun BookSheet(
     /** Whether Discord never shows it, or null when nothing is shared there. */
     hiddenOnDiscord: Boolean?,
     actions: BookActions,
-) = SheetHost(state, if (onItsPage) "More" else book.download?.takeIf { book.book == null }?.let(::downloadNote) ?: "Book", colors) {
+) = SheetHost(state, if (onItsPage) "More" else listingDownloadNote(book) ?: "Book", colors) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (!onItsPage) {
             About(book, colors)
@@ -87,8 +87,9 @@ private fun About(book: Listing, colors: SheetColors) {
 @Composable
 private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actions: BookActions) {
     val download = book.download.takeIf { book.book == null }
+    val absDownload = book.absDownload.takeIf { book.book == null }
     if (actions.opening == book.id) return ActionRow(R.drawable.ic_headphones, "Getting ready to play", null, colors) {}
-    if (download is Download.Preparing || download is Download.Done) return
+    if (download is Download.Preparing || download is Download.Done || absDownload is AbsDownload.Done) return
     ActionRow(R.drawable.ic_headphones, "Play now", null, colors) {
         actions.play(book) { plays ->
             state.hide()
@@ -135,9 +136,11 @@ private fun RemoveRow(book: Listing, colors: SheetColors, actions: BookActions) 
 
 private fun aboutDownload(book: Listing): String? {
     val stopped = (book.download as? Download.Paused)?.problem
+    val absFailed = (book.absDownload as? AbsDownload.Failed)?.message
     return when {
         book.audible?.downloadable == false -> "Audible doesn’t let this one be downloaded."
         stopped != null -> stopped.inWords()
+        absFailed != null && book.book == null -> absFailed
         else -> null
     }
 }

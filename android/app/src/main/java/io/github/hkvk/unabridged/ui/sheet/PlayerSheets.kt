@@ -114,8 +114,12 @@ fun MoreSheet(
             onFinished(it)
         }
         if (onRemove == null) return@SheetHost
-        val (remove, note) = if (isDownload) "Remove download" to "The book stays in your Audible library"
-        else "Remove from library" to "Its files stay on your phone"
+        val isAbs = io.github.hkvk.unabridged.audiobookshelf.isAbsBookId(book.id)
+        val (remove, note) = when {
+            isDownload && isAbs -> "Remove download" to "The book stays on your Audiobookshelf server"
+            isDownload -> "Remove download" to "The book stays in your Audible library"
+            else -> "Remove from library" to "Its files stay on your phone"
+        }
         ActionRow(R.drawable.ic_delete, remove, note, colors, onRemove)
     }
 

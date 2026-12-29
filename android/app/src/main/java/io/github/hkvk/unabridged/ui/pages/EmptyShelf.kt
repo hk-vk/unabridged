@@ -16,6 +16,8 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
+import io.github.hkvk.unabridged.audiobookshelf.AbsBook
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -43,8 +45,15 @@ fun whyEmpty(
     accountBooks: List<AudibleBook>?,
     problem: Problem?,
     refreshing: Boolean = false,
+    absAccount: AbsAccount = AbsAccount.SignedOut,
+    absBooks: List<AbsBook>? = null,
 ): Emptiness = when {
     shelf == null || account == Account.Loading -> Emptiness.Loading
+    account == Account.SignedOut && absAccount is AbsAccount.Connected -> when {
+        absBooks == null -> Emptiness.Loading
+        absBooks.isEmpty() -> Emptiness.NothingInAccount
+        else -> Emptiness.NothingInAccount
+    }
     account == Account.SignedOut -> Emptiness.Welcoming
     accountBooks == null -> if (problem == null) Emptiness.Loading else Emptiness.NotFetched(problem, refreshing)
     accountBooks.isEmpty() -> Emptiness.NothingInAccount
@@ -66,7 +75,7 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
     }
     Emptiness.NothingInAccount -> Explained(
         "No books yet",
-        "Your Audible library is empty. You can add M4B, M4A and MP3 books that are on this phone.",
+        "Your library is empty. You can add M4B, M4A and MP3 books that are on this phone.",
     ) { SolidButton("Add books", onClick = actions::addBooks) }
 }
 

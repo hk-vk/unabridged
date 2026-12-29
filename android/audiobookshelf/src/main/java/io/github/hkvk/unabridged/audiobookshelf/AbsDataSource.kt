@@ -9,14 +9,14 @@ import androidx.media3.datasource.TransferListener
 
 /**
  * Adds the Audiobookshelf Bearer token to Media3 HTTP requests that target
- * the listener's configured server origin. Automatically refreshes the token
- * once on HTTP 401 so streaming survives 1-hour access token expiry.
+ * the listener's configured server origin. Merges headers instead of replacing
+ * them, and refreshes the exact failed token once on HTTP 401.
  */
 @UnstableApi
 class AbsDataSourceFactory(
     private val upstream: DataSource.Factory,
     private val authHeader: (String) -> Pair<String, String>?,
-    private val onUnauthorized: (String) -> Pair<String, String>? = { null },
+    private val onUnauthorized: (String, String) -> Pair<String, String>? = { _, _ -> null },
 ) : DataSource.Factory {
     override fun createDataSource(): DataSource =
         AbsDataSource(upstream.createDataSource(), authHeader, onUnauthorized)
@@ -26,7 +26,7 @@ class AbsDataSourceFactory(
 private class AbsDataSource(
     private val upstream: DataSource,
     private val authHeader: (String) -> Pair<String, String>?,
-    private val onUnauthorized: (String) -> Pair<String, String>?,
+    private val onUnauthorized: (String, String) -> Pair<String, String>?,
 ) : DataSource {
     override fun addTransferListener(transferListener: TransferListener) =
         upstream.addTransferListener(transferListener)
@@ -35,7 +35,7 @@ private class AbsDataSource(
         val url = dataSpec.uri.toString()
         val header = authHeader(url)
         val spec = if (header != null) {
-            dataSpec.withRequestHeaders(mapOf(header.first to header.second))
+            dataSpec.withRequestHeaders(dataSpec.httpRequestHeaders + mapOf(header.first to header.second))
         } else {
             dataSpec
         }
@@ -43,9 +43,14 @@ private class AbsDataSource(
             upstream.open(spec)
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             if (e.responseCode == 401 && header != null) {
-                val refreshed = onUnauthorized(url) ?: throw e
+                val failedToken = header.second.removePrefix("Bearer ").trim()
+                val refreshed = onUnauthorized(url, failedToken) ?: throw e
                 upstream.close()
-                upstream.open(dataSpec.withRequestHeaders(mapOf(refreshed.first to refreshed.second)))
+                upstream.open(
+                    dataSpec.withRequestHeaders(
+                        dataSpec.httpRequestHeaders + mapOf(refreshed.first to refreshed.second),
+                    ),
+                )
             } else {
                 throw e
             }

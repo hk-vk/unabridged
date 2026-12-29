@@ -166,10 +166,15 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                         )
                     }
                     is AbsAccount.Connected -> {
-                        val status = if (current.offline) "Offline · ${current.username}" else "Audiobookshelf · ${current.username}"
+                        val absRefreshing by app.abs.refreshing.collectAsStateWithLifecycle()
+                        val status = when {
+                            absRefreshing -> "Refreshing…"
+                            current.offline -> "Offline · ${current.username} · Tap to retry"
+                            else -> "Audiobookshelf · ${current.username} · Tap to refresh"
+                        }
                         add {
                             SettingsRow(
-                                R.drawable.ic_account,
+                                R.drawable.ic_audiobookshelf,
                                 current.host,
                                 note = status,
                                 onClick = app.abs::refresh,
@@ -178,12 +183,16 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                         add {
                             SettingsRow(
                                 R.drawable.ic_logout,
-                                "Sign out of ${current.host}",
+                                "Sign out of Audiobookshelf",
                                 onClick = {
-                                    app.abs.signOut()
-                                    if (app.settings.sourceFilter.value == io.github.hkvk.unabridged.book.BookSource.Audiobookshelf) {
-                                        app.settings.setSourceFilter(null)
-                                    }
+                                    sheet.ask(
+                                        io.github.hkvk.unabridged.ui.sheet.signOutAbs(current.host) {
+                                            app.abs.signOut()
+                                            if (app.settings.sourceFilter.value == io.github.hkvk.unabridged.book.BookSource.Audiobookshelf) {
+                                                app.settings.setSourceFilter(null)
+                                            }
+                                        },
+                                    )
                                 },
                             )
                         }

@@ -207,6 +207,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val context = LocalContext.current
     LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()
+        app.abs.refresh()
         app.updates.resumeInstallIfPermitted(context)
         onPauseOrDispose {}
     }

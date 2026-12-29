@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -24,7 +26,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -49,6 +54,7 @@ fun AbsSignInPage(
     onDone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
     val colors = LocalPageColors.current
     var address by remember { mutableStateOf("") }
     var probed by remember { mutableStateOf<AbsServerStatus?>(null) }
@@ -56,6 +62,53 @@ fun AbsSignInPage(
     var password by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(enabled = probed != null) {
+        probed = null
+        error = null
+    }
+
+    fun submitProbe() {
+        if (working) return
+        val trimmed = address.trim()
+        if (trimmed.isEmpty()) {
+            error = "Enter your server address."
+            return
+        }
+        working = true
+        error = null
+        scope.launch {
+            try {
+                probed = abs.probe(trimmed)
+            } catch (e: AbsException) {
+                error = e.userMessage("Couldn't reach that server.")
+            } finally {
+                working = false
+            }
+        }
+    }
+
+    fun submitSignIn(status: AbsServerStatus) {
+        if (working) return
+        val user = username.trim()
+        if (user.isEmpty()) {
+            error = "Enter your username."
+            return
+        }
+        working = true
+        error = null
+        scope.launch {
+            try {
+                abs.signIn(status.serverUrl, user, password)
+                password = ""
+                onDone()
+            } catch (e: AbsException) {
+                error = e.userMessage("Couldn't sign in.")
+            } finally {
+                working = false
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -84,6 +137,8 @@ fun AbsSignInPage(
                     },
                     placeholder = "books.example.com",
                     keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                    onImeAction = ::submitProbe,
                 )
                 Text(
                     "The address you open Audiobookshelf with in your browser.",
@@ -94,20 +149,7 @@ fun AbsSignInPage(
                     Text(error.orEmpty(), Type.body, color = colors.accent)
                 }
                 Spacer(Modifier.height(12.dp))
-                SolidButton(if (working) "Checking…" else "Continue", onClick = {
-                    if (working) return@SolidButton
-                    working = true
-                    error = null
-                    scope.launch {
-                        try {
-                            probed = abs.probe(address)
-                        } catch (e: AbsException) {
-                            error = e.userMessage("Couldn't reach that server.")
-                        } finally {
-                            working = false
-                        }
-                    }
-                })
+                SolidButton(if (working) "Checking…" else "Continue", onClick = ::submitProbe)
             } else {
                 Row(
                     Modifier
@@ -145,6 +187,8 @@ fun AbsSignInPage(
                     },
                     placeholder = "username",
                     keyboardType = KeyboardType.Text,
+                    imeAction = ImeAction.Next,
+                    onImeAction = { focus.moveFocus(FocusDirection.Down) },
                 )
                 Spacer(Modifier.height(4.dp))
                 Text("Password", Type.body, color = colors.ink)
@@ -157,6 +201,8 @@ fun AbsSignInPage(
                     placeholder = "password",
                     keyboardType = KeyboardType.Password,
                     password = true,
+                    imeAction = ImeAction.Done,
+                    onImeAction = { submitSignIn(status) },
                 )
                 Text(
                     "Your password goes only to this server. Unabridged doesn’t keep it.",
@@ -167,22 +213,7 @@ fun AbsSignInPage(
                     Text(error.orEmpty(), Type.body, color = colors.accent)
                 }
                 Spacer(Modifier.height(12.dp))
-                SolidButton(if (working) "Signing in…" else "Sign in", onClick = {
-                    if (working) return@SolidButton
-                    working = true
-                    error = null
-                    scope.launch {
-                        try {
-                            abs.signIn(status.serverUrl, username.trim(), password)
-                            password = ""
-                            onDone()
-                        } catch (e: AbsException) {
-                            error = e.userMessage("Couldn't sign in.")
-                        } finally {
-                            working = false
-                        }
-                    }
-                })
+                SolidButton(if (working) "Signing in…" else "Sign in", onClick = { submitSignIn(status) })
             }
         }
     }
@@ -206,6 +237,8 @@ private fun InputField(
     placeholder: String,
     keyboardType: KeyboardType,
     password: Boolean = false,
+    imeAction: ImeAction = ImeAction.Done,
+    onImeAction: () -> Unit = {},
 ) {
     val colors = LocalPageColors.current
     BasicTextField(
@@ -219,6 +252,11 @@ private fun InputField(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = false,
             keyboardType = keyboardType,
+            imeAction = imeAction,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { onImeAction() },
+            onDone = { onImeAction() },
         ),
         modifier = Modifier
             .fillMaxWidth()

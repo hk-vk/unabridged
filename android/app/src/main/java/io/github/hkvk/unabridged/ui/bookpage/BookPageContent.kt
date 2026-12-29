@@ -100,7 +100,8 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
     val current = book.currentChapter()
     val shown = chaptersShown(book.chapters.size, current, allChapters)
     val facts = factsOf(book)
-    val series = book.details?.series?.firstOrNull()?.title
+    val summary = remember(book) { summaryParagraphsOf(book) }
+    val series = (book.details?.series ?: book.listing?.series).orEmpty().firstOrNull()?.title
     val list = key(book.id) { rememberLazyListState() }
     LazyColumn(
         Modifier.fillMaxSize().fadeUnderStatusBar(edges.top),
@@ -118,8 +119,8 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
         }
         item(key = "head") { Head(book, does.search) }
         item(key = "listen") { if (listing == null) NotYours(moment.buying, book.details?.included == true, does) else Listen(listing, moment, does) }
-        if (!book.details?.summary.isNullOrEmpty() || missing != null) {
-            item(key = "summary") { Part { Summary(book.details?.summary.orEmpty(), missing, does.tryAgain) } }
+        if (summary.isNotEmpty() || missing != null) {
+            item(key = "summary") { Part { Summary(summary, missing, does.tryAgain) } }
         }
         if (book.chapters.size > 1) {
             item(key = "chapters") { Part { Heading("Chapters") } }

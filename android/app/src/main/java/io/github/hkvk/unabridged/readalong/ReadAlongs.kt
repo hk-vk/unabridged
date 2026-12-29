@@ -7,6 +7,7 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDataSourceFactory
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.audiobookshelf.AbsManager
 import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
@@ -88,8 +89,17 @@ class ReadAlongs(
 ) {
     val choices = ReadingChoices(context)
 
-    // Opens files as the player does, so the times agree.
-    private val engine = ReadAlongEngine(context, scope, audioExtractors(), audible.quietDataSources(DefaultDataSource.Factory(context)))
+    // Opens files as the player does (including Audiobookshelf auth headers), so times and streams agree.
+    private val engine = ReadAlongEngine(
+        context,
+        scope,
+        audioExtractors(),
+        AbsDataSourceFactory(
+            audible.quietDataSources(DefaultDataSource.Factory(context)),
+            abs::authHeaderFor,
+            abs::refreshAuthHeaderFor,
+        ),
+    )
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
@@ -110,7 +120,12 @@ class ReadAlongs(
         val absItemId = if (isAbs) parseAbsBookId(book.id)?.second else null
         val streamed = (isAudible && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done) ||
             (isAbs && absDownloads[absItemId] !is AbsDownload.Done)
-        Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English.takeIf { !isAudible }, tries)
+        val absLang = if (isAbs && absItemId != null) {
+            val langName = abs.books.value?.find { it.itemId == absItemId }?.language
+            SpokenLanguage.entries.find { langName.orEmpty().contains(it.name, ignoreCase = true) }
+                ?: SpokenLanguage.English
+        } else null
+        Wanted(book, streamed, languages[book.id] ?: absLang ?: SpokenLanguage.English.takeIf { !isAudible }, tries)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
             wanted == null -> flowOf(GettingReady)
@@ -158,6 +173,10 @@ class ReadAlongs(
 
     fun downloadBook() {
         val id = playback.now.value?.book?.id ?: return
+        if (isAbsBookId(id)) {
+            parseAbsBookId(id)?.second?.let(abs::download)
+            return
+        }
         audible.library.books.value?.find { it.id == id }?.let(audible.downloads::start)
     }
 

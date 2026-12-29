@@ -34,8 +34,18 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
                 actions.play(book, bookmark.positionMs) { plays -> if (plays) stage.showPlayer() else stage.sheet.hide() }
             }
         },
-        remove = app.bookmarks::remove,
-        bringBack = app.bookmarks::put,
+        remove = { bookmark ->
+            app.bookmarks.remove(bookmark)
+            io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(bookmark.bookId)?.second?.let { itemId ->
+                app.abs.deleteBookmark(itemId, bookmark.positionMs)
+            }
+        },
+        bringBack = { bookmark ->
+            app.bookmarks.put(bookmark)
+            io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(bookmark.bookId)?.second?.let { itemId ->
+                app.abs.createBookmark(itemId, bookmark.positionMs, bookmark.chapter)
+            }
+        },
     )
     if (bookId == null) return AllBookmarksSheet(stage.sheet, saved, books, colors, does)
     val (here, elsewhere) = saved.partition { it.bookId == bookId }

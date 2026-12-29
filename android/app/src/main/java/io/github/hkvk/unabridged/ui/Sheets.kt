@@ -7,6 +7,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
+import io.github.hkvk.unabridged.book.chapterIndexAt
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
@@ -39,7 +40,7 @@ import io.github.hkvk.unabridged.ui.sheet.forSheet
 fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, actions: BookActions) {
     val state = stage.sheet
     val onTimerStarted = rememberTimerAlertAccess(app, state)
-    AskWhichPlace(state, app.audible.listening, app.playback, now?.book)
+    AskWhichPlace(state, app.audible.listening, app.absBooks, app.playback, now?.book)
     if (!state.visible) return
     val pageColors = LocalPageColors.current.forSheet()
     when (state.sheet) {
@@ -108,7 +109,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
-        Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, playing.book, colors)
+        Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, app.absBooks, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)
         Sheet.Sleep -> SleepSheet(state, playback, colors, onTimerStarted)
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
@@ -122,7 +123,12 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                     stage.player.go(READING)
                 }),
                 onAddBookmark = {
-                    app.bookmarks.add(playing.book, playback.positionMs)
+                    val posMs = playback.positionMs
+                    app.bookmarks.add(playing.book, posMs)
+                    io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(playing.book.id)?.second?.let { itemId ->
+                        val chapter = playing.book.chapters[playing.book.chapterIndexAt(posMs)].title
+                        app.abs.createBookmark(itemId, posMs, chapter)
+                    }
                     state.show(Sheet.Bookmarks)
                 },
                 onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },

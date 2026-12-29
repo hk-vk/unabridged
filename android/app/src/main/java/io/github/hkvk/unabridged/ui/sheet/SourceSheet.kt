@@ -48,9 +48,10 @@ fun SourceSheet(
             title = "All books",
             subtitle = if (total == 1) "1 book" else "$total books",
             selected = selectedSource == null,
-            badgeText = "A",
+            badgeText = null,
             badgeColor = colors.chosen,
             badgeInk = colors.onChosen,
+            iconRes = R.drawable.ic_library,
             colors = colors,
             onClick = {
                 onSelect(null)
@@ -63,9 +64,10 @@ fun SourceSheet(
                 title = "Audible",
                 subtitle = "$n ${if (n == 1) "book" else "books"}",
                 selected = selectedSource == BookSource.Audible,
-                badgeText = "A",
+                badgeText = null,
                 badgeColor = colors.chosen,
                 badgeInk = colors.onChosen,
+                iconRes = R.drawable.ic_headphones,
                 colors = colors,
                 onClick = {
                     onSelect(BookSource.Audible)

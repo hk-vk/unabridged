@@ -118,7 +118,7 @@ fun BookCard(
             )
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.text, maxLines = 1)
-                if (!onPhone) book.download?.let { Text(downloadNote(it), Type.time, color = colors.text.copy(alpha = 0.84f), maxLines = 1) }
+                if (!onPhone) listingDownloadNote(book)?.let { Text(it, Type.time, color = colors.text.copy(alpha = 0.84f), maxLines = 1) }
             }
         }
         val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
@@ -130,7 +130,7 @@ fun BookCard(
             val label = (if (playing) "Pause " else "Play ") + book.title
             PlayButton(playing, colors.button, colors.onButton, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
         }
-        if (!onPhone && book.audible?.downloadable == true) {
+        if (!onPhone && (book.audible?.downloadable == true || book.absBook != null)) {
             DownloadButton(book, actions, Modifier.align(Alignment.TopEnd).padding(12.dp))
         }
     }

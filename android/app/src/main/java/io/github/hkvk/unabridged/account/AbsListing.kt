@@ -32,30 +32,40 @@ internal fun absChaptersOrParts(
     title: String,
     durationMs: Long,
 ): List<Chapter> {
+    val maxChapterEnd = raw.maxOfOrNull { maxOf(it.startMs, it.endMs).toLong() } ?: 0L
+    val totalMs = maxOf(durationMs, maxChapterEnd)
     if (raw.isNotEmpty()) {
         return raw.mapIndexed { idx, c ->
+            val start = c.startMs.toLong()
+            val rawEnd = c.endMs.toLong()
+            val end = when {
+                rawEnd > start -> rawEnd
+                idx + 1 < raw.size && raw[idx + 1].startMs.toLong() > start -> raw[idx + 1].startMs.toLong()
+                else -> totalMs
+            }
             Chapter(
                 title = c.title.ifBlank { "Chapter ${idx + 1}" },
-                startMs = c.startMs.toLong(),
-                lengthMs = (c.endMs - c.startMs).toLong().coerceAtLeast(0L),
+                startMs = start,
+                lengthMs = (end - start).coerceAtLeast(0L),
             )
         }
     }
-    if (durationMs > PART_MS) {
-        val count = ((durationMs + PART_MS - 1) / PART_MS).toInt()
+    if (totalMs > PART_MS) {
+        val count = ((totalMs + PART_MS - 1) / PART_MS).toInt()
         return (0 until count).map { i ->
             val start = i * PART_MS
-            val len = (durationMs - start).coerceAtMost(PART_MS)
+            val len = (totalMs - start).coerceAtMost(PART_MS)
             Chapter("Part ${i + 1}", start, len)
         }
     }
-    return listOf(Chapter(title, 0, durationMs))
+    return listOf(Chapter(title, 0, totalMs))
 }
 
 /** Maps a streaming [AbsPlaySession] into a playable [Book] with multi-file [AudioPart]s and chapters. */
 fun AbsBook.playedFromStream(session: AbsPlaySession, coverColor: Int): Book {
     val parts = session.tracks.map { AudioPart(it.url, it.durationMs.toLong()) }
-    val totalMs = session.durationMs.toLong().coerceAtLeast(durationMs)
+    val partsTotal = parts.sumOf { it.lengthMs }
+    val totalMs = maxOf(session.durationMs.toLong(), partsTotal, durationMs)
     val chapList = absChaptersOrParts(session.chapters.ifEmpty { chapters }, title, totalMs)
     return Book(
         id = id,
@@ -76,7 +86,8 @@ fun AbsBook.playedFromParts(downloaded: List<io.github.hkvk.unabridged.audiobook
         val len = if (part.durationMs > 0L) part.durationMs else fallbackPartMs
         AudioPart(File(part.path).toURI().toString(), len)
     }
-    val chapList = absChaptersOrParts(chapters, title, durationMs)
+    val totalMs = parts.sumOf { it.lengthMs }.coerceAtLeast(durationMs)
+    val chapList = absChaptersOrParts(chapters, title, totalMs)
     return Book(
         id = id,
         title = title,

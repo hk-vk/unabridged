@@ -50,10 +50,22 @@ data class AbsBook(
     val itemId: String,
     val libraryId: String,
     val title: String,
+    val subtitle: String? = null,
     val author: String,
     val narrator: String,
     val series: List<AbsSeries>,
     val description: String?,
+    val descriptionPlain: String? = null,
+    val publishedYear: String? = null,
+    val publishedDate: String? = null,
+    val publisher: String? = null,
+    val language: String? = null,
+    val isbn: String? = null,
+    val catalogAsin: String? = null,
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val abridged: Boolean? = null,
+    val explicit: Boolean? = null,
     val durationMs: Long,
     val addedAt: Long,
     val updatedAt: Long,
@@ -61,6 +73,12 @@ data class AbsBook(
     val hasCover: Boolean,
     val podcast: Boolean,
     val hasEbook: Boolean,
+    val ebookFormat: String? = null,
+    val audioCodec: String? = null,
+    val audioBitRate: Int? = null,
+    val audioFormat: String? = null,
+    val numAudioFiles: Int? = null,
+    val chaptersChecked: Boolean = false,
     val chapters: List<AbsChapter>,
     /** Remote progress snapshot from `/api/me`, if any. */
     val positionMs: Long = 0,
@@ -70,11 +88,12 @@ data class AbsBook(
     val id: String get() = absBookId(serverUrl, itemId)
 }
 
-/** One downloaded audio file of an Audiobookshelf book with its exact duration. */
+/** One downloaded audio file of an Audiobookshelf book with its exact duration and size. */
 @Serializable
 data class AbsDownloadedPart(
     val path: String,
     val durationMs: Long,
+    val sizeBytes: Long = 0L,
 )
 
 /** Download state for one Audiobookshelf book on this device. */
@@ -82,7 +101,10 @@ sealed interface AbsDownload {
     data object Waiting : AbsDownload
     data class Running(val downloadedBytes: Long, val totalBytes: Long) : AbsDownload
     data object Paused : AbsDownload
-    data class Done(val parts: List<AbsDownloadedPart>) : AbsDownload
+    data class Done(val parts: List<AbsDownloadedPart>) : AbsDownload {
+        val totalBytes: Long
+            get() = parts.sumOf { if (it.sizeBytes > 0L) it.sizeBytes else java.io.File(it.path).length() }
+    }
     data class Failed(val message: String) : AbsDownload
 }
 

@@ -6,23 +6,34 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsClient
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsDownloadProgress
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsException
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsItem
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsMediaProgress
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsPlaySession
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsServerStatus
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSessionLocal
+import io.github.hkvk.unabridged.audiobookshelf.bridge.isSameServerOrigin
 import io.github.hkvk.unabridged.audiobookshelf.bridge.probeServer
 import io.github.hkvk.unabridged.audiobookshelf.bridge.restoreAbsClient
 import io.github.hkvk.unabridged.audiobookshelf.bridge.signInAbs
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,10 +41,11 @@ import kotlinx.serialization.json.Json
 private const val SECRET_FILENAME = "audiobookshelf.secret"
 private const val QUEUE_FILENAME = "abs_offline_sessions.json"
 private const val DOWNLOAD_DIR = "abs_downloads"
+private const val MAX_OFFLINE_QUEUE = 100
 
 /**
  * Coordinates the Audiobookshelf client, encrypted token vault, library list,
- * downloads, streaming sessions, and offline listening queue.
+ * downloads, streaming sessions, bookmarks, and offline listening queue.
  */
 class AbsManager(
     private val context: Context,
@@ -43,6 +55,7 @@ class AbsManager(
     private val json = Json { ignoreUnknownKeys = true }
     private val secretFile = AbsSecretFile(File(context.noBackupFilesDir, SECRET_FILENAME))
     private val queueFile = File(context.filesDir, QUEUE_FILENAME)
+    private val queueLock = Any()
     private val downloadsRoot = File(context.filesDir, DOWNLOAD_DIR)
 
     @Volatile
@@ -63,12 +76,23 @@ class AbsManager(
     private val _bookmarks = MutableStateFlow<Map<String, List<AbsBookmark>>>(emptyMap())
     val bookmarks: StateFlow<Map<String, List<AbsBookmark>>> = _bookmarks.asStateFlow()
 
-    private val downloadJobs = mutableMapOf<String, Job>()
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
 
     init {
         scope.launch(Dispatchers.IO) {
             restore()
         }
+    }
+
+    fun showNotice(message: String) {
+        _notice.value = message
+    }
+
+    fun clearNotice() {
+        _notice.value = null
     }
 
     private fun restore() {
@@ -85,25 +109,23 @@ class AbsManager(
             username = restored.username(),
             isHttp = restored.isHttp(),
         )
-        scanExistingDownloads(url)
+        scanExistingDownloads()
         refresh()
     }
 
-    /** Returns the current server URL and Bearer access token for Media3 headers. */
+    /** Returns the Authorization header if [url] matches the exact server origin. */
     fun authHeaderFor(url: String): Pair<String, String>? {
         val current = client ?: return null
-        val server = current.serverUrl()
-        if (!url.startsWith(server)) return null
+        if (!isSameServerOrigin(current.serverUrl(), url)) return null
         return "Authorization" to "Bearer ${current.accessToken()}"
     }
 
-    /** Refreshes the access token synchronously when Media3 hits HTTP 401. */
-    fun refreshAuthHeaderFor(url: String): Pair<String, String>? {
+    /** Refreshes the exact [failedToken] synchronously when Media3 hits HTTP 401. */
+    fun refreshAuthHeaderFor(url: String, failedToken: String): Pair<String, String>? {
         val current = client ?: return null
-        val server = current.serverUrl()
-        if (!url.startsWith(server)) return null
+        if (!isSameServerOrigin(current.serverUrl(), url)) return null
         return try {
-            val token = kotlinx.coroutines.runBlocking { current.refreshAuth() }
+            val token = kotlinx.coroutines.runBlocking { current.refreshAuth(failedToken) }
             "Authorization" to "Bearer $token"
         } catch (_: AbsException) {
             null
@@ -126,7 +148,7 @@ class AbsManager(
             username = signedIn.username(),
             isHttp = signedIn.isHttp(),
         )
-        scanExistingDownloads(url)
+        scanExistingDownloads()
         refreshNow()
     }
 
@@ -141,57 +163,65 @@ class AbsManager(
         _refreshing.value = true
         try {
             flushOfflineSessions(active)
-            val libs = active.libraries()
-            val state = active.userState()
+            val previousById = _books.value.orEmpty().associateBy { it.itemId }
+
+            val (libs, state) = coroutineScope {
+                val libsDeferred = async { active.libraries() }
+                val stateDeferred = async { active.userState() }
+                libsDeferred.await() to stateDeferred.await()
+            }
             val progressById = state.progress.associateBy { it.itemId }
             _bookmarks.value = state.bookmarks.groupBy { it.itemId }
 
-            val allItems = mutableListOf<AbsBook>()
-            val serverUrl = active.serverUrl()
-            for (lib in libs) {
-                val items = active.items(lib.id)
-                for (raw in items) {
-                    val item = if (raw.chapters.isEmpty()) {
-                        try {
-                            val expanded = active.item(raw.id)
-                            if (expanded.chapters.isNotEmpty()) expanded else raw
-                        } catch (_: AbsException) {
-                            raw
+            val rawItems = coroutineScope {
+                libs.map { lib -> async { active.items(lib.id) } }.awaitAll().flatten()
+            }
+
+            // Expand items that actually have missing chapters (and weren't already checked
+            // at the same updatedAtMs) with bounded concurrency.
+            val semaphore = Semaphore(6)
+            val expandedById = coroutineScope {
+                rawItems.mapNotNull { raw ->
+                    val prev = previousById[raw.id]
+                    val skip = raw.chapters.isNotEmpty() ||
+                        raw.numChapters == 0u ||
+                        (prev != null && prev.updatedAt == raw.updatedAtMs && prev.chaptersChecked)
+                    if (skip) null
+                    else async {
+                        semaphore.withPermit {
+                            raw.id to runCatching { active.item(raw.id) }.getOrNull()
                         }
-                    } else {
-                        raw
                     }
-                    val p = progressById[item.id]
-                    allItems.add(
-                        AbsBook(
-                            serverUrl = serverUrl,
-                            itemId = item.id,
-                            libraryId = item.libraryId,
-                            title = item.title,
-                            author = item.author,
-                            narrator = item.narrator,
-                            series = item.series,
-                            description = item.description,
-                            durationMs = item.durationMs.toLong(),
-                            addedAt = item.addedAtMs,
-                            updatedAt = item.updatedAtMs,
-                            sizeBytes = item.sizeBytes.toLong(),
-                            hasCover = item.hasCover,
-                            podcast = item.podcast,
-                            hasEbook = item.hasEbook,
-                            chapters = item.chapters,
-                            positionMs = p?.positionMs?.toLong() ?: 0L,
-                            finished = p?.finished ?: false,
-                            progressUpdatedAt = p?.updatedAtMs ?: 0L,
-                        ),
-                    )
+                }.awaitAll().mapNotNull { (id, full) -> full?.let { id to it } }.toMap()
+            }
+
+            val serverUrl = active.serverUrl()
+            val allItems = rawItems.map { raw ->
+                val full = expandedById[raw.id]
+                val prev = previousById[raw.id]
+                val p = progressById[raw.id]
+                if (full != null) {
+                    full.toAbsBook(serverUrl, p, expanded = true)
+                } else {
+                    val base = raw.toAbsBook(serverUrl, p, expanded = false)
+                    if (prev != null && prev.updatedAt == base.updatedAt && prev.chaptersChecked) {
+                        base.copy(
+                            chapters = base.chapters.ifEmpty { prev.chapters },
+                            chaptersChecked = true,
+                            audioCodec = base.audioCodec ?: prev.audioCodec,
+                            audioBitRate = base.audioBitRate ?: prev.audioBitRate,
+                            audioFormat = base.audioFormat ?: prev.audioFormat,
+                        )
+                    } else {
+                        base
+                    }
                 }
             }
             _books.value = allItems
             _account.update { acc ->
                 if (acc is AbsAccount.Connected) acc.copy(offline = false) else acc
             }
-        } catch (e: AbsException.Offline) {
+        } catch (_: AbsException.Offline) {
             _account.update { acc ->
                 if (acc is AbsAccount.Connected) acc.copy(offline = true) else acc
             }
@@ -199,6 +229,16 @@ class AbsManager(
             // Keep cached books visible if a refresh fails temporarily.
         } finally {
             _refreshing.value = false
+        }
+    }
+
+    /** Lightweight single-item remote progress check via `GET /api/me/progress/:id`. */
+    suspend fun itemProgress(itemId: String): AbsMediaProgress? = withContext(Dispatchers.IO) {
+        val active = client ?: return@withContext null
+        try {
+            active.itemProgress(itemId)
+        } catch (_: AbsException) {
+            null
         }
     }
 
@@ -212,12 +252,15 @@ class AbsManager(
         }
     }
 
-    /** Downloads and caches the cover for [itemId], returning its local [File] or null. */
+    /** Downloads and caches the cover for [itemId], refreshing if server metadata updated. */
     suspend fun coverFile(itemId: String, width: Int = 600): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "abs_covers").apply { mkdirs() }
         val file = File(dir, "$itemId.jpg")
-        if (file.isFile && file.length() > 0L) return@withContext file
-        val bytes = cover(itemId, width) ?: return@withContext null
+        val updatedAt = _books.value?.find { it.itemId == itemId }?.updatedAt ?: 0L
+        if (file.isFile && file.length() > 0L && updatedAt <= file.lastModified() + 5_000L) {
+            return@withContext file
+        }
+        val bytes = cover(itemId, width) ?: return@withContext file.takeIf { it.isFile && it.length() > 0L }
         if (bytes.isEmpty()) return@withContext null
         runCatching {
             val tmp = File(file.path + ".tmp")
@@ -234,23 +277,53 @@ class AbsManager(
         active.startPlay(itemId, device)
     }
 
-    /** Syncs playback position for an active streaming session. */
-    fun syncSession(sessionId: String, currentTimeMs: Long, timeListenedSecs: Long, durationMs: Long) {
+    /** Syncs playback position for an active streaming session, queuing offline if unreachable. */
+    fun syncSession(
+        itemId: String,
+        sessionId: String,
+        currentTimeMs: Long,
+        startTimeMs: Long,
+        timeListenedSecs: Long,
+        durationMs: Long,
+        startedAtMs: Long,
+    ) {
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                active.syncSession(sessionId, currentTimeMs.toULong(), timeListenedSecs.toULong(), durationMs.toULong())
+                active.syncSession(
+                    sessionId,
+                    currentTimeMs.toULong(),
+                    timeListenedSecs.toULong(),
+                    durationMs.toULong(),
+                )
             } catch (_: AbsException) {
+                enqueueSession(
+                    QueuedLocalSession(
+                        id = UUID.randomUUID().toString(),
+                        itemId = itemId,
+                        durationMs = durationMs,
+                        currentTimeMs = currentTimeMs,
+                        timeListenedSecs = timeListenedSecs,
+                        startTimeMs = startTimeMs,
+                        startedAtMs = startedAtMs,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
+                )
             }
         }
     }
 
-    /** Closes an active streaming session. */
+    /** Closes an active streaming session with final position and elapsed time. */
     fun closeSession(sessionId: String, currentTimeMs: Long, timeListenedSecs: Long, durationMs: Long) {
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                active.closeSession(sessionId, currentTimeMs.toULong(), timeListenedSecs.toULong(), durationMs.toULong())
+                active.closeSession(
+                    sessionId,
+                    currentTimeMs.toULong(),
+                    timeListenedSecs.toULong(),
+                    durationMs.toULong(),
+                )
             } catch (_: AbsException) {
             }
         }
@@ -288,21 +361,82 @@ class AbsManager(
         }
     }
 
-    /** Marks a book finished or not on the server. */
-    fun setFinished(itemId: String, positionMs: Long, durationMs: Long, finished: Boolean) {
+    /** Updates progress directly via `PATCH /api/me/progress/:id` (used when user chooses "Stay here"). */
+    fun setProgress(itemId: String, positionMs: Long, durationMs: Long) {
         val active = client ?: return
         _books.update { list ->
-            list?.map { if (it.itemId == itemId) it.copy(finished = finished, positionMs = if (finished) 0L else positionMs, progressUpdatedAt = System.currentTimeMillis()) else it }
+            list?.map {
+                if (it.itemId == itemId) it.copy(positionMs = positionMs, progressUpdatedAt = System.currentTimeMillis())
+                else it
+            }
         }
         scope.launch(Dispatchers.IO) {
             try {
-                active.setProgress(itemId, positionMs.toULong(), durationMs.toULong(), finished)
+                active.setProgress(itemId, positionMs.toULong(), durationMs.toULong(), false)
             } catch (_: AbsException) {
             }
         }
     }
 
-    /** Downloads every audio file of [itemId], respecting Wi-Fi-only settings. */
+    /** Marks a book finished or not on the server. */
+    fun setFinished(itemId: String, positionMs: Long, durationMs: Long, finished: Boolean) {
+        val active = client ?: return
+        _books.update { list ->
+            list?.map {
+                if (it.itemId == itemId) {
+                    it.copy(
+                        finished = finished,
+                        positionMs = if (finished) 0L else positionMs,
+                        progressUpdatedAt = System.currentTimeMillis(),
+                    )
+                } else it
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                active.setProgress(itemId, positionMs.toULong(), durationMs.toULong(), finished)
+            } catch (_: AbsException) {
+                if (finished) {
+                    enqueueSession(
+                        QueuedLocalSession(
+                            id = UUID.randomUUID().toString(),
+                            itemId = itemId,
+                            durationMs = durationMs,
+                            currentTimeMs = durationMs,
+                            timeListenedSecs = 0L,
+                            startTimeMs = positionMs,
+                            startedAtMs = System.currentTimeMillis(),
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Mirrors a new bookmark to the Audiobookshelf server (best-effort). */
+    fun createBookmark(itemId: String, timeMs: Long, title: String) {
+        val active = client ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                active.createBookmark(itemId, timeMs.toULong(), title)
+            } catch (_: AbsException) {
+            }
+        }
+    }
+
+    /** Mirrors a bookmark deletion to the Audiobookshelf server (best-effort). */
+    fun deleteBookmark(itemId: String, timeMs: Long) {
+        val active = client ?: return
+        scope.launch(Dispatchers.IO) {
+            try {
+                active.deleteBookmark(itemId, timeMs.toULong())
+            } catch (_: AbsException) {
+            }
+        }
+    }
+
+    /** Downloads every audio file of [itemId], respecting Wi-Fi-only settings and streaming live progress. */
     fun download(itemId: String) {
         val active = client ?: return
         if (downloadJobs[itemId]?.isActive == true) return
@@ -314,27 +448,59 @@ class AbsManager(
             _downloads.update { it + (itemId to AbsDownload.Waiting) }
             try {
                 val full = active.item(itemId)
+                val files = full.audioFiles.sortedBy { it.index }
+                if (files.isEmpty()) {
+                    _downloads.update { it + (itemId to AbsDownload.Failed("Server returned no audio files.")) }
+                    return@launch
+                }
                 val dir = File(downloadsRoot, itemId).apply { mkdirs() }
-                val total = full.audioFiles.sumOf { it.sizeBytes.toLong() }.coerceAtLeast(1L)
+                val total = files.sumOf { it.sizeBytes.toLong() }.coerceAtLeast(1L)
                 var doneBytes = 0L
                 val savedParts = mutableListOf<AbsDownloadedPart>()
-                for (audioFile in full.audioFiles) {
-                    val safeName = audioFile.filename.ifEmpty { "part_${audioFile.index}.audio" }.replace("/", "_")
+                for ((idx, audioFile) in files.withIndex()) {
+                    val baseName = audioFile.filename
+                        .ifEmpty { "part_%03d.audio".format(idx) }
+                        .replace("/", "_")
+                        .replace("\\", "_")
+                    val safeName = "%03d_%s".format(idx, baseName)
                     val target = File(dir, safeName)
-                    _downloads.update { it + (itemId to AbsDownload.Running(doneBytes, total)) }
-                    val ev = active.downloadFile(itemId, audioFile.ino, target.absolutePath)
+                    val baseDone = doneBytes
+                    _downloads.update { it + (itemId to AbsDownload.Running(baseDone, total)) }
+                    val progress = object : AbsDownloadProgress {
+                        override fun onProgress(downloadedBytes: ULong, totalBytes: ULong) {
+                            val current = baseDone + downloadedBytes.toLong()
+                            val expected = maxOf(total, baseDone + totalBytes.toLong(), current)
+                            _downloads.update { it + (itemId to AbsDownload.Running(current, expected)) }
+                        }
+                    }
+                    val ev = active.downloadFileWithProgress(itemId, audioFile.ino, target.absolutePath, progress)
                     doneBytes += ev.downloadedBytes.toLong()
-                    savedParts.add(AbsDownloadedPart(target.absolutePath, audioFile.durationMs.toLong()))
+                    savedParts.add(
+                        AbsDownloadedPart(
+                            path = target.absolutePath,
+                            durationMs = audioFile.durationMs.toLong(),
+                            sizeBytes = ev.downloadedBytes.toLong(),
+                        ),
+                    )
                 }
                 val manifest = File(dir, "parts.json")
                 val tmp = File(dir, "parts.json.tmp")
                 tmp.writeText(json.encodeToString(savedParts))
                 tmp.renameTo(manifest)
+                if (full.chapters.isNotEmpty()) {
+                    _books.update { list ->
+                        list?.map { b ->
+                            if (b.itemId == itemId) b.copy(chapters = full.chapters, chaptersChecked = true) else b
+                        }
+                    }
+                }
                 _downloads.update { it + (itemId to AbsDownload.Done(savedParts)) }
-            } catch (_: kotlinx.coroutines.CancellationException) {
+            } catch (_: CancellationException) {
                 _downloads.update { it + (itemId to AbsDownload.Paused) }
             } catch (e: AbsException) {
                 _downloads.update { it + (itemId to AbsDownload.Failed(e.message ?: "Download failed")) }
+            } finally {
+                downloadJobs.remove(itemId)
             }
         }
         downloadJobs[itemId] = job
@@ -376,28 +542,24 @@ class AbsManager(
         }
     }
 
-    private fun scanExistingDownloads(serverUrl: String) {
+    private fun scanExistingDownloads() {
         val dirs = downloadsRoot.listFiles()?.filter { it.isDirectory } ?: return
         val found = mutableMapOf<String, AbsDownload>()
         for (dir in dirs) {
             val manifest = File(dir, "parts.json")
-            val parts = if (manifest.isFile) {
-                runCatching { json.decodeFromString<List<AbsDownloadedPart>>(manifest.readText()) }
-                    .getOrNull()
-                    ?.filter { File(it.path).isFile }
-            } else {
-                null
-            }
-            if (!parts.isNullOrEmpty()) {
-                found[dir.name] = AbsDownload.Done(parts)
-            } else {
-                val files = dir.listFiles()
-                    ?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".json") && !it.name.endsWith(".tmp") }
-                    ?.sortedBy { it.name }
-                    ?: continue
-                if (files.isNotEmpty()) {
-                    found[dir.name] = AbsDownload.Done(files.map { AbsDownloadedPart(it.absolutePath, 0L) })
+            if (manifest.isFile) {
+                val parsed = runCatching { json.decodeFromString<List<AbsDownloadedPart>>(manifest.readText()) }.getOrNull()
+                if (!parsed.isNullOrEmpty() && parsed.all { File(it.path).isFile }) {
+                    found[dir.name] = AbsDownload.Done(parsed)
+                    continue
                 }
+            }
+            // Partial files without a completed parts.json manifest are resumable Paused downloads, never Done.
+            val hasPartial = dir.listFiles()
+                ?.any { it.isFile && it.length() > 0L && !it.name.endsWith(".json") && !it.name.endsWith(".tmp") }
+                ?: false
+            if (hasPartial) {
+                found[dir.name] = AbsDownload.Paused
             }
         }
         if (found.isNotEmpty()) {
@@ -412,15 +574,19 @@ class AbsManager(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
 
-    private fun loadQueue(): List<QueuedLocalSession> = try {
+    private fun loadQueueLocked(): List<QueuedLocalSession> = try {
         if (!queueFile.exists()) emptyList()
         else json.decodeFromString<List<QueuedLocalSession>>(queueFile.readText())
     } catch (_: Exception) {
         emptyList()
     }
 
-    private fun saveQueue(list: List<QueuedLocalSession>) {
+    private fun saveQueueLocked(list: List<QueuedLocalSession>) {
         runCatching {
+            if (list.isEmpty()) {
+                queueFile.delete()
+                return
+            }
             val tmp = File(queueFile.path + ".tmp")
             tmp.writeText(json.encodeToString(list))
             tmp.renameTo(queueFile)
@@ -428,21 +594,43 @@ class AbsManager(
     }
 
     private fun enqueueSession(entry: QueuedLocalSession) {
-        saveQueue(loadQueue() + entry)
+        synchronized(queueLock) {
+            val queue = loadQueueLocked().toMutableList()
+            val idx = queue.indexOfLast { it.itemId == entry.itemId }
+            if (idx >= 0) {
+                val existing = queue[idx]
+                queue[idx] = existing.copy(
+                    currentTimeMs = entry.currentTimeMs,
+                    timeListenedSecs = existing.timeListenedSecs + entry.timeListenedSecs,
+                    updatedAtMs = entry.updatedAtMs,
+                    durationMs = if (entry.durationMs > 0L) entry.durationMs else existing.durationMs,
+                )
+            } else {
+                queue.add(entry)
+            }
+            while (queue.size > MAX_OFFLINE_QUEUE) {
+                queue.removeAt(0)
+            }
+            saveQueueLocked(queue)
+        }
     }
 
     private suspend fun flushOfflineSessions(active: AbsClient) {
-        val queue = loadQueue()
+        val queue = synchronized(queueLock) { loadQueueLocked() }
         if (queue.isEmpty()) return
         val remaining = mutableListOf<QueuedLocalSession>()
         for (entry in queue) {
             try {
                 active.reportLocalSession(entry.toBridge())
+            } catch (e: AbsException.Http) {
+                val status = e.status.toInt()
+                val permanentClientError = status in 400..499 && status != 401 && status != 408 && status != 429
+                if (!permanentClientError) remaining.add(entry)
             } catch (_: AbsException) {
                 remaining.add(entry)
             }
         }
-        saveQueue(remaining)
+        synchronized(queueLock) { saveQueueLocked(remaining) }
     }
 
     private fun QueuedLocalSession.toBridge() = AbsSessionLocal(
@@ -455,4 +643,47 @@ class AbsManager(
         startedAtMs = startedAtMs,
         updatedAtMs = updatedAtMs,
     )
+
+    private fun AbsItem.toAbsBook(serverUrl: String, p: AbsMediaProgress?, expanded: Boolean): AbsBook {
+        val firstAudio = audioFiles.firstOrNull()
+        return AbsBook(
+            serverUrl = serverUrl,
+            itemId = id,
+            libraryId = libraryId,
+            title = title,
+            subtitle = subtitle,
+            author = author,
+            narrator = narrator,
+            series = series,
+            description = description,
+            descriptionPlain = descriptionPlain,
+            publishedYear = publishedYear,
+            publishedDate = publishedDate,
+            publisher = publisher,
+            language = language,
+            isbn = isbn,
+            catalogAsin = asin,
+            genres = genres,
+            tags = tags,
+            abridged = abridged,
+            explicit = explicit,
+            durationMs = durationMs.toLong(),
+            addedAt = addedAtMs,
+            updatedAt = updatedAtMs,
+            sizeBytes = sizeBytes.toLong(),
+            hasCover = hasCover,
+            podcast = podcast,
+            hasEbook = hasEbook,
+            ebookFormat = ebookFormat,
+            audioCodec = firstAudio?.codec,
+            audioBitRate = firstAudio?.bitRate?.toInt(),
+            audioFormat = firstAudio?.format,
+            numAudioFiles = numAudioFiles?.toInt() ?: audioFiles.size.takeIf { it > 0 },
+            chaptersChecked = expanded || chapters.isNotEmpty() || numChapters == 0u,
+            chapters = chapters,
+            positionMs = p?.positionMs?.toLong() ?: 0L,
+            finished = p?.finished ?: false,
+            progressUpdatedAt = p?.updatedAtMs ?: 0L,
+        )
+    }
 }

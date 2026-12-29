@@ -100,7 +100,8 @@ fun Pages(
     }
     val absOfflineHost = (absAccount as? AbsAccount.Connected)?.takeIf { it.offline }?.host
         ?.takeIf { sourceFilter == null || sourceFilter == BookSource.Audiobookshelf }
-    val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing)
+    val absBooks by app.abs.books.collectAsStateWithLifecycle()
+    val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing, absAccount, absBooks)
     val showsRefresh = rememberTakingLong(refreshing && fullShelf.books.isNotEmpty())
     val cards = rememberPagerState { shelf.cards.size }
 
