@@ -8,7 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.playback.Playback
@@ -62,13 +64,18 @@ fun BackSteps(stage: Stage) {
     FollowBack(stage.sheet.isUp, stage.sheet::leanBack, { stage.sheet.hide() }, stage.sheet::stay)
 }
 
-/** Dark icons on a light page, and light ones on a dark page. The player follows the page. */
+/** Dark icons on a light page, and light ones on a dark page or over a dark cover. */
 @Composable
-fun SystemBars(dark: Boolean) {
+fun SystemBars(dark: Boolean, stage: Stage) {
     val window = LocalActivity.current?.window ?: return
+    val overCover by remember(stage) {
+        derivedStateOf { with(stage.player) { coverIsDark && open > 0.95f && reading < 0.5f } && !stage.settings.isOpen }
+    }
+    // Read out here: a read inside the effect wouldn't run it again when the player opens.
+    val darkClock = !dark && !overCover
     SideEffect {
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !dark
+            isAppearanceLightStatusBars = darkClock
             isAppearanceLightNavigationBars = !dark
         }
     }

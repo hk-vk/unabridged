@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -25,8 +26,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.unit.IntOffset
@@ -36,6 +35,7 @@ import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.roundToIntSize
 import androidx.compose.ui.util.lerp
 import io.github.hkvk.unabridged.book.Book
+import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.toOklch
 import io.github.hkvk.unabridged.ui.kit.LARGE_COVER
 import io.github.hkvk.unabridged.ui.kit.SMALL_COVER
@@ -45,27 +45,28 @@ import kotlin.math.roundToInt
 
 /** One cover that is the small icon in the dock, the wide one in the player and the small square in read along. */
 @Composable
-fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, onDark: Boolean, docked: () -> Rect) {
+fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, colors: BookColors, docked: () -> Rect) {
     val isOpen by remember(motion) { derivedStateOf { motion.open > 0f } }
-    val showsGlow by remember(motion, layout.sideBySide, onDark) {
-        derivedStateOf { onDark && !layout.sideBySide && motion.open > 0f && motion.reading < 1f }
+    val showsGlow by remember(motion, layout.sideBySide) {
+        derivedStateOf { !layout.sideBySide && motion.open > 0f && motion.reading < 1f }
     }
     // While docked the cover is only an icon, so reuse the small thumbnail until the player opens.
     val small = rememberCover(book.id, SMALL_COVER)
     val large = if (isOpen) rememberCover(book.id, LARGE_COVER) else null
     val cover = large ?: small
-    // A dark cover that faded into a light page would turn milky.
-    val isPicture = remember(small, onDark) { !onDark && small != null && small.isDarkBelow() }
-    val shadow = remember { android.graphics.Paint() }
+    // The icons over it are light on a dark cover, whatever the page is.
+    LaunchedEffect(small) { motion.coverIsDark = small?.isDarkAbove() == true }
     if (showsGlow) {
-        val colors = rememberGlow(book.id)
+        val glow = rememberGlow(book.id)
+        // Half seen through, a dark cover would be grey on a light page.
+        val strength = if (colors.dark) 0.75f else 1f
         val glowHeight = (layout.cover.bottom * 0.83f).coerceAtLeast(1f)
         Canvas(
             Modifier.fillMaxWidth().height(glowHeight.dp)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
         ) {
-            val alpha = motion.open * (0.75f - motion.reading * 0.75f)
-            if (colors != null && alpha > 0f) drawGlowBehind(colors, alpha)
+            val alpha = motion.open * strength * (1 - motion.reading)
+            if (glow != null && alpha > 0f) drawGlowBehind(glow, alpha)
         }
     }
     val layerPaint = remember { Paint() }
@@ -74,17 +75,6 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, onDark: 
         if (cover == null) return@Canvas
         val open = motion.open
         val reading = motion.reading
-        if (isPicture) {
-            // Beside the controls the words come up over it, so it stays where it is.
-            val beside = layout.sideBySide
-            val at = lerp(lerp(dockedCover(docked()), layout.picture, open), if (beside) layout.picture else layout.readingCover, reading).inPx(density)
-            val corner = lerp(lerp(at.width / 4, PICTURE_CORNER * density, open), (if (beside) PICTURE_CORNER else 10f) * density, reading)
-            drawShadow(shadow, at, corner, open * (1 - reading))
-            clip.reset()
-            clip.addRoundRect(RoundRect(at, CornerRadius(corner)))
-            clipPath(clip) { drawCropped(cover, at) }
-            return@Canvas
-        }
         val at = lerp(lerp(dockedCover(docked()), layout.cover, open), layout.readingCover, reading).inPx(density)
         val corner = lerp((1 - open) * at.width / 4, if (layout.sideBySide) 0f else 10 * density, reading)
         clip.reset()
@@ -97,9 +87,9 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, onDark: 
         } else {
             val edge = Color.Black.copy(alpha = edgeAlpha)
             val fade = if (layout.sideBySide) {
-                Brush.horizontalGradient(0f to Color.Black, 0.7f to Color.Black, 1f to edge, startX = at.left, endX = at.right)
+                Brush.horizontalGradient(0f to Color.Black, *melting(0.7f, edgeAlpha, colors.dark), startX = at.left, endX = at.right)
             } else {
-                Brush.verticalGradient(0f to edge, 0.14f to Color.Black, 0.66f to Color.Black, 1f to edge, startY = at.top, endY = at.bottom)
+                Brush.verticalGradient(0f to edge, 0.14f to Color.Black, *melting(0.66f, edgeAlpha, colors.dark), startY = at.top, endY = at.bottom)
             }
             // Keep the saveLayer size steady and inside the viewport so Skia reuses one scratch surface per animation.
             val fullCover = layout.cover.inPx(density)
@@ -110,35 +100,43 @@ fun PlayerCover(book: Book, motion: PlayerMotion, layout: PlayerLayout, onDark: 
             val layerBounds = Rect(left, top, left + w, top + h)
             drawContext.canvas.withSaveLayer(layerBounds, layerPaint) {
                 clipPath(clip) { drawCropped(cover, at) }
+                if (!colors.dark) {
+                    val none = colors.melt.copy(alpha = 0f)
+                    val most = colors.melt.copy(alpha = MELT * (1 - edgeAlpha))
+                    val melt = if (layout.sideBySide) Brush.horizontalGradient(0.6f to none, 0.88f to most, startX = at.left, endX = at.right)
+                    else Brush.verticalGradient(0.56f to none, 0.87f to most, startY = at.top, endY = at.bottom)
+                    drawRect(melt, at.topLeft, at.size, blendMode = BlendMode.SrcAtop)
+                }
                 drawRect(fade, at.topLeft, at.size, blendMode = BlendMode.DstIn)
             }
         }
     }
 }
 
-private const val PICTURE_CORNER = 22f
+/** How much of the book's colour the cover takes on before it is gone. */
+private const val MELT = 0.6f
 
-/** Below this a cover's lower part is dark, on Oklch's scale. */
-private const val DARK_BELOW = 0.45f
+/** Below this a cover is dark, on Oklch's scale. */
+private const val DARK_BELOW = 0.5f
 
-/** Whether the part that would fade into the page is dark. */
-private fun ImageBitmap.isDarkBelow(): Boolean {
-    val from = height * 3 / 4
-    val pixels = toPixelMap(startY = from, height = height - from)
+/** Where the cover fades, from all of it at [from] to [least] at its edge. On a light page a straight line shows as a band. */
+private fun melting(from: Float, least: Float, onDark: Boolean): Array<Pair<Float, Color>> {
+    val shares = if (onDark) listOf(1f, 0f) else listOf(1f, 0.86f, 0.5f, 0.15f, 0f)
+    return Array(shares.size) {
+        lerp(from, 1f, it / (shares.size - 1f)) to Color.Black.copy(alpha = lerp(least, 1f, shares[it]))
+    }
+}
+
+/** Whether the part behind the clock and the icons is dark. */
+private fun ImageBitmap.isDarkAbove(): Boolean {
+    val pixels = toPixelMap(height = (height / 6).coerceAtLeast(1))
     var sum = 0f
     var count = 0
-    for (y in 0 until pixels.height step 8) for (x in 0 until pixels.width step 8) {
+    for (y in 0 until pixels.height step 4) for (x in 0 until pixels.width step 8) {
         sum += pixels[x, y].toOklch().lightness
         count++
     }
     return count > 0 && sum / count < DARK_BELOW
-}
-
-private fun DrawScope.drawShadow(paint: android.graphics.Paint, under: Rect, corner: Float, strength: Float) {
-    if (strength <= 0f) return
-    paint.color = android.graphics.Color.TRANSPARENT
-    paint.setShadowLayer(18 * density, 0f, 10 * density, Color.Black.copy(alpha = 0.3f * strength).toArgb())
-    drawContext.canvas.nativeCanvas.drawRoundRect(under.left, under.top, under.right, under.bottom, corner, corner, paint)
 }
 
 /** The cover's own colours in the strip above it. They fade out well before the controls. */

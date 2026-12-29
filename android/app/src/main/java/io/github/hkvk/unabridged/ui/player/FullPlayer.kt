@@ -129,10 +129,16 @@ private fun GraphicsLayerScope.hop(reading: Float, shift: Float) {
 @Composable
 private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, colors: BookColors, sheet: SheetState) {
     val color = colors.onField
-    // Keeps the icons and the clock clear of the cover.
-    val shade = if (colors.dark) Color.Black.copy(alpha = 0.42f) else colors.field.copy(alpha = 0.8f)
+    // Over a dark cover the icons are light on any page. Beside the controls only the first is over the cover.
+    val overDark = colors.dark || motion.coverIsDark
+    val onCover = if (overDark) Color.White else color
+    val shade = when {
+        colors.dark || overDark && !layout.sideBySide -> Color.Black.copy(alpha = 0.42f)
+        layout.sideBySide -> Color.Transparent
+        else -> colors.field.copy(alpha = 0.5f)
+    }
     Box(
-        Modifier.fillMaxWidth().height((layout.iconsTop + if (colors.dark) 88f else ICONS_ROOM).dp)
+        Modifier.fillMaxWidth().height((layout.iconsTop + 88).dp)
             .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) }
             .drawBehind {
                 drawRect(Brush.verticalGradient(listOf(shade, shade.copy(alpha = 0f))), size = Size(size.width, size.height))
@@ -140,8 +146,8 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, colors: BookCol
     ) {
         if (motion.stage != READING) {
             Row(Modifier.offset(y = layout.iconsTop.dp).padding(horizontal = 9.dp).fillMaxWidth(), Arrangement.SpaceBetween) {
-                IconButton(R.drawable.ic_chevron_down, "Close player", color, { motion.go(DOCKED) }, iconSize = 21.dp)
-                IconButton(R.drawable.ic_more, "More", color, { sheet.show(Sheet.More) }, iconSize = 21.dp)
+                IconButton(R.drawable.ic_chevron_down, "Close player", if (colors.dark) color else onCover, { motion.go(DOCKED) }, iconSize = 21.dp)
+                IconButton(R.drawable.ic_more, "More", if (colors.dark || layout.sideBySide) color else onCover, { sheet.show(Sheet.More) }, iconSize = 21.dp)
             }
         }
     }

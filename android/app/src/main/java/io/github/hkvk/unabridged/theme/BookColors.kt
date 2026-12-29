@@ -36,6 +36,8 @@ data class BookColors(
     /** Sheets and the read-along panel: one shade lighter than the background. */
     val panel: Color = lerp(field, Color.White, 0.08f),
     val dark: Boolean = true,
+    /** What a cover turns on its way into a light background. Straight from black to pale would be grey. */
+    val melt: Color = Color.Transparent,
 ) {
     private val tint = if (dark) Color.White else onField
 
@@ -86,6 +88,7 @@ data class BookColors(
         onLight = inLight(0.97f, 0.2f),
         panel = inLight(0.92f, 0.52f),
         dark = false,
+        melt = inLight(0.66f, 1.3f),
     )
 
     companion object {

@@ -25,6 +25,9 @@ class PlayerMotion(scope: CoroutineScope) {
     /** Whether read along shows a search instead of the text. */
     var searching by mutableStateOf(false)
 
+    /** Whether the cover is dark at the top, where the clock and the icons are. */
+    var coverIsDark by mutableStateOf(false)
+
     private var reach = DOCKED..PLAYER
 
     /** 0 in the dock, 1 as the full player. */

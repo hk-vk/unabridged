@@ -116,7 +116,7 @@ fun NowPlayingScreen(
                     onDragStopped = { if (motion.release(it)) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
                 ),
         ) {
-            PlayerCover(now.book, motion, layout, onDark, docked)
+            PlayerCover(now.book, motion, layout, full, docked)
             if (showsMini) MiniPlayer(now, playback, small, docked, shrunk, motion)
             if (showsFull || fullIsBuilt) {
                 Box(Modifier.placedWhile { showsFull }) {

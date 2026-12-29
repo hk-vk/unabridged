@@ -107,7 +107,7 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
         LocalPlainSurfaces provides rememberPlainSurfaces(),
     ) {
         Screen(app, stage)
-        SystemBars(dark)
+        SystemBars(dark, stage)
     }
 }
 

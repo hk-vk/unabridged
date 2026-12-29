@@ -23,17 +23,6 @@ class PlayerLayoutTest {
     }
 
     @Test
-    fun `a picture of the cover stays clear of the icons and the title`() {
-        for ((width, height) in listOf(320f to 568f, 360f to 790f, 412f to 915f, 800f to 1280f, 800f to 360f)) {
-            val it = layout(width, height)
-            val picture = it.picture
-            assertEquals(picture.width, picture.height, 0.01f)
-            assertTrue("$width x $height: $picture", picture.width >= 90f && picture.top >= it.iconsTop + 47.9f && picture.left >= 0f)
-            if (it.sideBySide) assertTrue(picture.right < it.left) else assertTrue(picture.bottom < it.titleTop)
-        }
-    }
-
-    @Test
     fun `a phone on its side puts the cover beside the controls`() {
         assertTrue(layout(800f, 360f).sideBySide)
         assertFalse(layout(360f, 790f).sideBySide)

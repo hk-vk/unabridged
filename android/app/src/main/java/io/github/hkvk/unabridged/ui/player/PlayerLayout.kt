@@ -38,15 +38,6 @@ data class PlayerLayout(
     /** What the title leaves free for the button beside it, where it had to move up next to one. */
     val besideTitle: Float get() = if (sideBySide && titleTop < iconsTop + ICONS_ROOM) 36f else 0f
 
-    /** The cover as a picture of its own, between the icons and the title or beside them. */
-    val picture: Rect
-        get() {
-            val top = iconsTop + ICONS_ROOM
-            val bottom = if (sideBySide) cover.bottom - 24 else titleTop - 18
-            val size = minOf(bottom - top, if (sideBySide) cover.width - 48 else width).coerceAtLeast(0f)
-            return Rect(Offset(cover.center.x - size / 2, (top + bottom - size) / 2), Size(size, size))
-        }
-
     /** Whether lines of text fit. */
     val canRead: Boolean get() = panelWidth >= NARROWEST_TEXT
 }
