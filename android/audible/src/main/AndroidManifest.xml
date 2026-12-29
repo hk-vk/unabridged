@@ -18,6 +18,10 @@
             android:exported="false"
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <receiver
+            android:name=".SignInTap"
+            android:exported="false" />
+
         <service
             android:name=".DownloadJob"
             android:exported="false"
