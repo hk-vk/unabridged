@@ -5,14 +5,16 @@
 //! digits from SHA-256 of server URL + item id) so the library, shelves,
 //! search, bookmarks, player, and read along treat it like any other book.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use audiobookshelf::{
-    AbsChapter, AbsClient, AbsItem, AbsPlaySession, AbsSeries, AbsServerStatus, AbsSessionLocal,
-    AbsVault, AbsVaultError, probe_server, restore_abs_client, sign_in_abs,
+    AbsChapter, AbsClient, AbsDownloadProgress, AbsItem, AbsPlaySession, AbsSeries,
+    AbsServerStatus, AbsSessionLocal, AbsVault, AbsVaultError, block_on as abs_block_on,
+    probe_server, restore_abs_client, sign_in_abs, spawn as abs_spawn,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +24,15 @@ const PREFIX: &str = "ABS00";
 /// bookmarks so they stay intact when signing in or out of Audible.
 pub(crate) const ABS_ACCOUNT_KEY: &str =
     "1111111111111111111111111111111111111111111111111111111111111111";
+
+/// How many streamed Audiobookshelf books keep their disk cache.
+const KEEP_STREAM_BOOKS: usize = 5;
+/// Block size for HTTP Range fetches and in-memory LRU cache (1 MiB).
+const STREAM_BLOCK_SIZE: u64 = 1024 * 1024;
+/// Number of 1 MiB blocks kept hot in RAM per open stream.
+const STREAM_LRU_BLOCKS: usize = 8;
+/// Chunk size for Read Along prefetching (512 KiB).
+const PREFETCH_CHUNK_SIZE: u64 = 512 * 1024;
 
 /// True when `asin` belongs to an Audiobookshelf server book.
 pub fn is_abs(asin: &audible::Asin) -> bool {
@@ -48,6 +59,25 @@ pub struct AbsConnection {
     pub offline: bool,
 }
 
+/// Rich Audiobookshelf-specific metadata surfaced on the book detail page.
+#[derive(Clone, Debug)]
+pub struct AbsBookMeta {
+    pub language: Option<String>,
+    pub genres: Vec<String>,
+    pub tags: Vec<String>,
+    pub isbn: Option<String>,
+    pub catalog_asin: Option<String>,
+    pub abridged: Option<bool>,
+    pub explicit: Option<bool>,
+    pub size_bytes: u64,
+    pub has_ebook: bool,
+    pub ebook_format: Option<String>,
+    pub audio_codec: Option<String>,
+    pub audio_bit_rate: Option<u32>,
+    pub audio_format: Option<String>,
+    pub num_audio_files: Option<u32>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct CachedSeries {
     name: String,
@@ -71,15 +101,37 @@ struct AbsBookRecord {
     #[serde(default)]
     pub subtitle: Option<String>,
     pub author: String,
+    #[serde(default)]
+    pub authors: Vec<String>,
     pub narrator: String,
+    #[serde(default)]
+    pub narrators: Vec<String>,
     #[serde(default)]
     pub series: Vec<CachedSeries>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
+    pub description_plain: Option<String>,
+    #[serde(default)]
     pub published_year: Option<String>,
     #[serde(default)]
+    pub published_date: Option<String>,
+    #[serde(default)]
     pub publisher: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub isbn: Option<String>,
+    #[serde(default)]
+    pub catalog_asin: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub abridged: Option<bool>,
+    #[serde(default)]
+    pub explicit: Option<bool>,
     pub duration_ms: u64,
     pub added_at_ms: i64,
     pub updated_at_ms: i64,
@@ -87,6 +139,20 @@ struct AbsBookRecord {
     pub has_cover: bool,
     #[serde(default)]
     pub podcast: bool,
+    #[serde(default)]
+    pub has_ebook: bool,
+    #[serde(default)]
+    pub ebook_format: Option<String>,
+    #[serde(default)]
+    pub audio_codec: Option<String>,
+    #[serde(default)]
+    pub audio_bit_rate: Option<u32>,
+    #[serde(default)]
+    pub audio_format: Option<String>,
+    #[serde(default)]
+    pub num_audio_files: Option<u32>,
+    #[serde(default)]
+    pub chapters_checked: bool,
     #[serde(default)]
     pub chapters: Vec<CachedChapter>,
     #[serde(default)]
@@ -107,6 +173,12 @@ struct QueuedOfflineSession {
     start_time_ms: u64,
     started_at_ms: i64,
     updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveSession {
+    session_id: String,
+    last_sync_at: std::time::Instant,
 }
 
 /// File-backed token vault stored under the app's private support directory
@@ -172,11 +244,12 @@ struct State {
     offline: bool,
     books: Vec<AbsBookRecord>,
     loaded_from_disk: bool,
-    /// Active streaming session ids by `item_id`.
-    active_sessions: HashMap<String, String>,
+    /// Active streaming sessions by `item_id`.
+    active_sessions: HashMap<String, ActiveSession>,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+static OFFLINE_QUEUE_LOCK: Mutex<()> = Mutex::new(());
 
 fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::default()))
@@ -184,6 +257,11 @@ fn state() -> &'static Mutex<State> {
 
 fn root_dir() -> anyhow::Result<PathBuf> {
     Ok(crate::paths::support()?.join("Audiobookshelf"))
+}
+
+/// Directory holding downloaded Audiobookshelf books (used by Settings > Storage).
+pub fn downloads_root() -> anyhow::Result<PathBuf> {
+    Ok(root_dir()?.join("Downloads"))
 }
 
 fn books_cache_path() -> anyhow::Result<PathBuf> {
@@ -195,7 +273,11 @@ fn offline_queue_path() -> anyhow::Result<PathBuf> {
 }
 
 fn downloads_dir(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
-    Ok(root_dir()?.join("Downloads").join(asin.as_str()))
+    Ok(downloads_root()?.join(asin.as_str()))
+}
+
+fn stream_cache_dir() -> anyhow::Result<PathBuf> {
+    Ok(crate::paths::cache()?.join("Streams").join("abs"))
 }
 
 fn ensure_loaded() {
@@ -223,7 +305,7 @@ fn save_books_cache(books: &[AbsBookRecord]) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(bytes) = serde_json::to_vec(books) {
-            let tmp = path.with_extension("json.tmp");
+            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
             if std::fs::write(&tmp, bytes).is_ok() {
                 let _ = std::fs::rename(tmp, path);
             }
@@ -277,6 +359,27 @@ pub fn connection() -> Option<AbsConnection> {
     })
 }
 
+/// Rich metadata for `asin`, if it is a cached Audiobookshelf book.
+pub fn book_meta(asin: &audible::Asin) -> Option<AbsBookMeta> {
+    let record = find_record(asin)?;
+    Some(AbsBookMeta {
+        language: record.language,
+        genres: record.genres,
+        tags: record.tags,
+        isbn: record.isbn,
+        catalog_asin: record.catalog_asin,
+        abridged: record.abridged,
+        explicit: record.explicit,
+        size_bytes: record.size_bytes,
+        has_ebook: record.has_ebook,
+        ebook_format: record.ebook_format,
+        audio_codec: record.audio_codec,
+        audio_bit_rate: record.audio_bit_rate,
+        audio_format: record.audio_format,
+        num_audio_files: record.num_audio_files,
+    })
+}
+
 fn active_client() -> anyhow::Result<Arc<AbsClient>> {
     ensure_loaded();
     state()
@@ -288,10 +391,7 @@ fn active_client() -> anyhow::Result<Arc<AbsClient>> {
 }
 
 fn block_on<F: std::future::Future>(f: F) -> anyhow::Result<F::Output> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    Ok(rt.block_on(f))
+    abs_block_on(f).map_err(Into::into)
 }
 
 /// Checks an Audiobookshelf server address via `GET /status`.
@@ -317,14 +417,28 @@ pub fn sign_in(address: String, username: String, password: String) -> anyhow::R
 /// Signs out of Audiobookshelf without touching Audible or local files.
 pub fn sign_out() -> anyhow::Result<()> {
     ensure_loaded();
-    let client = {
+    let (client, sessions) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        let active_map = std::mem::take(&mut guard.active_sessions);
+        let sessions: Vec<(String, String, u64, u64)> = active_map
+            .into_iter()
+            .map(|(item_id, active)| {
+                let (pos, dur) = guard
+                    .books
+                    .iter()
+                    .find(|b| b.item_id == item_id)
+                    .map_or((0, 0), |b| (b.position_ms, b.duration_ms));
+                (item_id, active.session_id, pos, dur)
+            })
+            .collect();
         guard.books.clear();
-        guard.active_sessions.clear();
         guard.offline = false;
-        guard.client.take()
+        (guard.client.take(), sessions)
     };
     if let Some(client) = client {
+        for (_, sid, pos, dur) in sessions {
+            let _ = block_on(client.clone().close_session(sid, pos, 0, dur));
+        }
         let _ = block_on(client.sign_out());
     }
     if let Ok(path) = books_cache_path() {
@@ -333,44 +447,165 @@ pub fn sign_out() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refreshes libraries, items, and progress from the connected Audiobookshelf
-/// server, flushing any queued offline listening sessions first.
+/// Closes any open streaming session for `asin` with its final playback position.
+pub fn close_session(asin: &audible::Asin, position_ms: u64) {
+    let Some(record) = find_record(asin) else {
+        return;
+    };
+    let (client, session) = {
+        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        let session = guard.active_sessions.remove(&record.item_id);
+        (guard.client.clone(), session)
+    };
+    let (Some(client), Some(active)) = (client, session) else {
+        return;
+    };
+    let elapsed_secs = active.last_sync_at.elapsed().as_secs().min(3600);
+    let dur = record.duration_ms;
+    let _ = block_on(client.close_session(active.session_id, position_ms, elapsed_secs, dur));
+}
+
+/// Closes all active streaming sessions (called on app quit).
+pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) {
+    if let Some((asin, pos_ms)) = active_asin {
+        close_session(asin, pos_ms);
+    }
+    let (client, remaining) = {
+        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        let active_map = std::mem::take(&mut guard.active_sessions);
+        let list: Vec<(String, u64, u64, u64)> = active_map
+            .into_iter()
+            .map(|(item_id, active)| {
+                let (pos, dur) = guard
+                    .books
+                    .iter()
+                    .find(|b| b.item_id == item_id)
+                    .map_or((0, 0), |b| (b.position_ms, b.duration_ms));
+                (active.session_id, pos, active.last_sync_at.elapsed().as_secs().min(3600), dur)
+            })
+            .collect();
+        (guard.client.clone(), list)
+    };
+    let Some(client) = client else {
+        return;
+    };
+    for (sid, pos, elapsed, dur) in remaining {
+        let _ = block_on(client.clone().close_session(sid, pos, elapsed, dur));
+    }
+}
+
+/// Refreshes libraries, items, progress, and bookmarks from the connected
+/// Audiobookshelf server, flushing any queued offline sessions first.
 pub fn refresh() -> anyhow::Result<()> {
     let Ok(client) = active_client() else {
         return Ok(());
     };
     flush_offline_sessions(&client);
+
+    // Snapshot previous cached books so unchanged items skip N+1 expanded fetches.
+    let previous: HashMap<String, AbsBookRecord> = {
+        let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .books
+            .iter()
+            .map(|b| (b.item_id.clone(), b.clone()))
+            .collect()
+    };
+
     let fetched = block_on(async {
-        let libs = client.clone().libraries().await?;
-        let user = client.clone().user_state().await?;
+        let (libs, user) = tokio::try_join!(client.clone().libraries(), client.clone().user_state())?;
         let progress_by_id: HashMap<String, audiobookshelf::AbsMediaProgress> = user
             .progress
             .into_iter()
             .map(|p| (p.item_id.clone(), p))
             .collect();
         let server_url = client.server_url();
-        let mut records = Vec::new();
+
+        // Fetch all libraries' item lists concurrently.
+        let mut lib_handles = Vec::with_capacity(libs.len());
         for lib in libs {
-            let items = client.clone().items(lib.id).await?;
-            for mut item in items {
-                // `/api/libraries/:id/items` omits chapters on some server versions;
-                // fetch expanded details when missing so chapters show immediately.
-                if item.chapters.is_empty()
-                    && let Ok(expanded) = client.clone().item(item.id.clone()).await
-                    && !expanded.chapters.is_empty()
-                {
-                    item.chapters = expanded.chapters;
+            let c = client.clone();
+            lib_handles.push(tokio::spawn(async move { c.items(lib.id).await }));
+        }
+        let mut raw_items = Vec::new();
+        for handle in lib_handles {
+            let items = handle.await.map_err(|e| audiobookshelf::AbsError::Other {
+                reason: format!("library fetch failed: {e}"),
+            })??;
+            raw_items.extend(items);
+        }
+
+        // Determine which items genuinely need `/api/items/:id?expanded=1`:
+        // skip if chapters already present, server reports 0 chapters, or
+        // unchanged `updated_at_ms` with `chapters_checked == true`.
+        let mut need_expand: Vec<usize> = Vec::new();
+        for (idx, item) in raw_items.iter().enumerate() {
+            if !item.chapters.is_empty() || item.num_chapters == Some(0) {
+                continue;
+            }
+            if let Some(prev) = previous.get(&item.id)
+                && prev.updated_at_ms == item.updated_at_ms
+                && prev.chapters_checked
+            {
+                continue;
+            }
+            need_expand.push(idx);
+        }
+
+        // Fetch missing expanded details with bounded concurrency (6 in flight).
+        let mut expanded_by_idx: HashMap<usize, AbsItem> = HashMap::new();
+        for chunk in need_expand.chunks(6) {
+            let mut handles = Vec::with_capacity(chunk.len());
+            for &idx in chunk {
+                let c = client.clone();
+                let id = raw_items[idx].id.clone();
+                handles.push(tokio::spawn(async move { (idx, c.item(id).await) }));
+            }
+            for handle in handles {
+                if let Ok((idx, Ok(full))) = handle.await {
+                    expanded_by_idx.insert(idx, full);
                 }
-                let prog = progress_by_id.get(&item.id);
-                records.push(record_from_item(&server_url, item, prog));
             }
         }
-        Ok::<Vec<AbsBookRecord>, audiobookshelf::AbsError>(records)
+
+        let mut records = Vec::with_capacity(raw_items.len());
+        for (idx, item) in raw_items.into_iter().enumerate() {
+            let prev = previous.get(&item.id);
+            let prog = progress_by_id.get(&item.id);
+            let merged = if let Some(full) = expanded_by_idx.remove(&idx) {
+                record_from_item(&server_url, full, prog, true)
+            } else {
+                let mut rec = record_from_item(&server_url, item, prog, false);
+                if rec.chapters.is_empty()
+                    && let Some(prev) = prev
+                    && prev.updated_at_ms == rec.updated_at_ms
+                    && prev.chapters_checked
+                {
+                    rec.chapters = prev.chapters.clone();
+                    rec.chapters_checked = true;
+                    if rec.audio_codec.is_none() {
+                        rec.audio_codec = prev.audio_codec.clone();
+                        rec.audio_bit_rate = prev.audio_bit_rate;
+                        rec.audio_format = prev.audio_format.clone();
+                    }
+                }
+                records.push(rec);
+                continue;
+            };
+            records.push(merged);
+        }
+
+        Ok::<(String, Vec<AbsBookRecord>, Vec<audiobookshelf::AbsBookmark>), audiobookshelf::AbsError>((
+            server_url,
+            records,
+            user.bookmarks,
+        ))
     })?;
 
     match fetched {
-        Ok(records) => {
+        Ok((server_url, records, bookmarks)) => {
             save_books_cache(&records);
+            merge_server_bookmarks(&server_url, &bookmarks);
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
             guard.books = records;
             guard.offline = false;
@@ -385,12 +620,50 @@ pub fn refresh() -> anyhow::Result<()> {
     }
 }
 
+fn merge_server_bookmarks(server_url: &str, bookmarks: &[audiobookshelf::AbsBookmark]) {
+    for bm in bookmarks {
+        let id = make_asin(server_url, &bm.item_id);
+        if let Ok(asin) = audible::Asin::new(&id) {
+            let _ = crate::backend::merge_remote_bookmark(ABS_ACCOUNT_KEY, &asin, bm.time_ms);
+        }
+    }
+}
+
+/// Mirrors a bookmark addition or deletion to the Audiobookshelf server (best-effort).
+pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
+    let Some(record) = find_record(asin) else {
+        return;
+    };
+    let Ok(client) = active_client() else {
+        return;
+    };
+    let item_id = record.item_id;
+    let title = format!("Bookmark at {}", model::format::clock(Duration::from_millis(position_ms)));
+    abs_spawn(async move {
+        if add {
+            let _ = client.create_bookmark(item_id, position_ms, title).await;
+        } else {
+            let _ = client.delete_bookmark(item_id, position_ms).await;
+        }
+    });
+}
+
 fn record_from_item(
     server_url: &str,
     item: AbsItem,
     progress: Option<&audiobookshelf::AbsMediaProgress>,
+    expanded: bool,
 ) -> AbsBookRecord {
     let asin = make_asin(server_url, &item.id);
+    let first_audio = item.audio_files.first();
+    let audio_codec = first_audio.and_then(|f| f.codec.clone());
+    let audio_bit_rate = first_audio.and_then(|f| f.bit_rate);
+    let audio_format = first_audio.and_then(|f| f.format.clone());
+    let num_audio_files = item
+        .num_audio_files
+        .or_else(|| (!item.audio_files.is_empty()).then_some(item.audio_files.len() as u32));
+    let chapters_checked =
+        expanded || !item.chapters.is_empty() || item.num_chapters == Some(0);
     AbsBookRecord {
         asin,
         server_url: server_url.to_string(),
@@ -399,7 +672,9 @@ fn record_from_item(
         title: item.title,
         subtitle: item.subtitle,
         author: item.author,
+        authors: item.authors,
         narrator: item.narrator,
+        narrators: item.narrators,
         series: item
             .series
             .into_iter()
@@ -409,14 +684,30 @@ fn record_from_item(
             })
             .collect(),
         description: item.description,
+        description_plain: item.description_plain,
         published_year: item.published_year,
+        published_date: item.published_date,
         publisher: item.publisher,
+        language: item.language,
+        isbn: item.isbn,
+        catalog_asin: item.asin,
+        genres: item.genres,
+        tags: item.tags,
+        abridged: item.abridged,
+        explicit: item.explicit,
         duration_ms: item.duration_ms,
         added_at_ms: item.added_at_ms,
         updated_at_ms: item.updated_at_ms,
         size_bytes: item.size_bytes,
         has_cover: item.has_cover,
         podcast: item.podcast,
+        has_ebook: item.has_ebook,
+        ebook_format: item.ebook_format,
+        audio_codec,
+        audio_bit_rate,
+        audio_format,
+        num_audio_files,
+        chapters_checked,
         chapters: item
             .chapters
             .into_iter()
@@ -469,20 +760,32 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
             } else {
                 book.duration_ms.saturating_sub(book.position_ms) / 1000
             };
-            let authors: Vec<_> = book
-                .author
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| serde_json::json!({"name": name}))
-                .collect();
-            let narrators: Vec<_> = book
-                .narrator
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| serde_json::json!({"name": name}))
-                .collect();
+            let authors: Vec<_> = if !book.authors.is_empty() {
+                book.authors
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name}))
+                    .collect()
+            } else {
+                book.author
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|name| serde_json::json!({"name": name}))
+                    .collect()
+            };
+            let narrators: Vec<_> = if !book.narrators.is_empty() {
+                book.narrators
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name}))
+                    .collect()
+            } else {
+                book.narrator
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|name| serde_json::json!({"name": name}))
+                    .collect()
+            };
             let series: Vec<_> = book
                 .series
                 .iter()
@@ -498,6 +801,13 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
             } else {
                 serde_json::json!({})
             };
+            let summary = book.description.or(book.description_plain);
+            let format_type = if book.abridged == Some(true) {
+                "abridged"
+            } else {
+                "unabridged"
+            };
+            let release_date = book.published_date.or(book.published_year);
             serde_json::from_value(serde_json::json!({
                 "asin": book.asin,
                 "title": book.title,
@@ -505,13 +815,14 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
                 "authors": authors,
                 "narrators": narrators,
                 "series": series,
-                "publisher_summary": book.description,
+                "publisher_summary": summary,
                 "publisher_name": book.publisher,
-                "release_date": book.published_year,
+                "release_date": release_date,
+                "language": book.language,
                 "runtime_length_min": book.duration_ms.div_ceil(60_000),
                 "content_type": if book.podcast { "Podcast" } else { "Product" },
                 "content_delivery_type": "SinglePartBook",
-                "format_type": "unabridged",
+                "format_type": format_type,
                 "product_images": images,
                 "purchase_date": added,
                 "is_finished": book.finished,
@@ -552,14 +863,22 @@ pub fn merge(
     }
 }
 
-/// Fetches and caches cover image bytes for an Audiobookshelf book.
+/// Fetches and caches cover image bytes for an Audiobookshelf book, refreshing
+/// if the server's `updated_at_ms` is newer than the cached file.
 pub fn cover(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
+    let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let dir = crate::paths::cache()?.join("Covers");
     let path = dir.join(format!("{asin}.image"));
     if path.is_file() {
-        return Ok(path);
+        let stale = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_some_and(|d| record.updated_at_ms > (d.as_millis() as i64).saturating_add(5_000));
+        if !stale {
+            return Ok(path);
+        }
     }
-    let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     anyhow::ensure!(record.has_cover, "No cover");
     let client = active_client()?;
     let bytes = block_on(client.cover(record.item_id, 600))??;
@@ -577,29 +896,48 @@ pub fn chapter_info(asin: &audible::Asin) -> Option<audible::models::ChapterInfo
     chapter_info_from_record(&record)
 }
 
-/// Fetches full chapters from `/api/items/:id?expanded=1` when not yet cached.
+/// Fetches full chapters from `/api/items/:id?expanded=1` when not yet checked.
 pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::ChapterInfo> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
-    if !record.chapters.is_empty()
+    if (!record.chapters.is_empty() || record.chapters_checked)
         && let Some(info) = chapter_info_from_record(&record)
     {
         return Ok(info);
     }
     if let Ok(client) = active_client()
         && let Ok(Ok(full)) = block_on(client.item(record.item_id.clone()))
-        && !full.chapters.is_empty()
     {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
-            cached.chapters = full
-                .chapters
-                .into_iter()
-                .map(|c| CachedChapter {
-                    title: c.title,
-                    start_ms: c.start_ms,
-                    end_ms: c.end_ms,
-                })
-                .collect();
+            cached.chapters_checked = true;
+            if !full.chapters.is_empty() {
+                cached.chapters = full
+                    .chapters
+                    .into_iter()
+                    .map(|c| CachedChapter {
+                        title: c.title,
+                        start_ms: c.start_ms,
+                        end_ms: c.end_ms,
+                    })
+                    .collect();
+            }
+            if let Some(first) = full.audio_files.first() {
+                cached.audio_codec = first.codec.clone();
+                cached.audio_bit_rate = first.bit_rate;
+                cached.audio_format = first.format.clone();
+            }
+            if !full.audio_files.is_empty() {
+                cached.num_audio_files = Some(full.audio_files.len() as u32);
+            }
+            if cached.language.is_none() {
+                cached.language = full.language;
+            }
+            if cached.genres.is_empty() {
+                cached.genres = full.genres;
+            }
+            if cached.tags.is_empty() {
+                cached.tags = full.tags;
+            }
             let updated = cached.clone();
             let snapshot = guard.books.clone();
             drop(guard);
@@ -613,6 +951,14 @@ pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::C
 }
 
 fn chapter_info_from_record(record: &AbsBookRecord) -> Option<audible::models::ChapterInfo> {
+    let max_chapter_end = record
+        .chapters
+        .iter()
+        .map(|c| c.end_ms.max(c.start_ms))
+        .max()
+        .unwrap_or(0);
+    let runtime_ms = record.duration_ms.max(max_chapter_end);
+
     let chapters: Vec<_> = if !record.chapters.is_empty() {
         record
             .chapters
@@ -624,22 +970,30 @@ fn chapter_info_from_record(record: &AbsBookRecord) -> Option<audible::models::C
                 } else {
                     c.title.clone()
                 };
+                let end_ms = if c.end_ms > c.start_ms {
+                    c.end_ms
+                } else {
+                    record
+                        .chapters
+                        .get(idx + 1)
+                        .map(|next| next.start_ms)
+                        .filter(|&next_start| next_start > c.start_ms)
+                        .unwrap_or(runtime_ms)
+                };
                 serde_json::json!({
                     "title": title,
                     "start_offset_ms": c.start_ms,
-                    "length_ms": c.end_ms.saturating_sub(c.start_ms),
+                    "length_ms": end_ms.saturating_sub(c.start_ms),
                 })
             })
             .collect()
-    } else if record.duration_ms > crate::local::PART_MS {
-        // Books with no chapter tags on the server split cleanly into 20-minute parts,
-        // matching local files so chapter skipping, sleep timer, and read along work.
+    } else if runtime_ms > crate::local::PART_MS {
         let part_ms = crate::local::PART_MS;
-        let count = record.duration_ms.div_ceil(part_ms);
+        let count = runtime_ms.div_ceil(part_ms);
         (0..count)
             .map(|i| {
                 let start = i * part_ms;
-                let len = (record.duration_ms - start).min(part_ms);
+                let len = (runtime_ms - start).min(part_ms);
                 serde_json::json!({
                     "title": format!("Part {}", i + 1),
                     "start_offset_ms": start,
@@ -651,15 +1005,15 @@ fn chapter_info_from_record(record: &AbsBookRecord) -> Option<audible::models::C
         vec![serde_json::json!({
             "title": record.title,
             "start_offset_ms": 0,
-            "length_ms": record.duration_ms,
+            "length_ms": runtime_ms,
         })]
     };
     serde_json::from_value(serde_json::json!({
         "brandIntroDurationMs": 0,
         "brandOutroDurationMs": 0,
         "is_accurate": true,
-        "runtime_length_ms": record.duration_ms,
-        "runtime_length_sec": record.duration_ms / 1000,
+        "runtime_length_ms": runtime_ms,
+        "runtime_length_sec": runtime_ms / 1000,
         "chapters": chapters,
     }))
     .ok()
@@ -688,7 +1042,7 @@ pub fn joined(asin: &audible::Asin) -> Vec<crate::local::AudioPart> {
 
 /// Every downloaded Audiobookshelf book and its total size on disk.
 pub fn downloaded_books() -> Vec<crate::backend::DownloadedBook> {
-    let Ok(dir) = root_dir().map(|d| d.join("Downloads")) else {
+    let Ok(dir) = downloads_root() else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -737,8 +1091,33 @@ pub fn remove_download(asin: &audible::Asin) -> anyhow::Result<u64> {
     Ok(bytes)
 }
 
+struct FileProgressBridge {
+    base_bytes: u64,
+    total_book_bytes: u64,
+    target: Arc<Mutex<audible::DownloadEvent>>,
+}
+
+impl AbsDownloadProgress for FileProgressBridge {
+    fn on_progress(&self, downloaded_bytes: u64, total_bytes: u64) {
+        let downloaded = self.base_bytes.saturating_add(downloaded_bytes);
+        let total = if self.total_book_bytes > 0 {
+            Some(self.total_book_bytes.max(downloaded))
+        } else if total_bytes > 0 {
+            Some(self.base_bytes.saturating_add(total_bytes))
+        } else {
+            None
+        };
+        if let Ok(mut current) = self.target.lock() {
+            *current = audible::DownloadEvent::Downloading(audible::download::Progress {
+                downloaded,
+                total,
+            });
+        }
+    }
+}
+
 /// Downloads all audio files of an Audiobookshelf book for offline listening
-/// and read along.
+/// and read along, reporting live per-chunk progress.
 pub fn download(
     asin: &audible::Asin,
     progress: Arc<Mutex<audible::DownloadEvent>>,
@@ -748,7 +1127,8 @@ pub fn download(
     let dir = downloads_dir(asin)?;
     std::fs::create_dir_all(&dir)?;
 
-    let full = block_on(client.clone().item(record.item_id.clone()))??;
+    let mut full = block_on(client.clone().item(record.item_id.clone()))??;
+    full.audio_files.sort_by_key(|f| f.index);
     anyhow::ensure!(
         !full.audio_files.is_empty(),
         "Audiobookshelf server returned no audio files for this book"
@@ -759,12 +1139,6 @@ pub fn download(
     let mut offset_ms = 0u64;
 
     for (idx, file) in full.audio_files.iter().enumerate() {
-        if let Ok(mut current) = progress.lock() {
-            *current = audible::DownloadEvent::Downloading(audible::download::Progress {
-                downloaded: downloaded_so_far,
-                total: (total_bytes > 0).then_some(total_bytes),
-            });
-        }
         let safe_name = if file.filename.is_empty() {
             format!("part_{idx:03}.mp3")
         } else {
@@ -774,10 +1148,16 @@ pub fn download(
             )
         };
         let target = dir.join(safe_name);
-        let ev = block_on(client.clone().download_file(
+        let bridge = Arc::new(FileProgressBridge {
+            base_bytes: downloaded_so_far,
+            total_book_bytes: total_bytes,
+            target: progress.clone(),
+        });
+        let ev = block_on(client.clone().download_file_with_progress(
             record.item_id.clone(),
             file.ino.clone(),
             target.to_string_lossy().into_owned(),
+            bridge,
         ))??;
         downloaded_so_far += ev.downloaded_bytes;
         let len_ms = if file.duration_ms > 0 {
@@ -791,18 +1171,12 @@ pub fn download(
             length_ms: len_ms,
         });
         offset_ms += len_ms;
-        if let Ok(mut current) = progress.lock() {
-            *current = audible::DownloadEvent::Downloading(audible::download::Progress {
-                downloaded: downloaded_so_far,
-                total: (total_bytes > 0).then_some(total_bytes),
-            });
-        }
     }
 
-    // Update cached chapters if expanded item returned richer chapters.
     if !full.chapters.is_empty() {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
+            cached.chapters_checked = true;
             cached.chapters = full
                 .chapters
                 .into_iter()
@@ -838,12 +1212,14 @@ pub enum AbsPreparedStream {
 }
 
 /// Multi-file Audiobookshelf streaming session: opens only the active track via
-/// HTTP Range requests and swaps tracks on seek or track end, so a 30-file
-/// audiobook starts playing in under a second with zero full-book download.
+/// HTTP Range requests and caches opened tracks so switching chapters and Read
+/// Along reuse the exact same disk & RAM caches.
 pub struct AbsMultiStream {
+    asin: String,
     client: Arc<AbsClient>,
     tracks: Vec<audiobookshelf::AbsAudioTrack>,
     total_duration_secs: f64,
+    opened: Mutex<HashMap<usize, Arc<AbsStream>>>,
 }
 
 impl AbsMultiStream {
@@ -880,27 +1256,72 @@ impl AbsMultiStream {
         self.tracks.len() - 1
     }
 
+    /// Track indices overlapping `[start_secs, end_secs)`.
+    pub fn tracks_overlapping(&self, start_secs: f64, end_secs: f64) -> Vec<(usize, f64, f64)> {
+        let mut out = Vec::new();
+        for (i, t) in self.tracks.iter().enumerate() {
+            let offset = t.start_offset_ms as f64 / 1000.0;
+            let dur = t.duration_ms as f64 / 1000.0;
+            let track_end = offset + dur;
+            if end_secs <= offset || start_secs >= track_end {
+                continue;
+            }
+            let local_start = (start_secs - offset).max(0.0);
+            let local_end = (end_secs - offset).min(dur);
+            if local_end > local_start {
+                out.push((i, local_start, local_end));
+            }
+        }
+        out
+    }
+
     pub fn open_track(&self, index: usize) -> anyhow::Result<Arc<AbsStream>> {
+        if let Ok(guard) = self.opened.lock()
+            && let Some(existing) = guard.get(&index)
+        {
+            return Ok(existing.clone());
+        }
         let track = self
             .tracks
             .get(index)
             .ok_or_else(|| anyhow::anyhow!("Track {index} out of range"))?;
-        let stream = AbsStream::open(
+        let stream = Arc::new(AbsStream::open(
             self.client.clone(),
+            &self.asin,
+            index,
             track.url.clone(),
             track.mime_type.clone(),
             track.duration_ms as f64 / 1000.0,
-        )?;
-        Ok(Arc::new(stream))
+        )?);
+        if let Ok(mut guard) = self.opened.lock() {
+            guard.insert(index, stream.clone());
+        }
+        Ok(stream)
     }
 }
 
-/// Starts an Audiobookshelf streaming session at `start_secs`. Both single-file
-/// and multi-file books stream on demand via HTTP Range requests and start
-/// playing immediately without downloading the whole book.
+/// Starts an Audiobookshelf streaming session at `start_secs`, closing any
+/// prior active session for the same book first.
 pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsPreparedStream> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
+
+    // Close any previous session for this item before starting a fresh one.
+    let prior = state()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .active_sessions
+        .remove(&record.item_id);
+    if let Some(prev) = prior {
+        let elapsed = prev.last_sync_at.elapsed().as_secs().min(3600);
+        let _ = block_on(client.clone().close_session(
+            prev.session_id,
+            record.position_ms,
+            elapsed,
+            record.duration_ms,
+        ));
+    }
+
     let device = std::env::consts::OS.to_string();
     let session: AbsPlaySession =
         block_on(client.clone().start_play(record.item_id.clone(), device))??;
@@ -910,12 +1331,17 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
     );
     {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .active_sessions
-            .insert(record.item_id.clone(), session.session_id.clone());
+        guard.active_sessions.insert(
+            record.item_id.clone(),
+            ActiveSession {
+                session_id: session.session_id.clone(),
+                last_sync_at: std::time::Instant::now(),
+            },
+        );
         if !session.chapters.is_empty()
             && let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str())
         {
+            cached.chapters_checked = true;
             cached.chapters = session
                 .chapters
                 .iter()
@@ -935,6 +1361,8 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         let track = &session.tracks[0];
         let stream = AbsStream::open(
             client,
+            asin.as_str(),
+            0,
             track.url.clone(),
             track.mime_type.clone(),
             session.duration_ms.max(track.duration_ms) as f64 / 1000.0,
@@ -945,9 +1373,11 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
     let computed_total_ms: u64 = session.tracks.iter().map(|t| t.duration_ms).sum();
     let total_duration_secs = session.duration_ms.max(computed_total_ms) as f64 / 1000.0;
     let multi = Arc::new(AbsMultiStream {
+        asin: asin.to_string(),
         client,
         tracks: session.tracks,
         total_duration_secs,
+        opened: Mutex::new(HashMap::new()),
     });
     let track_index = multi.track_index_at(start_secs);
     let stream = multi.open_track(track_index)?;
@@ -979,74 +1409,177 @@ fn uti_for_mime(mime: &str) -> &'static str {
     }
 }
 
-/// Authenticated random-access HTTP Range stream for a single-file
-/// Audiobookshelf book, implementing [`crate::player::StreamRead`].
+fn ext_for_uti(uti: &str) -> &'static str {
+    match uti {
+        "com.apple.m4a-audio" => "m4b",
+        "org.xiph.flac" => "flac",
+        "com.microsoft.waveform-audio" => "wav",
+        "org.xiph.ogg-vorbis" => "ogg",
+        _ => "mp3",
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RangeIndex {
+    total_len: u64,
+    ranges: Vec<(u64, u64)>,
+}
+
+impl RangeIndex {
+    fn contains(&self, start: u64, end: u64) -> bool {
+        if start >= end {
+            return true;
+        }
+        self.ranges.iter().any(|&(a, b)| a <= start && b >= end)
+    }
+
+    fn insert(&mut self, start: u64, end: u64) {
+        if start >= end {
+            return;
+        }
+        self.ranges.push((start, end));
+        self.ranges.sort_unstable_by_key(|&(a, _)| a);
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(self.ranges.len());
+        for (a, b) in self.ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && a <= last.1
+            {
+                last.1 = last.1.max(b);
+            } else {
+                merged.push((a, b));
+            }
+        }
+        self.ranges = merged;
+    }
+
+    fn missing(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        if start >= end {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut cursor = start;
+        for &(a, b) in &self.ranges {
+            if b <= cursor {
+                continue;
+            }
+            if a >= end {
+                break;
+            }
+            if a > cursor {
+                out.push((cursor, a.min(end)));
+            }
+            cursor = cursor.max(b);
+            if cursor >= end {
+                break;
+            }
+        }
+        if cursor < end {
+            out.push((cursor, end));
+        }
+        out
+    }
+}
+
+struct StreamCacheState {
+    file: std::fs::File,
+    index: RangeIndex,
+    lru: VecDeque<(u64, Vec<u8>)>,
+    prefetching: HashSet<u64>,
+}
+
+/// Authenticated random-access HTTP Range stream for an Audiobookshelf track,
+/// backed by a sparse disk cache + 8 MiB RAM LRU + background read-ahead.
+/// Powers both instant playback (`StreamRead`) and Read Along (`prefetch_time`).
 pub struct AbsStream {
     client: Arc<AbsClient>,
     url: String,
     uti: &'static str,
     total_len: u64,
     duration_secs: f64,
-    http: reqwest::Client,
-    runtime: tokio::runtime::Runtime,
-    /// Small in-memory block cache (512 KiB) to avoid tiny range requests.
-    block: Mutex<Option<(u64, Vec<u8>)>>,
+    cache_path: PathBuf,
+    ranges_path: PathBuf,
+    cache: Arc<Mutex<StreamCacheState>>,
 }
 
 impl AbsStream {
     fn open(
         client: Arc<AbsClient>,
+        asin: &str,
+        track_index: usize,
         url: String,
         mime_type: String,
         duration_secs: f64,
     ) -> anyhow::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .thread_name("abs-stream")
-            .enable_all()
-            .build()?;
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(30))
-            .build()?;
-        let total_len = runtime.block_on(async {
-            let token = client.access_token();
-            let mut resp = http
-                .get(&url)
-                .bearer_auth(&token)
-                .header(reqwest::header::RANGE, "bytes=0-0")
-                .send()
-                .await?;
-            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-                let fresh = client.clone().refresh_auth().await?;
-                resp = http
-                    .get(&url)
-                    .bearer_auth(&fresh)
-                    .header(reqwest::header::RANGE, "bytes=0-0")
-                    .send()
-                    .await?;
-            }
-            let resp = resp.error_for_status()?;
-            if let Some(cr) = resp
-                .headers()
-                .get(reqwest::header::CONTENT_RANGE)
-                .and_then(|v| v.to_str().ok())
-                && let Some(total) = cr.rsplit('/').next().and_then(|s| s.parse::<u64>().ok())
-            {
-                return Ok::<u64, anyhow::Error>(total);
-            }
-            resp.content_length()
-                .ok_or_else(|| anyhow::anyhow!("Server didn't report audio file length"))
-        })?;
+        client.validate_stream_url(&url)?;
+        let uti = uti_for_mime(&mime_type);
+        let ext = ext_for_uti(uti);
+        let dir = stream_cache_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        let cache_path = dir.join(format!("{asin}-t{track_index}.{ext}"));
+        let ranges_path = dir.join(format!("{asin}-t{track_index}.{ext}.ranges"));
+
+        // Reuse existing disk cache when block 0 is already present (0 RTTs).
+        let existing_index: Option<RangeIndex> = std::fs::read(&ranges_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .filter(|idx: &RangeIndex| {
+                idx.total_len > 0 && cache_path.is_file() && idx.contains(0, idx.total_len.min(64 * 1024))
+            });
+
+        let (total_len, initial_block, mut index) = if let Some(idx) = existing_index {
+            (idx.total_len, None, idx)
+        } else {
+            // Fetch the first 1 MiB in a single RTT to discover total_len AND warm block 0.
+            let (total, data) = block_on(fetch_range_bytes(
+                &client,
+                &url,
+                0,
+                STREAM_BLOCK_SIZE - 1,
+            ))??;
+            let mut idx = RangeIndex {
+                total_len: total,
+                ranges: Vec::new(),
+            };
+            idx.insert(0, data.len() as u64);
+            (total, Some(data), idx)
+        };
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&cache_path)?;
+        if file.metadata()?.len() != total_len {
+            file.set_len(total_len)?;
+        }
+        let mut lru = VecDeque::with_capacity(STREAM_LRU_BLOCKS);
+        if let Some(data) = initial_block {
+            file.seek(SeekFrom::Start(0))?;
+            file.write_all(&data)?;
+            let _ = file.flush();
+            save_range_index(&ranges_path, &index);
+            lru.push_front((0, data));
+        } else if index.ranges.is_empty() {
+            index.total_len = total_len;
+        }
+        touch_file(&cache_path);
+        prune_stream_cache(&dir, asin);
+
         Ok(Self {
             client,
             url,
-            uti: uti_for_mime(&mime_type),
+            uti,
             total_len,
             duration_secs,
-            http,
-            runtime,
-            block: Mutex::new(None),
+            cache_path,
+            ranges_path,
+            cache: Arc::new(Mutex::new(StreamCacheState {
+                file,
+                index,
+                lru,
+                prefetching: HashSet::new(),
+            })),
         })
     }
 
@@ -1061,6 +1594,335 @@ impl AbsStream {
     pub fn duration(&self) -> f64 {
         self.duration_secs
     }
+
+    /// Disk cache path for Read Along (`ba-transcribe` / `whisper`).
+    pub fn cache_path(&self) -> &Path {
+        &self.cache_path
+    }
+
+    /// Ensures the byte range `[start, end)` is written into the sparse disk cache.
+    fn ensure_byte_range(&self, start: u64, end: u64) -> anyhow::Result<u64> {
+        let end = end.min(self.total_len);
+        if start >= end {
+            return Ok(0);
+        }
+        let missing = {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.index.missing(start, end)
+        };
+        let mut fetched_total = 0u64;
+        for (a, b) in missing {
+            let (_, data) = block_on(fetch_range_bytes(&self.client, &self.url, a, b - 1))??;
+            let len = data.len() as u64;
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.file.seek(SeekFrom::Start(a))?;
+            guard.file.write_all(&data)?;
+            guard.index.insert(a, a + len);
+            save_range_index(&self.ranges_path, &guard.index);
+            fetched_total += len;
+        }
+        Ok(fetched_total)
+    }
+
+    /// Reads 8..16 bytes from the stream (using cache if present) for MP4 box scanning.
+    fn read_header_bytes(&self, offset: u64, len: usize) -> anyhow::Result<Vec<u8>> {
+        let end = (offset + len as u64).min(self.total_len);
+        self.ensure_byte_range(offset, end)?;
+        let mut buf = vec![0u8; (end - offset) as usize];
+        let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.file.seek(SeekFrom::Start(offset))?;
+        guard.file.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// For MP4/M4B files, locates the top-level `moov` atom so `AVAudioFile`
+    /// and `symphonia` have the complete sample table before transcribing.
+    fn mp4_moov_span(&self) -> Option<(u64, u64)> {
+        let mut offset = 0u64;
+        for _ in 0..32 {
+            if offset + 8 > self.total_len {
+                break;
+            }
+            let header = self.read_header_bytes(offset, 16).ok()?;
+            if header.len() < 8 {
+                break;
+            }
+            let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as u64;
+            let kind = &header[4..8];
+            let size = if size32 == 1 && header.len() >= 16 {
+                u64::from_be_bytes([
+                    header[8], header[9], header[10], header[11], header[12], header[13],
+                    header[14], header[15],
+                ])
+            } else if size32 == 0 {
+                self.total_len.saturating_sub(offset)
+            } else {
+                size32
+            };
+            if size < 8 {
+                break;
+            }
+            let box_end = (offset + size).min(self.total_len);
+            if kind == b"moov" {
+                return Some((offset, box_end));
+            }
+            offset = box_end;
+        }
+        None
+    }
+
+    /// Prefetches the audio bytes covering `[start_s, end_s)` (plus container
+    /// headers / `moov` atom) into the disk cache so Read Along can transcribe it.
+    pub fn prefetch_time(
+        &self,
+        start_s: f64,
+        end_s: f64,
+        progress: &(dyn Fn(f32) + Send + Sync),
+    ) -> anyhow::Result<()> {
+        progress(0.0);
+        let mut spans: Vec<(u64, u64)> = Vec::new();
+
+        // Always keep container start (ID3 / Xing / ftyp).
+        spans.push((0, self.total_len.min(STREAM_BLOCK_SIZE)));
+
+        // For MP4/M4B, ensure the entire `moov` atom is cached (start or tail).
+        if self.uti == "com.apple.m4a-audio" {
+            if let Some(moov) = self.mp4_moov_span() {
+                spans.push(moov);
+            } else if self.total_len > 2 * 1024 * 1024 {
+                spans.push((self.total_len - 2 * 1024 * 1024, self.total_len));
+            }
+        }
+
+        // Map [start_s, end_s) with generous margin onto bytes.
+        let (byte_start, byte_end) = if self.duration_secs > 0.0 && self.total_len > 0 {
+            let margin_s = 20.0;
+            let from_s = (start_s - margin_s).max(0.0);
+            let to_s = (end_s + margin_s).min(self.duration_secs);
+            let start_b = ((from_s / self.duration_secs) * self.total_len as f64) as u64;
+            let end_b = ((to_s / self.duration_secs) * self.total_len as f64).ceil() as u64;
+            // For MP3 without an index table, CoreAudio / symphonia may scan frames
+            // near the target; add ±512 KiB padding.
+            let padded_start = start_b.saturating_sub(PREFETCH_CHUNK_SIZE);
+            let padded_end = (end_b.saturating_add(PREFETCH_CHUNK_SIZE)).min(self.total_len);
+            // If file is small (< 24 MiB) or MP3, caching from 0..padded_end guarantees
+            // accurate frame seeking even for VBR MP3s without a Xing table.
+            if self.uti == "public.mp3" && padded_start < 16 * 1024 * 1024 {
+                (0, padded_end)
+            } else {
+                (padded_start, padded_end)
+            }
+        } else {
+            (0, self.total_len)
+        };
+        spans.push((byte_start, byte_end));
+
+        // Build deduplicated missing chunks.
+        let mut chunks = Vec::new();
+        let mut total_missing = 0u64;
+        {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut merged_spans = RangeIndex {
+                total_len: self.total_len,
+                ranges: Vec::new(),
+            };
+            for (a, b) in spans {
+                merged_spans.insert(a, b.min(self.total_len));
+            }
+            for (a, b) in merged_spans.ranges {
+                for (ma, mb) in guard.index.missing(a, b) {
+                    total_missing += mb - ma;
+                    let mut pos = ma;
+                    while pos < mb {
+                        let ce = (pos + PREFETCH_CHUNK_SIZE).min(mb);
+                        chunks.push((pos, ce));
+                        pos = ce;
+                    }
+                }
+            }
+        }
+
+        if chunks.is_empty() {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = guard.file.flush();
+            progress(1.0);
+            return Ok(());
+        }
+
+        let mut done = 0u64;
+        for (a, b) in chunks {
+            let (_, data) = block_on(fetch_range_bytes(&self.client, &self.url, a, b - 1))??;
+            let len = data.len() as u64;
+            {
+                let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.file.seek(SeekFrom::Start(a))?;
+                guard.file.write_all(&data)?;
+                guard.index.insert(a, a + len);
+                save_range_index(&self.ranges_path, &guard.index);
+            }
+            done += len;
+            if total_missing > 0 {
+                progress((done as f64 / total_missing as f64).min(1.0) as f32);
+            }
+        }
+        {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = guard.file.flush();
+        }
+        progress(1.0);
+        Ok(())
+    }
+
+    fn maybe_prefetch_next(&self, current_offset: u64) {
+        let block_idx = current_offset / STREAM_BLOCK_SIZE;
+        let in_block = current_offset % STREAM_BLOCK_SIZE;
+        if in_block < STREAM_BLOCK_SIZE / 2 {
+            return;
+        }
+        let next_start = (block_idx + 1) * STREAM_BLOCK_SIZE;
+        if next_start >= self.total_len {
+            return;
+        }
+        let next_end = (next_start + STREAM_BLOCK_SIZE).min(self.total_len);
+        {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.index.contains(next_start, next_end)
+                || !guard.prefetching.insert(next_start)
+            {
+                return;
+            }
+        }
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let cache = self.cache.clone();
+        let ranges_path = self.ranges_path.clone();
+        abs_spawn(async move {
+            let res = fetch_range_bytes(&client, &url, next_start, next_end - 1).await;
+            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.prefetching.remove(&next_start);
+            if let Ok((_, data)) = res {
+                let len = data.len() as u64;
+                if guard.file.seek(SeekFrom::Start(next_start)).is_ok()
+                    && guard.file.write_all(&data).is_ok()
+                {
+                    guard.index.insert(next_start, next_start + len);
+                    save_range_index(&ranges_path, &guard.index);
+                    push_lru(&mut guard.lru, next_start, data);
+                }
+            }
+        });
+    }
+}
+
+fn push_lru(lru: &mut VecDeque<(u64, Vec<u8>)>, start: u64, data: Vec<u8>) {
+    lru.retain(|(s, _)| *s != start);
+    lru.push_front((start, data));
+    while lru.len() > STREAM_LRU_BLOCKS {
+        lru.pop_back();
+    }
+}
+
+async fn fetch_range_bytes(
+    client: &Arc<AbsClient>,
+    url: &str,
+    start: u64,
+    end: u64,
+) -> anyhow::Result<(u64, Vec<u8>)> {
+    let http = client.download_http();
+    let range = format!("bytes={start}-{end}");
+    let token = client.access_token();
+    let mut resp = http
+        .get(url)
+        .bearer_auth(&token)
+        .header(reqwest::header::RANGE, &range)
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let fresh = client.clone().refresh_auth(token).await?;
+        resp = http
+            .get(url)
+            .bearer_auth(&fresh)
+            .header(reqwest::header::RANGE, &range)
+            .send()
+            .await?;
+    }
+    let resp = resp.error_for_status()?;
+    let total = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|cr| cr.rsplit('/').next())
+        .and_then(|s| s.parse::<u64>().ok())
+        .or_else(|| resp.content_length().map(|c| start + c))
+        .ok_or_else(|| anyhow::anyhow!("Server didn't report audio file length"))?;
+    let bytes = resp.bytes().await?.to_vec();
+    Ok((total, bytes))
+}
+
+async fn select_or_closed<T>(
+    mut read: std::pin::Pin<&mut impl std::future::Future<Output = T>>,
+    mut closing: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+) -> Option<T> {
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(value) = read.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(value));
+        }
+        closing.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
+
+fn save_range_index(path: &Path, index: &RangeIndex) {
+    if let Ok(bytes) = serde_json::to_vec(index) {
+        let tmp = path.with_extension(format!("ranges.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+}
+
+fn touch_file(path: &Path) {
+    if let Ok(file) = std::fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+fn prune_stream_cache(dir: &Path, keep_asin: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut by_book: HashMap<String, (std::time::SystemTime, Vec<PathBuf>)> = HashMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(asin) = name.split("-t").next() else {
+            continue;
+        };
+        let mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let slot = by_book
+            .entry(asin.to_string())
+            .or_insert_with(|| (mtime, Vec::new()));
+        if mtime > slot.0 {
+            slot.0 = mtime;
+        }
+        slot.1.push(path);
+    }
+    let mut books: Vec<(String, std::time::SystemTime, Vec<PathBuf>)> = by_book
+        .into_iter()
+        .filter(|(asin, _)| asin != keep_asin)
+        .map(|(a, (t, files))| (a, t, files))
+        .collect();
+    books.sort_by_key(|a| std::cmp::Reverse(a.1));
+    for (_, _, files) in books.into_iter().skip(KEEP_STREAM_BOOKS.saturating_sub(1)) {
+        for f in files {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 impl crate::player::StreamRead for AbsStream {
@@ -1073,70 +1935,87 @@ impl crate::player::StreamRead for AbsStream {
         if offset >= self.total_len || buf.is_empty() || closed() {
             return Ok(0);
         }
-        // Check 512 KiB read-ahead block cache first.
-        if let Ok(guard) = self.block.lock()
-            && let Some((start, data)) = guard.as_ref()
-            && offset >= *start
-            && offset < *start + data.len() as u64
+        let wanted_end = (offset + buf.len() as u64).min(self.total_len);
+
+        // 1. Hot RAM LRU check.
         {
-            let rel = (offset - *start) as usize;
-            let n = (data.len() - rel).min(buf.len());
-            buf[..n].copy_from_slice(&data[rel..rel + n]);
-            return Ok(n);
-        }
-        const BLOCK_SIZE: u64 = 512 * 1024;
-        let fetch_len = (buf.len() as u64).max(BLOCK_SIZE);
-        let end = (offset + fetch_len - 1).min(self.total_len - 1);
-        let range = format!("bytes={offset}-{end}");
-        let url = self.url.clone();
-        let client = self.client.clone();
-        let http = self.http.clone();
-        let data = self.runtime.block_on(async {
-            let token = client.access_token();
-            let mut resp = http
-                .get(&url)
-                .bearer_auth(&token)
-                .header(reqwest::header::RANGE, &range)
-                .send()
-                .await?;
-            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-                let fresh = client.clone().refresh_auth().await?;
-                resp = http
-                    .get(&url)
-                    .bearer_auth(&fresh)
-                    .header(reqwest::header::RANGE, &range)
-                    .send()
-                    .await?;
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pos) = guard
+                .lru
+                .iter()
+                .position(|(start, data)| offset >= *start && offset < *start + data.len() as u64)
+            {
+                let (start, data) = guard.lru.remove(pos).unwrap();
+                let rel = (offset - start) as usize;
+                let n = (data.len() - rel).min(buf.len());
+                buf[..n].copy_from_slice(&data[rel..rel + n]);
+                guard.lru.push_front((start, data));
+                drop(guard);
+                self.maybe_prefetch_next(offset + n as u64);
+                return Ok(n);
             }
-            let resp = resp.error_for_status()?;
-            Ok::<Vec<u8>, anyhow::Error>(resp.bytes().await?.to_vec())
-        })?;
-        let n = data.len().min(buf.len());
-        buf[..n].copy_from_slice(&data[..n]);
-        if let Ok(mut guard) = self.block.lock() {
-            *guard = Some((offset, data));
+            // 2. Sparse disk cache check.
+            if guard.index.contains(offset, wanted_end) {
+                let to_read = (wanted_end - offset) as usize;
+                guard.file.seek(SeekFrom::Start(offset))?;
+                guard.file.read_exact(&mut buf[..to_read])?;
+                drop(guard);
+                self.maybe_prefetch_next(offset + to_read as u64);
+                return Ok(to_read);
+            }
         }
-        Ok(n)
+
+        // 3. Network range fetch aligned to 1 MiB blocks, cancellable via `closed()`.
+        let aligned_start = (offset / STREAM_BLOCK_SIZE) * STREAM_BLOCK_SIZE;
+        let fetch_end = (aligned_start + STREAM_BLOCK_SIZE.max(buf.len() as u64))
+            .max(wanted_end)
+            .min(self.total_len);
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let data = block_on(async {
+            let fetch = std::pin::pin!(fetch_range_bytes(&client, &url, aligned_start, fetch_end - 1));
+            let closing = std::pin::pin!(async {
+                while !closed() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            });
+            match select_or_closed(fetch, closing).await {
+                Some(Ok((_, bytes))) => Ok(bytes),
+                Some(Err(err)) => Err(err),
+                None => Err(anyhow::anyhow!("Playback was closed")),
+            }
+        })??;
+
+        let fetched_len = data.len() as u64;
+        {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.file.seek(SeekFrom::Start(aligned_start))?;
+            guard.file.write_all(&data)?;
+            guard.index.insert(aligned_start, aligned_start + fetched_len);
+            save_range_index(&self.ranges_path, &guard.index);
+            let rel = (offset - aligned_start) as usize;
+            let n = data.len().saturating_sub(rel).min(buf.len());
+            buf[..n].copy_from_slice(&data[rel..rel + n]);
+            push_lru(&mut guard.lru, aligned_start, data);
+            drop(guard);
+            self.maybe_prefetch_next(offset + n as u64);
+            Ok(n)
+        }
     }
 }
 
-/// Fetches the server's latest listening position (ms) for an Audiobookshelf
-/// book, returning `None` if not started.
+/// Fetches the server's latest listening position (ms) for a single item via
+/// `GET /api/me/progress/:id` (lightweight single-item payload).
 pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
-    let user = block_on(client.user_state())??;
-    Ok(user
-        .progress
-        .into_iter()
-        .find(|p| p.item_id == record.item_id)
-        .filter(|p| p.position_ms > 0)
-        .map(|p| p.position_ms))
+    let progress = block_on(client.item_progress(record.item_id))??;
+    Ok(progress.filter(|p| p.position_ms > 0).map(|p| p.position_ms))
 }
 
 /// Sends an updated playback position to Audiobookshelf (using active session
-/// sync when streaming, or direct progress/local session otherwise). Queues an
-/// offline session if the server cannot be reached.
+/// sync with real wall-clock elapsed time when streaming, or direct progress
+/// otherwise). Queues an offline session if the server cannot be reached.
 pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let prev_ms = record.position_ms;
@@ -1154,15 +2033,44 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
     let Ok(client) = active_client() else {
         return Ok(());
     };
-    let session_id = state()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .active_sessions
-        .get(&record.item_id)
-        .cloned();
-    let listened_secs = millis.saturating_sub(prev_ms) / 1000;
+    let (session_id, listened_secs) = {
+        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = guard.active_sessions.get_mut(&record.item_id) {
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(active.last_sync_at).as_secs().min(300);
+            active.last_sync_at = now;
+            (Some(active.session_id.clone()), elapsed)
+        } else {
+            (None, 0)
+        }
+    };
+
     let res = if let Some(sid) = session_id {
-        block_on(client.sync_session(sid, millis, listened_secs, record.duration_ms))?
+        let sync_res = block_on(client.clone().sync_session(
+            sid,
+            millis,
+            listened_secs,
+            record.duration_ms,
+        ))?;
+        // If the server expired our session (404), drop it and fall back to PATCH progress.
+        if matches!(
+            sync_res,
+            Err(audiobookshelf::AbsError::Http { status: 404, .. })
+        ) {
+            state()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .active_sessions
+                .remove(&record.item_id);
+            block_on(client.set_progress(
+                record.item_id.clone(),
+                millis,
+                record.duration_ms,
+                false,
+            ))?
+        } else {
+            sync_res
+        }
     } else {
         block_on(client.set_progress(
             record.item_id.clone(),
@@ -1227,7 +2135,7 @@ fn save_offline_queue(items: &[QueuedOfflineSession]) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(bytes) = serde_json::to_vec(items) {
-            let tmp = path.with_extension("json.tmp");
+            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
             if std::fs::write(&tmp, bytes).is_ok() {
                 let _ = std::fs::rename(tmp, path);
             }
@@ -1236,8 +2144,23 @@ fn save_offline_queue(items: &[QueuedOfflineSession]) {
 }
 
 fn enqueue_offline_session(entry: QueuedOfflineSession) {
+    let _guard = OFFLINE_QUEUE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut queue = load_offline_queue();
-    queue.push(entry);
+    // Coalesce consecutive offline entries for the same book so 30s ticks don't spam the server.
+    if let Some(existing) = queue.iter_mut().rev().find(|q| q.item_id == entry.item_id) {
+        existing.current_time_ms = entry.current_time_ms;
+        existing.time_listened_secs = existing
+            .time_listened_secs
+            .saturating_add(entry.time_listened_secs);
+        existing.updated_at_ms = entry.updated_at_ms;
+        if entry.duration_ms > 0 {
+            existing.duration_ms = entry.duration_ms;
+        }
+    } else {
+        queue.push(entry);
+    }
     if queue.len() > 100 {
         let drop = queue.len() - 100;
         queue.drain(..drop);
@@ -1246,13 +2169,18 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
 }
 
 fn flush_offline_sessions(client: &Arc<AbsClient>) {
-    let queue = load_offline_queue();
+    let queue = {
+        let _guard = OFFLINE_QUEUE_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        load_offline_queue()
+    };
     if queue.is_empty() {
         return;
     }
     let mut remaining = Vec::new();
     for entry in queue {
-        let sent = block_on(client.clone().report_local_session(AbsSessionLocal {
+        let outcome = block_on(client.clone().report_local_session(AbsSessionLocal {
             id: entry.id.clone(),
             item_id: entry.item_id.clone(),
             duration_ms: entry.duration_ms,
@@ -1261,13 +2189,18 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
             start_time_ms: entry.start_time_ms,
             started_at_ms: entry.started_at_ms,
             updated_at_ms: entry.updated_at_ms,
-        }))
-        .ok()
-        .is_some_and(|r| r.is_ok());
-        if !sent {
-            remaining.push(entry);
+        }));
+        match outcome {
+            Ok(Ok(())) => {}
+            // Drop permanent client errors (400/404/422) so they don't loop forever.
+            Ok(Err(audiobookshelf::AbsError::Http { status, .. }))
+                if (400..500).contains(&status) && status != 401 && status != 408 && status != 429 => {}
+            _ => remaining.push(entry),
         }
     }
+    let _guard = OFFLINE_QUEUE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     save_offline_queue(&remaining);
 }
 
@@ -1299,5 +2232,19 @@ mod tests {
         assert_eq!(uti_for_mime("audio/mp4"), "com.apple.m4a-audio");
         assert_eq!(uti_for_mime("audio/x-m4b"), "com.apple.m4a-audio");
         assert_eq!(uti_for_mime("audio/flac"), "org.xiph.flac");
+    }
+
+    #[test]
+    fn range_index_merges_and_finds_missing() {
+        let mut idx = RangeIndex {
+            total_len: 1000,
+            ranges: Vec::new(),
+        };
+        idx.insert(0, 200);
+        idx.insert(400, 600);
+        idx.insert(200, 400);
+        assert_eq!(idx.ranges, vec![(0, 600)]);
+        assert!(idx.contains(50, 550));
+        assert_eq!(idx.missing(100, 900), vec![(600, 900)]);
     }
 }

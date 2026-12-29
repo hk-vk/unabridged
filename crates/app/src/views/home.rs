@@ -312,6 +312,13 @@ impl Shell {
                                 theme.colors.ink_secondary,
                                 theme.colors.ink,
                             )
+                            .when(self.says_audiobookshelf(&item.asin), |credits| {
+                                credits.child(
+                                    div()
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child("Audiobookshelf"),
+                                )
+                            })
                             .when(self.says_your_file(&item.asin), |credits| {
                                 credits.child(
                                     div()
@@ -525,6 +532,9 @@ impl Shell {
                                     color,
                                     cx.theme().colors.ink,
                                 )
+                                .when(self.says_audiobookshelf(&item.asin), |credits| {
+                                    credits.child(div().text_color(color).child("Audiobookshelf"))
+                                })
                                 .when(self.says_your_file(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child(super::YOUR_FILE))
                                 })
@@ -636,10 +646,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let hairline = cx.theme().colors.hairline;
+        let source_filter = self.prefs.source_filter;
         let items: Vec<_> = library
             .items
             .iter()
-            .filter(|item| book_progress(item).unwrap_or(0.) > 0. && !book_finished(item))
+            .filter(|item| {
+                source_filter.keeps(item)
+                    && book_progress(item).unwrap_or(0.) > 0.
+                    && !book_finished(item)
+            })
             .collect();
         if !items.is_empty() {
             let remaining: u64 = items

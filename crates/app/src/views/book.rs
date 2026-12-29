@@ -38,7 +38,16 @@ impl Shell {
             "From",
             library_view::book_source_label(&product.asin).to_string(),
         ));
-        if let Some(series) = product.series.first().and_then(|s| s.title.clone()) {
+        if let Some(series) = product.series.first().and_then(|s| {
+            let title = s.title.as_ref()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            Some(match s.sequence.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(seq) => format!("{title}, book {seq}"),
+                None => title.to_string(),
+            })
+        }) {
             facts.push(("Series", series));
         }
         if let Some(date) = product.release_date.clone() {
@@ -50,6 +59,69 @@ impl Shell {
         }
         if let Some(publisher) = product.publisher_name.clone() {
             facts.push(("Publisher", publisher));
+        }
+        if let Some(meta) = crate::abs::book_meta(&product.asin) {
+            if let Some(lang) = meta.language.filter(|s| !s.trim().is_empty()) {
+                let mut chars = lang.trim().chars();
+                let pretty = chars
+                    .next()
+                    .map(|c| c.to_uppercase().chain(chars).collect::<String>())
+                    .unwrap_or(lang);
+                facts.push(("Language", pretty));
+            }
+            if !meta.genres.is_empty() {
+                facts.push(("Genres", meta.genres.join(", ")));
+            }
+            if !meta.tags.is_empty() {
+                facts.push(("Tags", meta.tags.join(", ")));
+            }
+            let mut audio_parts: Vec<String> = Vec::new();
+            if let Some(fmt) = meta.audio_format.filter(|s| !s.is_empty()) {
+                audio_parts.push(fmt.to_uppercase());
+            }
+            if let Some(codec) = meta.audio_codec.filter(|s| !s.is_empty()) {
+                let up = codec.to_uppercase();
+                if !audio_parts.iter().any(|p| p.eq_ignore_ascii_case(&up)) {
+                    audio_parts.push(up);
+                }
+            }
+            if let Some(bps) = meta.audio_bit_rate.filter(|&b| b > 0) {
+                audio_parts.push(format!("{} kbps", bps / 1000));
+            }
+            if let Some(n) = meta.num_audio_files.filter(|&n| n > 1) {
+                audio_parts.push(format!("{n} files"));
+            }
+            if !audio_parts.is_empty() {
+                facts.push(("Audio", audio_parts.join(" · ")));
+            }
+            if meta.size_bytes > 0 {
+                facts.push(("Size", backend::size_label(meta.size_bytes)));
+            }
+            let mut flags: Vec<&'static str> = Vec::new();
+            if meta.abridged == Some(true) {
+                flags.push("Abridged");
+            } else if meta.abridged == Some(false) {
+                flags.push("Unabridged");
+            }
+            if meta.explicit == Some(true) {
+                flags.push("Explicit");
+            }
+            if !flags.is_empty() {
+                facts.push(("Edition", flags.join(" · ")));
+            }
+            if meta.has_ebook {
+                let label = meta
+                    .ebook_format
+                    .map(|f| format!("Included ({})", f.to_uppercase()))
+                    .unwrap_or_else(|| "Included".into());
+                facts.push(("Ebook", label));
+            }
+            if let Some(isbn) = meta.isbn.filter(|s| !s.trim().is_empty()) {
+                facts.push(("ISBN", isbn));
+            }
+            if let Some(cat_asin) = meta.catalog_asin.filter(|s| !s.trim().is_empty()) {
+                facts.push(("ASIN", cat_asin));
+            }
         }
         div()
             .flex()
@@ -572,7 +644,7 @@ impl Shell {
                         this.open_book_pdf(asin.clone(), title.clone(), cx);
                     }))
             }))
-            .children(local_path.map(|path| {
+            .children(local_path.clone().map(|path| {
                 Button::new("book-reveal")
                     .label(crate::file_browser::SHOW_LABEL)
                     .icon(Icon::Folder)
@@ -586,6 +658,20 @@ impl Shell {
                         }
                     }))
             }))
+            .children(
+                (local_path.is_some()
+                    && !crate::local::is_local(&item.asin)
+                    && !self.in_use(&item.asin))
+                .then(|| {
+                    let asin = item.asin.clone();
+                    Button::new("book-remove-download")
+                        .label("Remove download")
+                        .icon(Icon::Delete)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_download(asin.clone(), cx);
+                        }))
+                }),
+            )
             .children(crate::local::is_local(&item.asin).then(|| {
                 let asin = item.asin.clone();
                 Button::new("book-remove")

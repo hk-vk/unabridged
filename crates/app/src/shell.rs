@@ -143,6 +143,30 @@ impl Shell {
                 },
             ),
             cx.subscribe(
+                &abs_address,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_probe_submit(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &abs_username,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_sign_in_submit(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &abs_password,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_sign_in_submit(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
                 &font_system_search,
                 |_: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -995,11 +1019,13 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn close_abs_connect(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_abs_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.abs_connecting = false;
         self.abs_probed = None;
         self.abs_error = None;
         self.abs_working = false;
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -1120,6 +1146,13 @@ impl Shell {
     }
 
     pub(crate) fn abs_sign_out(&mut self, cx: &mut Context<Self>) {
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|active| crate::abs::is_abs(&active.asin))
+        {
+            self.close_player(cx);
+        }
         let _ = crate::abs::sign_out();
         self.abs_connection = None;
         if self.prefs.source_filter == library_view::SourceFilter::Audiobookshelf {

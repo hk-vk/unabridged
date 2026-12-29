@@ -70,11 +70,18 @@ impl Shell {
         let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
         let image = self.covers.get(&done.asin).cloned();
         let cover_side = if compact { 160. } else { 200. };
+        let server_name = if crate::abs::is_abs(&done.asin) {
+            "Audiobookshelf"
+        } else {
+            "Audible"
+        };
         let note = match done.synced {
-            _ if crate::local::is_local(&done.asin) => "Marked as finished",
-            None => "Marking it finished on Audible…",
-            Some(true) => "Marked as finished on Audible",
-            Some(false) => "It will be marked finished on Audible when you're back online",
+            _ if crate::local::is_local(&done.asin) => "Marked as finished".to_string(),
+            None => format!("Marking it finished on {server_name}…"),
+            Some(true) => format!("Marked as finished on {server_name}"),
+            Some(false) => {
+                format!("It will be marked finished on {server_name} when you're back online")
+            }
         };
         let ring = field_focus_ring(&palette);
         let button = |id: &'static str, label: &'static str, primary: bool| {

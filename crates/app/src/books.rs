@@ -82,7 +82,7 @@ pub(crate) fn download_display(
     match event {
         audible::DownloadEvent::Licensing => (
             "Preparing download",
-            "Requesting the book from Audible".into(),
+            "Getting the book ready".into(),
             None,
         ),
         audible::DownloadEvent::Downloading(progress) => {

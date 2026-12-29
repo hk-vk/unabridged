@@ -1078,8 +1078,8 @@ impl Shell {
                         .child(
                             Button::new("abs-cancel")
                                 .label("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_abs_connect(cx);
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_abs_connect(window, cx);
                                 })),
                         )
                         .child(
@@ -1108,7 +1108,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_click(cx.listener(|this, _, _, cx| this.close_abs_connect(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.close_abs_connect(window, cx)))
+                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.close_abs_connect(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .child(
                     div()
                         .id("abs-connect-dialog")
@@ -1137,8 +1143,8 @@ impl Shell {
                                         .hit_area(24.)
                                         .hover_fill(theme.colors.fill)
                                         .tooltip("Close")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_abs_connect(cx);
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_abs_connect(window, cx);
                                         })),
                                 ),
                         )

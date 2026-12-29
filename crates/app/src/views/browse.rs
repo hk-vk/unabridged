@@ -44,7 +44,11 @@ impl Shell {
                 div()
                     .type_style(ui::text::BODY)
                     .text_color(color)
-                    .child(device_copy("Saved on this Mac")),
+                    .child(if self.abs_connection.is_some() {
+                        device_copy("Saved on this Mac · Audiobookshelf bookmarks sync with your server")
+                    } else {
+                        device_copy("Saved on this Mac")
+                    }),
             )
             .children(
                 entries
@@ -318,7 +322,14 @@ impl Shell {
                     .gap(px(24.))
                     .child(area)
                     .child(copy(
-                        "Books you download from your Audible library show here too.".into(),
+                        if self.own_files_only() && self.abs_connection.is_some() {
+                            "Books you download from Audiobookshelf show here too.".into()
+                        } else if self.abs_connection.is_some() {
+                            "Books you download from Audible or Audiobookshelf show here too."
+                                .into()
+                        } else {
+                            "Books you download from your Audible library show here too.".into()
+                        },
                     ))
                     .into_any_element();
             }

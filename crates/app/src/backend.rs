@@ -1336,7 +1336,17 @@ fn keep_and_send(
             kept?;
             let later = error
                 .downcast_ref::<audible::Error>()
-                .is_some_and(audible::Error::is_transient);
+                .is_some_and(audible::Error::is_transient)
+                || error.downcast_ref::<audiobookshelf::AbsError>().is_some_and(|e| {
+                    matches!(
+                        e,
+                        audiobookshelf::AbsError::Offline { .. }
+                            | audiobookshelf::AbsError::Http {
+                                status: 408 | 429 | 500..=599,
+                                ..
+                            }
+                    )
+                });
             Ok(if later {
                 PlaceSync::Waiting
             } else {
@@ -1748,7 +1758,24 @@ pub fn update_bookmark(
         .lock()
         .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
     let path = bookmark_path(key, asin)?;
-    update_bookmark_file(&path, position, add)
+    update_bookmark_file(&path, position, add)?;
+    if crate::abs::is_abs(asin) {
+        crate::abs::sync_bookmark(asin, position, add);
+    }
+    Ok(())
+}
+
+/// Merges a server-side bookmark into local storage without re-uploading it.
+pub fn merge_remote_bookmark(
+    key: &str,
+    asin: &audible::Asin,
+    position: u64,
+) -> anyhow::Result<()> {
+    let _guard = BOOKMARK_SERIAL
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
+    let path = bookmark_path(key, asin)?;
+    update_bookmark_file(&path, position, true)
 }
 
 fn update_bookmark_file(path: &std::path::Path, position: u64, add: bool) -> anyhow::Result<()> {

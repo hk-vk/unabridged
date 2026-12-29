@@ -183,12 +183,18 @@ impl Shell {
             60
         });
         if self.refreshing
-            || self.own_files_only()
             || !matches!(self.account, Account::Ready(_))
             || self
                 .library_fetched
                 .is_some_and(|at| at.elapsed() < min_interval)
         {
+            return;
+        }
+        if self.own_files_only() {
+            if self.abs_connection.is_some() {
+                self.library_fetched = Some(std::time::Instant::now());
+                self.abs_refresh(cx);
+            }
             return;
         }
         self.refreshing = true;
@@ -236,12 +242,22 @@ impl Shell {
     }
 
     /// Stops the book in the player and closes it, saving its place.
-    fn close_player(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {
+        let abs_to_close = self.player.as_ref().and_then(|active| {
+            crate::abs::is_abs(&active.asin)
+                .then(|| (active.asin.clone(), (active.player.position().max(0.) * 1000.) as u64))
+        });
         if let Some(active) = &mut self.player {
             active.player.pause();
             active.was_playing = false;
         }
         self.sync_position(cx);
+        if let Some((asin, pos_ms)) = abs_to_close {
+            cx.background_spawn(async move {
+                crate::abs::close_session(&asin, pos_ms);
+            })
+            .detach();
+        }
         self.close_mini_player(cx);
         self.player = None;
         self.read_along = None;
@@ -954,6 +970,7 @@ impl Shell {
         let key = match &self.account {
             Account::Ready(library) => library.account_key.clone(),
             _ if crate::local::is_local(&asin) => String::new(),
+            _ if crate::abs::is_abs(&asin) => crate::abs::ABS_ACCOUNT_KEY.to_string(),
             _ => return,
         };
         cx.spawn(async move |this, cx| {

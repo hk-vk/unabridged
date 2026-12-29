@@ -490,6 +490,17 @@ fn set_phase(job: &SharedJob, phase: Phase) {
     }
 }
 
+/// Where a streamed chapter's audio is prefetched from before transcription.
+#[derive(Clone)]
+pub enum StreamAudio {
+    /// Audible single-file encrypted range stream.
+    Audible(Arc<crate::streaming::Stream>),
+    /// Audiobookshelf single-file range stream with sparse disk cache.
+    AbsSingle(Arc<crate::abs::AbsStream>),
+    /// Audiobookshelf multi-file stream (one cached file per track).
+    AbsMulti(Arc<crate::abs::AbsMultiStream>),
+}
+
 /// A span of audio to transcribe, in seconds.
 #[derive(Clone)]
 pub struct Span {
@@ -501,7 +512,7 @@ pub struct Span {
     pub locale: &'static str,
     /// For a streamed book, where to fetch `audio` from: it's the stream
     /// cache, which only holds what has been fetched.
-    pub stream: Option<Arc<crate::streaming::Stream>>,
+    pub stream: Option<StreamAudio>,
 }
 
 impl Span {
@@ -537,9 +548,36 @@ fn fetch(
             }
         };
         progress(0.);
-        stream
-            .prefetch(from, to, &progress)
-            .map_err(|error| format!("Couldn’t get this chapter from Audible: {error}"))?;
+        match stream {
+            StreamAudio::Audible(audible) => {
+                audible
+                    .prefetch(from, to, &progress)
+                    .map_err(|error| format!("Couldn’t get this chapter from Audible: {error}"))?;
+            }
+            StreamAudio::AbsSingle(abs) => {
+                abs.prefetch_time(from, to, &progress).map_err(|error| {
+                    format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                })?;
+            }
+            StreamAudio::AbsMulti(multi) => {
+                let tracks = multi.tracks_overlapping(from, to);
+                let tcount = tracks.len().max(1) as f32;
+                for (ti, (track_idx, local_from, local_to)) in tracks.into_iter().enumerate() {
+                    if stop() {
+                        return Err(STOPPED.into());
+                    }
+                    let track = multi.open_track(track_idx).map_err(|error| {
+                        format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                    })?;
+                    let sub_progress = |f: f32| progress((ti as f32 + f) / tcount);
+                    track
+                        .prefetch_time(local_from, local_to, &sub_progress)
+                        .map_err(|error| {
+                            format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                        })?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -567,8 +605,43 @@ fn transcribe(
     background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
-    if let Ok(asin) = audible::Asin::new(span.asin.clone()) {
-        let parts = crate::local::parts(&asin);
+    if let Some(StreamAudio::AbsMulti(multi)) = &span.stream {
+        let mut lines = Vec::new();
+        for (track_idx, local_from, local_to) in multi.tracks_overlapping(from, to) {
+            let offset = multi.track_start_secs(track_idx);
+            let track = multi.open_track(track_idx).map_err(|error| {
+                format!("Couldn’t open track from Audiobookshelf: {error}")
+            })?;
+            let mut segment = span.clone();
+            segment.audio = track.cache_path().to_path_buf();
+            transcribe_file(
+                &segment,
+                local_from,
+                local_to,
+                stop,
+                background,
+                |mut line| {
+                    line.start += offset;
+                    line.end += offset;
+                    for (start, end) in &mut line.words {
+                        *start += offset;
+                        *end += offset;
+                    }
+                    lines.push(line.clone());
+                    on_line(line);
+                },
+            )?;
+        }
+        return Ok(lines);
+    }
+    if span.stream.is_none()
+        && let Ok(asin) = audible::Asin::new(span.asin.clone())
+    {
+        let parts = if crate::abs::is_abs(&asin) {
+            crate::abs::joined(&asin)
+        } else {
+            crate::local::parts(&asin)
+        };
         if !parts.is_empty() {
             let mut lines = Vec::new();
             for part in parts {

@@ -321,7 +321,7 @@ impl Shell {
 
     fn available_settings_tabs(&self) -> Vec<SettingsTab> {
         let has_account = matches!(self.account, Account::Ready(_));
-        let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files());
+        let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files() || self.abs_connection.is_some());
         SettingsTab::ALL
             .into_iter()
             .filter(|tab| match tab {
@@ -372,6 +372,9 @@ impl Shell {
                 &[
                     "account",
                     "audible",
+                    "audiobookshelf",
+                    "abs",
+                    "server",
                     "amazon",
                     "store",
                     "marketplace",
@@ -2224,21 +2227,26 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        // Everything here is about Audible downloads.
-        if library.is_own_files() {
+        if library.is_own_files() && self.abs_connection.is_none() {
             return None;
         }
         let theme = cx.theme().clone();
-        let directory = backend::books_directory(&library.account_key)?;
+        let directory = if library.is_own_files() {
+            crate::abs::downloads_root().ok()?
+        } else {
+            backend::books_directory(&library.account_key)?
+        };
         let mut sections: Vec<gpui_kit::AnyElement> = Vec::new();
 
-        if query_matches(
-            query,
-            &[
-                "storage", "download", "quality", "high", "standard", "audio", "bitrate", "size",
-                "offline",
-            ],
-        ) {
+        if !library.is_own_files()
+            && query_matches(
+                query,
+                &[
+                    "storage", "download", "quality", "high", "standard", "audio", "bitrate",
+                    "size", "offline",
+                ],
+            )
+        {
             let current = self.prefs.download_quality;
             let qualities =
                 backend::DownloadQuality::ALL
