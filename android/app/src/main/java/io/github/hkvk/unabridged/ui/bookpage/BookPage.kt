@@ -41,8 +41,15 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     val online = rememberOnline()
     val context = LocalContext.current
     val wanted by app.accountWork.buying.collectAsStateWithLifecycle()
+    val adding by app.accountWork.adding.collectAsStateWithLifecycle()
     val refreshing by app.audible.library.refreshing.collectAsStateWithLifecycle()
-    val buying = if (wanted == null || wanted != asinOf(id)) Buying.No else if (refreshing) Buying.Checking else Buying.Went
+    val asin = asinOf(id)
+    val buying = when {
+        adding != null && adding == asin -> Buying.Adding
+        wanted == null || wanted != asin -> Buying.No
+        refreshing -> Buying.Checking
+        else -> Buying.Went
+    }
     val details = remember(id) { Fetched<BookDetails>() }
     var tries by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
@@ -56,6 +63,11 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     val book = known ?: last ?: return
 
     val does = remember(id, listing, actions) {
+        val openOnAudible = {
+            val store = (app.audible.account.value as? Account.SignedIn)?.store
+            val bookAsin = asinOf(id)
+            if (store != null && bookAsin != null && openStorePage(context, store, bookAsin)) app.accountWork.buy(bookAsin)
+        }
         BookPageActions(
             back = motion::close,
             more = { stage.sheet.showAbout(id) },
@@ -64,10 +76,11 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
             download = { listing?.let(actions::download) },
             pauseDownload = { listing?.let(actions::pauseDownload) },
             tryAgain = { tries++ },
-            buy = {
-                val store = (app.audible.account.value as? Account.SignedIn)?.store
-                val asin = asinOf(id)
-                if (store != null && asin != null && openStorePage(context, store, asin)) app.accountWork.buy(asin)
+            buy = openOnAudible,
+            addToLibrary = {
+                val bookAsin = asinOf(id)
+                if (bookAsin != null) app.accountWork.addToLibrary(bookAsin, onFallback = openOnAudible)
+                else openOnAudible()
             },
             checkBought = { app.accountWork.refresh() },
             search = actions::search,

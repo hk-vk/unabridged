@@ -1,7 +1,8 @@
-//! `GET /1.0/library` and `GET /1.0/library/{asin}`.
+//! `GET /1.0/library`, `GET /1.0/library/{asin}` and `PUT /1.0/library/item`.
 
 use reqwest::Method;
 use serde::Deserialize;
+use serde_json::json;
 
 use super::{join_groups, join_sizes};
 use crate::error::Result;
@@ -185,4 +186,10 @@ pub async fn item(http: &HttpClient, asin: &Asin, response_groups: &[&str]) -> R
         )
         .await?;
     Ok(body.item)
+}
+
+/// Add an Audible Plus (AYCL / Included) title to the listener's library.
+pub async fn add_item(http: &HttpClient, asin: &Asin) -> Result<()> {
+    http.put_json("/1.0/library/item", &json!({ "asin": asin.as_str() }))
+        .await
 }

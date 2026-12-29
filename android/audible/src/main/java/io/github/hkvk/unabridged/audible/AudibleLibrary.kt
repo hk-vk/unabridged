@@ -29,6 +29,7 @@ class AudibleLibrary internal constructor(
     private val _refreshing = MutableStateFlow(false)
     private val oneRefresh = Mutex()
     private val recentMarks = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+    private val recentlyAdded = ConcurrentHashMap<String, Pair<AudibleBook, Long>>()
 
     @Volatile
     private var shelf: Shelf? = null
@@ -43,6 +44,7 @@ class AudibleLibrary internal constructor(
         this@AudibleLibrary.shelf = shelf
         refreshedAt = null
         recentMarks.clear()
+        recentlyAdded.clear()
         val waiting = listening.waitingMarks
         _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
         scope.launch {
@@ -57,6 +59,7 @@ class AudibleLibrary internal constructor(
     internal fun close() {
         shelf = null
         recentMarks.clear()
+        recentlyAdded.clear()
         _books.value = null
     }
 
@@ -88,12 +91,44 @@ class AudibleLibrary internal constructor(
                     }
                 }
             }
-            val books = fetched.keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
+            val missingRecent = buildList {
+                for ((asin, entry) in recentlyAdded) {
+                    val (book, at) = entry
+                    if (fetched.any { it.asin == asin } || wallNow - at >= RECENT_MARK_HOLD_MS) {
+                        recentlyAdded.remove(asin, entry)
+                    } else {
+                        add(book)
+                    }
+                }
+            }
+            val books = (missingRecent + fetched).keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
             listening.check(books.filter { it.progress > 0 && !it.finished }.map { it.asin })
         } finally {
             _refreshing.value = false
+        }
+    }
+
+    /** Adds an Included (Plus Catalog) book directly to the library and updates the shelf immediately. */
+    suspend fun add(asin: String) {
+        val shelf = shelf ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
+        val added = bridged { shelf.account.addToLibrary(asin) }?.toAudibleBook()
+        if (added != null && this.shelf === shelf) {
+            recentlyAdded[asin] = added to System.currentTimeMillis()
+            _books.update { all ->
+                val current = all.orEmpty()
+                if (current.any { it.asin == asin }) current else listOf(added) + current
+            }
+            oneRefresh.withLock {
+                val books = _books.value
+                if (books != null && this@AudibleLibrary.shelf === shelf) withContext(Dispatchers.IO) { shelf.library.write(books) }
+            }
+        }
+        try {
+            refresh(force = true)
+        } catch (error: AudibleException) {
+            if (added == null) throw error
         }
     }
 

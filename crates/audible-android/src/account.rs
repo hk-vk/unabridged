@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audible::credentials::{CredentialStore, Credentials};
-use audible::{Asin, Audible, AudibleClient, Endpoints};
+use audible::{Asin, Audible, AudibleClient, Endpoints, Error};
 use sha2::{Digest, Sha256};
 
 use crate::book::LibraryBook;
@@ -75,6 +75,38 @@ impl Account {
                 .into_iter()
                 .map(|item| LibraryBook::new(item, &marks))
                 .collect())
+        })
+        .await
+    }
+
+    /// Adds an Included (Plus Catalog) book directly to the listener's library,
+    /// returning the new library entry when Audible makes it visible right away.
+    pub async fn add_to_library(&self, asin: String) -> Result<Option<LibraryBook>, BridgeError> {
+        let client = self.client.clone();
+        run(async move {
+            let asin =
+                Asin::new(asin).map_err(|error| BridgeError::NotAvailable(error.to_string()))?;
+            match client.add_to_library(&asin).await {
+                Ok(()) => {}
+                // 400/403/404 means this account isn't eligible for Plus on this title,
+                // not that the session expired — let the UI fall back to Audible's page.
+                Err(error @ Error::Unauthorized { status: 403, .. })
+                | Err(
+                    error @ Error::Api {
+                        status: 400..=407 | 409..=499,
+                        ..
+                    },
+                ) => {
+                    return Err(BridgeError::NotAvailable(error.to_string()));
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let item = client
+                .library_item(&asin)
+                .await
+                .ok()
+                .map(|item| LibraryBook::new(item, &std::collections::HashMap::new()));
+            Ok(item)
         })
         .await
     }
@@ -284,5 +316,36 @@ mod tests {
             .await;
         assert!(matches!(refused, Err(BridgeError::Other(_))));
         assert!(restore_account(vault).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn adds_an_included_book_to_library_and_handles_ineligible_titles() {
+        let server = MockServer::start().await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        let asin = "B002V5D7RU";
+
+        let put = Mock::given(method("PUT"))
+            .and(path("/1.0/library/item"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/1.0/library/{asin}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(fixture("library_item.json")))
+            .mount(&server)
+            .await;
+
+        let added = account.add_to_library(asin.into()).await.unwrap();
+        assert_eq!(added.unwrap().asin, asin);
+        drop(put);
+
+        Mock::given(method("PUT"))
+            .and(path("/1.0/library/item"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let ineligible = account.add_to_library(asin.into()).await;
+        assert!(matches!(ineligible, Err(BridgeError::NotAvailable(_))));
     }
 }

@@ -65,14 +65,16 @@ class BookPageActions(
     val checkBought: () -> Unit,
     /** Finds the other books of an author or a series. */
     val search: (String) -> Unit = {},
+    /** Adds an Included (Plus) book straight to the library, falling back to [buy] if ineligible. */
+    val addToLibrary: () -> Unit = buy,
 )
 
 /** What changes around the book while its page is open. */
 @Immutable
 data class BookMoment(val playing: Boolean, val gettingReady: Boolean, val online: Boolean, val speed: Float, val buying: Buying = Buying.No)
 
-/** How far the listener is with buying a book of the store. */
-enum class Buying { No, Went, Checking }
+/** How far the listener is with adding or buying a book of the store. */
+enum class Buying { No, Adding, Went, Checking }
 
 /** Why the page has no summary yet. */
 sealed interface Missing {

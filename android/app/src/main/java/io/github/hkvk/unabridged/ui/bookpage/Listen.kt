@@ -114,19 +114,33 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
     }
 }
 
-/** The way to a book of the store. It turns into the listener's own book once they have added or bought it and come back. */
+/** The way to a book of the store. Included books add straight to the library; others open on Audible. */
 @Composable
 fun NotYours(buying: Buying, included: Boolean, does: BookPageActions) = Column(
     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
     Arrangement.spacedBy(10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    SolidButton(if (included) "Add on Audible" else "Buy on Audible", Modifier.fillMaxWidth(), onClick = does.buy)
+    val colors = LocalPageColors.current
+    if (included && buying == Buying.Adding) {
+        Row(
+            Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.pill(colors.solid),
+            Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+            Alignment.CenterVertically,
+        ) {
+            WorkingArc(colors.onSolid, size = 20.dp)
+            Text("Adding to library", Type.button, color = colors.onSolid)
+        }
+    } else if (included) {
+        SolidButton("Add to library", Modifier.fillMaxWidth(), onClick = does.addToLibrary)
+    } else {
+        SolidButton("Buy on Audible", Modifier.fillMaxWidth(), onClick = does.buy)
+    }
     if (included) {
-        Text("Included with membership", Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), LocalPageColors.current.soft)
+        Text("Included with membership", Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), colors.soft)
     }
     when (buying) {
-        Buying.No -> Unit
+        Buying.No, Buying.Adding -> Unit
         Buying.Went -> QuietButton(if (included) "I added it" else "I bought it", Modifier.fillMaxWidth(), onClick = does.checkBought)
         Buying.Checking -> QuietButton("Checking…", Modifier.fillMaxWidth()) {}
     }

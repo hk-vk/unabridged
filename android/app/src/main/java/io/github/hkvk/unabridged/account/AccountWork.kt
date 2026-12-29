@@ -31,8 +31,35 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
     /** The ASIN of the book the listener went to buy, until it is in their library. */
     val buying: StateFlow<String?> = _buying.asStateFlow()
 
+    private val _adding = MutableStateFlow<String?>(null)
+
+    /** The ASIN of an Included book currently being added directly to the library. */
+    val adding: StateFlow<String?> = _adding.asStateFlow()
+
     fun buy(asin: String) {
         _buying.value = asin
+    }
+
+    /** Adds an Included book directly to the Audible library, falling back to [onFallback] if ineligible. */
+    fun addToLibrary(asin: String, onFallback: () -> Unit) {
+        if (_adding.value != null) return
+        scope.launch {
+            _adding.value = asin
+            try {
+                audible.library.add(asin)
+                if (_buying.value == asin) _buying.value = null
+            } catch (error: AudibleException) {
+                if (error.problem == Problem.NotAvailable) {
+                    onFallback()
+                } else {
+                    _problem.value = error.problem
+                    delay(SHOWN_MS)
+                    _problem.value = null
+                }
+            } finally {
+                if (_adding.value == asin) _adding.value = null
+            }
+        }
     }
 
     init {

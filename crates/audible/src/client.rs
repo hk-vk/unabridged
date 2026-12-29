@@ -432,6 +432,11 @@ impl Audible {
             .await
     }
 
+    /// Add an Audible Plus (Included) title to the listener's library.
+    pub async fn add_to_library(&self, asin: &Asin) -> Result<()> {
+        library::add_item(&self.http, asin).await
+    }
+
     async fn fetch(
         &self,
         url: &str,
