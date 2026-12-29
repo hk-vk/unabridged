@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.5.3
+
 - **Unabridged is now on Android.** Listen on your phone with cover-tinted cards, on-device read along, offline downloads and two-way sync. Get it at [unabridged.cc](https://unabridged.cc).
 - **Listening counts toward your Audible stats.** Daily listening time, streaks and listening history now update on Audible as you play.
 - **More reliable Audible catalog & sync.** Fixed catalog pagination, Plus ("Included") detection across all Audible stores, and two-way progress and finished sync edge cases.

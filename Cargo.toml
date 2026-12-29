@@ -6,7 +6,7 @@ members = ["crates/app", "crates/audible-android", "crates/discord", "crates/mod
 exclude = ["crates/audible"]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.101"
 license = "MIT OR Apache-2.0"
