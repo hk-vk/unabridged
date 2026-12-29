@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.book.Chapter
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.percent
@@ -50,8 +51,10 @@ fun playLabel(book: Listing): String = when {
 fun whereWords(book: Listing, speed: Float, online: Boolean): String? {
     val here = book.book != null
     val download = book.download
+    val absDownload = book.absDownload
     return when {
         !here && download != null -> comingWords(download, online)
+        !here && absDownload != null -> absComingWords(absDownload, online)
         book.finished -> finishedWords(book)
         book.inProgress -> {
             val left = "${percent(book.positionMs, book.lengthMs)}, ${timeLeft(book.positionMs, book.lengthMs, speed)}"
@@ -62,6 +65,17 @@ fun whereWords(book: Listing, speed: Float, online: Boolean): String? {
         book.audible?.downloadable == false -> "Audible doesn’t let this one be downloaded."
         else -> null
     }
+}
+
+private fun absComingWords(download: AbsDownload, online: Boolean): String = when (download) {
+    is AbsDownload.Waiting -> if (online) "Waiting to download" else "Downloads once you have a connection."
+    is AbsDownload.Running -> {
+        val pct = if (download.totalBytes > 0) ((download.downloadedBytes * 100) / download.totalBytes).toInt().coerceIn(0, 100) else 0
+        "Downloading, $pct%"
+    }
+    is AbsDownload.Paused -> "Download paused."
+    is AbsDownload.Done -> "Getting it ready"
+    is AbsDownload.Failed -> download.message
 }
 
 private fun comingWords(download: Download, online: Boolean): String = when (download) {
@@ -95,10 +109,16 @@ const val SERIES = "Series"
 /** What there is to know about a book, by name. */
 fun factsOf(book: PageBook): List<Pair<String, String>> = buildList {
     (book.listing?.lengthMs ?: book.details?.lengthMs)?.takeIf { it > 0 }?.let { add("Length" to spokenTime(it)) }
-    val details = book.details ?: return@buildList
-    details.series.firstOrNull()?.let { series -> add(SERIES to (series.number?.let { "${series.title}, book $it" } ?: series.title)) }
-    details.releaseDate?.let { add("Released" to dayOf(it)) }
-    details.publisher?.let { add("Publisher" to it) }
+    val details = book.details
+    if (details != null) {
+        details.series.firstOrNull()?.let { series -> add(SERIES to (series.number?.let { "${series.title}, book $it" } ?: series.title)) }
+        details.releaseDate?.let { add("Released" to dayOf(it)) }
+        details.publisher?.let { add("Publisher" to it) }
+        return@buildList
+    }
+    book.listing?.series?.firstOrNull()?.let { series ->
+        add(SERIES to (series.number?.let { "${series.title}, book $it" } ?: series.title))
+    }
 }
 
 private val dayAndMonth = DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH)

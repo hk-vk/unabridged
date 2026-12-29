@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.theme.Type
@@ -97,7 +98,18 @@ private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actio
 
 @Composable
 private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions) {
-    if (book.book != null || book.audible?.downloadable != true) return
+    if (book.book != null) return
+    if (book.absBook != null) {
+        when (book.absDownload) {
+            null, is AbsDownload.Failed -> ActionRow(R.drawable.ic_download, "Download", null, colors) { actions.download(book) }
+            is AbsDownload.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", null, colors) { actions.download(book) }
+            is AbsDownload.Waiting, is AbsDownload.Running ->
+                ActionRow(R.drawable.ic_pause, "Pause", null, colors) { actions.pauseDownload(book) }
+            is AbsDownload.Done -> Unit
+        }
+        return
+    }
+    if (book.audible?.downloadable != true) return
     when (book.download) {
         null -> ActionRow(R.drawable.ic_download, "Download", null, colors) { actions.download(book) }
         is Download.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", null, colors) { actions.download(book) }
@@ -110,6 +122,9 @@ private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions
 @Composable
 private fun RemoveRow(book: Listing, colors: SheetColors, actions: BookActions) {
     val (remove, note) = when {
+        book.absBook != null && (book.book != null || book.absDownload != null) ->
+            "Remove download" to "The book stays on your Audiobookshelf server"
+        book.absBook != null -> return
         book.audible == null -> "Remove from library" to "Its files stay on your phone"
         book.book != null || book.download != null -> "Remove download" to "The book stays in your Audible library"
         else -> return
