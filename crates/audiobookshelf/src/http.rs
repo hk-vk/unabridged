@@ -99,6 +99,8 @@ pub(crate) fn build_client(allowed_server: &Url) -> Result<reqwest::Client, AbsE
         .redirect(policy)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(45))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()
         .map_err(|e| AbsError::Other {
             reason: format!("couldn't create HTTP client: {e}"),
@@ -121,6 +123,8 @@ pub(crate) fn build_download_client(allowed_server: &Url) -> Result<reqwest::Cli
     reqwest::Client::builder()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
         .build()
         .map_err(|e| AbsError::Other {
             reason: format!("couldn't create download client: {e}"),

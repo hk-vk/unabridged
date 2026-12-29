@@ -38,3 +38,21 @@ pub(crate) async fn run<T: Send + 'static>(
         })
     })
 }
+
+/// Runs `work` synchronously on the shared Audiobookshelf runtime (for Rust callers).
+pub fn block_on<F: Future>(work: F) -> Result<F::Output, AbsError> {
+    let runtime = RUNTIME.as_ref().map_err(|error| AbsError::Other {
+        reason: error.to_string(),
+    })?;
+    Ok(runtime.block_on(work))
+}
+
+/// Spawns a background task on the shared Audiobookshelf runtime.
+pub fn spawn<F>(work: F)
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    if let Ok(runtime) = RUNTIME.as_ref() {
+        runtime.spawn(work);
+    }
+}

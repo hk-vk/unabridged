@@ -65,6 +65,14 @@ pub struct AbsAudioFile {
     pub duration_ms: u64,
     /// MIME type, e.g. `audio/mpeg` or `audio/mp4`.
     pub mime_type: String,
+    /// Codec reported by the server, e.g. `aac`, `mp3`.
+    pub codec: Option<String>,
+    /// Bitrate in bits per second, if reported.
+    pub bit_rate: Option<u32>,
+    /// Audio channel count, if reported.
+    pub channels: Option<u32>,
+    /// Container format, e.g. `M4B`, `MP3`.
+    pub format: Option<String>,
 }
 
 /// A book (or podcast) from an Audiobookshelf library.
@@ -80,20 +88,38 @@ pub struct AbsItem {
     pub subtitle: Option<String>,
     /// Author(s), comma-joined.
     pub author: String,
+    /// Structured list of authors (preserves names containing commas).
+    pub authors: Vec<String>,
     /// Narrator(s), comma-joined.
     pub narrator: String,
+    /// Structured list of narrators.
+    pub narrators: Vec<String>,
     /// Series memberships.
     pub series: Vec<AbsSeries>,
     /// Description / blurb (plain or HTML from server).
     pub description: Option<String>,
+    /// Plain-text description when provided by server.
+    pub description_plain: Option<String>,
     /// Published year.
     pub published_year: Option<String>,
+    /// Full published date, if provided.
+    pub published_date: Option<String>,
     /// Publisher.
     pub publisher: Option<String>,
     /// Language code/name.
     pub language: Option<String>,
+    /// ISBN, if provided.
+    pub isbn: Option<String>,
+    /// Catalog ASIN, if provided.
+    pub asin: Option<String>,
     /// Genres.
     pub genres: Vec<String>,
+    /// Tags.
+    pub tags: Vec<String>,
+    /// Whether the book is abridged (`Some(true)`), unabridged (`Some(false)`), or unspecified.
+    pub abridged: Option<bool>,
+    /// Whether the book is marked explicit.
+    pub explicit: Option<bool>,
     /// Total duration in milliseconds.
     pub duration_ms: u64,
     /// Added-at timestamp in epoch milliseconds.
@@ -108,6 +134,12 @@ pub struct AbsItem {
     pub podcast: bool,
     /// True if the server also stores an ebook file.
     pub has_ebook: bool,
+    /// Ebook format (e.g. `epub`, `pdf`), if present.
+    pub ebook_format: Option<String>,
+    /// Number of chapters reported on minified listing items (avoids N+1 expands when 0).
+    pub num_chapters: Option<u32>,
+    /// Number of audio files reported on minified listing items.
+    pub num_audio_files: Option<u32>,
     /// Chapters returned with the item (may be empty on minified listings).
     pub chapters: Vec<AbsChapter>,
     /// Audio files belonging to the item (populated by full item fetch).
@@ -303,10 +335,15 @@ pub(crate) struct WireMedia {
     pub(crate) duration: Option<f64>,
     pub(crate) size: Option<u64>,
     #[serde(default)]
+    pub(crate) tags: Vec<String>,
+    pub(crate) num_chapters: Option<u32>,
+    pub(crate) num_audio_files: Option<u32>,
+    #[serde(default)]
     pub(crate) chapters: Vec<WireChapter>,
     #[serde(default)]
     pub(crate) audio_files: Vec<WireAudioFile>,
     pub(crate) ebook_file: Option<serde_json::Value>,
+    pub(crate) ebook_format: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -324,9 +361,15 @@ pub(crate) struct WireMetadata {
     #[serde(default)]
     pub(crate) series: Vec<WireSeries>,
     pub(crate) description: Option<String>,
+    pub(crate) description_plain: Option<String>,
     pub(crate) published_year: Option<String>,
+    pub(crate) published_date: Option<String>,
     pub(crate) publisher: Option<String>,
     pub(crate) language: Option<String>,
+    pub(crate) isbn: Option<String>,
+    pub(crate) asin: Option<String>,
+    pub(crate) abridged: Option<bool>,
+    pub(crate) explicit: Option<bool>,
     #[serde(default)]
     pub(crate) genres: Vec<String>,
 }
@@ -356,6 +399,10 @@ pub(crate) struct WireAudioFile {
     pub(crate) index: Option<u32>,
     pub(crate) duration: Option<f64>,
     pub(crate) mime_type: Option<String>,
+    pub(crate) codec: Option<String>,
+    pub(crate) bit_rate: Option<u32>,
+    pub(crate) channels: Option<u32>,
+    pub(crate) format: Option<String>,
     pub(crate) metadata: Option<WireFileMetadata>,
 }
 
@@ -448,158 +495,174 @@ pub(crate) fn convert_chapter(c: WireChapter) -> AbsChapter {
 pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
     let media = wire.media;
     let podcast = wire.media_type.as_deref() == Some("podcast");
-    let (
-        title,
-        subtitle,
-        author,
-        narrator,
-        series,
-        description,
-        published_year,
-        publisher,
-        language,
-        genres,
-        duration_ms,
-        size_bytes,
-        has_cover,
-        has_ebook,
-        chapters,
-        audio_files,
-    ) = match media {
-        Some(m) => {
-            let has_cover = m.cover_path.as_deref().is_some_and(|p| !p.is_empty());
-            let has_ebook = m.ebook_file.is_some();
-            let duration_ms = secs_to_ms(m.duration);
-            let size_bytes = m.size.unwrap_or(0);
-            let chapters = m.chapters.into_iter().map(convert_chapter).collect();
-            let audio_files = m
-                .audio_files
-                .into_iter()
-                .enumerate()
-                .map(|(i, f)| AbsAudioFile {
-                    ino: f.ino.unwrap_or_default(),
-                    index: f.index.unwrap_or(i as u32),
-                    filename: f
-                        .metadata
-                        .as_ref()
-                        .and_then(|md| md.filename.clone())
-                        .unwrap_or_default(),
-                    size_bytes: f.metadata.as_ref().and_then(|md| md.size).unwrap_or(0),
-                    duration_ms: secs_to_ms(f.duration),
-                    mime_type: f.mime_type.unwrap_or_else(|| "audio/mpeg".into()),
-                })
-                .collect();
-            match m.metadata {
-                Some(md) => {
-                    let author = md.author_name.filter(|s| !s.is_empty()).unwrap_or_else(|| {
-                        md.authors
-                            .into_iter()
-                            .map(|a| a.name)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    });
-                    let narrator = md
-                        .narrator_name
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| md.narrators.join(", "));
-                    let series = if !md.series.is_empty() {
-                        md.series
-                            .into_iter()
-                            .map(|s| AbsSeries {
-                                name: s.name,
-                                sequence: s.sequence.filter(|v| !v.is_empty()),
-                            })
-                            .collect()
-                    } else if let Some(raw) = md.series_name.filter(|s| !s.is_empty()) {
-                        vec![AbsSeries {
-                            name: raw,
-                            sequence: None,
-                        }]
-                    } else {
-                        Vec::new()
-                    };
-                    (
-                        md.title.unwrap_or_else(|| "Untitled".into()),
-                        md.subtitle.filter(|s| !s.is_empty()),
-                        author,
-                        narrator,
-                        series,
-                        md.description.filter(|s| !s.is_empty()),
-                        md.published_year.filter(|s| !s.is_empty()),
-                        md.publisher.filter(|s| !s.is_empty()),
-                        md.language.filter(|s| !s.is_empty()),
-                        md.genres,
-                        duration_ms,
-                        size_bytes,
-                        has_cover,
-                        has_ebook,
-                        chapters,
-                        audio_files,
-                    )
-                }
-                None => (
-                    "Untitled".into(),
-                    None,
-                    String::new(),
-                    String::new(),
-                    Vec::new(),
-                    None,
-                    None,
-                    None,
-                    None,
-                    Vec::new(),
-                    duration_ms,
-                    size_bytes,
-                    has_cover,
-                    has_ebook,
-                    chapters,
-                    audio_files,
-                ),
-            }
-        }
-        None => (
-            "Untitled".into(),
-            None,
-            String::new(),
-            String::new(),
-            Vec::new(),
-            None,
-            None,
-            None,
-            None,
-            Vec::new(),
-            0,
-            0,
-            false,
-            false,
-            Vec::new(),
-            Vec::new(),
-        ),
-    };
-
-    AbsItem {
+    let mut item = AbsItem {
         id: wire.id,
         library_id: wire.library_id,
-        title,
-        subtitle,
-        author,
-        narrator,
-        series,
-        description,
-        published_year,
-        publisher,
-        language,
-        genres,
-        duration_ms,
+        title: "Untitled".into(),
+        subtitle: None,
+        author: String::new(),
+        authors: Vec::new(),
+        narrator: String::new(),
+        narrators: Vec::new(),
+        series: Vec::new(),
+        description: None,
+        description_plain: None,
+        published_year: None,
+        published_date: None,
+        publisher: None,
+        language: None,
+        isbn: None,
+        asin: None,
+        genres: Vec::new(),
+        tags: Vec::new(),
+        abridged: None,
+        explicit: None,
+        duration_ms: 0,
         added_at_ms: wire.added_at.unwrap_or(0),
         updated_at_ms: wire.updated_at.unwrap_or(0),
-        size_bytes,
-        has_cover,
+        size_bytes: 0,
+        has_cover: false,
         podcast,
-        has_ebook,
-        chapters,
-        audio_files,
+        has_ebook: false,
+        ebook_format: None,
+        num_chapters: None,
+        num_audio_files: None,
+        chapters: Vec::new(),
+        audio_files: Vec::new(),
+    };
+
+    let Some(m) = media else {
+        return item;
+    };
+
+    item.has_cover = m.cover_path.as_deref().is_some_and(|p| !p.is_empty());
+    item.ebook_format = m
+        .ebook_format
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            m.ebook_file
+                .as_ref()
+                .and_then(|v| v.get("ebookFormat"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+    item.has_ebook = m.ebook_file.is_some() || item.ebook_format.is_some();
+    item.duration_ms = secs_to_ms(m.duration);
+    item.size_bytes = m.size.unwrap_or(0);
+    item.tags = m.tags.into_iter().filter(|s| !s.trim().is_empty()).collect();
+    item.num_chapters = m.num_chapters;
+    item.num_audio_files = m.num_audio_files;
+    item.chapters = m.chapters.into_iter().map(convert_chapter).collect();
+    item.audio_files = m
+        .audio_files
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| AbsAudioFile {
+            ino: f.ino.unwrap_or_default(),
+            index: f.index.unwrap_or(i as u32),
+            filename: f
+                .metadata
+                .as_ref()
+                .and_then(|md| md.filename.clone())
+                .unwrap_or_default(),
+            size_bytes: f.metadata.as_ref().and_then(|md| md.size).unwrap_or(0),
+            duration_ms: secs_to_ms(f.duration),
+            mime_type: f.mime_type.unwrap_or_else(|| "audio/mpeg".into()),
+            codec: f.codec.filter(|s| !s.is_empty()),
+            bit_rate: f.bit_rate.filter(|&b| b > 0),
+            channels: f.channels.filter(|&c| c > 0),
+            format: f.format.filter(|s| !s.is_empty()),
+        })
+        .collect();
+
+    if let Some(md) = m.metadata {
+        let authors_vec: Vec<String> = md
+            .authors
+            .into_iter()
+            .map(|a| a.name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let author = md
+            .author_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| authors_vec.join(", "));
+        let authors = if !authors_vec.is_empty() {
+            authors_vec
+        } else if !author.is_empty() {
+            vec![author.clone()]
+        } else {
+            Vec::new()
+        };
+
+        let narrators_vec: Vec<String> = md
+            .narrators
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let narrator = md
+            .narrator_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| narrators_vec.join(", "));
+        let narrators = if !narrators_vec.is_empty() {
+            narrators_vec
+        } else if !narrator.is_empty() {
+            vec![narrator.clone()]
+        } else {
+            Vec::new()
+        };
+
+        let series = if !md.series.is_empty() {
+            md.series
+                .into_iter()
+                .map(|s| AbsSeries {
+                    name: s.name,
+                    sequence: s.sequence.filter(|v| !v.is_empty()),
+                })
+                .collect()
+        } else if let Some(raw) = md.series_name.filter(|s| !s.is_empty()) {
+            // ABS minified listings format seriesName as "Series #2" or "Series, Book 2"
+            if let Some((name, seq)) = raw.rsplit_once(" #") {
+                vec![AbsSeries {
+                    name: name.trim().to_string(),
+                    sequence: Some(seq.trim().to_string()).filter(|s| !s.is_empty()),
+                }]
+            } else {
+                vec![AbsSeries {
+                    name: raw,
+                    sequence: None,
+                }]
+            }
+        } else {
+            Vec::new()
+        };
+
+        item.title = md.title.unwrap_or_else(|| "Untitled".into());
+        item.subtitle = md.subtitle.filter(|s| !s.trim().is_empty());
+        item.author = author;
+        item.authors = authors;
+        item.narrator = narrator;
+        item.narrators = narrators;
+        item.series = series;
+        item.description = md.description.filter(|s| !s.trim().is_empty());
+        item.description_plain = md.description_plain.filter(|s| !s.trim().is_empty());
+        item.published_year = md.published_year.filter(|s| !s.trim().is_empty());
+        item.published_date = md.published_date.filter(|s| !s.trim().is_empty());
+        item.publisher = md.publisher.filter(|s| !s.trim().is_empty());
+        item.language = md.language.filter(|s| !s.trim().is_empty());
+        item.isbn = md.isbn.filter(|s| !s.trim().is_empty());
+        item.asin = md.asin.filter(|s| !s.trim().is_empty());
+        item.abridged = md.abridged;
+        item.explicit = md.explicit;
+        item.genres = md
+            .genres
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
     }
+
+    item
 }
 
 pub(crate) fn convert_progress(p: WireProgress) -> AbsMediaProgress {

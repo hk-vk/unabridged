@@ -13,10 +13,14 @@ mod models;
 mod runtime;
 mod vault;
 
-pub use client::{AbsClient, probe_server, restore_abs_client, sign_in_abs};
+pub use client::{
+    AbsClient, AbsDownloadProgress, is_same_server_origin, probe_server, restore_abs_client,
+    sign_in_abs,
+};
 pub use error::{AbsError, AbsVaultError};
 pub use models::{
     AbsAudioFile, AbsAudioTrack, AbsBookmark, AbsChapter, AbsItem, AbsLibrary, AbsMediaProgress,
     AbsPlaySession, AbsSeries, AbsServerStatus, AbsSessionLocal, AbsUserState, DownloadEvent,
 };
+pub use runtime::{block_on, spawn};
 pub use vault::AbsVault;

@@ -13,13 +13,14 @@ use url::Url;
 use crate::error::AbsError;
 use crate::http::{
     build_client, build_download_client, ensure_allowed_scheme, join_server_url,
-    normalize_server_url,
+    normalize_server_url, same_origin,
 };
 use crate::models::{
-    AbsAudioTrack, AbsBookmark, AbsItem, AbsLibrary, AbsPlaySession, AbsServerStatus,
-    AbsSessionLocal, AbsUserState, DeviceInfo, DownloadEvent, PlayRequest, WireItemsResponse,
-    WireLibrariesResponse, WireLoginResponse, WirePlayResponse, WireStatus, WireUser,
-    convert_bookmark, convert_chapter, convert_item, convert_progress, ms_to_secs, secs_to_ms,
+    AbsAudioTrack, AbsBookmark, AbsItem, AbsLibrary, AbsMediaProgress, AbsPlaySession,
+    AbsServerStatus, AbsSessionLocal, AbsUserState, DeviceInfo, DownloadEvent, PlayRequest,
+    WireItemsResponse, WireLibrariesResponse, WireLoginResponse, WirePlayResponse, WireProgress,
+    WireStatus, WireUser, convert_bookmark, convert_chapter, convert_item, convert_progress,
+    ms_to_secs, secs_to_ms,
 };
 use crate::runtime::run;
 use crate::vault::{AbsVault, SavedSession, VaultStore};
@@ -35,6 +36,25 @@ const SUPPORTED_MIME_TYPES: &[&str] = &[
     "audio/x-m4a",
     "audio/webm",
 ];
+
+/// Callback for streaming chunk-by-chunk download progress across UniFFI.
+#[uniffi::export(with_foreign)]
+pub trait AbsDownloadProgress: Send + Sync {
+    /// Called periodically as bytes are written to disk.
+    fn on_progress(&self, downloaded_bytes: u64, total_bytes: u64);
+}
+
+/// Checks whether `target_url` shares the exact scheme, host, and port as `server_url`.
+#[uniffi::export]
+pub fn is_same_server_origin(server_url: String, target_url: String) -> bool {
+    let Ok(base) = Url::parse(&server_url) else {
+        return false;
+    };
+    let Ok(target) = Url::parse(&target_url) else {
+        return false;
+    };
+    same_origin(&base, &target)
+}
 
 /// Checks an address with `GET /status` before asking for credentials.
 #[uniffi::export]
@@ -293,6 +313,130 @@ impl AbsClient {
             reason: format!("couldn't read server response: {e}"),
         })
     }
+
+    /// Pooled HTTP client for streaming/downloads with cleartext-redirect policy (Rust callers).
+    pub fn download_http(&self) -> &reqwest::Client {
+        &self.download_http
+    }
+
+    /// Validates `url` against the server's plain-`http://` policy (Rust callers).
+    pub fn validate_stream_url(&self, url: &str) -> Result<Url, AbsError> {
+        let parsed = Url::parse(url).map_err(|e| AbsError::InvalidUrl {
+            reason: format!("invalid stream url: {e}"),
+        })?;
+        ensure_allowed_scheme(&self.base, &parsed)?;
+        Ok(parsed)
+    }
+
+    async fn download_file_inner(
+        &self,
+        item_id: String,
+        ino: String,
+        destination: String,
+        progress: Option<Arc<dyn AbsDownloadProgress>>,
+    ) -> Result<DownloadEvent, AbsError> {
+        let path = format!("/api/items/{item_id}/file/{ino}/download");
+        let url = join_server_url(&self.base, &path)?;
+        ensure_allowed_scheme(&self.base, &url)?;
+
+        let dest = PathBuf::from(&destination);
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| AbsError::Other {
+                    reason: format!("couldn't create folder: {e}"),
+                })?;
+        }
+        let existing = tokio::fs::metadata(&dest)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+
+        let token = self.current_access_token();
+        let mut req = self.download_http.get(url.clone()).bearer_auth(&token);
+        if existing > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+        }
+        let mut response = req.send().await.map_err(AbsError::from_reqwest)?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            let new_token = self.refresh_token_if_needed(&token).await?;
+            let mut retry = self.download_http.get(url).bearer_auth(&new_token);
+            if existing > 0 {
+                retry = retry.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+            }
+            response = retry.send().await.map_err(AbsError::from_reqwest)?;
+        }
+
+        if response.status() == StatusCode::UNAUTHORIZED {
+            return Err(AbsError::Unauthorized {
+                reason: "your session expired; sign in again".into(),
+            });
+        }
+        if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+            if let Some(cb) = &progress {
+                cb.on_progress(existing, existing);
+            }
+            return Ok(DownloadEvent {
+                downloaded_bytes: existing,
+                total_bytes: existing,
+            });
+        }
+        if !response.status().is_success() {
+            return Err(read_http_error(response).await);
+        }
+
+        let appending = response.status() == StatusCode::PARTIAL_CONTENT && existing > 0;
+        let content_len = response.content_length().unwrap_or(0);
+        let total_bytes = if appending {
+            existing + content_len
+        } else {
+            content_len
+        };
+
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(appending)
+            .truncate(!appending)
+            .open(&dest)
+            .await
+            .map_err(|e| AbsError::Other {
+                reason: format!("couldn't open file for download: {e}"),
+            })?;
+
+        let mut written = if appending { existing } else { 0 };
+        let mut last_reported = written;
+        if let Some(cb) = &progress {
+            cb.on_progress(written, total_bytes.max(written));
+        }
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(AbsError::from_reqwest)?;
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| AbsError::Other {
+                    reason: format!("couldn't write download: {e}"),
+                })?;
+            written += bytes.len() as u64;
+            if let Some(cb) = &progress
+                && written.saturating_sub(last_reported) >= 65_536
+            {
+                last_reported = written;
+                cb.on_progress(written, total_bytes.max(written));
+            }
+        }
+        file.flush().await.map_err(|e| AbsError::Other {
+            reason: format!("couldn't flush download: {e}"),
+        })?;
+        let final_total = total_bytes.max(written);
+        if let Some(cb) = &progress {
+            cb.on_progress(written, final_total);
+        }
+        Ok(DownloadEvent {
+            downloaded_bytes: written,
+            total_bytes: final_total,
+        })
+    }
 }
 
 #[uniffi::export]
@@ -360,11 +504,47 @@ impl AbsClient {
         .await
     }
 
-    /// Fetches every item in a library (paginating automatically).
+    /// Fetches every item in a library (paginating automatically, fetching
+    /// remaining pages in parallel when `total` is known).
     pub async fn items(self: Arc<Self>, library_id: String) -> Result<Vec<AbsItem>, AbsError> {
         run(async move {
-            let mut all = Vec::new();
-            let mut page = 0usize;
+            let first_path = format!(
+                "/api/libraries/{library_id}/items?limit={ITEMS_PAGE_SIZE}&page=0&minified=0"
+            );
+            let first: WireItemsResponse = self.get_json(&first_path).await?;
+            let first_count = first.results.len();
+            let mut all: Vec<AbsItem> = first.results.into_iter().map(convert_item).collect();
+            if first_count < ITEMS_PAGE_SIZE {
+                return Ok(all);
+            }
+            if let Some(total) = first.total {
+                if all.len() as u64 >= total {
+                    return Ok(all);
+                }
+                let total_pages = (total as usize).div_ceil(ITEMS_PAGE_SIZE);
+                let mut stream = futures_util::stream::iter(1..total_pages)
+                    .map(|page| {
+                        let client = self.clone();
+                        let lib = library_id.clone();
+                        async move {
+                            let path = format!(
+                                "/api/libraries/{lib}/items?limit={ITEMS_PAGE_SIZE}&page={page}&minified=0"
+                            );
+                            let resp: WireItemsResponse = client.get_json(&path).await?;
+                            Ok::<(usize, Vec<AbsItem>), AbsError>((
+                                page,
+                                resp.results.into_iter().map(convert_item).collect(),
+                            ))
+                        }
+                    })
+                    .buffered(4);
+                while let Some(res) = stream.next().await {
+                    let (_, page_items) = res?;
+                    all.extend(page_items);
+                }
+                return Ok(all);
+            }
+            let mut page = 1usize;
             loop {
                 let path = format!(
                     "/api/libraries/{library_id}/items?limit={ITEMS_PAGE_SIZE}&page={page}&minified=0"
@@ -373,11 +553,6 @@ impl AbsClient {
                 let count = resp.results.len();
                 all.extend(resp.results.into_iter().map(convert_item));
                 if count < ITEMS_PAGE_SIZE {
-                    break;
-                }
-                if let Some(total) = resp.total
-                    && all.len() as u64 >= total
-                {
                     break;
                 }
                 page += 1;
@@ -435,11 +610,48 @@ impl AbsClient {
         .await
     }
 
-    /// Forces a token refresh and returns the new access token.
-    pub async fn refresh_auth(self: Arc<Self>) -> Result<String, AbsError> {
+    /// Fetches the signed-in user's progress for a single item via
+    /// `GET /api/me/progress/:itemId` (returns `None` on 404).
+    pub async fn item_progress(
+        self: Arc<Self>,
+        item_id: String,
+    ) -> Result<Option<AbsMediaProgress>, AbsError> {
         run(async move {
-            let current = self.current_access_token();
-            self.refresh_token_if_needed(&current).await
+            let path = format!("/api/me/progress/{item_id}");
+            let response = self.send_authed(Method::GET, &path, None::<&()>).await?;
+            if response.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if response.status() == StatusCode::UNAUTHORIZED {
+                return Err(AbsError::Unauthorized {
+                    reason: "your session expired; sign in again".into(),
+                });
+            }
+            if !response.status().is_success() {
+                return Err(read_http_error(response).await);
+            }
+            let wire: WireProgress = response.json().await.map_err(|e| AbsError::Other {
+                reason: format!("couldn't read progress: {e}"),
+            })?;
+            Ok(Some(convert_progress(wire)))
+        })
+        .await
+    }
+
+    /// Forces a token refresh if `failed_token` is still the active access token,
+    /// returning the current (refreshed) access token. Passing the exact token that
+    /// received 401 prevents concurrent 401s from triggering duplicate refreshes.
+    pub async fn refresh_auth(
+        self: Arc<Self>,
+        failed_token: String,
+    ) -> Result<String, AbsError> {
+        run(async move {
+            let token = if failed_token.is_empty() {
+                self.current_access_token()
+            } else {
+                failed_token
+            };
+            self.refresh_token_if_needed(&token).await
         })
         .await
     }
@@ -477,6 +689,7 @@ impl AbsClient {
                 reason: format!("couldn't read play session: {e}"),
             })?;
             let mut tracks = Vec::with_capacity(wire.audio_tracks.len());
+            let mut running_offset_ms: u64 = 0;
             for (i, t) in wire.audio_tracks.into_iter().enumerate() {
                 let url = if t.content_url.starts_with("http://")
                     || t.content_url.starts_with("https://")
@@ -489,10 +702,23 @@ impl AbsClient {
                 } else {
                     join_server_url(&self.base, &t.content_url)?.to_string()
                 };
+                let duration_ms = secs_to_ms(t.duration);
+                let start_offset_ms = match t.start_offset {
+                    Some(v) if v.is_finite() && v >= 0.0 => {
+                        let ms = secs_to_ms(Some(v));
+                        if i > 0 && ms == 0 && running_offset_ms > 0 {
+                            running_offset_ms
+                        } else {
+                            ms
+                        }
+                    }
+                    _ => running_offset_ms,
+                };
+                running_offset_ms = start_offset_ms.saturating_add(duration_ms);
                 tracks.push(AbsAudioTrack {
                     index: t.index.unwrap_or(i as u32),
-                    start_offset_ms: secs_to_ms(t.start_offset),
-                    duration_ms: secs_to_ms(t.duration),
+                    start_offset_ms,
+                    duration_ms,
                     url,
                     mime_type: t.mime_type.unwrap_or_else(|| "audio/mpeg".into()),
                     codec: t.codec,
@@ -555,6 +781,11 @@ impl AbsClient {
                 "duration": ms_to_secs(duration_ms),
             });
             let response = self.send_authed(Method::POST, &path, Some(&body)).await?;
+            if response.status() == StatusCode::UNAUTHORIZED {
+                return Err(AbsError::Unauthorized {
+                    reason: "your session expired; sign in again".into(),
+                });
+            }
             if !response.status().is_success() && response.status() != StatusCode::NOT_FOUND {
                 return Err(read_http_error(response).await);
             }
@@ -643,11 +874,18 @@ impl AbsClient {
     ) -> Result<AbsBookmark, AbsError> {
         run(async move {
             let path = format!("/api/me/item/{item_id}/bookmark");
+            // ABS keys bookmarks by integer seconds in DELETE /bookmark/:time.
+            let secs = time_ms / 1000;
             let body = serde_json::json!({
-                "time": ms_to_secs(time_ms),
+                "time": secs,
                 "title": title,
             });
             let response = self.send_authed(Method::POST, &path, Some(&body)).await?;
+            if response.status() == StatusCode::UNAUTHORIZED {
+                return Err(AbsError::Unauthorized {
+                    reason: "your session expired; sign in again".into(),
+                });
+            }
             if !response.status().is_success() {
                 return Err(read_http_error(response).await);
             }
@@ -671,6 +909,11 @@ impl AbsClient {
             let response = self
                 .send_authed(Method::DELETE, &path, None::<&()>)
                 .await?;
+            if response.status() == StatusCode::UNAUTHORIZED {
+                return Err(AbsError::Unauthorized {
+                    reason: "your session expired; sign in again".into(),
+                });
+            }
             if !response.status().is_success() && response.status() != StatusCode::NOT_FOUND {
                 return Err(read_http_error(response).await);
             }
@@ -688,85 +931,23 @@ impl AbsClient {
         destination: String,
     ) -> Result<DownloadEvent, AbsError> {
         run(async move {
-            let path = format!("/api/items/{item_id}/file/{ino}/download");
-            let url = join_server_url(&self.base, &path)?;
-            ensure_allowed_scheme(&self.base, &url)?;
-
-            let dest = PathBuf::from(&destination);
-            if let Some(parent) = dest.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| AbsError::Other {
-                        reason: format!("couldn't create folder: {e}"),
-                    })?;
-            }
-            let existing = tokio::fs::metadata(&dest)
+            self.download_file_inner(item_id, ino, destination, None)
                 .await
-                .map(|m| m.len())
-                .unwrap_or(0);
+        })
+        .await
+    }
 
-            let token = self.current_access_token();
-            let mut req = self.download_http.get(url.clone()).bearer_auth(&token);
-            if existing > 0 {
-                req = req.header(reqwest::header::RANGE, format!("bytes={existing}-"));
-            }
-            let mut response = req.send().await.map_err(AbsError::from_reqwest)?;
-            if response.status() == StatusCode::UNAUTHORIZED {
-                let new_token = self.refresh_token_if_needed(&token).await?;
-                let mut retry = self.download_http.get(url).bearer_auth(&new_token);
-                if existing > 0 {
-                    retry = retry.header(reqwest::header::RANGE, format!("bytes={existing}-"));
-                }
-                response = retry.send().await.map_err(AbsError::from_reqwest)?;
-            }
-
-            if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-                return Ok(DownloadEvent {
-                    downloaded_bytes: existing,
-                    total_bytes: existing,
-                });
-            }
-            if !response.status().is_success() {
-                return Err(read_http_error(response).await);
-            }
-
-            let appending = response.status() == StatusCode::PARTIAL_CONTENT && existing > 0;
-            let content_len = response.content_length().unwrap_or(0);
-            let total_bytes = if appending {
-                existing + content_len
-            } else {
-                content_len
-            };
-
-            let mut file = tokio::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(appending)
-                .truncate(!appending)
-                .open(&dest)
+    /// Downloads one audio file while reporting chunk progress to `progress`.
+    pub async fn download_file_with_progress(
+        self: Arc<Self>,
+        item_id: String,
+        ino: String,
+        destination: String,
+        progress: Arc<dyn AbsDownloadProgress>,
+    ) -> Result<DownloadEvent, AbsError> {
+        run(async move {
+            self.download_file_inner(item_id, ino, destination, Some(progress))
                 .await
-                .map_err(|e| AbsError::Other {
-                    reason: format!("couldn't open file for download: {e}"),
-                })?;
-
-            let mut written = if appending { existing } else { 0 };
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let bytes = chunk.map_err(AbsError::from_reqwest)?;
-                file.write_all(&bytes)
-                    .await
-                    .map_err(|e| AbsError::Other {
-                        reason: format!("couldn't write download: {e}"),
-                    })?;
-                written += bytes.len() as u64;
-            }
-            file.flush().await.map_err(|e| AbsError::Other {
-                reason: format!("couldn't flush download: {e}"),
-            })?;
-            Ok(DownloadEvent {
-                downloaded_bytes: written,
-                total_bytes: total_bytes.max(written),
-            })
         })
         .await
     }
