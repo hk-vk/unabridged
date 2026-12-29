@@ -243,18 +243,31 @@ pub(crate) fn loading_placeholders(
 impl Shell {
     /// Whether a list should say this book is the listener's own file.
     pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
-        self.page != Page::OnThisMac && !self.own_files_only() && crate::local::is_local(asin)
+        self.page != Page::OnThisMac
+            && self.prefs.source_filter == library_view::SourceFilter::All
+            && !self.own_files_only()
+            && crate::local::is_local(asin)
     }
 
-    /// The line under a title in lists: its authors, and whose file it is.
+    /// Whether a list should show an Audiobookshelf badge on this book.
+    pub(crate) fn says_audiobookshelf(&self, asin: &audible::Asin) -> bool {
+        self.prefs.source_filter == library_view::SourceFilter::All && crate::abs::is_abs(asin)
+    }
+
+    /// The line under a title in lists: its authors, and where it comes from.
     pub(crate) fn list_credit(&self, item: &audible::models::LibraryItem) -> String {
         let authors = item.author_names();
-        if !self.says_your_file(&item.asin) {
-            authors
-        } else if authors.is_empty() {
-            YOUR_FILE.into()
+        let tag = if self.says_audiobookshelf(&item.asin) {
+            Some("Audiobookshelf")
+        } else if self.says_your_file(&item.asin) {
+            Some(YOUR_FILE)
         } else {
-            format!("{authors} · {YOUR_FILE}")
+            None
+        };
+        match tag {
+            None => authors,
+            Some(label) if authors.is_empty() => label.into(),
+            Some(label) => format!("{authors} · {label}"),
         }
     }
 
@@ -378,7 +391,27 @@ impl Shell {
                         .child(div().flex().flex_col().gap(px(4.))
                             .child(div().type_style(ui::text::BODY_MEDIUM).child("No Audible account?"))
                             .child(copy("Listen to audiobooks you already have: MP3, M4B, Libby downloads and more.".into())))
-                        .child(Button::new("use-own-files").label("Use my own files").on_click(cx.listener(|this, _, _, cx| this.use_own_files(cx))))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    Button::new("connect-abs-welcome")
+                                        .label("Connect Audiobookshelf")
+                                        .icon(Icon::HardDrive)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_abs_connect(cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("use-own-files")
+                                        .label("Use my own files")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.use_own_files(cx)
+                                        })),
+                                ),
+                        )
                 )
                 .into_any_element(),
             Account::SigningIn(_) => {

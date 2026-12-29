@@ -34,6 +34,10 @@ impl Shell {
                 )),
             ));
         }
+        facts.push((
+            "From",
+            library_view::book_source_label(&product.asin).to_string(),
+        ));
         if let Some(series) = product.series.first().and_then(|s| s.title.clone()) {
             facts.push(("Series", series));
         }

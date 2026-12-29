@@ -157,7 +157,11 @@ impl Shell {
         let base = page_base;
         let authors = self.page == Page::Authors;
         let mut groups = std::collections::BTreeMap::<String, usize>::new();
-        for item in &library.items {
+        for item in library
+            .items
+            .iter()
+            .filter(|item| self.prefs.source_filter.keeps(item))
+        {
             if authors {
                 for author in &item.authors {
                     if !author.name.is_empty() {
@@ -254,9 +258,11 @@ impl Shell {
                 .child(copy("Search the books in your library.".into()))
                 .into_any_element();
         }
+        let source_filter = self.prefs.source_filter;
         let mut items: Vec<_> = library
             .items
             .iter()
+            .filter(|item| source_filter.keeps(item))
             .filter(|item| match self.page {
                 Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
                 Page::OnThisMac => {

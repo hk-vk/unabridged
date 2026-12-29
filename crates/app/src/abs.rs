@@ -62,7 +62,7 @@ struct CachedChapter {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct AbsBookRecord {
+struct AbsBookRecord {
     pub asin: String,
     pub server_url: String,
     pub item_id: String,

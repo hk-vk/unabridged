@@ -373,11 +373,21 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
-        let listening = library.in_progress();
+        let source_filter = self.prefs.source_filter;
+        let listening: Vec<_> = library
+            .in_progress()
+            .into_iter()
+            .filter(|item| source_filter.keeps(item))
+            .collect();
         // About this many books, in whole rows when they're covers.
         let columns = self.shows_grid().then(|| self.grid_columns(window).0);
         let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
-        let recent: Vec<_> = library.items.iter().take(shelf_len(8)).collect();
+        let recent: Vec<_> = library
+            .items
+            .iter()
+            .filter(|item| source_filter.keeps(item))
+            .take(shelf_len(8))
+            .collect();
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();

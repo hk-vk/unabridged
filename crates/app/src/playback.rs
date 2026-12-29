@@ -598,7 +598,7 @@ impl Shell {
                                 source.clone(),
                                 source.len(),
                                 source.content_type(),
-                                source.duration(),
+                                Some(source.duration()).filter(|d| *d > 0.),
                             )?;
                             (player, None, Some(source))
                         }

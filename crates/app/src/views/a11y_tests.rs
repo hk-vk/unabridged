@@ -507,6 +507,7 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
                 outline: Vec::new(),
                 chapters_loading: false,
                 stream: None,
+                abs_stream: None,
                 streaming: true,
                 stall: None,
             });
@@ -749,6 +750,7 @@ fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut T
             outline: Vec::new(),
             chapters_loading: false,
             stream: None,
+            abs_stream: None,
             streaming: true,
             stall: None,
         });

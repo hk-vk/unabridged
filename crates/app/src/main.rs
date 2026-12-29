@@ -540,6 +540,7 @@ fn smoke_open_mini(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App)
                 chapters_loading: false,
                 streaming: false,
                 stream: None,
+                abs_stream: None,
                 stall: None,
             });
             shell.open_player(cx);
