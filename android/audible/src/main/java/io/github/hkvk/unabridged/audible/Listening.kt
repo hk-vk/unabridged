@@ -71,6 +71,8 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         places.value = null
         marks?.stop()
         marks = null
+        synchronized(said) { said.clear() }
+        _refused.value = null
     }
 
     /** Sends what Audible doesn't have yet. */
@@ -81,12 +83,18 @@ class Listening internal constructor(private val scope: CoroutineScope) {
 
     internal fun mark(asin: String, finished: Boolean) {
         marks?.set(asin, finished)
+        if (finished) places.value?.clearElsewhere(asin) else places.value?.reset(asin)
         places.value?.wake()
     }
 
     /** Keeps a place that was reached here. It goes to Audible within half a minute, or at once with [now]. */
     fun heard(asin: String, positionMs: Long, now: Boolean = false) {
         places.value?.heard(asin, positionMs, now)
+    }
+
+    /** Sends an already-kept unsent place for [asin] right away, e.g. on pause. */
+    fun flush(asin: String) {
+        places.value?.flush(asin)
     }
 
     /** Takes in places that were heard on this phone without Audible being told, by ASIN. */

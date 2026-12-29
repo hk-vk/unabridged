@@ -108,7 +108,12 @@ pub(crate) fn is_audiobook(product: &Product) -> bool {
     if is_podcast(product) {
         return false;
     }
-    if let Some(kind) = product.content_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(kind) = product
+        .content_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let lower = kind.to_ascii_lowercase();
         if !matches!(
             lower.as_str(),
@@ -117,7 +122,12 @@ pub(crate) fn is_audiobook(product: &Product) -> bool {
             return false;
         }
     }
-    if let Some(delivery) = product.content_delivery_type.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(delivery) = product
+        .content_delivery_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let lower = delivery.to_ascii_lowercase();
         if lower.contains("podcast")
             || lower.contains("periodical")

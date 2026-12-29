@@ -33,11 +33,17 @@ pub enum MarkSent {
 
 #[uniffi::export]
 impl Account {
-    /// Audible's places for `asins`. Books never started are missing.
+    /// Audible's places for `asins`. Books never started (and malformed ASINs) are skipped.
     pub async fn places(&self, asins: Vec<String>) -> Result<Vec<HeardPlace>, BridgeError> {
         let client = self.client();
         run(async move {
-            let asins: Vec<Asin> = asins.into_iter().map(Asin::new).collect::<Result<_, _>>()?;
+            let asins: Vec<Asin> = asins
+                .into_iter()
+                .filter_map(|asin| Asin::new(asin).ok())
+                .collect();
+            if asins.is_empty() {
+                return Ok(Vec::new());
+            }
             let titles = client.last_positions(&asins).await?;
             Ok(titles.into_iter().filter_map(heard_place).collect())
         })
@@ -48,9 +54,17 @@ impl Account {
     pub async fn set_place(&self, asin: String, position_ms: u64) -> Result<(), BridgeError> {
         let client = self.client();
         run(async move {
-            Ok(client
-                .set_last_position(&Asin::new(asin)?, position_ms)
-                .await?)
+            let asin =
+                Asin::new(asin).map_err(|error| BridgeError::NotAvailable(error.to_string()))?;
+            match client.set_last_position(&asin, position_ms).await {
+                Ok(()) => Ok(()),
+                // HTTP 403 on a specific title means no entitlement (e.g. expired Plus title),
+                // not a signed-out session — report per-title refusal so other books keep syncing.
+                Err(error @ Error::Unauthorized { status: 403, .. }) => {
+                    Err(BridgeError::NotAvailable(error.to_string()))
+                }
+                Err(error) => Err(error.into()),
+            }
         })
         .await
     }
@@ -64,13 +78,19 @@ impl Account {
     ) -> Result<MarkSent, BridgeError> {
         let client = self.client();
         run(async move {
-            match client.set_finished(&Asin::new(asin)?, finished).await {
+            let Ok(asin) = Asin::new(asin) else {
+                return Ok(MarkSent::Refused);
+            };
+            match client.set_finished(&asin, finished).await {
                 Ok(()) => Ok(MarkSent::Saved),
                 Err(Error::Api { status: 200, .. }) => Ok(MarkSent::Unsaved),
+                // HTTP 408 is a transient request timeout, not a permanent refusal.
                 Err(
                     Error::NotFound { .. }
+                    | Error::Unauthorized { status: 403, .. }
                     | Error::Api {
-                        status: 400..=499, ..
+                        status: 400..=407 | 409..=499,
+                        ..
                     },
                 ) => Ok(MarkSent::Refused),
                 Err(error) => Err(error.into()),
@@ -89,9 +109,13 @@ fn heard_place(title: TitlePosition) -> Option<HeardPlace> {
     })
 }
 
-/// RFC 3339, or `2024-01-01 12:34:56.789` in UTC.
+/// RFC 3339, compact `+0000` offsets (as written by stats events), or
+/// `2024-01-01 12:34:56.789` in UTC.
 pub(crate) fn time_ms(text: &str) -> Option<i64> {
     if let Ok(time) = DateTime::parse_from_rfc3339(text) {
+        return Some(time.timestamp_millis());
+    }
+    if let Ok(time) = DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%#z") {
         return Some(time.timestamp_millis());
     }
     NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
@@ -114,6 +138,10 @@ mod tests {
     #[test]
     fn reads_both_ways_audible_writes_a_time() {
         assert_eq!(time_ms("2024-01-01T00:00:00.5Z"), Some(1_704_067_200_500));
+        assert_eq!(
+            time_ms("2024-01-01T00:00:00.500+0000"),
+            Some(1_704_067_200_500)
+        );
         assert_eq!(time_ms("2024-01-01 00:00:00.5"), Some(1_704_067_200_500));
         assert_eq!(time_ms("yesterday"), None);
     }
@@ -181,5 +209,59 @@ mod tests {
             .await;
         let later = account.set_finished(ASIN.into(), true).await;
         assert!(matches!(later, Err(BridgeError::Busy(_))));
+    }
+
+    #[tokio::test]
+    async fn forbidden_and_timeout_and_bad_asin_are_classified_for_sync() {
+        let server = MockServer::start().await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+
+        // Malformed ASINs are skipped in places() and refused in set_finished() / set_place().
+        assert_eq!(
+            account.places(vec!["not-an-asin".into()]).await.unwrap(),
+            []
+        );
+        assert_eq!(
+            account
+                .set_finished("not-an-asin".into(), true)
+                .await
+                .unwrap(),
+            MarkSent::Refused
+        );
+        assert!(matches!(
+            account.set_place("not-an-asin".into(), 1000).await,
+            Err(BridgeError::NotAvailable(_))
+        ));
+
+        // HTTP 403 on a title is per-title refusal, not SignedOut.
+        let forbidden = Mock::given(path(format!("/1.0/content/{ASIN}/metadata")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount_as_scoped(&server)
+            .await;
+        assert!(matches!(
+            account.set_place(ASIN.into(), 1000).await,
+            Err(BridgeError::NotAvailable(_))
+        ));
+        drop(forbidden);
+
+        let forbidden_mark = Mock::given(path("/1.0/stats/events"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            account.set_finished(ASIN.into(), true).await.unwrap(),
+            MarkSent::Refused
+        );
+        drop(forbidden_mark);
+
+        // HTTP 408 on stats/events is transient Busy, never silently Refused.
+        Mock::given(path("/1.0/stats/events"))
+            .respond_with(ResponseTemplate::new(408))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            account.set_finished(ASIN.into(), true).await,
+            Err(BridgeError::Busy(_))
+        ));
     }
 }

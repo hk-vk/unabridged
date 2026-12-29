@@ -34,8 +34,10 @@ internal class PlaceSync(
     private val kept = MutableStateFlow(keptFile.read().orEmpty())
     private val _elsewhere = MutableStateFlow(elsewhereFile.read().orEmpty())
     private val asked = MutableStateFlow<Set<String>>(emptySet())
+    /** Books explicitly reset to 0:00 (e.g. marked unfinished) whose stale remote end position should be overwritten, not prompted. */
+    private val resetting = MutableStateFlow<Set<String>>(emptySet())
     private val oneRound = Mutex()
-    private val worker = Worker(scope) { round(asked.getAndUpdate { emptySet() }) }
+    private val worker = Worker(scope) { round(asked.getAndUpdate { emptySet() }, onlyAsked = false) }
     private var wokenAt: Long? = null
 
     /** By ASIN. */
@@ -52,8 +54,42 @@ internal class PlaceSync(
         wake()
     }
 
-    /** The same, for one book and now. */
-    suspend fun checkNow(asin: String) = round(setOf(asin))
+    /** The same, for one book and now, without blocking behind unrelated unsent books. */
+    suspend fun checkNow(asin: String) {
+        round(setOf(asin), onlyAsked = true)
+        if (kept.value.values.any { it.unsent }) wake()
+    }
+
+    /** Sends an already-kept unsent place for [asin] right away (e.g. on pause). */
+    fun flush(asin: String) {
+        if (kept.value[asin]?.unsent != true) return
+        wokenAt = clock()
+        wake()
+    }
+
+    /** Drops a stale remote prompt when a book is marked finished locally. */
+    fun clearElsewhere(asin: String) {
+        resetting.update { it - asin }
+        val old = _elsewhere.value[asin]?.positionMs
+        if (old != null && asin in kept.value) {
+            change(asin) { (it ?: KeptPlace(old)).seeing(old) }
+        }
+        settled(asin)
+    }
+
+    /** Resets a book back to 0:00 (e.g. marked unfinished) and pushes 0:00 without prompting about Audible's stale end position. */
+    fun reset(asin: String) {
+        val old = _elsewhere.value[asin]?.positionMs
+        resetting.update { it + asin }
+        change(asin) { current ->
+            val base = current ?: KeptPlace(0L)
+            val seen = listOfNotNull(base.agreedMs, old).fold(base, KeptPlace::seeing)
+            seen.copy(positionMs = 0L, agreedMs = if (base.agreedMs == 0L) 0L else null)
+        }
+        settled(asin)
+        wokenAt = clock()
+        wake()
+    }
 
     /** Keeps a place, and sends it [now] or within half a minute. */
     fun heard(asin: String, positionMs: Long, now: Boolean) {
@@ -96,8 +132,8 @@ internal class PlaceSync(
         wake()
     }
 
-    private suspend fun round(asked: Set<String>) = oneRound.withLock {
-        val asins = kept.value.filterValues { it.unsent }.keys + asked
+    private suspend fun round(asked: Set<String>, onlyAsked: Boolean) = oneRound.withLock {
+        val asins = if (onlyAsked) asked else kept.value.filterValues { it.unsent }.keys + asked
         if (asins.isEmpty()) return@withLock
         try {
             val there = look(asins.toList()).associateBy { it.asin }
@@ -111,7 +147,8 @@ internal class PlaceSync(
     private suspend fun settle(asin: String, there: HeardPlace?) {
         val here = kept.value[asin]
         val placeMs = there?.positionMs?.toLong()
-        if (placeMs != null && here?.movedElsewhere(placeMs) != false) {
+        val isResetting = asin in resetting.value
+        if (!isResetting && placeMs != null && here?.movedElsewhere(placeMs) != false) {
             val place = Elsewhere(placeMs, there.heardAtMs, bothMoved = here?.unsent == true)
             return changeElsewhere { it + (asin to place) }
         }
@@ -119,13 +156,17 @@ internal class PlaceSync(
         if (here == null) return
         // Before it is sent: an answer that gets lost must not make it look like another device's.
         change(asin) { place -> listOfNotNull(placeMs, here.positionMs).fold(place ?: here, KeptPlace::seeing) }
-        if (!here.unsent) return
+        if (!here.unsent) {
+            if (isResetting) resetting.update { it - asin }
+            return
+        }
         try {
             send(asin, here.positionMs)
         } catch (error: AudibleException) {
             if (error.problem.stopsSending) throw error
             return refused(asin)
         }
+        if (isResetting) resetting.update { it - asin }
         change(asin) { (it ?: here).agreeing(here.positionMs) }
     }
 

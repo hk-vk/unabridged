@@ -22,7 +22,12 @@ class JsonFile<T>(private val file: File, private val serializer: KSerializer<T>
 
     fun write(value: T) {
         val draft = File(file.path + ".new")
-        draft.writeText(json.encodeToString(serializer, value))
-        Files.move(draft.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        try {
+            file.parentFile?.mkdirs()
+            draft.writeText(json.encodeToString(serializer, value))
+            Files.move(draft.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            draft.delete()
+        }
     }
 }

@@ -53,7 +53,7 @@ private fun AudibleBook.latestPlace(here: Place?, there: Elsewhere?, lengthMs: L
     }
     val heardThere = there?.heardAt ?: 0
     return when {
-        there != null && !there.bothMoved && heardThere > heardHere -> Place(there.positionMs, heardThere)
+        there != null && !there.bothMoved && (heardHere == 0L || heardThere > heardHere) -> Place(there.positionMs, heardThere)
         // The finished mark was taken back on another device.
         here == null || here.finished || heardHere == 0L -> placeInAccount(lengthMs)
         else -> here

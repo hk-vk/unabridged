@@ -44,7 +44,7 @@ impl From<Error> for BridgeError {
                 Self::Busy(message)
             }
             Error::SignInBusy(_) => Self::Busy(message),
-            Error::Api { status, .. } if status >= 500 => Self::Busy(message),
+            Error::Api { status, .. } if status >= 500 || status == 408 => Self::Busy(message),
             Error::NotFound { .. } | Error::LicenseDenied { .. } | Error::UnsupportedDrm { .. } => {
                 Self::NotAvailable(message)
             }

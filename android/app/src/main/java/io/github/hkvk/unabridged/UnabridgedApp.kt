@@ -88,7 +88,9 @@ class UnabridgedApp : Application() {
             isFinished = { asin -> audible.library.books.value?.find { it.asin == asin }?.finished == true },
             onAgain = { audible.library.setFinished(it, false) },
         )
-        AccountPlaces(places, audible.listening, heardAgain)
+        AccountPlaces(places, audible.listening, heardAgain) { asin ->
+            audible.library.books.value?.find { it.asin == asin }?.let { it.finished to it.markedAt }
+        }
     }
     val playback by lazy { Playback(this, audible, covers, books, accountPlaces, settings, scope) { markFinished(it.id, it.durationMs, true) } }
     val liveUpdates by lazy { LiveUpdateAccess(this) }

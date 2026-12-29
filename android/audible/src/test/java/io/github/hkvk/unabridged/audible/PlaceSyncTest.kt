@@ -244,4 +244,39 @@ class PlaceSyncTest {
         assertEquals(90 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
         assertTrue(sent.isEmpty())
     }
+
+    @Test
+    fun `flush immediately sends a throttled unsent place`() {
+        val places = start()
+        time = 0
+        places.heard(BOOK, 1 * MINUTE, now = false)
+        assertEquals(listOf(1 * MINUTE), sent)
+        time = 5_000
+        places.heard(BOOK, 2 * MINUTE, now = false)
+        assertEquals("throttled within 30s", listOf(1 * MINUTE), sent)
+        places.flush(BOOK)
+        assertEquals(listOf(1 * MINUTE, 2 * MINUTE), sent)
+    }
+
+    @Test
+    fun `resetting an unfinished book pushes zero without prompting about the stale remote end`() {
+        there = 599 * MINUTE
+        val places = start()
+        places.check(listOf(BOOK))
+        assertEquals(599 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        places.reset(BOOK)
+        assertTrue(places.elsewhere.value.isEmpty())
+        assertEquals(listOf(0L), sent)
+        assertEquals(0L, there)
+    }
+
+    @Test
+    fun `clearElsewhere drops a stale remote prompt when marked finished`() {
+        there = 50 * MINUTE
+        val places = start()
+        places.check(listOf(BOOK))
+        assertEquals(50 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        places.clearElsewhere(BOOK)
+        assertTrue(places.elsewhere.value.isEmpty())
+    }
 }

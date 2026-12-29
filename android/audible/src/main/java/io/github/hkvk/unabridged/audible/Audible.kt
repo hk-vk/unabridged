@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.telephony.TelephonyManager
 import androidx.annotation.VisibleForTesting
 import androidx.media3.common.util.UnstableApi
@@ -79,7 +80,27 @@ class Audible internal constructor(
     init {
         change { restore() }
         val sendWaiting = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = listening.sendWaiting()
+            @Volatile
+            private var validated = false
+
+            override fun onAvailable(network: Network) {
+                validated = false
+                listening.sendWaiting()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val ready = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (ready && !validated) {
+                    validated = true
+                    listening.sendWaiting()
+                } else if (!ready) {
+                    validated = false
+                }
+            }
+
+            override fun onLost(network: Network) {
+                validated = false
+            }
         }
         phone.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(sendWaiting)
     }

@@ -306,7 +306,7 @@ fn should_retry_status(status: StatusCode, idempotent: bool) -> bool {
     match status.as_u16() {
         // The server did not process the request: safe for any method.
         429 | 503 => true,
-        500 | 502 | 504 => idempotent,
+        408 | 500 | 502 | 504 => idempotent,
         _ => false,
     }
 }
@@ -413,6 +413,8 @@ mod tests {
     fn retry_rules() {
         assert!(should_retry_status(StatusCode::TOO_MANY_REQUESTS, false));
         assert!(should_retry_status(StatusCode::SERVICE_UNAVAILABLE, false));
+        assert!(!should_retry_status(StatusCode::REQUEST_TIMEOUT, false));
+        assert!(should_retry_status(StatusCode::REQUEST_TIMEOUT, true));
         assert!(!should_retry_status(StatusCode::BAD_GATEWAY, false));
         assert!(should_retry_status(StatusCode::BAD_GATEWAY, true));
         assert!(!should_retry_status(StatusCode::BAD_REQUEST, true));

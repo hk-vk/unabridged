@@ -157,6 +157,14 @@ class Playback(
     fun play() {
         val book = _now.value?.book ?: return
         endSeen()
+        if (!exo.playWhenReady) {
+            places.followIfMoved(book)?.let { toMs ->
+                val place = book.partPlaceAt(toMs)
+                exo.seekTo(place.index, place.offsetMs)
+                _seeks.value++
+                update()
+            }
+        }
         if (positionMs >= book.durationMs || exo.playbackState == Player.STATE_ENDED) seek(0)
         if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
         exo.play()
@@ -211,7 +219,10 @@ class Playback(
         val fresh = books.find { it.id == (current?.id ?: settings.lastBookId) }
         when {
             fresh == null -> close()
-            fresh != current -> load(fresh)
+            fresh != current -> {
+                if (current != null) savePlace()
+                load(fresh)
+            }
         }
     }
 

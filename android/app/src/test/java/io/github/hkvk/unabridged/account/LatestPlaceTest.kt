@@ -22,6 +22,7 @@ class LatestPlaceTest {
     fun `the pages show where another device got to since`() {
         assertEquals(Place(60 * MINUTE, 90), shown(here, there))
         assertEquals(Place(60 * MINUTE, 90), shown(null, there))
+        assertEquals(Place(60 * MINUTE, 0), shown(null, there.copy(heardAt = null)))
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.audible
 
 import android.os.SystemClock
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,9 @@ import kotlinx.coroutines.withContext
 
 private const val REFRESH_EVERY_MS = 60_000L
 
+/** Hold a locally-made finished mark through lagging library() responses even after MarkSync finishes. */
+private const val RECENT_MARK_HOLD_MS = 120_000L
+
 /** The signed-in listener's books. The last list Audible sent is kept, so it opens offline. */
 class AudibleLibrary internal constructor(
     private val covers: Covers,
@@ -24,6 +28,7 @@ class AudibleLibrary internal constructor(
     private val _books = MutableStateFlow<List<AudibleBook>?>(null)
     private val _refreshing = MutableStateFlow(false)
     private val oneRefresh = Mutex()
+    private val recentMarks = ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
     @Volatile
     private var shelf: Shelf? = null
@@ -37,7 +42,9 @@ class AudibleLibrary internal constructor(
     internal suspend fun open(shelf: Shelf) = withContext(Dispatchers.IO) {
         this@AudibleLibrary.shelf = shelf
         refreshedAt = null
-        _books.value = shelf.library.read()
+        recentMarks.clear()
+        val waiting = listening.waitingMarks
+        _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
         scope.launch {
             try {
                 refresh()
@@ -49,22 +56,39 @@ class AudibleLibrary internal constructor(
 
     internal fun close() {
         shelf = null
+        recentMarks.clear()
         _books.value = null
     }
 
     /** Asks Audible for the list again, at most once a minute unless [force]d. */
     suspend fun refresh(force: Boolean = false): Unit = oneRefresh.withLock {
         val shelf = shelf ?: return
+        listening.sendWaiting()
         val now = SystemClock.elapsedRealtime()
         if (!force && refreshedAt?.let { now - it < REFRESH_EVERY_MS } == true) return
         _refreshing.value = true
         try {
             // One that reached Audible while the list was on its way may be missing from it.
             val marks = listening.waitingMarks.keys
+            val recentBefore = recentMarks.toMap()
             val fetched = bridged { shelf.account.library() }.map { it.toAudibleBook() }
             if (this.shelf !== shelf) return
             refreshedAt = now
-            val books = fetched.keepingMarks(marks + listening.waitingMarks.keys, _books.value.orEmpty())
+            val wallNow = System.currentTimeMillis()
+            val heldRecent = buildSet {
+                for ((asin, mark) in (recentBefore + recentMarks)) {
+                    val (finished, at) = mark
+                    val remote = fetched.find { it.asin == asin }
+                    val remoteCaughtUp = remote != null && remote.finished == finished
+                    val remoteIsNewer = remote?.markedAt != null && remote.markedAt > at
+                    if (remoteCaughtUp || remoteIsNewer || wallNow - at >= RECENT_MARK_HOLD_MS) {
+                        recentMarks.remove(asin, mark)
+                    } else {
+                        add(asin)
+                    }
+                }
+            }
+            val books = fetched.keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
             listening.check(books.filter { it.progress > 0 && !it.finished }.map { it.asin })
@@ -76,8 +100,9 @@ class AudibleLibrary internal constructor(
     /** Marks a book finished or not, here at once and on Audible when it can be reached. */
     fun setFinished(asin: String, finished: Boolean) {
         val shelf = shelf ?: return
-        listening.mark(asin, finished)
         val now = System.currentTimeMillis()
+        recentMarks[asin] = finished to now
+        listening.mark(asin, finished)
         _books.update { all -> all?.map { if (it.asin == asin) it.copy(finished = finished, markedAt = now) else it } }
         scope.launch {
             oneRefresh.withLock {

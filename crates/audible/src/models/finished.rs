@@ -22,7 +22,7 @@ pub struct FinishedStatus {
 /// Body of `GET /1.0/stats/status/finished`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct FinishedStatusPage {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::de::null_default")]
     pub mark_as_finished_status_list: Vec<FinishedStatus>,
     #[serde(default)]
     pub continuation_token: Option<String>,

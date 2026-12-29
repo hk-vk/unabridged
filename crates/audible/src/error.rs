@@ -159,7 +159,7 @@ impl Error {
             | Self::RateLimited { .. }
             | Self::Throttled { .. }
             | Self::Incomplete { .. } => true,
-            Self::Api { status, .. } => *status >= 500,
+            Self::Api { status, .. } => *status >= 500 || *status == 408,
             _ => false,
         }
     }

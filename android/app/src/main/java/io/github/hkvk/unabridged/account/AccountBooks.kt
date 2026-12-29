@@ -78,7 +78,11 @@ class AccountBooks(
             throw AudibleException(Problem.NoSpace, error.message.orEmpty())
         }
         logStream("ready for the player: ${SystemClock.elapsedRealtime() - asked} ms after the tap")
-        scope.launch { audible.makeStreamReady(book, atMs ?: places.startOf(ready)) }
+        val targetMs = atMs
+            ?: if (book.finished) 0L
+            else audible.listening.elsewhere.value[book.asin]?.takeIf { !it.bothMoved }?.positionMs
+            ?: places.startOf(ready)
+        scope.launch { audible.makeStreamReady(book, targetMs) }
         ready.also(::keepStreamed)
     }
 

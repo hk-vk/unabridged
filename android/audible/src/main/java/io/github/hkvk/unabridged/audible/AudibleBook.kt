@@ -60,6 +60,12 @@ internal fun List<AudibleBook>.keepingMarks(marks: Set<String>, ours: List<Audib
     return map { book -> made[book.asin]?.let { book.copy(finished = it.finished, markedAt = it.markedAt) } ?: book }
 }
 
+/** Overlays pending offline marks onto a cached library list on cold start. */
+internal fun List<AudibleBook>.applyingWaitingMarks(waiting: Map<String, Boolean>): List<AudibleBook> {
+    if (waiting.isEmpty()) return this
+    return map { book -> waiting[book.asin]?.let { finished -> book.copy(finished = finished) } ?: book }
+}
+
 private fun timeOf(text: String): Long? = try {
     Instant.parse(text).toEpochMilli()
 } catch (_: DateTimeException) {

@@ -13,4 +13,11 @@ class KeepingMarksTest {
         val fetched = listOf(book("A", finished = false), book("B", finished = false, markedAt = 9), book("C", finished = true))
         assertEquals(listOf(ours[0], fetched[1], fetched[2]), fetched.keepingMarks(setOf("A"), ours))
     }
+
+    @Test
+    fun `pending offline marks overlay cached library books on cold start`() {
+        val cached = listOf(book("A", finished = false), book("B", finished = true))
+        val overlaid = cached.applyingWaitingMarks(mapOf("A" to true, "B" to false))
+        assertEquals(listOf(book("A", finished = true), book("B", finished = false)), overlaid)
+    }
 }

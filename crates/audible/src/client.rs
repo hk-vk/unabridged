@@ -510,6 +510,13 @@ impl Audible {
         let key = (self.marketplace, asin.clone());
         self.acr_cache.lock().ok()?.get(&key).cloned()
     }
+
+    fn forget_acr(&self, asin: &Asin) {
+        let key = (self.marketplace, asin.clone());
+        if let Ok(mut cache) = self.acr_cache.lock() {
+            cache.remove(&key);
+        }
+    }
 }
 
 #[async_trait]
@@ -555,8 +562,10 @@ impl AudibleClient for Audible {
     async fn set_last_position(&self, asin: &Asin, position_ms: u64) -> Result<()> {
         if let Some(acr) = self.cached_acr(asin) {
             match position::set(&self.http, asin, &acr, position_ms).await {
-                // The title may have a new file since: look it up again.
-                Err(Error::NotFound { .. } | Error::Api { status: 400, .. }) => {}
+                // The title may have a new file since: evict the stale ACR and look it up again.
+                Err(Error::NotFound { .. } | Error::Api { status: 400, .. }) => {
+                    self.forget_acr(asin);
+                }
                 result => return result,
             }
         }

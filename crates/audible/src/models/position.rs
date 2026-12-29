@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::ids::Asin;
 
 /// Server-side playback position for one title.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastPositionHeard {
     /// Position in milliseconds from the start of the audio.
     #[serde(default)]
@@ -34,6 +34,7 @@ pub struct TitlePosition {
     /// Title ASIN.
     pub asin: Asin,
     /// Its position.
+    #[serde(default, deserialize_with = "super::de::null_default")]
     pub last_position_heard: LastPositionHeard,
 }
 

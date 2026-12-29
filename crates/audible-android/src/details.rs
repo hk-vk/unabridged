@@ -6,9 +6,7 @@ use audible::models::{LibraryItem, Product};
 use audible::{Asin, AudibleClient};
 
 use crate::account::Account;
-use crate::book::{
-    COVER_PX, LARGE_COVER_PX, Series, is_audiobook, is_podcast, names, series,
-};
+use crate::book::{COVER_PX, LARGE_COVER_PX, Series, is_audiobook, is_podcast, names, series};
 use crate::error::BridgeError;
 use crate::runtime::run;
 
@@ -263,7 +261,8 @@ mod tests {
         }));
         assert!(!multi_pod.audiobook && multi_pod.podcast);
 
-        let blank_type = parse(serde_json::json!({"asin": "B009", "title": "Blank", "content_type": ""}));
+        let blank_type =
+            parse(serde_json::json!({"asin": "B009", "title": "Blank", "content_type": ""}));
         assert!(blank_type.audiobook && !blank_type.podcast);
 
         let aycl = parse(serde_json::json!({
