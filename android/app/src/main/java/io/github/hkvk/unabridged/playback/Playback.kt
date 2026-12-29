@@ -98,6 +98,8 @@ class Playback(
         )
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_LOCAL)
+        // The player sleeps until there is sound to send, instead of looking a hundred times a second.
+        .experimentalSetDynamicSchedulingEnabled(true)
         .build()
 
     /** What the system sees: the same playback, one chapter at a time. */

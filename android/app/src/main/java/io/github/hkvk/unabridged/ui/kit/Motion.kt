@@ -19,6 +19,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,9 @@ fun frameClock(running: Boolean, calm: Boolean = false): State<Float> {
     }
     return seconds
 }
+
+/** For what moves by [calmFrame], so it doesn't hold the screen at 120 frames a second. 60 still has a frame near each step. */
+fun Modifier.calmScreen(): Modifier = preferredFrameRate(60f)
 
 private const val CALM_STEP_NS = 1_000_000_000L / 30
 

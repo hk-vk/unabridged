@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.ui.kit.animationsOn
 import io.github.hkvk.unabridged.ui.kit.calmFrame
+import io.github.hkvk.unabridged.ui.kit.calmScreen
 import io.github.hkvk.unabridged.ui.kit.lerp
 import kotlin.math.exp
 
@@ -55,7 +56,7 @@ fun SoundBars(playing: Boolean, color: Color, levelAgo: (Long) -> Float, modifie
         }
         heights = heights.map { 0f }
     }
-    Canvas(modifier.size(SOUND_BARS_WIDTH.dp, HEIGHT.dp)) {
+    Canvas(modifier.calmScreen().size(SOUND_BARS_WIDTH.dp, HEIGHT.dp)) {
         heights.forEachIndexed { i, height ->
             val tall = lerp(BAR, HEIGHT, height) * density
             drawRoundRect(

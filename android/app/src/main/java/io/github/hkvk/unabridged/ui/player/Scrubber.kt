@@ -56,6 +56,7 @@ import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.calmScreen
 import io.github.hkvk.unabridged.ui.kit.frameClock
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.abs
@@ -198,7 +199,7 @@ private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: C
     val swell by animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
     val grip by animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
     val line = remember { Path() }
-    Canvas(modifier.fillMaxWidth().height(36.dp)) {
+    Canvas(modifier.calmScreen().fillMaxWidth().height(36.dp)) {
         val unit = density
         val middle = size.height / 2
         val end = size.width / unit
