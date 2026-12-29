@@ -21,13 +21,14 @@
 
 <p align="center">
   <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/github/sponsors/hk-vk?label=Sponsor&logo=GitHub&color=ea4aaa" alt="Sponsor on GitHub"></a>
+  <a href="https://buymeacoffee.com/hkvk"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
 </p>
 
 <p align="center">
   <a href="#macos"><img src="docs/media/platforms/apple.svg" width="14" height="14" alt=""> macOS</a> ·
   <a href="#windows"><img src="docs/media/platforms/windows.svg" width="14" height="14" alt=""> Windows</a> ·
   <a href="#linux"><img src="docs/media/platforms/linux.svg" width="14" height="14" alt=""> Linux</a> ·
-  <a href="#android">Android</a>
+  <a href="#android"><img src="docs/media/platforms/android.svg" width="14" height="14" alt=""> Android</a>
 </p>
 
 <p align="center">
@@ -154,7 +155,7 @@ On any platform, running the install line again reinstalls the latest version.
 
 <a name="android"></a>
 
-### Android
+### <img src="docs/media/platforms/android.svg" width="18" height="18" alt=""> Android
 
 Needs Android 8.0 (API 26) or later. Download the signed APK from
 [unabridged.cc](https://unabridged.cc) or the latest `android-v*` release on
