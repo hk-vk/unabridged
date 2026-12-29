@@ -360,7 +360,7 @@ impl AbsClient {
         let mut response = req.send().await.map_err(AbsError::from_reqwest)?;
         if response.status() == StatusCode::UNAUTHORIZED {
             let new_token = self.refresh_token_if_needed(&token).await?;
-            let mut retry = self.download_http.get(url).bearer_auth(&new_token);
+            let mut retry = self.download_http.get(url.clone()).bearer_auth(&new_token);
             if existing > 0 {
                 retry = retry.header(reqwest::header::RANGE, format!("bytes={existing}-"));
             }
@@ -373,13 +373,34 @@ impl AbsClient {
             });
         }
         if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
-            if let Some(cb) = &progress {
-                cb.on_progress(existing, existing);
+            let remote_total = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|cr| cr.rsplit('/').next())
+                .and_then(|s| s.parse::<u64>().ok());
+            if remote_total.is_none_or(|t| existing == t) {
+                if let Some(cb) = &progress {
+                    cb.on_progress(existing, existing);
+                }
+                return Ok(DownloadEvent {
+                    downloaded_bytes: existing,
+                    total_bytes: existing,
+                });
             }
-            return Ok(DownloadEvent {
-                downloaded_bytes: existing,
-                total_bytes: existing,
-            });
+            // Oversized/corrupt partial file: truncate and re-download cleanly from byte 0.
+            let _ = tokio::fs::remove_file(&dest).await;
+            let token = self.current_access_token();
+            response = self
+                .download_http
+                .get(url)
+                .bearer_auth(&token)
+                .send()
+                .await
+                .map_err(AbsError::from_reqwest)?;
+            if !response.status().is_success() {
+                return Err(read_http_error(response).await);
+            }
         }
         if !response.status().is_success() {
             return Err(read_http_error(response).await);
@@ -952,13 +973,22 @@ impl AbsClient {
         .await
     }
 
-    /// Signs out locally (and notifies `/logout` best-effort).
+    /// Signs out locally (and notifies `/logout` best-effort, revoking the refresh token).
     pub async fn sign_out(self: Arc<Self>) -> Result<(), AbsError> {
         run(async move {
-            let token = self.current_access_token();
+            let (token, refresh) = {
+                let guard = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+                (guard.access_token.clone(), guard.refresh_token.clone())
+            };
             let _ = self.vault.delete();
             if let Ok(url) = join_server_url(&self.base, "/logout") {
-                let _ = self.http.post(url).bearer_auth(&token).send().await;
+                let mut req = self.http.post(url).bearer_auth(&token);
+                if let Some(ref rt) = refresh
+                    && !rt.is_empty()
+                {
+                    req = req.header("x-refresh-token", rt);
+                }
+                let _ = req.send().await;
             }
             Ok(())
         })

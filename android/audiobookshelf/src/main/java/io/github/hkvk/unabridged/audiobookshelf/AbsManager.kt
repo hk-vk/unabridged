@@ -113,6 +113,12 @@ class AbsManager(
         refresh()
     }
 
+    /** Returns true iff [url] targets the configured plain-`http://` server origin. */
+    fun isAllowedCleartextUrl(url: String): Boolean {
+        val current = client ?: return false
+        return current.isHttp() && isSameServerOrigin(current.serverUrl(), url)
+    }
+
     /** Returns the Authorization header if [url] matches the exact server origin. */
     fun authHeaderFor(url: String): Pair<String, String>? {
         val current = client ?: return null
@@ -263,9 +269,11 @@ class AbsManager(
         val bytes = cover(itemId, width) ?: return@withContext file.takeIf { it.isFile && it.length() > 0L }
         if (bytes.isEmpty()) return@withContext null
         runCatching {
-            val tmp = File(file.path + ".tmp")
+            val tmp = File("${file.path}.tmp.${UUID.randomUUID()}")
             tmp.writeBytes(bytes)
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+            }
             file
         }.getOrNull()
     }
@@ -277,7 +285,7 @@ class AbsManager(
         active.startPlay(itemId, device)
     }
 
-    /** Syncs playback position for an active streaming session, queuing offline if unreachable. */
+    /** Syncs playback position for an active streaming session, falling back on 404 or queuing offline if unreachable. */
     fun syncSession(
         itemId: String,
         sessionId: String,
@@ -286,6 +294,7 @@ class AbsManager(
         timeListenedSecs: Long,
         durationMs: Long,
         startedAtMs: Long,
+        onSessionExpired: () -> Unit = {},
     ) {
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
@@ -295,6 +304,27 @@ class AbsManager(
                     currentTimeMs.toULong(),
                     timeListenedSecs.toULong(),
                     durationMs.toULong(),
+                )
+            } catch (e: AbsException.Http) {
+                if (e.status.toInt() == 404) {
+                    onSessionExpired()
+                    try {
+                        active.setProgress(itemId, currentTimeMs.toULong(), durationMs.toULong(), false)
+                        return@launch
+                    } catch (_: AbsException) {
+                    }
+                }
+                enqueueSession(
+                    QueuedLocalSession(
+                        id = UUID.randomUUID().toString(),
+                        itemId = itemId,
+                        durationMs = durationMs,
+                        currentTimeMs = currentTimeMs,
+                        timeListenedSecs = timeListenedSecs,
+                        startTimeMs = startTimeMs,
+                        startedAtMs = startedAtMs,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
                 )
             } catch (_: AbsException) {
                 enqueueSession(
@@ -496,7 +526,11 @@ class AbsManager(
                 }
                 _downloads.update { it + (itemId to AbsDownload.Done(savedParts)) }
             } catch (_: CancellationException) {
-                _downloads.update { it + (itemId to AbsDownload.Paused) }
+                val running = _downloads.value[itemId] as? AbsDownload.Running
+                val frac = if (running != null && running.totalBytes > 0L) {
+                    (running.downloadedBytes.toFloat() / running.totalBytes.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                _downloads.update { it + (itemId to AbsDownload.Paused(frac)) }
             } catch (e: AbsException) {
                 _downloads.update { it + (itemId to AbsDownload.Failed(e.message ?: "Download failed")) }
             } finally {
@@ -511,10 +545,12 @@ class AbsManager(
         downloadJobs.remove(itemId)?.cancel()
     }
 
-    /** Deletes downloaded files for [itemId]. */
+    /** Deletes downloaded files for [itemId], waiting for any active job to stop first so Paused can't race back. */
     fun removeDownload(itemId: String) {
-        downloadJobs.remove(itemId)?.cancel()
+        val job = downloadJobs.remove(itemId)
+        job?.cancel()
         scope.launch(Dispatchers.IO) {
+            job?.join()
             File(downloadsRoot, itemId).deleteRecursively()
             _downloads.update { it - itemId }
         }
@@ -559,7 +595,7 @@ class AbsManager(
                 ?.any { it.isFile && it.length() > 0L && !it.name.endsWith(".json") && !it.name.endsWith(".tmp") }
                 ?: false
             if (hasPartial) {
-                found[dir.name] = AbsDownload.Paused
+                found[dir.name] = AbsDownload.Paused(0f)
             }
         }
         if (found.isNotEmpty()) {
@@ -616,21 +652,26 @@ class AbsManager(
     }
 
     private suspend fun flushOfflineSessions(active: AbsClient) {
-        val queue = synchronized(queueLock) { loadQueueLocked() }
-        if (queue.isEmpty()) return
-        val remaining = mutableListOf<QueuedLocalSession>()
-        for (entry in queue) {
+        val snapshot = synchronized(queueLock) { loadQueueLocked() }
+        if (snapshot.isEmpty()) return
+        val resolvedIds = HashSet<String>()
+        for (entry in snapshot) {
             try {
                 active.reportLocalSession(entry.toBridge())
+                resolvedIds.add(entry.id)
             } catch (e: AbsException.Http) {
                 val status = e.status.toInt()
                 val permanentClientError = status in 400..499 && status != 401 && status != 408 && status != 429
-                if (!permanentClientError) remaining.add(entry)
+                if (permanentClientError) resolvedIds.add(entry.id)
             } catch (_: AbsException) {
-                remaining.add(entry)
             }
         }
-        synchronized(queueLock) { saveQueueLocked(remaining) }
+        if (resolvedIds.isEmpty()) return
+        // Re-read under lock and drop only resolved entries so concurrently enqueued sessions survive.
+        synchronized(queueLock) {
+            val current = loadQueueLocked().filterNot { it.id in resolvedIds }
+            saveQueueLocked(current)
+        }
     }
 
     private fun QueuedLocalSession.toBridge() = AbsSessionLocal(
@@ -677,7 +718,7 @@ class AbsManager(
             ebookFormat = ebookFormat,
             audioCodec = firstAudio?.codec,
             audioBitRate = firstAudio?.bitRate?.toInt(),
-            audioFormat = firstAudio?.format,
+            audioFormat = cleanAudioFormat(firstAudio?.format),
             numAudioFiles = numAudioFiles?.toInt() ?: audioFiles.size.takeIf { it > 0 },
             chaptersChecked = expanded || chapters.isNotEmpty() || numChapters == 0u,
             chapters = chapters,
@@ -685,5 +726,19 @@ class AbsManager(
             finished = p?.finished ?: false,
             progressUpdatedAt = p?.updatedAtMs ?: 0L,
         )
+    }
+
+    private fun cleanAudioFormat(raw: String?): String? {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return null
+        val lower = t.lowercase()
+        return when {
+            "quicktime" in lower || "mov" in lower || "mp4" in lower || "m4b" in lower -> "M4B"
+            "mp2/3" in lower || "mpeg audio" in lower || lower == "mp3" -> "MP3"
+            "flac" in lower -> "FLAC"
+            "ogg" in lower -> "OGG"
+            "wav" in lower -> "WAV"
+            else -> t
+        }
     }
 }

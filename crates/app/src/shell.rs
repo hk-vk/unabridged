@@ -150,19 +150,21 @@ impl Shell {
                     }
                 },
             ),
-            cx.subscribe(
+            cx.subscribe_in(
                 &abs_username,
-                |this: &mut Self, _, event: &InputEvent, cx| {
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.abs_sign_in_submit(cx);
+                        this.abs_sign_in_submit(window, cx);
                     }
                 },
             ),
-            cx.subscribe(
+            cx.subscribe_in(
                 &abs_password,
-                |this: &mut Self, _, event: &InputEvent, cx| {
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| {
                     if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.abs_sign_in_submit(cx);
+                        this.abs_sign_in_submit(window, cx);
                     }
                 },
             ),
@@ -290,6 +292,8 @@ impl Shell {
             refreshing: false,
             pending_purchase: None,
             confirm_sign_out: false,
+            confirm_abs_sign_out: false,
+            abs_dialog_focus: cx.focus_handle(),
             confirm_clear_downloads: false,
             confirm_speech_model: None,
             read_along_menu_open: None,
@@ -389,10 +393,21 @@ impl Shell {
                             this.download_notice = Some("Sleep timer stopped playback.".into());
                             cx.notify();
                         }
-                        let ended = this
-                            .player
-                            .as_ref()
-                            .is_some_and(|p| p.was_playing && !p.player.is_playing());
+                        // Advance multi-file ABS tracks and recover stalled streams BEFORE
+                        // checking `ended`, so mid-book track ends don't clear `was_playing`.
+                        this.recover_stream(cx);
+                        let ended = this.player.as_ref().is_some_and(|p| {
+                            if p.abs_switching_track {
+                                return false;
+                            }
+                            if let Some(multi) = &p.abs_multi
+                                && p.abs_track_index + 1 < multi.track_count()
+                                && p.player.error().is_none()
+                            {
+                                return false;
+                            }
+                            p.was_playing && !p.player.is_playing()
+                        });
                         if ended {
                             // Playback ran out at the end of the book (the last
                             // chapter's end): mark it finished, as Audible does.
@@ -431,7 +446,6 @@ impl Shell {
                             this.follow_read_along(cx);
                             cx.notify();
                         }
-                        this.recover_stream(cx);
                         let buffering = this.player.as_ref().is_some_and(|p| p.player.is_buffering());
                         if buffering != shown_buffering {
                             shown_buffering = buffering;
@@ -1010,12 +1024,15 @@ impl Shell {
     }
 
     /// Opens the Audiobookshelf connect flow (from Welcome, Switcher, or Settings).
-    pub(crate) fn open_abs_connect(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_abs_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.abs_connecting = true;
         self.abs_probed = None;
         self.abs_error = None;
         self.abs_working = false;
         self.source_menu_open = false;
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.abs_address.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1063,7 +1080,7 @@ impl Shell {
         .detach();
     }
 
-    pub(crate) fn abs_sign_in_submit(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn abs_sign_in_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.abs_working {
             return;
         }
@@ -1077,6 +1094,9 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Clear plaintext password from the UI input immediately after reading it.
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.abs_working = true;
         self.abs_error = None;
         cx.notify();
@@ -1146,6 +1166,7 @@ impl Shell {
     }
 
     pub(crate) fn abs_sign_out(&mut self, cx: &mut Context<Self>) {
+        self.confirm_abs_sign_out = false;
         if self
             .player
             .as_ref()
@@ -1153,6 +1174,24 @@ impl Shell {
         {
             self.close_player(cx);
         }
+        if self
+            .completed
+            .as_ref()
+            .is_some_and(|done| crate::abs::is_abs(&done.asin))
+        {
+            self.completed = None;
+        }
+        if self
+            .selected_book
+            .as_ref()
+            .is_some_and(crate::abs::is_abs)
+        {
+            self.selected_book = None;
+            if self.page == Page::Book {
+                self.page = Page::Library;
+            }
+        }
+        self.bookmarks.retain(|(asin, _)| !crate::abs::is_abs(asin));
         let _ = crate::abs::sign_out();
         self.abs_connection = None;
         if self.prefs.source_filter == library_view::SourceFilter::Audiobookshelf {

@@ -395,6 +395,30 @@ impl Shell {
             .filter(|item| source_filter.keeps(item))
             .take(shelf_len(8))
             .collect();
+        if listening.is_empty() && recent.is_empty() {
+            let (title, message) = match source_filter {
+                library_view::SourceFilter::Audiobookshelf => (
+                    "No Audiobookshelf books yet",
+                    "Books from your connected Audiobookshelf server show here.",
+                ),
+                library_view::SourceFilter::Local => (
+                    "No files of your own yet",
+                    "Add MP3, M4B, or M4A audiobooks from On this Mac.",
+                ),
+                library_view::SourceFilter::Audible => (
+                    "No Audible books yet",
+                    "Books in your Audible library show here.",
+                ),
+                library_view::SourceFilter::All => (
+                    "Your library is empty",
+                    "Connect a library or add your own audiobooks to get started.",
+                ),
+            };
+            return super::page_base()
+                .child(super::heading(title))
+                .child(super::copy(device_copy(message), color))
+                .into_any_element();
+        }
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();

@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use audiobookshelf::{
@@ -250,6 +251,37 @@ struct State {
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 static OFFLINE_QUEUE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static OPEN_STREAMS: Mutex<Option<HashMap<PathBuf, Weak<AbsStream>>>> = Mutex::new(None);
+
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    path.with_file_name(name)
+}
+
+fn clean_audio_format(raw: Option<String>) -> Option<String> {
+    let s = raw?;
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.contains("quicktime") || lower.contains("mov") || lower.contains("mp4") || lower.contains("m4b") {
+        Some("M4B".into())
+    } else if lower.contains("mp2/3") || lower.contains("mpeg audio") || lower == "mp3" {
+        Some("MP3".into())
+    } else if lower.contains("flac") {
+        Some("FLAC".into())
+    } else if lower.contains("ogg") {
+        Some("OGG".into())
+    } else if lower.contains("wav") {
+        Some("WAV".into())
+    } else {
+        Some(t.to_string())
+    }
+}
 
 fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::default()))
@@ -305,7 +337,7 @@ fn save_books_cache(books: &[AbsBookRecord]) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(bytes) = serde_json::to_vec(books) {
-            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+            let tmp = unique_tmp_path(&path);
             if std::fs::write(&tmp, bytes).is_ok() {
                 let _ = std::fs::rename(tmp, path);
             }
@@ -414,7 +446,8 @@ pub fn sign_in(address: String, username: String, password: String) -> anyhow::R
     connection().ok_or_else(|| anyhow::anyhow!("Audiobookshelf sign-in didn't stay connected"))
 }
 
-/// Signs out of Audiobookshelf without touching Audible or local files.
+/// Signs out of Audiobookshelf immediately on the calling thread and runs
+/// network session-close + `/logout` asynchronously so UI never blocks.
 pub fn sign_out() -> anyhow::Result<()> {
     ensure_loaded();
     let (client, sessions) = {
@@ -435,14 +468,19 @@ pub fn sign_out() -> anyhow::Result<()> {
         guard.offline = false;
         (guard.client.take(), sessions)
     };
-    if let Some(client) = client {
-        for (_, sid, pos, dur) in sessions {
-            let _ = block_on(client.clone().close_session(sid, pos, 0, dur));
-        }
-        let _ = block_on(client.sign_out());
-    }
     if let Ok(path) = books_cache_path() {
         let _ = std::fs::remove_file(path);
+    }
+    if let Ok(vault) = DesktopAbsVault::default_path() {
+        let _ = vault.delete();
+    }
+    if let Some(client) = client {
+        abs_spawn(async move {
+            for (_, sid, pos, dur) in sessions {
+                let _ = client.clone().close_session(sid, pos, 0, dur).await;
+            }
+            let _ = client.sign_out().await;
+        });
     }
     Ok(())
 }
@@ -658,7 +696,7 @@ fn record_from_item(
     let first_audio = item.audio_files.first();
     let audio_codec = first_audio.and_then(|f| f.codec.clone());
     let audio_bit_rate = first_audio.and_then(|f| f.bit_rate);
-    let audio_format = first_audio.and_then(|f| f.format.clone());
+    let audio_format = clean_audio_format(first_audio.and_then(|f| f.format.clone()));
     let num_audio_files = item
         .num_audio_files
         .or_else(|| (!item.audio_files.is_empty()).then_some(item.audio_files.len() as u32));
@@ -884,7 +922,7 @@ pub fn cover(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
     let bytes = block_on(client.cover(record.item_id, 600))??;
     anyhow::ensure!(!bytes.is_empty(), "Empty cover");
     std::fs::create_dir_all(&dir)?;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let tmp = unique_tmp_path(&path);
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(tmp, &path)?;
     Ok(path)
@@ -924,7 +962,7 @@ pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::C
             if let Some(first) = full.audio_files.first() {
                 cached.audio_codec = first.codec.clone();
                 cached.audio_bit_rate = first.bit_rate;
-                cached.audio_format = first.format.clone();
+                cached.audio_format = clean_audio_format(first.format.clone());
             }
             if !full.audio_files.is_empty() {
                 cached.num_audio_files = Some(full.audio_files.len() as u32);
@@ -1285,14 +1323,14 @@ impl AbsMultiStream {
             .tracks
             .get(index)
             .ok_or_else(|| anyhow::anyhow!("Track {index} out of range"))?;
-        let stream = Arc::new(AbsStream::open(
+        let stream = AbsStream::open(
             self.client.clone(),
             &self.asin,
             index,
             track.url.clone(),
             track.mime_type.clone(),
             track.duration_ms as f64 / 1000.0,
-        )?);
+        )?;
         if let Ok(mut guard) = self.opened.lock() {
             guard.insert(index, stream.clone());
         }
@@ -1367,7 +1405,7 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
             track.mime_type.clone(),
             session.duration_ms.max(track.duration_ms) as f64 / 1000.0,
         )?;
-        return Ok(AbsPreparedStream::Single(Arc::new(stream)));
+        return Ok(AbsPreparedStream::Single(stream));
     }
 
     let computed_total_ms: u64 = session.tracks.iter().map(|t| t.duration_ms).sum();
@@ -1509,7 +1547,7 @@ impl AbsStream {
         url: String,
         mime_type: String,
         duration_secs: f64,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<Arc<Self>> {
         client.validate_stream_url(&url)?;
         let uti = uti_for_mime(&mime_type);
         let ext = ext_for_uti(uti);
@@ -1518,12 +1556,25 @@ impl AbsStream {
         let cache_path = dir.join(format!("{asin}-t{track_index}.{ext}"));
         let ranges_path = dir.join(format!("{asin}-t{track_index}.{ext}.ranges"));
 
-        // Reuse existing disk cache when block 0 is already present (0 RTTs).
+        // Deduplicate concurrent opens on the same cache file (e.g., player + Read Along).
+        if let Ok(mut map_guard) = OPEN_STREAMS.lock() {
+            let map = map_guard.get_or_insert_with(HashMap::new);
+            map.retain(|_, w| w.strong_count() > 0);
+            if let Some(existing) = map.get(&cache_path).and_then(Weak::upgrade) {
+                touch_file(&cache_path);
+                return Ok(existing);
+            }
+        }
+
+        // Reuse existing disk cache only when block 0 is present AND file size matches total_len.
+        let disk_len = std::fs::metadata(&cache_path).ok().map(|m| m.len());
         let existing_index: Option<RangeIndex> = std::fs::read(&ranges_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .filter(|idx: &RangeIndex| {
-                idx.total_len > 0 && cache_path.is_file() && idx.contains(0, idx.total_len.min(64 * 1024))
+                idx.total_len > 0
+                    && disk_len == Some(idx.total_len)
+                    && idx.contains(0, idx.total_len.min(64 * 1024))
             });
 
         let (total_len, initial_block, mut index) = if let Some(idx) = existing_index {
@@ -1566,13 +1617,13 @@ impl AbsStream {
         touch_file(&cache_path);
         prune_stream_cache(&dir, asin);
 
-        Ok(Self {
+        let stream = Arc::new(Self {
             client,
             url,
             uti,
             total_len,
             duration_secs,
-            cache_path,
+            cache_path: cache_path.clone(),
             ranges_path,
             cache: Arc::new(Mutex::new(StreamCacheState {
                 file,
@@ -1580,7 +1631,13 @@ impl AbsStream {
                 lru,
                 prefetching: HashSet::new(),
             })),
-        })
+        });
+        if let Ok(mut map_guard) = OPEN_STREAMS.lock() {
+            map_guard
+                .get_or_insert_with(HashMap::new)
+                .insert(cache_path, Arc::downgrade(&stream));
+        }
+        Ok(stream)
     }
 
     pub fn len(&self) -> u64 {
@@ -1635,15 +1692,19 @@ impl AbsStream {
         Ok(buf)
     }
 
-    /// For MP4/M4B files, locates the top-level `moov` atom so `AVAudioFile`
-    /// and `symphonia` have the complete sample table before transcribing.
-    fn mp4_moov_span(&self) -> Option<(u64, u64)> {
+    /// For MP4/M4B files, locates the top-level `moov` and `mdat` atoms so
+    /// Read Along caches the full sample table and maps time onto `mdat` bytes.
+    fn mp4_layout(&self) -> [Option<(u64, u64)>; 2] {
+        let mut moov = None;
+        let mut mdat = None;
         let mut offset = 0u64;
         for _ in 0..32 {
             if offset + 8 > self.total_len {
                 break;
             }
-            let header = self.read_header_bytes(offset, 16).ok()?;
+            let Ok(header) = self.read_header_bytes(offset, 16) else {
+                break;
+            };
             if header.len() < 8 {
                 break;
             }
@@ -1664,11 +1725,81 @@ impl AbsStream {
             }
             let box_end = (offset + size).min(self.total_len);
             if kind == b"moov" {
-                return Some((offset, box_end));
+                moov = Some((offset, box_end));
+            } else if kind == b"mdat" {
+                mdat = Some((offset, box_end));
             }
             offset = box_end;
         }
-        None
+        [moov, mdat]
+    }
+
+    /// Size of a leading ID3v2 tag in bytes (0 if none), used for MP3 byte-to-time mapping.
+    fn mp3_audio_start(&self) -> u64 {
+        let Ok(hdr) = self.read_header_bytes(0, 10) else {
+            return 0;
+        };
+        if hdr.len() == 10 && &hdr[0..3] == b"ID3" {
+            let sz = ((u64::from(hdr[6] & 0x7F)) << 21)
+                | ((u64::from(hdr[7] & 0x7F)) << 14)
+                | ((u64::from(hdr[8] & 0x7F)) << 7)
+                | u64::from(hdr[9] & 0x7F);
+            (10 + sz).min(self.total_len)
+        } else {
+            0
+        }
+    }
+
+    /// Extracts a standalone frame-aligned `.mp3` slice for `[start_s, end_s)` when
+    /// transcribing deep into a large streamed MP3 that still has sparse holes before
+    /// the window. Prevents `AVAudioFile` / `symphonia` from scanning megabytes of zeros.
+    pub fn extract_mp3_slice(&self, start_s: f64, end_s: f64) -> Option<(PathBuf, f64)> {
+        if self.uti != "public.mp3" || self.duration_secs <= 0.0 || self.total_len == 0 {
+            return None;
+        }
+        let audio_start = self.mp3_audio_start();
+        let audio_len = self.total_len.saturating_sub(audio_start);
+        if audio_len == 0 {
+            return None;
+        }
+        let bytes_per_sec = audio_len as f64 / self.duration_secs;
+        let margin_s = 4.0;
+        let slice_start_s = (start_s - margin_s).max(0.0);
+        let slice_end_s = (end_s + margin_s).min(self.duration_secs);
+        let raw_start = audio_start + (slice_start_s * bytes_per_sec) as u64;
+        let raw_end = (audio_start + (slice_end_s * bytes_per_sec).ceil() as u64 + 65_536)
+            .min(self.total_len);
+        // Only slice when there is actually a sparse hole before `raw_start`.
+        let needs_slice = {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            !guard.index.contains(0, raw_start)
+        };
+        if !needs_slice || raw_end <= raw_start + 16 {
+            return None;
+        }
+        self.ensure_byte_range(raw_start, raw_end).ok()?;
+        let mut buf = vec![0u8; (raw_end - raw_start) as usize];
+        {
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.file.seek(SeekFrom::Start(raw_start)).ok()?;
+            guard.file.read_exact(&mut buf).ok()?;
+        }
+        // Align to the first valid MPEG audio frame sync (11 set bits + valid layer/bitrate).
+        let sync = buf
+            .windows(4)
+            .position(|w| {
+                w[0] == 0xFF
+                    && (w[1] & 0xE0) == 0xE0
+                    && (w[1] & 0x06) != 0x00
+                    && (w[2] & 0xF0) != 0xF0
+                    && (w[2] & 0x0C) != 0x0C
+            })
+            .unwrap_or(0);
+        let actual_byte = raw_start + sync as u64;
+        let actual_start_s = (actual_byte.saturating_sub(audio_start) as f64 / bytes_per_sec).max(0.0);
+        let slice_path = unique_tmp_path(&self.cache_path).with_extension("mp3");
+        std::fs::write(&slice_path, &buf[sync..]).ok()?;
+        Some((slice_path, actual_start_s))
     }
 
     /// Prefetches the audio bytes covering `[start_s, end_s)` (plus container
@@ -1685,33 +1816,38 @@ impl AbsStream {
         // Always keep container start (ID3 / Xing / ftyp).
         spans.push((0, self.total_len.min(STREAM_BLOCK_SIZE)));
 
-        // For MP4/M4B, ensure the entire `moov` atom is cached (start or tail).
+        // For MP4/M4B, cache the entire `moov` atom and map time onto `mdat` (not 0..total_len).
+        let mut data_region = (0u64, self.total_len);
         if self.uti == "com.apple.m4a-audio" {
-            if let Some(moov) = self.mp4_moov_span() {
+            let [moov, mdat] = self.mp4_layout();
+            if let Some(moov) = moov {
                 spans.push(moov);
             } else if self.total_len > 2 * 1024 * 1024 {
                 spans.push((self.total_len - 2 * 1024 * 1024, self.total_len));
             }
+            if let Some(mdat) = mdat {
+                data_region = mdat;
+            }
+        } else if self.uti == "public.mp3" {
+            data_region = (self.mp3_audio_start(), self.total_len);
         }
 
-        // Map [start_s, end_s) with generous margin onto bytes.
-        let (byte_start, byte_end) = if self.duration_secs > 0.0 && self.total_len > 0 {
-            let margin_s = 20.0;
+        // Map [start_s, end_s) with generous margin onto audio data bytes.
+        let (byte_start, byte_end) = if self.duration_secs > 0.0 && data_region.1 > data_region.0 {
+            let data_len = data_region.1 - data_region.0;
+            let margin_s = 30.0;
             let from_s = (start_s - margin_s).max(0.0);
             let to_s = (end_s + margin_s).min(self.duration_secs);
-            let start_b = ((from_s / self.duration_secs) * self.total_len as f64) as u64;
-            let end_b = ((to_s / self.duration_secs) * self.total_len as f64).ceil() as u64;
-            // For MP3 without an index table, CoreAudio / symphonia may scan frames
-            // near the target; add ±512 KiB padding.
-            let padded_start = start_b.saturating_sub(PREFETCH_CHUNK_SIZE);
-            let padded_end = (end_b.saturating_add(PREFETCH_CHUNK_SIZE)).min(self.total_len);
-            // If file is small (< 24 MiB) or MP3, caching from 0..padded_end guarantees
-            // accurate frame seeking even for VBR MP3s without a Xing table.
-            if self.uti == "public.mp3" && padded_start < 16 * 1024 * 1024 {
-                (0, padded_end)
+            let start_b = data_region.0 + ((from_s / self.duration_secs) * data_len as f64) as u64;
+            let end_b = data_region.0 + ((to_s / self.duration_secs) * data_len as f64).ceil() as u64;
+            let pad = if self.uti == "com.apple.m4a-audio" {
+                STREAM_BLOCK_SIZE
             } else {
-                (padded_start, padded_end)
-            }
+                PREFETCH_CHUNK_SIZE
+            };
+            let padded_start = start_b.saturating_sub(pad);
+            let padded_end = (end_b.saturating_add(pad)).min(self.total_len);
+            (padded_start, padded_end)
         } else {
             (0, self.total_len)
         };
@@ -1847,15 +1983,28 @@ async fn fetch_range_bytes(
             .await?;
     }
     let resp = resp.error_for_status()?;
+    let status = resp.status();
     let total = resp
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
         .and_then(|cr| cr.rsplit('/').next())
         .and_then(|s| s.parse::<u64>().ok())
-        .or_else(|| resp.content_length().map(|c| start + c))
+        .or_else(|| {
+            if status == reqwest::StatusCode::OK {
+                resp.content_length()
+            } else {
+                resp.content_length().map(|c| start + c)
+            }
+        })
         .ok_or_else(|| anyhow::anyhow!("Server didn't report audio file length"))?;
     let bytes = resp.bytes().await?.to_vec();
+    // Guard against proxies/servers ignoring Range and returning 200 OK with full file.
+    if status == reqwest::StatusCode::OK && start > 0 {
+        let s = (start as usize).min(bytes.len());
+        let e = ((end as usize).saturating_add(1)).min(bytes.len());
+        return Ok((total.max(bytes.len() as u64), bytes[s..e].to_vec()));
+    }
     Ok((total, bytes))
 }
 
@@ -1874,7 +2023,7 @@ async fn select_or_closed<T>(
 
 fn save_range_index(path: &Path, index: &RangeIndex) {
     if let Ok(bytes) = serde_json::to_vec(index) {
-        let tmp = path.with_extension(format!("ranges.tmp.{}", std::process::id()));
+        let tmp = unique_tmp_path(path);
         if std::fs::write(&tmp, bytes).is_ok() {
             let _ = std::fs::rename(tmp, path);
         }
@@ -2135,7 +2284,7 @@ fn save_offline_queue(items: &[QueuedOfflineSession]) {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(bytes) = serde_json::to_vec(items) {
-            let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+            let tmp = unique_tmp_path(&path);
             if std::fs::write(&tmp, bytes).is_ok() {
                 let _ = std::fs::rename(tmp, path);
             }
@@ -2169,17 +2318,18 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
 }
 
 fn flush_offline_sessions(client: &Arc<AbsClient>) {
-    let queue = {
+    let snapshot = {
         let _guard = OFFLINE_QUEUE_LOCK
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         load_offline_queue()
     };
-    if queue.is_empty() {
+    if snapshot.is_empty() {
         return;
     }
-    let mut remaining = Vec::new();
-    for entry in queue {
+    let server_url = client.server_url();
+    let mut resolved_ids: HashSet<String> = HashSet::new();
+    for entry in &snapshot {
         let outcome = block_on(client.clone().report_local_session(AbsSessionLocal {
             id: entry.id.clone(),
             item_id: entry.item_id.clone(),
@@ -2191,17 +2341,32 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
             updated_at_ms: entry.updated_at_ms,
         }));
         match outcome {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                resolved_ids.insert(entry.id.clone());
+                let id = make_asin(&server_url, &entry.item_id);
+                if let Ok(asin) = audible::Asin::new(&id) {
+                    crate::backend::mark_abs_synced(&asin, entry.current_time_ms);
+                }
+            }
             // Drop permanent client errors (400/404/422) so they don't loop forever.
             Ok(Err(audiobookshelf::AbsError::Http { status, .. }))
-                if (400..500).contains(&status) && status != 401 && status != 408 && status != 429 => {}
-            _ => remaining.push(entry),
+                if (400..500).contains(&status) && status != 401 && status != 408 && status != 429 =>
+            {
+                resolved_ids.insert(entry.id.clone());
+            }
+            _ => {}
         }
     }
+    if resolved_ids.is_empty() {
+        return;
+    }
+    // Re-read under lock and remove only resolved IDs so concurrently enqueued entries survive.
     let _guard = OFFLINE_QUEUE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    save_offline_queue(&remaining);
+    let mut current = load_offline_queue();
+    current.retain(|e| !resolved_ids.contains(&e.id));
+    save_offline_queue(&current);
 }
 
 #[cfg(test)]

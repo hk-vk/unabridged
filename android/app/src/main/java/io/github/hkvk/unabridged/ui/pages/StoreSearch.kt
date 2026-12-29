@@ -9,6 +9,7 @@ import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.ui.kit.rememberOnline
 import kotlinx.coroutines.delay
 
@@ -30,9 +31,11 @@ sealed interface StoreSearch {
 @Composable
 fun rememberStoreSearch(app: UnabridgedApp, query: String): StoreSearch {
     val account by app.audible.account.collectAsStateWithLifecycle()
+    val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
     val online = rememberOnline()
     val words = query.trim()
-    val asks = words.length >= SHORTEST && account is Account.SignedIn
+    val allowsAudible = sourceFilter == null || sourceFilter == BookSource.Audible
+    val asks = words.length >= SHORTEST && account is Account.SignedIn && allowsAudible
     val answer by produceState<StoreSearch>(StoreSearch.Off, words, asks, online) {
         if (!asks) {
             value = StoreSearch.Off

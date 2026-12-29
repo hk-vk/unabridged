@@ -1748,6 +1748,25 @@ pub fn bookmarks(key: &str, asins: &[audible::Asin]) -> anyhow::Result<Vec<(audi
     Ok(result)
 }
 
+/// Clears `pending` and records `millis` as agreed after an offline ABS session flushes
+/// or on app quit, so local `Positions/<asin>.json` stays in sync with the server.
+pub fn mark_abs_synced(asin: &audible::Asin, millis: u64) {
+    let Ok(path) = position_path(crate::abs::ABS_ACCOUNT_KEY, asin) else {
+        return;
+    };
+    if let Ok(_files) = PLACE_FILES.lock() {
+        let _ = write_json(
+            &path,
+            &SavedPosition {
+                millis,
+                pending: false,
+                sent: None,
+            },
+        );
+    }
+    place_seen(crate::abs::ABS_ACCOUNT_KEY, asin, millis);
+}
+
 pub fn update_bookmark(
     key: &str,
     asin: &audible::Asin,
@@ -1758,14 +1777,21 @@ pub fn update_bookmark(
         .lock()
         .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
     let path = bookmark_path(key, asin)?;
-    update_bookmark_file(&path, position, add)?;
+    // Audiobookshelf keys bookmarks by integer seconds; normalize so local and server match.
+    let pos = if crate::abs::is_abs(asin) {
+        (position / 1000) * 1000
+    } else {
+        position
+    };
+    update_bookmark_file(&path, pos, add)?;
     if crate::abs::is_abs(asin) {
-        crate::abs::sync_bookmark(asin, position, add);
+        crate::abs::sync_bookmark(asin, pos, add);
     }
     Ok(())
 }
 
-/// Merges a server-side bookmark into local storage without re-uploading it.
+/// Merges a server-side bookmark into local storage without re-uploading it,
+/// deduplicating within 1 second so millisecond local bookmarks don't duplicate.
 pub fn merge_remote_bookmark(
     key: &str,
     asin: &audible::Asin,
@@ -1775,7 +1801,13 @@ pub fn merge_remote_bookmark(
         .lock()
         .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;
     let path = bookmark_path(key, asin)?;
-    update_bookmark_file(&path, position, true)
+    let mut positions = read_bookmark_positions(&path)?;
+    if !positions.iter().any(|&p| p.abs_diff(position) < 1_000) {
+        positions.push(position);
+        positions.sort_unstable();
+        write_json(&path, &positions)?;
+    }
+    Ok(())
 }
 
 fn update_bookmark_file(path: &std::path::Path, position: u64, add: bool) -> anyhow::Result<()> {

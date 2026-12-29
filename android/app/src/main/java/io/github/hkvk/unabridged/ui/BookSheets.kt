@@ -49,7 +49,14 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
     )
     if (bookId == null) return AllBookmarksSheet(stage.sheet, saved, books, colors, does)
     val (here, elsewhere) = saved.partition { it.bookId == bookId }
-    BookmarksSheet(stage.sheet, here, colors, does, if (elsewhere.isEmpty()) null else ({ stage.sheet.show(Sheet.AllBookmarks) }))
+    BookmarksSheet(
+        stage.sheet,
+        here,
+        colors,
+        does,
+        if (elsewhere.isEmpty()) null else ({ stage.sheet.show(Sheet.AllBookmarks) }),
+        syncsWithServer = io.github.hkvk.unabridged.audiobookshelf.isAbsBookId(bookId),
+    )
 }
 
 @Composable

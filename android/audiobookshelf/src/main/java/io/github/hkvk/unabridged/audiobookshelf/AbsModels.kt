@@ -100,7 +100,7 @@ data class AbsDownloadedPart(
 sealed interface AbsDownload {
     data object Waiting : AbsDownload
     data class Running(val downloadedBytes: Long, val totalBytes: Long) : AbsDownload
-    data object Paused : AbsDownload
+    data class Paused(val fraction: Float = 0f) : AbsDownload
     data class Done(val parts: List<AbsDownloadedPart>) : AbsDownload {
         val totalBytes: Long
             get() = parts.sumOf { if (it.sizeBytes > 0L) it.sizeBytes else java.io.File(it.path).length() }

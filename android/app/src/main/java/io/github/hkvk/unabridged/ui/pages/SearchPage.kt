@@ -102,6 +102,7 @@ fun SearchPage(
     glassBehind: Backdrop,
     actions: BookActions,
     refreshing: Boolean,
+    sourceLabel: String? = null,
 ) {
     var filter by remember { mutableStateOf(SearchFilter.Audiobooks) }
     var language by remember(query) { mutableStateOf<String?>(null) }
@@ -126,7 +127,7 @@ fun SearchPage(
     val list = rememberLazyListState()
     LaunchedEffect(query) { list.scrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp)) {
-        item { PageHeader("Search", glassBehind, actions::openSourceSwitcher, refreshing = refreshing) }
+        item { PageHeader("Search", glassBehind, actions::openSourceSwitcher, refreshing = refreshing, subtitle = sourceLabel) }
         if (showChips) {
             item(key = "filters") {
                 SmallChoices(filters, activeFilter, SearchFilter::label) {

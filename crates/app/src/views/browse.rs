@@ -24,17 +24,33 @@ impl Shell {
         if self.bookmarks_loading {
             return loading_placeholders("Loading bookmarks…", super::LoadingLayout::Bookmarks, cx);
         }
-        if self.bookmarks.is_empty() {
-            return base().child(heading("No bookmarks yet")).child(copy(device_copy("Save a moment from the player and find it here. Bookmarks are stored on this Mac."))).into_any_element();
-        }
+        let source_filter = self.prefs.source_filter;
         let entries: Vec<_> = self
             .bookmarks
             .iter()
             .filter_map(|(asin, position)| {
                 let item = library.items.iter().find(|item| &item.asin == asin)?;
+                if !source_filter.keeps(item) {
+                    return None;
+                }
                 Some((asin, *position, item))
             })
             .collect();
+        if entries.is_empty() {
+            let empty_copy = if self.abs_connection.is_some() {
+                device_copy(
+                    "Save a moment from the player and find it here. Audiobookshelf bookmarks sync with your server.",
+                )
+            } else {
+                device_copy(
+                    "Save a moment from the player and find it here. Bookmarks are stored on this Mac.",
+                )
+            };
+            return base()
+                .child(heading("No bookmarks yet"))
+                .child(copy(empty_copy))
+                .into_any_element();
+        }
         let handles = nav_handles("bookmarks-nav", entries.len(), window, cx);
         div()
             .flex()
@@ -371,15 +387,23 @@ impl Shell {
                     device_copy("Download a title from your library to listen on this Mac.")
                 } else if self.page == Page::Search {
                     "Try a different title, author or narrator.".into()
-                } else if library.is_own_files() {
+                } else if library.is_own_files() || self.prefs.source_filter != library_view::SourceFilter::All {
                     match self.page {
                         Page::Progress => "Books you start listening to show here.",
                         Page::Finished => "Books you finish show here.",
+                        _ if self.prefs.source_filter == library_view::SourceFilter::Audiobookshelf => {
+                            "Books from your connected Audiobookshelf server show here."
+                        }
+                        _ if self.abs_connection.is_some() => {
+                            "Books from your Audiobookshelf server or your own files show here."
+                        }
                         _ => "Add your own audiobooks in Library.",
                     }
                     .into()
                 } else if library.offline {
                     device_copy("Showing the library saved on this Mac.")
+                } else if self.abs_connection.is_some() {
+                    "Your library has synced.".into()
                 } else {
                     "Your Audible library has synced.".into()
                 }))

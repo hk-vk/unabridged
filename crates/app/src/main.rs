@@ -429,6 +429,10 @@ struct Shell {
     pending_purchase: Option<audible::Asin>,
     /// The Account card is asking to confirm a store change.
     confirm_sign_out: bool,
+    /// The Account card is asking to confirm signing out of Audiobookshelf.
+    confirm_abs_sign_out: bool,
+    /// Focus handle for the Audiobookshelf connect modal so Escape works immediately.
+    abs_dialog_focus: gpui_kit::FocusHandle,
     /// The Storage card is asking to confirm removing every download.
     confirm_clear_downloads: bool,
     /// A Whisper model picked in Settings that isn't downloaded yet, waiting

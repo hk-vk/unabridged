@@ -66,6 +66,18 @@ class AbsBooks(
         }
 
     init {
+        // Clear active streams, sessions, and conflicts immediately on Audiobookshelf sign-out
+        // so Playback.follow(books) stops playback cleanly just like Audible sign-out.
+        scope.launch {
+            abs.account.collect { account ->
+                if (account is io.github.hkvk.unabridged.audiobookshelf.AbsAccount.SignedOut) {
+                    activeSessions.clear()
+                    streamed.value = emptyList()
+                    onPhone.value = emptyList()
+                    _elsewhere.value = emptyMap()
+                }
+            }
+        }
         scope.launch {
             combine(abs.books, abs.downloads) { books, downloads ->
                 books.orEmpty().mapNotNull { book ->
@@ -73,6 +85,53 @@ class AbsBooks(
                     book to done.parts
                 }
             }.distinctUntilChanged().collectLatest(::prepareDownloaded)
+        }
+    }
+
+    /** Seeds local place from known server progress on first open and respects remote finished state. */
+    fun seedPlaceOnOpen(book: Book): Long? {
+        val (_, itemId) = parseAbsBookId(book.id) ?: return null
+        val here = places.all.value[book.id]
+        val absBook = abs.books.value?.find { it.itemId == itemId }
+        val sessionPos = activeSessions[itemId]?.lastPositionMs ?: 0L
+        val remotePos = maxOf(absBook?.positionMs ?: 0L, sessionPos)
+        val remoteUpdated = absBook?.progressUpdatedAt ?: 0L
+        if (absBook?.finished == true) {
+            val listeningAgain = here != null && !here.finished && remoteUpdated > 0L && here.updatedAt > remoteUpdated
+            if (!listeningAgain) {
+                if (here?.finished != true) places.finish(book.id, book.durationMs)
+                return 0L
+            }
+        }
+        if ((here == null || here.updatedAt == 0L) && remotePos > 0L && here?.finished != true) {
+            places.startFrom(book, Place(remotePos, remoteUpdated))
+            return remotePos.coerceIn(0L, book.durationMs)
+        }
+        return null
+    }
+
+    /** Pushes a periodic (30s) or paused-seek position save to Audiobookshelf so progress never lags. */
+    fun saveProgress(bookId: String, positionMs: Long, durationMs: Long) {
+        val (_, itemId) = parseAbsBookId(bookId) ?: return
+        val session = activeSessions[itemId]
+        if (session != null) {
+            val now = System.currentTimeMillis()
+            val elapsed = ((now - session.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(300L)
+            val prevPos = session.lastPositionMs
+            session.lastPositionMs = positionMs
+            session.lastSyncAtMs = now
+            abs.syncSession(
+                itemId = itemId,
+                sessionId = session.sessionId,
+                currentTimeMs = positionMs,
+                startTimeMs = prevPos,
+                timeListenedSecs = elapsed,
+                durationMs = durationMs,
+                startedAtMs = now - elapsed * 1000L,
+                onSessionExpired = { activeSessions.remove(itemId) },
+            )
+        } else {
+            abs.setProgress(itemId, positionMs, durationMs)
         }
     }
 
@@ -175,6 +234,7 @@ class AbsBooks(
                 timeListenedSecs = listenedSecs,
                 durationMs = durationMs,
                 startedAtMs = startAtMs,
+                onSessionExpired = { activeSessions.remove(itemId) },
             )
         } else {
             abs.recordOfflineListening(
@@ -233,7 +293,12 @@ class AbsBooks(
 
     private suspend fun prepareDownloaded(items: List<Pair<AbsBook, List<io.github.hkvk.unabridged.audiobookshelf.AbsDownloadedPart>>>) {
         val ids = items.mapTo(HashSet()) { it.first.id }
+        val removedIds = onPhone.value.map { it.id }.filter { it !in ids }.toSet()
         onPhone.update { existing -> existing.filter { it.id in ids } }
+        // Prune removed or newly-downloaded books from streamed so removing a download closes playback cleanly.
+        if (removedIds.isNotEmpty() || ids.isNotEmpty()) {
+            streamed.update { existing -> existing.filterNot { it.id in removedIds || it.id in ids } }
+        }
         for ((book, parts) in items) {
             val color = runCatching { covers.keep(book.id) { abs.coverFile(book.itemId) } }.getOrDefault(0xFF4A4458.toInt())
             val opened = book.playedFromParts(parts, color)

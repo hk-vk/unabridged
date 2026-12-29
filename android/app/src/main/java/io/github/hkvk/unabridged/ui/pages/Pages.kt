@@ -101,7 +101,7 @@ fun Pages(
     val absOfflineHost = (absAccount as? AbsAccount.Connected)?.takeIf { it.offline }?.host
         ?.takeIf { sourceFilter == null || sourceFilter == BookSource.Audiobookshelf }
     val absBooks by app.abs.books.collectAsStateWithLifecycle()
-    val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing, absAccount, absBooks)
+    val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing, absAccount, absBooks, sourceFilter)
     val showsRefresh = rememberTakingLong(refreshing && fullShelf.books.isNotEmpty())
     val cards = rememberPagerState { shelf.cards.size }
 
@@ -136,6 +136,6 @@ fun Pages(
             LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh, sourceLabel, absOfflineHost)
         }
         Showing(2, at) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
-        Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh) }
+        Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh, sourceLabel) }
     }
 }

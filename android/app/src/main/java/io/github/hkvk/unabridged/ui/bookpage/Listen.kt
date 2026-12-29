@@ -110,7 +110,7 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
             absDownload is AbsDownload.Waiting -> 0f
             absDownload is AbsDownload.Running ->
                 if (absDownload.totalBytes > 0L) (absDownload.downloadedBytes.toFloat() / absDownload.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-            absDownload is AbsDownload.Paused -> 0f
+            absDownload is AbsDownload.Paused -> absDownload.fraction
             else -> null
         }
         if (fraction != null) {

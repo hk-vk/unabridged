@@ -241,17 +241,33 @@ pub(crate) fn loading_placeholders(
 }
 
 impl Shell {
+    /// True when the loaded library contains books from more than one source.
+    fn has_multiple_sources(&self) -> bool {
+        let Account::Ready(library) = &self.account else {
+            return false;
+        };
+        let has_audible = library
+            .items
+            .iter()
+            .any(|i| !crate::local::is_local(&i.asin) && !crate::abs::is_abs(&i.asin));
+        let has_abs = library.items.iter().any(|i| crate::abs::is_abs(&i.asin));
+        let has_local = library.items.iter().any(|i| crate::local::is_local(&i.asin));
+        (has_audible as u8 + has_abs as u8 + has_local as u8) > 1
+    }
+
     /// Whether a list should say this book is the listener's own file.
     pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
         self.page != Page::OnThisMac
             && self.prefs.source_filter == library_view::SourceFilter::All
-            && !self.own_files_only()
+            && self.has_multiple_sources()
             && crate::local::is_local(asin)
     }
 
     /// Whether a list should show an Audiobookshelf badge on this book.
     pub(crate) fn says_audiobookshelf(&self, asin: &audible::Asin) -> bool {
-        self.prefs.source_filter == library_view::SourceFilter::All && crate::abs::is_abs(asin)
+        self.prefs.source_filter == library_view::SourceFilter::All
+            && self.has_multiple_sources()
+            && crate::abs::is_abs(asin)
     }
 
     /// The line under a title in lists: its authors, and where it comes from.
@@ -325,7 +341,9 @@ impl Shell {
         };
         match self.page {
             Page::Bookmarks => self.bookmarks_view(library, window, cx),
-            Page::Library if library.is_own_files() => self.own_library_view(library, window, cx),
+            Page::Library if library.is_own_files() && self.abs_connection.is_none() => {
+                self.own_library_view(library, window, cx)
+            }
             Page::Library if !library.items.is_empty() => self.home_view(library, window, cx),
             Page::Progress => self.progress_view(library, window, cx),
             Page::CatalogBook => self.catalog_book_view(library, cx),
@@ -400,8 +418,8 @@ impl Shell {
                                     Button::new("connect-abs-welcome")
                                         .label("Connect Audiobookshelf")
                                         .icon(Icon::Audiobookshelf)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.open_abs_connect(cx)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_abs_connect(window, cx)
                                         })),
                                 )
                                 .child(

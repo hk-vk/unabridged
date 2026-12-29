@@ -149,9 +149,16 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         }
         item {
             val account by app.audible.account.collectAsStateWithLifecycle()
+            val absAccount by app.abs.account.collectAsStateWithLifecycle()
             val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
             val signIn = { motion.open(SettingsScreen.SignIn) }
-            AccountGroup(account, fetchProblem == Problem.SignedOut, signIn, { app.accountWork.signOut(signIn) }, { sheet.ask(signOut { app.accountWork.signOut() }) })
+            AccountGroup(
+                account,
+                fetchProblem == Problem.SignedOut,
+                signIn,
+                { app.accountWork.signOut(signIn) },
+                { sheet.ask(signOut(hasAbs = absAccount is AbsAccount.Connected) { app.accountWork.signOut() }) },
+            )
         }
         item {
             val absAccount by app.abs.account.collectAsStateWithLifecycle()
@@ -215,9 +222,15 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()
             val quality by app.downloadChoices.quality.collectAsStateWithLifecycle()
+            val account by app.audible.account.collectAsStateWithLifecycle()
             DownloadsGroup(
-                wifiOnly, app.downloadChoices::setWifiOnly, quality, { sheet.show(Sheet.Quality) },
-                summed(rememberDownloadedBooks(app), context), { motion.open(SettingsScreen.Downloads) },
+                wifiOnly,
+                app.downloadChoices::setWifiOnly,
+                quality,
+                { sheet.show(Sheet.Quality) },
+                summed(rememberDownloadedBooks(app), context),
+                showQuality = account is io.github.hkvk.unabridged.audible.Account.SignedIn,
+                onKept = { motion.open(SettingsScreen.Downloads) },
             )
         }
         item { Notifications(app) }

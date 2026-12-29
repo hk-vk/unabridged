@@ -271,46 +271,57 @@ pub fn locale_for(language: Option<&str>, marketplace: &str) -> Result<&'static 
         .map(|l| l.trim().to_ascii_lowercase().replace([' ', '-'], "_"))
         .filter(|l| !l.is_empty());
     let locale = match language.as_deref().unwrap_or("english") {
-        "english" => match marketplace {
+        "english" | "en" | "eng" => match marketplace {
             "United Kingdom" => "en-GB",
             "Australia" => "en-AU",
             "Canada" => "en-CA",
             "India" => "en-IN",
             _ => "en-US",
         },
-        "french" => match marketplace {
+        "en_us" => "en-US",
+        "en_gb" | "en_uk" => "en-GB",
+        "en_au" => "en-AU",
+        "en_ca" => "en-CA",
+        "en_in" => "en-IN",
+        "french" | "fr" | "fra" | "fre" => match marketplace {
             "Canada" => "fr-CA",
             _ => "fr-FR",
         },
-        "spanish" => match marketplace {
+        "fr_fr" => "fr-FR",
+        "fr_ca" => "fr-CA",
+        "spanish" | "es" | "spa" => match marketplace {
             "Spain" => "es-ES",
             "United States" => "es-US",
             _ => "es-MX",
         },
+        "es_es" => "es-ES",
+        "es_us" => "es-US",
+        "es_mx" => "es-MX",
         // Audible's Portuguese catalogue is mostly Brazilian.
-        "portuguese" | "brazilian_portuguese" => "pt-BR",
-        "european_portuguese" => "pt-PT",
-        "german" => "de-DE",
-        "italian" => "it-IT",
-        "japanese" => "ja-JP",
-        "korean" => "ko-KR",
-        "chinese" | "mandarin_chinese" | "simplified_chinese" => "zh-CN",
-        "traditional_chinese" => "zh-TW",
-        "cantonese" => "yue-CN",
-        "hindi" => "hi-IN",
-        "bengali" | "bangla" => "bn-IN",
-        "gujarati" => "gu-IN",
-        "kannada" => "kn-IN",
-        "kashmiri" => "ks-IN",
-        "maithili" => "mai-IN",
-        "malayalam" => "ml-IN",
-        "marathi" => "mr-IN",
-        "nepali" => "ne-IN",
-        "odia" | "oriya" => "or-IN",
-        "punjabi" => "pa-IN",
-        "tamil" => "ta-IN",
-        "telugu" => "te-IN",
-        "urdu" => "ur-IN",
+        "portuguese" | "brazilian_portuguese" | "pt" | "por" | "pt_br" => "pt-BR",
+        "european_portuguese" | "pt_pt" => "pt-PT",
+        "german" | "de" | "deu" | "ger" | "de_de" => "de-DE",
+        "italian" | "it" | "ita" | "it_it" => "it-IT",
+        "japanese" | "ja" | "jpn" | "ja_jp" => "ja-JP",
+        "korean" | "ko" | "kor" | "ko_kr" => "ko-KR",
+        "chinese" | "mandarin_chinese" | "simplified_chinese" | "zh" | "zho" | "chi" | "zh_cn"
+        | "zh_hans" => "zh-CN",
+        "traditional_chinese" | "zh_tw" | "zh_hant" => "zh-TW",
+        "cantonese" | "yue" | "yue_cn" | "zh_hk" => "yue-CN",
+        "hindi" | "hi" | "hin" | "hi_in" => "hi-IN",
+        "bengali" | "bangla" | "bn" | "ben" | "bn_in" => "bn-IN",
+        "gujarati" | "gu" | "guj" | "gu_in" => "gu-IN",
+        "kannada" | "kn" | "kan" | "kn_in" => "kn-IN",
+        "kashmiri" | "ks" | "kas" | "ks_in" => "ks-IN",
+        "maithili" | "mai" | "mai_in" => "mai-IN",
+        "malayalam" | "ml" | "mal" | "ml_in" => "ml-IN",
+        "marathi" | "mr" | "mar" | "mr_in" => "mr-IN",
+        "nepali" | "ne" | "nep" | "ne_in" => "ne-IN",
+        "odia" | "oriya" | "or" | "ori" | "or_in" => "or-IN",
+        "punjabi" | "pa" | "pan" | "pa_in" => "pa-IN",
+        "tamil" | "ta" | "tam" | "ta_in" => "ta-IN",
+        "telugu" | "te" | "tel" | "te_in" => "te-IN",
+        "urdu" | "ur" | "urd" | "ur_in" => "ur-IN",
         other => {
             return Err(format!(
                 "Read along isn’t available for books in {} yet.",
@@ -605,6 +616,34 @@ fn transcribe(
     background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
+    if let Some(StreamAudio::AbsSingle(abs)) = &span.stream
+        && let Some((slice_path, slice_offset)) = abs.extract_mp3_slice(from, to)
+    {
+        let mut segment = span.clone();
+        segment.audio = slice_path.clone();
+        let local_from = (from - slice_offset).max(0.);
+        let local_to = (to - slice_offset).max(local_from + 0.1);
+        let mut lines = Vec::new();
+        let res = transcribe_file(
+            &segment,
+            local_from,
+            local_to,
+            stop,
+            background,
+            |mut line| {
+                line.start += slice_offset;
+                line.end += slice_offset;
+                for (start, end) in &mut line.words {
+                    *start += slice_offset;
+                    *end += slice_offset;
+                }
+                lines.push(line.clone());
+                on_line(line);
+            },
+        );
+        let _ = std::fs::remove_file(slice_path);
+        return res.map(|_| lines);
+    }
     if let Some(StreamAudio::AbsMulti(multi)) = &span.stream {
         let mut lines = Vec::new();
         for (track_idx, local_from, local_to) in multi.tracks_overlapping(from, to) {
@@ -612,6 +651,26 @@ fn transcribe(
             let track = multi.open_track(track_idx).map_err(|error| {
                 format!("Couldn’t open track from Audiobookshelf: {error}")
             })?;
+            if let Some((slice_path, slice_offset)) = track.extract_mp3_slice(local_from, local_to) {
+                let mut segment = span.clone();
+                segment.audio = slice_path.clone();
+                let sf = (local_from - slice_offset).max(0.);
+                let st = (local_to - slice_offset).max(sf + 0.1);
+                let total_offset = offset + slice_offset;
+                let res = transcribe_file(&segment, sf, st, stop, background, |mut line| {
+                    line.start += total_offset;
+                    line.end += total_offset;
+                    for (start, end) in &mut line.words {
+                        *start += total_offset;
+                        *end += total_offset;
+                    }
+                    lines.push(line.clone());
+                    on_line(line);
+                });
+                let _ = std::fs::remove_file(slice_path);
+                res?;
+                continue;
+            }
             let mut segment = span.clone();
             segment.audio = track.cache_path().to_path_buf();
             transcribe_file(

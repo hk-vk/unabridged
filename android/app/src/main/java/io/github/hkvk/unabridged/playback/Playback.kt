@@ -82,6 +82,8 @@ class Playback(
     private val absAuthHeader: (String) -> Pair<String, String>? = { null },
     /** Refreshes the Audiobookshelf access token if streaming hits HTTP 401. */
     private val absRefreshHeader: (String, String) -> Pair<String, String>? = { _, _ -> null },
+    /** Allows plain `http://` only for the configured Audiobookshelf server origin. */
+    private val absAllowCleartext: (String) -> Boolean = { false },
     /** Returns true when an Audiobookshelf book is downloaded locally on this phone. */
     private val isAbsDownloaded: (String) -> Boolean = { false },
     /** Closes an active Audiobookshelf streaming session when switching, closing, or finishing. */
@@ -107,6 +109,7 @@ class Playback(
                 audible.dataSources(DefaultDataSource.Factory(context, httpFactory)),
                 absAuthHeader,
                 absRefreshHeader,
+                absAllowCleartext,
             ),
         ).setLoadErrorHandlingPolicy(Reconnect()),
     )

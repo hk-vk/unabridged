@@ -58,8 +58,11 @@ fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
     "Delete $name?", "Delete", "Frees $megabytes MB. The text it wrote stays, and you can download it again.", onYes = onYes,
 )
 
-fun signOut(onYes: () -> Unit) = Question(
-    "Sign out of Audible?", "Sign out", "Your Audible books leave this app. Books you added yourself stay.", "Stay signed in", R.drawable.ic_account, onYes,
+fun signOut(hasAbs: Boolean = false, onYes: () -> Unit) = Question(
+    "Sign out of Audible?", "Sign out",
+    if (hasAbs) "Your Audible books leave this app. Audiobookshelf books and files you added yourself stay."
+    else "Your Audible books leave this app. Books you added yourself stay.",
+    "Stay signed in", R.drawable.ic_account, onYes,
 )
 
 fun signOutAbs(host: String, onYes: () -> Unit) = Question(

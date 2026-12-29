@@ -18,6 +18,7 @@ import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
 import io.github.hkvk.unabridged.audiobookshelf.AbsBook
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -36,6 +37,7 @@ sealed interface Emptiness {
 
     data class NotFetched(val problem: Problem, val trying: Boolean = false) : Emptiness
     data object NothingInAccount : Emptiness
+    data class NothingInSource(val source: BookSource) : Emptiness
 }
 
 /** [shelf] is made from [accountBooks] a moment after they arrive, so books that are only in one of them are still loading. */
@@ -47,17 +49,32 @@ fun whyEmpty(
     refreshing: Boolean = false,
     absAccount: AbsAccount = AbsAccount.SignedOut,
     absBooks: List<AbsBook>? = null,
-): Emptiness = when {
-    shelf == null || account == Account.Loading -> Emptiness.Loading
-    account == Account.SignedOut && absAccount is AbsAccount.Connected -> when {
-        absBooks == null -> Emptiness.Loading
-        absBooks.isEmpty() -> Emptiness.NothingInAccount
-        else -> Emptiness.NothingInAccount
+    sourceFilter: BookSource? = null,
+): Emptiness {
+    if (shelf == null || account == Account.Loading) return Emptiness.Loading
+    when (sourceFilter) {
+        BookSource.Audiobookshelf -> return when {
+            absAccount is AbsAccount.Connected && absBooks == null -> Emptiness.Loading
+            else -> Emptiness.NothingInSource(BookSource.Audiobookshelf)
+        }
+        BookSource.Local -> return Emptiness.NothingInSource(BookSource.Local)
+        BookSource.Audible -> return when {
+            account == Account.SignedOut -> Emptiness.NothingInSource(BookSource.Audible)
+            accountBooks == null -> if (problem == null) Emptiness.Loading else Emptiness.NotFetched(problem, refreshing)
+            else -> Emptiness.NothingInSource(BookSource.Audible)
+        }
+        null -> Unit
     }
-    account == Account.SignedOut -> Emptiness.Welcoming
-    accountBooks == null -> if (problem == null) Emptiness.Loading else Emptiness.NotFetched(problem, refreshing)
-    accountBooks.isEmpty() -> Emptiness.NothingInAccount
-    else -> Emptiness.Loading
+    return when {
+        account == Account.SignedOut && absAccount is AbsAccount.Connected -> when {
+            absBooks == null -> Emptiness.Loading
+            else -> Emptiness.NothingInAccount
+        }
+        account == Account.SignedOut -> Emptiness.Welcoming
+        accountBooks == null -> if (problem == null) Emptiness.Loading else Emptiness.NotFetched(problem, refreshing)
+        accountBooks.isEmpty() -> Emptiness.NothingInAccount
+        else -> Emptiness.Loading
+    }
 }
 
 /** What a listener whose books aren't there sees, with the way to get some. */
@@ -77,6 +94,20 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
         "No books yet",
         "Your library is empty. You can add M4B, M4A and MP3 books that are on this phone.",
     ) { SolidButton("Add books", onClick = actions::addBooks) }
+    is Emptiness.NothingInSource -> when (why.source) {
+        BookSource.Audiobookshelf -> Explained(
+            "No Audiobookshelf books yet",
+            "Books from your connected Audiobookshelf server show here.",
+        ) { SolidButton("Show all books", onClick = actions::openSourceSwitcher) }
+        BookSource.Local -> Explained(
+            "No files of your own yet",
+            "You can add M4B, M4A and MP3 books that are on this phone.",
+        ) { SolidButton("Add books", onClick = actions::addBooks) }
+        BookSource.Audible -> Explained(
+            "No Audible books yet",
+            "Books in your Audible library show here.",
+        ) { SolidButton("Show all books", onClick = actions::openSourceSwitcher) }
+    }
 }
 
 /** The library has books, but none that [filter] keeps. */
@@ -88,7 +119,7 @@ fun NothingKept(filter: Filter, actions: BookActions) {
         Filter.Finished -> "No finished books" to "Books you finish show here."
         Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
         Filter.OnThisPhone -> "Nothing on this phone yet" to "Download a book from your library to listen without a connection."
-        Filter.Podcasts -> "No podcasts" to "Podcasts in your Audible library show here."
+        Filter.Podcasts -> "No podcasts" to "Podcasts in your library show here."
         Filter.YourFiles -> "No files of your own yet" to "You can add M4B, M4A and MP3 books that are on this phone."
     }
     Explained(title, text) {

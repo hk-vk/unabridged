@@ -38,7 +38,8 @@ fun BookmarksSheet(
     actions: BookmarkActions,
     /** Null when no other book has any. */
     onAll: (() -> Unit)?,
-) = BookmarkList(state, "Bookmarks", bookmarks, compareBy { it.positionMs }, colors, actions, onAll) { bookmark ->
+    syncsWithServer: Boolean = false,
+) = BookmarkList(state, "Bookmarks", bookmarks, compareBy { it.positionMs }, colors, actions, onAll, syncsWithServer) { bookmark ->
     Column {
         Text(bookmark.chapter, Type.row, color = colors.text, maxLines = 2)
         Text(clockTime(bookmark.positionMs), Type.time, color = colors.text.copy(alpha = 0.72f))
@@ -68,6 +69,7 @@ private fun BookmarkList(
     colors: SheetColors,
     actions: BookmarkActions,
     onAll: (() -> Unit)?,
+    syncsWithServer: Boolean = false,
     about: @Composable (Bookmark) -> Unit,
 ) = SheetHost(state, title, colors) {
     val removed = remember { mutableStateListOf<Bookmark>() }
@@ -75,7 +77,12 @@ private fun BookmarkList(
     if (rows.isEmpty()) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
             Text("No bookmarks yet", Type.section, color = colors.text)
-            Text("Save a moment from the player and find it here. Bookmarks are stored on this phone.", Type.body, color = colors.text.copy(alpha = 0.76f))
+            Text(
+                if (syncsWithServer) "Save a moment from the player and find it here. Bookmarks sync with your Audiobookshelf server."
+                else "Save a moment from the player and find it here. Bookmarks are stored on this phone.",
+                Type.body,
+                color = colors.text.copy(alpha = 0.76f),
+            )
         }
     }
     LazyColumn {

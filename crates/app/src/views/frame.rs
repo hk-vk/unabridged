@@ -943,7 +943,9 @@ impl Shell {
                                     .text_color(theme.colors.ink)
                                     .child("Connect Audiobookshelf"),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| this.open_abs_connect(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_abs_connect(window, cx)),
+                            ),
                     );
             }
             list
@@ -1046,8 +1048,8 @@ impl Shell {
                             Button::new("abs-sign-in")
                                 .label(if working { "Signing in…" } else { "Sign in" })
                                 .variant(ButtonVariant::Primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.abs_sign_in_submit(cx);
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.abs_sign_in_submit(window, cx);
                                 })),
                         ),
                 )
@@ -1118,6 +1120,8 @@ impl Shell {
                 .child(
                     div()
                         .id("abs-connect-dialog")
+                        .track_focus(&self.abs_dialog_focus)
+                        .key_context("ModalSheet")
                         .w(px(420.))
                         .p(px(24.))
                         .rounded(px(16.))

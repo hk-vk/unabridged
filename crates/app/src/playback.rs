@@ -405,6 +405,7 @@ impl Shell {
                 let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
             } else if crate::abs::is_abs(&active.asin) {
                 crate::abs::close_all_sessions(Some((&active.asin, millis)));
+                backend::mark_abs_synced(&active.asin, millis);
                 return;
             }
         }
@@ -999,7 +1000,7 @@ impl Shell {
         if self.player.is_some() {
             self.finish_listening_span(None);
         }
-        if let Some(active) = &self.player {
+        if let Some(active) = &mut self.player {
             if let Some(multi) = active.abs_multi.clone()
                 && active.player.is_ready()
             {
@@ -1007,12 +1008,12 @@ impl Shell {
                 let idx = multi.track_index_at(target);
                 if idx != active.abs_track_index {
                     let local_secs = (target - multi.track_start_secs(idx)).max(0.0);
+                    // switch_abs_track increments self.seek_generation itself.
                     self.switch_abs_track(idx, local_secs, cx);
-                    self.seek_generation += 1;
-                    cx.notify();
                     return;
                 }
             }
+            active.abs_switching_track = false;
             active.player.skip(seconds);
             self.seek_generation += 1;
             self.sync_position(cx);
@@ -1025,7 +1026,7 @@ impl Shell {
             return;
         }
         self.finish_listening_span(None);
-        let Some(active) = &self.player else { return };
+        let Some(active) = &mut self.player else { return };
         let target = active.player.duration() * f64::from(fraction.clamp(0., 1.));
         if let Some(multi) = active.abs_multi.clone()
             && active.player.is_ready()
@@ -1033,12 +1034,12 @@ impl Shell {
             let idx = multi.track_index_at(target);
             if idx != active.abs_track_index {
                 let local_secs = (target - multi.track_start_secs(idx)).max(0.0);
+                // switch_abs_track increments self.seek_generation itself.
                 self.switch_abs_track(idx, local_secs, cx);
-                self.seek_generation += 1;
-                cx.notify();
                 return;
             }
         }
+        active.abs_switching_track = false;
         active.player.seek(target);
         let asin = active.asin.clone();
         self.seek_generation += 1;
@@ -1124,6 +1125,7 @@ impl Shell {
                     let offset = multi.track_start_secs(track_index);
                     active.abs_track_index = track_index;
                     active.abs_stream = Some(stream);
+                    active.was_playing = was_playing;
                     active
                         .player
                         .swap_track(player, offset, multi.duration(), local_secs, was_playing)?;

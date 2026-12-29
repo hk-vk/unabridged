@@ -1959,7 +1959,12 @@ impl Shell {
         };
 
         let abs_row = if let Some(conn) = &self.abs_connection {
-            let caption = if conn.offline {
+            let caption = if self.confirm_abs_sign_out {
+                format!(
+                    "Sign out of {}? Your Audiobookshelf books leave this app. Audible and local books stay.",
+                    conn.host
+                )
+            } else if conn.offline {
                 format!("Offline · Signed in as {} on {}", conn.username, conn.host)
             } else {
                 format!("Connected · Signed in as {} on {}", conn.username, conn.host)
@@ -1968,22 +1973,43 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    Button::new("settings-abs-refresh")
-                        .label(if self.refreshing {
-                            "Refreshing…"
-                        } else {
-                            "Refresh"
-                        })
-                        .icon(Icon::Refresh)
-                        .on_click(cx.listener(|this, _, _, cx| this.abs_refresh(cx))),
-                )
-                .child(
-                    Button::new("settings-abs-sign-out")
-                        .label("Sign out")
-                        .icon(Icon::Logout)
-                        .on_click(cx.listener(|this, _, _, cx| this.abs_sign_out(cx))),
-                );
+                .when(!self.confirm_abs_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-abs-refresh")
+                            .label(if self.refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            })
+                            .icon(Icon::Refresh)
+                            .on_click(cx.listener(|this, _, _, cx| this.abs_refresh(cx))),
+                    )
+                    .child(
+                        Button::new("settings-abs-sign-out")
+                            .label("Sign out")
+                            .icon(Icon::Logout)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_abs_sign_out = true;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(self.confirm_abs_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-abs-cancel-sign-out")
+                            .label("Stay signed in")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_abs_sign_out = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-abs-confirm-sign-out")
+                            .label("Sign out")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.abs_sign_out(cx))),
+                    )
+                });
             setting_row("Audiobookshelf".into(), caption, actions, &theme).into_any_element()
         } else {
             setting_row(
@@ -1991,7 +2017,7 @@ impl Shell {
                 "Stream and download books from your own Audiobookshelf server.".into(),
                 Button::new("settings-connect-abs")
                     .label("Connect Audiobookshelf…")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_abs_connect(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_abs_connect(window, cx))),
                 &theme,
             )
             .into_any_element()

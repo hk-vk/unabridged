@@ -104,8 +104,10 @@ class UnabridgedApp : Application() {
             listening = audible.listening,
             heardAgain = heardAgain,
             onAbsListening = absBooks::recordListening,
+            onAbsSeedPlace = absBooks::seedPlaceOnOpen,
             onAbsCheckRemote = absBooks::checkRemote,
             onAbsFollow = { absBooks.follow(it)?.positionMs },
+            onAbsSave = absBooks::saveProgress,
         ) { asin ->
             audible.library.books.value?.find { it.asin == asin }?.let { it.finished to it.markedAt }
         }
@@ -121,6 +123,7 @@ class UnabridgedApp : Application() {
             scope = scope,
             absAuthHeader = abs::authHeaderFor,
             absRefreshHeader = abs::refreshAuthHeaderFor,
+            absAllowCleartext = abs::isAllowedCleartextUrl,
             isAbsDownloaded = { bookId ->
                 io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(bookId)?.second
                     ?.let { abs.downloadedParts(it) != null } == true

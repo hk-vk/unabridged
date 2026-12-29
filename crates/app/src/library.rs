@@ -72,6 +72,9 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.account = Account::Ready(library);
                 this.index_covers(cx);
+                if this.abs_connection.is_some() {
+                    this.abs_refresh(cx);
+                }
                 cx.notify();
             });
         })

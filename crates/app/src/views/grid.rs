@@ -290,7 +290,7 @@ impl Shell {
                 gpui_kit::Anchor::TopRight,
                 |shell| {
                     let podcasts = matches!(&shell.account, Account::Ready(library)
-                        if library.items.iter().any(library_view::is_podcast));
+                        if library.items.iter().any(|item| shell.prefs.source_filter.keeps(item) && library_view::is_podcast(item)));
                     Filter::ALL
                         .into_iter()
                         .filter(|filter| *filter != Filter::Podcasts || podcasts)

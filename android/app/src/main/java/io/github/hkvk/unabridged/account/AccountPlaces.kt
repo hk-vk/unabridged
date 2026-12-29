@@ -13,18 +13,23 @@ class AccountPlaces(
     private val heardAgain: HeardAgain,
     /** Optional hook for Audiobookshelf listening sync. */
     private val onAbsListening: (bookId: String, startAtMs: Long, endAtMs: Long, startPosMs: Long, endPosMs: Long, lengthMs: Long, speed: Float) -> Unit = { _, _, _, _, _, _, _ -> },
+    /** Optional hook to seed local place from known Audiobookshelf server progress on first open. */
+    private val onAbsSeedPlace: (Book) -> Long? = { null },
     /** Optional hook to check Audiobookshelf remote progress for two-device sync. */
     private val onAbsCheckRemote: (bookId: String) -> Unit = {},
     /** Optional hook to follow an already-detected Audiobookshelf remote place on resume. */
     private val onAbsFollow: (bookId: String) -> Long? = { null },
+    /** Optional hook to sync periodic (30s) or paused-seek position saves to Audiobookshelf. */
+    private val onAbsSave: (bookId: String, positionMs: Long, durationMs: Long) -> Unit = { _, _, _ -> },
     /** Returns `(finished, markedAt)` for an Audible ASIN, if known. */
     private val finishedState: (asin: String) -> Pair<Boolean, Long?>? = { null },
 ) {
     /** Where to start playing. Follows another device when only it moved, or starts at 0:00 if finished remotely. */
     fun startOf(book: Book): Long {
         if (isAbsBookId(book.id)) {
+            val seeded = onAbsSeedPlace(book)
             onAbsCheckRemote(book.id)
-            return places.startOf(book)
+            return seeded ?: places.startOf(book)
         }
         val asin = asinOf(book.id) ?: return places.startOf(book)
         val here = places.all.value[book.id]
@@ -83,6 +88,10 @@ class AccountPlaces(
             return
         }
         places.save(book, positionMs)
+        if (isAbsBookId(book.id)) {
+            onAbsSave(book.id, positionMs, book.durationMs)
+            return
+        }
         val asin = asinOf(book.id) ?: return
         listening.heard(asin, positionMs, now)
         if (!now) heardAgain.heard(asin)
