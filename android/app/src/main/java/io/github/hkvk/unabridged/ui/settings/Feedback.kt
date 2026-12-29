@@ -12,7 +12,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
 /** The website files what arrives here in a private place, as it does for the desktop app. No account is needed. */
-private const val FEEDBACK = "https://unabridged.hari.works/api/feedback"
+private const val FEEDBACK = "https://unabridged.cc/api/feedback"
 private const val LONGEST_MESSAGE = 5_000
 private const val LONGEST_EMAIL = 254
 private const val TIMEOUT_MS = 20_000

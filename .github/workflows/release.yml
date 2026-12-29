@@ -4,7 +4,7 @@ name: Release
 # the same time, and once all three succeed publishes one GitHub release with
 # every file, notes from CHANGELOG.md, the signed appcast.xml and the
 # one-line installers, then points the Homebrew cask (and, with a
-# WINGET_TOKEN secret, winget) at it, and rebuilds unabridged.hari.works so
+# WINGET_TOKEN secret, winget) at it, and rebuilds unabridged.cc so
 # its changelog page shows the new version:
 #   macOS/Linux: curl -fsSL https://github.com/hk-vk/unabridged/releases/latest/download/install.sh | sh
 #   Windows:     powershell -ExecutionPolicy ByPass -c "irm https://github.com/hk-vk/unabridged/releases/latest/download/install.ps1 | iex"
@@ -322,7 +322,7 @@ jobs:
           git push
 
   site:
-    # Rebuilds unabridged.hari.works through a Cloudflare Workers Builds deploy
+    # Rebuilds unabridged.cc through a Cloudflare Workers Builds deploy
     # hook, so /changelog shows the new version (the site reads CHANGELOG.md
     # from this repo's main when it builds). The hook URL can only start a
     # rebuild of the site's main branch; it can't change anything.

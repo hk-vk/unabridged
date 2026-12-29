@@ -10,7 +10,7 @@
 use anyhow::{Result, bail};
 
 /// Where feedback goes. The site's Worker answers it.
-const ENDPOINT: &str = "https://unabridged.hari.works/api/feedback";
+const ENDPOINT: &str = "https://unabridged.cc/api/feedback";
 
 /// The endpoint, or in a development build `UNABRIDGED_FEEDBACK_URL`, to try
 /// the form against the site running locally (`wrangler dev`).

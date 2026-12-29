@@ -178,3 +178,23 @@ jobs:
             --verify-tag \
             "upload/Unabridged-$VERSION-android-arm64.apk" \
             "upload/Unabridged-$VERSION-android-armv7.apk"
+
+  site:
+    # Rebuilds unabridged.cc through a Cloudflare Workers Builds deploy hook
+    # so the Android changelog tab and APK download link pick up the new
+    # release without touching desktop releases.
+    runs-on: ubuntu-latest
+    needs: android
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions: {}
+    env:
+      SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
+    steps:
+      - name: Rebuild the site
+        run: |
+          if [ -z "$SITE_DEPLOY_HOOK" ]; then
+            echo "No SITE_DEPLOY_HOOK secret, so the site isn't rebuilt."
+            exit 0
+          fi
+          curl -fsS -X POST "$SITE_DEPLOY_HOOK" -o /dev/null
+          echo "Started a site rebuild."

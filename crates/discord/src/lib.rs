@@ -26,10 +26,10 @@ use model::title::{same_title, title_words};
 pub const DEFAULT_APP_ID: &str = "1586066723709390850";
 
 /// Website URL used for organic discovery links.
-pub const UNABRIDGED_URL: &str = "https://unabridged.hari.works?ref=discord";
+pub const UNABRIDGED_URL: &str = "https://unabridged.cc?ref=discord";
 
 /// Book preview landing page URL for Discord Rich Presence clicks.
-pub const LISTENING_BASE_URL: &str = "https://unabridged.hari.works/listening";
+pub const LISTENING_BASE_URL: &str = "https://unabridged.cc/listening";
 
 const DISCORD_API: &str = "https://discord.com/api/v10";
 
@@ -487,7 +487,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Builds the intermediate `/listening` book-preview URL on `unabridged.hari.works`,
+    /// Builds the intermediate `/listening` book-preview URL on `unabridged.cc`,
     /// guaranteed to fit well under Discord's 256-byte activity URL limit.
     pub fn listening_url(&self) -> String {
         const MAX_URL_BYTES: usize = 248;
@@ -2468,7 +2468,7 @@ mod tests {
         assert_eq!(act["details"], "Long Winter Light");
         assert_eq!(
             act["details_url"],
-            "https://unabridged.hari.works/listening?t=Long+Winter+Light&a=Mara+Ellison&asin=B0LONGWINT"
+            "https://unabridged.cc/listening?t=Long+Winter+Light&a=Mara+Ellison&asin=B0LONGWINT"
         );
         assert_eq!(act["state"], "Mara Ellison");
         assert_eq!(
@@ -2544,7 +2544,7 @@ mod tests {
         assert!(act["assets"].get("small_image").is_none());
         assert_eq!(
             act["details_url"],
-            "https://unabridged.hari.works/listening?t=Long+Winter+Light&a=Mara+Ellison"
+            "https://unabridged.cc/listening?t=Long+Winter+Light&a=Mara+Ellison"
         );
         let buttons = act["buttons"].as_array().unwrap();
         assert_eq!(buttons.len(), 1);
@@ -2559,7 +2559,7 @@ mod tests {
         snap.audible_url = Some("https://www.audible.in/pd/B0F6Q9NGR8".into());
         assert_eq!(
             snap.listening_url(),
-            "https://unabridged.hari.works/listening?t=Pacha+Manja+Chuvappu&a=T+D+Ramakrishnan&asin=B0F6Q9NGR8&m=in"
+            "https://unabridged.cc/listening?t=Pacha+Manja+Chuvappu&a=T+D+Ramakrishnan&asin=B0F6Q9NGR8&m=in"
         );
 
         snap.title = "A Very Long Audiobook Title ".repeat(15);
