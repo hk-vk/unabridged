@@ -27,7 +27,6 @@ data class PlayerLayout(
     val panelTopInset: Float = 0f,
     val panelBottomInset: Float = 0f,
     val readingCover: Rect,
-    val readingTitleTop: Float,
     /** How far the scrubber and controls move down to clear the text. */
     val readingScrubShift: Float,
     val readingControlsShift: Float,
@@ -97,7 +96,6 @@ fun playerLayout(
         panelWidth = width,
         panelSide = left,
         readingCover = Rect(20f, topInset + 14, 76f, topInset + 70),
-        readingTitleTop = topInset + 19,
         readingScrubShift = readingScrub - scrub,
         readingControlsShift = readingControls - controls,
     )
@@ -141,7 +139,6 @@ private fun besideCover(
         panelTopInset = topInset,
         panelBottomInset = bottomInset,
         readingCover = Rect(0f, 0f, coverWidth, height),
-        readingTitleTop = title,
         readingScrubShift = 0f,
         readingControlsShift = 0f,
     )

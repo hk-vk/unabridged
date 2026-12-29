@@ -93,7 +93,7 @@ fun AppearanceGroup(chosen: Appearance, onChoose: (Appearance) -> Unit, icon: Ap
     { LightOrDark("Pages", chosen, onChoose) },
     { LightOrDark("App icon", icon, onIcon) },
     { Accents(accent, onAccent) },
-))
+), lineStart = 16.dp)
 
 @Composable
 private fun Accents(chosen: Accent, onChoose: (Accent) -> Unit) = Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 6.dp)) {
@@ -195,7 +195,7 @@ fun AboutGroup(
 ) = SettingsGroup("About", listOf(
     { SettingsRow(R.drawable.ic_clock, "What’s new", version, note = if (hasNews) "Updated since you last looked" else null, onClick = onWhatsNew) },
     { UpdateRow(version, update, onUpdate) },
-    { SettingsRow(R.drawable.ic_more, "Send feedback", onClick = onFeedback) },
+    { SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) },
     { SettingsRow(R.drawable.ic_heart, "Support Unabridged", onClick = onSupport) },
     { SettingsRow(R.drawable.ic_chapters, "Licences", onClick = onLicences) },
 ))

@@ -35,6 +35,6 @@ fun WhatsNewPage(assets: AssetManager, onBack: () -> Unit, onFeedback: () -> Uni
                 Text(change.body, Type.body, color = soft)
             }
         }
-        item { SettingsGroup(null, listOf({ SettingsRow(R.drawable.ic_more, "Send feedback", onClick = onFeedback) })) }
+        item { SettingsGroup(null, listOf({ SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) })) }
     }
 }

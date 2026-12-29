@@ -96,8 +96,8 @@ fun Pages(
     }
     // Only the top strip behind the header has ambient colours, so the backdrop layer doesn't need the whole screen.
     Box(Modifier.fillMaxWidth().height(300.dp).layerBackdrop(colorsBehind)) {
-        val pick = stage.explore.front.value?.picks?.firstOrNull()?.book?.bookId
-        if (stage.dock.tab == Tab.Explore && pick != null) Ambience(remember(pick) { listOf(pick) }) { 0f }
+        val picks = stage.explore.front.value?.picks.orEmpty()
+        if (stage.dock.tab == Tab.Explore && picks.isNotEmpty()) with(stage.explore.picks) { Ambience(remember(picks) { picks.map { it.book.bookId } }) { currentPage + currentPageOffsetFraction } }
         else Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }
     }
     val density = LocalDensity.current.density

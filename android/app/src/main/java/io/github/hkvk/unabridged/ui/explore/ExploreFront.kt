@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +68,8 @@ fun ExploreFront(
         }
         if (store.picks.isNotEmpty()) {
             item(key = "picks") {
-                HorizontalPager(rememberPagerState { store.picks.size }, contentPadding = PaddingValues(horizontal = 20.dp), pageSpacing = 12.dp) { page ->
-                    PickCard(store.picks[page]) { actions.open(it) }
+                HorizontalPager(state.picks, contentPadding = PaddingValues(horizontal = 20.dp), pageSpacing = 12.dp) { page ->
+                    store.picks.getOrNull(page)?.let { pick -> PickCard(pick) { actions.open(it) } }
                 }
             }
         }

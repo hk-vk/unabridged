@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -44,9 +45,9 @@ import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.lerp
 import io.github.hkvk.unabridged.ui.kit.pressable
 
-/** Rows that belong together, on one ground with a line between them. */
+/** Rows that belong together, on one ground with a line between them, which starts under their labels at [lineStart]. */
 @Composable
-fun SettingsGroup(title: String?, rows: List<@Composable () -> Unit>) {
+fun SettingsGroup(title: String?, rows: List<@Composable () -> Unit>, lineStart: Dp = 52.dp) {
     val colors = LocalPageColors.current
     Column {
         if (title != null) {
@@ -57,7 +58,7 @@ fun SettingsGroup(title: String?, rows: List<@Composable () -> Unit>) {
         }
         Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.fill)) {
             rows.forEachIndexed { index, row ->
-                if (index > 0) Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(1.dp).background(colors.hairline))
+                if (index > 0) Box(Modifier.padding(start = lineStart).fillMaxWidth().height(1.dp).background(colors.hairline))
                 row()
             }
         }

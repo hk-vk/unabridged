@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.ui.explore
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,7 @@ class ExploreState {
     var front by mutableStateOf(Fetched<Explore>())
         private set
     val list = LazyListState()
+    val picks = PagerState { front.value?.picks?.size ?: 0 }
     private var owner: Account? = null
 
     /** The list "See all" or a genre opened, over the front page. */

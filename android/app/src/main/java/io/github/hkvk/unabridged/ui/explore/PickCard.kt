@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.ui.explore
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
@@ -46,9 +49,12 @@ fun PickCard(pick: Pick, onOpen: (BookDetails) -> Unit) {
     val colors = remember(cover, onDark) { cover.card(onDark) }
     val picture = rememberCover(book.bookId, LARGE_COVER)
     val arriving = Modifier.arriving(picture)
+    val shape = RoundedCornerShape(32.dp)
     BoxWithConstraints(
-        Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { onOpen(book) }.height(300.dp).clip(RoundedCornerShape(32.dp))
-            .background(Brush.verticalGradient(0.4f to colors.field, 1f to colors.deep)),
+        Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) { onOpen(book) }.height(300.dp)
+            .shadow(14.dp, shape, ambientColor = Color(0x8C140C20), spotColor = Color(0x8C140C20)).clip(shape)
+            .background(Brush.verticalGradient(0.4f to colors.field, 1f to colors.deep))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape),
     ) {
         if (picture != null) {
             Image(

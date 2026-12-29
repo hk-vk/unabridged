@@ -17,8 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
@@ -29,6 +31,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
@@ -165,22 +168,34 @@ private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, colors: BookCol
 /** Where the title starts in read along, beside the small cover. */
 private const val READING_TITLE_LEFT = 86f
 
+/** How large the title and the author are there, next to their size in the player. */
+private const val READING_TITLE = 0.64f
+private const val READING_AUTHOR = 0.83f
+
+/** The room between them in the player, and in read along. */
+private const val TITLE_GAP = 6f
+private const val READING_GAP = 3f
+
 @Composable
 private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout, color: Color) {
     // Beside the cover it stays as it is.
     val reading = { if (layout.sideBySide) 0f else motion.reading }
+    var titleHeight by remember { mutableIntStateOf(0) }
+    var authorHeight by remember { mutableIntStateOf(0) }
     // The words shrink on the way to read along, so more of them fit. Only the title has the close button beside it.
     fun edge(size: Float, spare: Float) = lerp(layout.width, (layout.left * 2 + layout.width - READING_TITLE_LEFT - spare) / size, reading())
     Column(
         Modifier.offset(layout.left.dp, layout.titleTop.dp).width((layout.width - layout.besideTitle).dp).graphicsLayer {
             if (layout.sideBySide) return@graphicsLayer
             translationX = motion.reading * (READING_TITLE_LEFT - layout.left) * density
-            translationY = motion.reading * (layout.readingTitleTop - layout.titleTop) * density
+            // The names are centred beside the small cover, whatever the size of the text.
+            val names = titleHeight * READING_TITLE + READING_GAP * density + authorHeight * READING_AUTHOR
+            translationY = motion.reading * (layout.readingCover.center.y * density - names / 2 - layout.titleTop * density)
         },
     ) {
         BasicText(
             now.book.title,
-            Modifier.shrinking { 1 - reading() * 0.36f }.fadedPast { edge(0.64f, spare = 56f) },
+            Modifier.onSizeChanged { titleHeight = it.height }.shrinking { lerp(1f, READING_TITLE, reading()) }.fadedPast { edge(READING_TITLE, spare = 56f) },
             Type.playerTitle.copy(color = color),
             overflow = TextOverflow.Ellipsis,
             maxLines = 1,
@@ -188,10 +203,11 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
         )
         val quiet = color.copy(alpha = 0.84f)
         Column(
-            Modifier.padding(top = 6.dp).shrinking { 1 - reading() * 0.17f }
-                .graphicsLayer { translationY = reading() * -11 * density }.fadedPast { edge(0.83f, spare = 12f) },
+            Modifier.padding(top = TITLE_GAP.dp)
+                .graphicsLayer { translationY = -reading() * (titleHeight * (1 - READING_TITLE) + (TITLE_GAP - READING_GAP) * density) }
+                .shrinking { lerp(1f, READING_AUTHOR, reading()) }.fadedPast { edge(READING_AUTHOR, spare = 12f) },
         ) {
-            Text("By ${now.book.author}", Type.body, color = quiet, maxLines = 1)
+            Text("By ${now.book.author}", Type.body, Modifier.onSizeChanged { authorHeight = it.height }, quiet, maxLines = 1)
             val second = now.problem ?: now.book.narrator.ifEmpty { null }?.let { "Read by $it" }
             if (second != null) {
                 Text(second, Type.body, Modifier.graphicsLayer { alpha = (1 - reading() * 3).coerceAtLeast(0f) }, quiet, maxLines = 1)
