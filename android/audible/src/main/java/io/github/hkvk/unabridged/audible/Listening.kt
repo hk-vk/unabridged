@@ -31,6 +31,9 @@ class Listening internal constructor(private val scope: CoroutineScope) {
     @Volatile
     private var marks: MarkSync? = null
 
+    @Volatile
+    private var stats: StatsSync? = null
+
     /** Books another device moved, by ASIN. The listener chooses with [goThere] or [stay]. */
     @OptIn(ExperimentalCoroutinesApi::class)
     val elsewhere: StateFlow<Map<String, Elsewhere>> =
@@ -55,6 +58,7 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         val account = shelf.account
         withContext(disk) {
             marks = MarkSync(shelf.marks, scope, disk) { asin, finished -> bridged { account.setFinished(asin, finished) } }
+            stats = StatsSync(shelf.stats, scope, disk) { spans -> bridged { account.recordListening(spans) } }
             places.value = PlaceSync(
                 shelf.places, shelf.elsewhere, scope, disk,
                 look = { asins -> bridged { account.places(asins) } },
@@ -71,6 +75,8 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         places.value = null
         marks?.stop()
         marks = null
+        stats?.stop()
+        stats = null
         synchronized(said) { said.clear() }
         _refused.value = null
     }
@@ -79,6 +85,36 @@ class Listening internal constructor(private val scope: CoroutineScope) {
     internal fun sendWaiting() {
         places.value?.wake()
         marks?.wake()
+        stats?.wake()
+    }
+
+    /** Records a completed listening segment so it counts toward Audible's daily listening time and streaks. */
+    fun recordListening(
+        asin: String,
+        startAtMs: Long,
+        endAtMs: Long,
+        startPositionMs: Long,
+        endPositionMs: Long,
+        lengthMs: Long,
+        timezone: String,
+        streaming: Boolean,
+        online: Boolean,
+        speed: Float,
+    ) {
+        stats?.record(
+            PendingListening(
+                asin = asin,
+                startAtMs = startAtMs,
+                endAtMs = endAtMs,
+                startPositionMs = startPositionMs,
+                endPositionMs = endPositionMs,
+                lengthMs = lengthMs,
+                timezone = timezone,
+                streaming = streaming,
+                online = online,
+                speed = speed,
+            ),
+        )
     }
 
     internal fun mark(asin: String, finished: Boolean) {

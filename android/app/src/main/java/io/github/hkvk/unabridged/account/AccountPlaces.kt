@@ -70,6 +70,32 @@ class AccountPlaces(
         listening.heard(asin, positionMs, now)
         if (!now) heardAgain.heard(asin)
     }
+
+    /** Reports a completed listening segment for an Audible book toward daily listening time and streaks. */
+    fun recordListening(
+        book: Book,
+        startAtMs: Long,
+        endAtMs: Long,
+        startPositionMs: Long,
+        endPositionMs: Long,
+        streaming: Boolean,
+        online: Boolean,
+        speed: Float,
+    ) {
+        val asin = asinOf(book.id) ?: return
+        listening.recordListening(
+            asin = asin,
+            startAtMs = startAtMs,
+            endAtMs = endAtMs,
+            startPositionMs = startPositionMs,
+            endPositionMs = endPositionMs,
+            lengthMs = book.durationMs,
+            timezone = java.util.TimeZone.getDefault().id,
+            streaming = streaming,
+            online = online,
+            speed = speed,
+        )
+    }
 }
 
 /** Audible's id for a book of the account, or null for one the listener added. */

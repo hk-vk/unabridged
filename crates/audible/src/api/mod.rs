@@ -13,6 +13,7 @@ pub mod home;
 pub mod library;
 pub mod position;
 pub mod releases;
+pub mod stats;
 
 /// Join response groups the way the official apps send them.
 pub(crate) fn join_groups<S: AsRef<str>>(groups: &[S]) -> String {

@@ -1,8 +1,9 @@
 //! Places and finished marks, which every device of an account shares.
 
+use audible::api::stats::ListeningEvent;
 use audible::models::TitlePosition;
 use audible::{Asin, AudibleClient, Error};
-use chrono::{DateTime, NaiveDateTime};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat};
 
 use crate::account::Account;
 use crate::error::BridgeError;
@@ -18,6 +19,32 @@ pub struct HeardPlace {
     /// When Audible got it, in Unix milliseconds. It doesn't say from which
     /// device.
     pub heard_at_ms: Option<i64>,
+}
+
+/// One completed listening segment to report toward Audible's daily listening
+/// time and streaks.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ListeningSpan {
+    /// Book ASIN.
+    pub asin: String,
+    /// When the segment started, in Unix milliseconds.
+    pub start_at_ms: i64,
+    /// When the segment ended, in Unix milliseconds.
+    pub end_at_ms: i64,
+    /// Playhead at start, in milliseconds.
+    pub start_position_ms: u64,
+    /// Playhead at end, in milliseconds.
+    pub end_position_ms: u64,
+    /// Total book duration in milliseconds (`0` when unknown).
+    pub length_ms: u64,
+    /// Listener's IANA timezone (e.g. `Asia/Kolkata`).
+    pub timezone: String,
+    /// `true` when streaming from Audible, `false` when downloaded.
+    pub streaming: bool,
+    /// `true` when online during playback, `false` when offline.
+    pub online: bool,
+    /// Playback speed during the segment (e.g. `1.0`, `1.25`).
+    pub speed: f32,
 }
 
 /// What became of a finished mark.
@@ -93,6 +120,52 @@ impl Account {
                         ..
                     },
                 ) => Ok(MarkSent::Refused),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
+
+    /// Reports completed listening segments to `PUT /1.0/stats/events` so
+    /// listening in Unabridged counts toward Audible's daily minutes and streaks.
+    pub async fn record_listening(&self, spans: Vec<ListeningSpan>) -> Result<(), BridgeError> {
+        let client = self.client();
+        run(async move {
+            let events: Vec<ListeningEvent> = spans
+                .into_iter()
+                .filter_map(|span| {
+                    if span.end_at_ms <= span.start_at_ms {
+                        return None;
+                    }
+                    let asin = Asin::new(span.asin).ok()?;
+                    let start = DateTime::from_timestamp_millis(span.start_at_ms)?;
+                    let end = DateTime::from_timestamp_millis(span.end_at_ms)?;
+                    Some(ListeningEvent {
+                        asin,
+                        start_timestamp: start.to_rfc3339_opts(SecondsFormat::Millis, true),
+                        end_timestamp: end.to_rfc3339_opts(SecondsFormat::Millis, true),
+                        start_position_ms: span.start_position_ms,
+                        end_position_ms: span.end_position_ms,
+                        length_ms: span.length_ms,
+                        local_timezone: span.timezone,
+                        streaming: span.streaming,
+                        online: span.online,
+                        narration_speed: span.speed,
+                    })
+                })
+                .collect();
+            if events.is_empty() {
+                return Ok(());
+            }
+            match client.record_listening(&events).await {
+                Ok(()) => Ok(()),
+                Err(error @ Error::Unauthorized { status: 403, .. })
+                | Err(
+                    error @ Error::Api {
+                        status: 400..=407 | 409..=499,
+                        ..
+                    },
+                ) => Err(BridgeError::NotAvailable(error.to_string())),
                 Err(error) => Err(error.into()),
             }
         })

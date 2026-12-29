@@ -20,6 +20,7 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
     val places = SavedJson(File(folder, "places.json"), placesSerializer)
     val elsewhere = SavedJson(File(folder, "elsewhere.json"), elsewhereSerializer)
     val marks = SavedJson(File(folder, "marks.json"), marksSerializer)
+    val stats = SavedJson(File(folder, "stats.json"), statsSerializer)
 
     /** Where the Rust library puts finished books, as <asin>.m4b, and what they are made from. */
     val books = File(folder, "books")
@@ -64,6 +65,7 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
         val placesSerializer = MapSerializer(String.serializer(), KeptPlace.serializer())
         val elsewhereSerializer = MapSerializer(String.serializer(), Elsewhere.serializer())
         val marksSerializer = MapSerializer(String.serializer(), Boolean.serializer())
+        val statsSerializer = ListSerializer(PendingListening.serializer())
     }
 }
 

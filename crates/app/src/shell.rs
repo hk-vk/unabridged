@@ -234,6 +234,7 @@ impl Shell {
             import: library::LocalImport::Idle,
             download_notice: None,
             place_problem: None,
+            listening_span: None,
             place_elsewhere: None,
             book_menu: None,
             book_menu_return_focus: None,
@@ -341,6 +342,7 @@ impl Shell {
                                 active.player.pause();
                                 active.was_playing = false;
                             }
+                            this.finish_listening_span(None);
                             this.sleep = SleepTimer::Off;
                             this.sync_position(cx);
                             this.download_notice = Some("Sleep timer stopped playback.".into());
@@ -360,6 +362,11 @@ impl Shell {
                                 .filter(|p| p.player.at_end())
                                 .map(|p| p.asin.clone());
                             if let Some(asin) = reached_end {
+                                let end_ms = this
+                                    .player
+                                    .as_ref()
+                                    .map(|p| (p.player.duration().max(0.) * 1000.) as u64);
+                                this.finish_listening_span(end_ms);
                                 this.book_completed(asin, cx);
                             }
                             if let Some(player) = &mut this.player {
@@ -415,6 +422,7 @@ impl Shell {
                         }
                         this.sync_media(cx);
                         this.sync_discord();
+                        this.tick_listening_span();
                     })
                     .is_err()
                 {

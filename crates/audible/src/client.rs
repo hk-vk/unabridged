@@ -14,6 +14,7 @@ use crate::api::catalog::{self, CatalogQuery};
 use crate::api::content::{self, ContentDrm, License};
 use crate::api::library::{self, LibraryQuery};
 use crate::api::position;
+use crate::api::stats::{self, ListeningEvent};
 use crate::auth::{self, LoginSession};
 use crate::credentials::{CredentialStore, Credentials, Secret};
 use crate::download::{Downloader, Progress};
@@ -435,6 +436,12 @@ impl Audible {
     /// Add an Audible Plus (Included) title to the listener's library.
     pub async fn add_to_library(&self, asin: &Asin) -> Result<()> {
         library::add_item(&self.http, asin).await
+    }
+
+    /// Record completed listening segments so playback counts toward Audible's
+    /// daily listening time, streaks and badges.
+    pub async fn record_listening(&self, events: &[ListeningEvent]) -> Result<()> {
+        stats::send(&self.http, events).await
     }
 
     async fn fetch(

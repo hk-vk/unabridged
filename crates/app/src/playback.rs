@@ -6,6 +6,25 @@ use gpui_kit::{FocusHandle, KeystrokeEvent};
 /// How many chapters after the one playing read along prepares ahead.
 const READ_AHEAD_CHAPTERS: usize = 2;
 
+/// Minimum continuous listening wall time before reporting a stats segment.
+const MIN_LISTENING_SPAN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Flush an active listening stats segment at least this often so long sessions
+/// still credit Audible even if the app exits unexpectedly.
+const LISTENING_STATS_FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// An in-progress continuous Audible listening segment.
+pub(crate) struct ListeningSpan {
+    account_key: String,
+    asin: audible::Asin,
+    started_at: chrono::DateTime<chrono::Utc>,
+    started_instant: std::time::Instant,
+    start_position_ms: u64,
+    length_ms: u64,
+    streaming: bool,
+    speed: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct HeldSpace(pub(crate) bool);
 
@@ -261,11 +280,112 @@ impl Shell {
         cx.notify();
     }
 
+    /// Starts tracking a continuous Audible listening segment when playback is active.
+    pub(crate) fn begin_listening_span(&mut self) {
+        if self.listening_span.is_some() {
+            return;
+        }
+        let Some(active) = self.player.as_ref().filter(|active| {
+            active.player.is_ready()
+                && active.player.is_playing()
+                && !active.player.failed()
+                && !crate::local::is_local(&active.asin)
+        }) else {
+            return;
+        };
+        self.listening_span = Some(ListeningSpan {
+            account_key: active.account_key.clone(),
+            asin: active.asin.clone(),
+            started_at: chrono::Utc::now(),
+            started_instant: std::time::Instant::now(),
+            start_position_ms: (active.player.position().max(0.) * 1000.) as u64,
+            length_ms: (active.player.duration().max(0.) * 1000.) as u64,
+            streaming: active.is_streaming(),
+            speed: active.player.rate(),
+        });
+    }
+
+    /// Completes the active listening segment and queues it to Audible's stats API.
+    pub(crate) fn finish_listening_span(&mut self, end_position_ms: Option<u64>) {
+        let Some(span) = self.listening_span.take() else {
+            return;
+        };
+        let elapsed = span.started_instant.elapsed();
+        if elapsed < MIN_LISTENING_SPAN {
+            return;
+        }
+        let end_at = chrono::Utc::now();
+        let end_pos = end_position_ms.unwrap_or_else(|| {
+            self.player
+                .as_ref()
+                .filter(|active| active.asin == span.asin && active.player.is_ready())
+                .map(|active| (active.player.position().max(0.) * 1000.) as u64)
+                .unwrap_or_else(|| {
+                    let rate = if span.speed.is_finite() && span.speed > 0. {
+                        f64::from(span.speed)
+                    } else {
+                        1.0
+                    };
+                    let est = span
+                        .start_position_ms
+                        .saturating_add((elapsed.as_millis() as f64 * rate) as u64);
+                    if span.length_ms > 0 {
+                        est.min(span.length_ms)
+                    } else {
+                        est
+                    }
+                })
+        });
+        let event = audible::api::stats::ListeningEvent {
+            asin: span.asin,
+            start_timestamp: span
+                .started_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            end_timestamp: end_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            start_position_ms: span.start_position_ms,
+            end_position_ms: end_pos,
+            length_ms: span.length_ms,
+            local_timezone: backend::local_iana_timezone(),
+            streaming: span.streaming,
+            online: true,
+            narration_speed: span.speed,
+        };
+        backend::record_listening(&span.account_key, event);
+    }
+
+    /// Keeps the active listening segment in sync with playback and flushes
+    /// checkpoints every few minutes of continuous listening.
+    pub(crate) fn tick_listening_span(&mut self) {
+        let playing_asin = self
+            .player
+            .as_ref()
+            .filter(|active| {
+                active.player.is_ready()
+                    && active.player.is_playing()
+                    && !active.player.failed()
+                    && !crate::local::is_local(&active.asin)
+            })
+            .map(|active| active.asin.clone());
+        match (&self.listening_span, playing_asin) {
+            (Some(span), Some(asin))
+                if span.asin == asin
+                    && span.started_instant.elapsed() < LISTENING_STATS_FLUSH_EVERY => {}
+            (Some(_), Some(_)) => {
+                self.finish_listening_span(None);
+                self.begin_listening_span();
+            }
+            (None, Some(_)) => self.begin_listening_span(),
+            (Some(_), None) => self.finish_listening_span(None),
+            (None, None) => {}
+        }
+    }
+
     /// Saves the exact place in the listener's own file before quitting,
     /// which the regular save can be 30 seconds behind. An Audible book's
     /// place needs the network, and one kept only here could later win over
     /// newer listening on a phone.
-    pub(crate) fn keep_own_place(&self) {
+    pub(crate) fn keep_own_place(&mut self) {
+        self.finish_listening_span(None);
         if let Some(active) = &self.player
             && crate::local::is_local(&active.asin)
             && active.player.is_ready()
@@ -338,6 +458,7 @@ impl Shell {
         }
         if let Some(active) = &self.player {
             active.player.pause();
+            self.finish_listening_span(None);
             self.sync_position(cx);
         }
         // Go to Now Playing straight away; the audio connects there. A
@@ -525,6 +646,7 @@ impl Shell {
             if active.player.is_playing() {
                 active.player.pause();
                 active.was_playing = false;
+                self.finish_listening_span(None);
                 self.sync_position(cx);
             } else if active.player.failed() {
                 let (key, asin, title) = (
@@ -658,6 +780,9 @@ impl Shell {
     }
 
     pub(crate) fn skip(&mut self, seconds: f64, cx: &mut Context<Self>) {
+        if self.player.is_some() {
+            self.finish_listening_span(None);
+        }
         if let Some(active) = &self.player {
             active.player.skip(seconds);
             self.seek_generation += 1;
@@ -667,6 +792,10 @@ impl Shell {
     }
 
     pub(crate) fn seek_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
+        if self.player.is_none() {
+            return;
+        }
+        self.finish_listening_span(None);
         let Some(active) = &self.player else { return };
         active
             .player
@@ -795,6 +924,9 @@ impl Shell {
     }
 
     pub(crate) fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
+        if self.player.is_some() {
+            self.finish_listening_span(None);
+        }
         if let Some(active) = &self.player {
             active.player.set_rate(speed);
             cx.notify();

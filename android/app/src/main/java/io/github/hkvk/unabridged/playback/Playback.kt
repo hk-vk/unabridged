@@ -1,6 +1,7 @@
 package io.github.hkvk.unabridged.playback
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
@@ -42,6 +43,8 @@ import kotlinx.coroutines.launch
 const val SKIP_MS = 30_000L
 private const val SAVE_EVERY_MS = 5_000L
 private const val LOOK_EVERY_MS = 250L
+/** Flush an active listening stats segment at least this often so long sessions aren't lost on process death. */
+private const val STATS_FLUSH_EVERY_MS = 5 * 60_000L
 
 /** With this much sound in hand the player can spare the connection. */
 private const val ENOUGH_BUFFERED_MS = 15_000L
@@ -67,8 +70,8 @@ data class NowPlaying(
  * and the sleep alert all go through here. Main thread only.
  */
 class Playback(
-    context: Context,
-    audible: Audible,
+    private val context: Context,
+    private val audible: Audible,
     covers: Covers,
     books: Flow<List<Book>>,
     private val places: AccountPlaces,
@@ -124,6 +127,11 @@ class Playback(
 
     private var watching: Job? = null
     private var savedAt = 0L
+    private var spanBook: Book? = null
+    private var spanStartedAtMs = 0L
+    private var spanStartPosMs = 0L
+    private var spanSpeed = 1f
+    private var spanStreaming = false
 
     /** Whether the player is still getting the sound it needs next, so nothing else should use the connection or the processor. */
     val isFilling: Boolean
@@ -152,6 +160,7 @@ class Playback(
     /** Loads a book at its saved place. A different book carries on playing if one already was. */
     fun open(book: Book) {
         if (_now.value?.book == book) return
+        finishSpan()
         savePlace()
         load(book)
     }
@@ -202,8 +211,11 @@ class Playback(
     }
 
     fun setSpeed(speed: Float) {
+        val wasPlaying = exo.isPlaying
+        if (wasPlaying) finishSpan()
         settings.setSpeed(speed)
         exo.setPlaybackSpeed(speed)
+        if (wasPlaying) _now.value?.book?.let(::beginSpan)
     }
 
     fun markFinished() {
@@ -222,7 +234,10 @@ class Playback(
         when {
             fresh == null -> close()
             fresh != current -> {
-                if (current != null) savePlace()
+                if (current != null) {
+                    finishSpan()
+                    savePlace()
+                }
                 load(fresh)
             }
         }
@@ -242,6 +257,7 @@ class Playback(
 
     private fun close() {
         if (_now.value == null) return
+        finishSpan()
         _now.value = null
         exo.pause()
         exo.clearMediaItems()
@@ -252,11 +268,14 @@ class Playback(
 
     private fun seek(toMs: Long) {
         val book = _now.value?.book ?: return
+        val wasPlaying = exo.isPlaying
+        if (wasPlaying) finishSpan()
         val place = book.partPlaceAt(toMs)
         exo.seekTo(place.index, place.offsetMs)
         _seeks.value++
         update()
         savePlace()
+        if (wasPlaying) beginSpan(book, toMs.coerceIn(0L, book.durationMs))
     }
 
     private fun update() {
@@ -273,15 +292,44 @@ class Playback(
         if (positionMs < book.durationMs) places.save(book, positionMs, now)
     }
 
+    private fun beginSpan(book: Book, atMs: Long = positionMs) {
+        spanBook = book
+        spanStartedAtMs = System.currentTimeMillis()
+        spanStartPosMs = atMs.coerceIn(0L, book.durationMs)
+        spanSpeed = settings.speed.value
+        spanStreaming = asinOf(book.id)?.let { audible.downloads.all.value[it] !is Download.Done } == true
+    }
+
+    private fun finishSpan(endPosMs: Long = positionMs) {
+        val book = spanBook ?: return
+        spanBook = null
+        val endAtMs = System.currentTimeMillis()
+        val online = spanStreaming || context.getSystemService(ConnectivityManager::class.java)?.activeNetwork != null
+        places.recordListening(
+            book = book,
+            startAtMs = spanStartedAtMs,
+            endAtMs = endAtMs,
+            startPositionMs = spanStartPosMs,
+            endPositionMs = endPosMs.coerceIn(0L, book.durationMs),
+            streaming = spanStreaming,
+            online = online,
+            speed = spanSpeed,
+        )
+    }
+
     private fun watch(playing: Boolean) {
         watching?.cancel()
         sleep.setPlaying(playing)
-        if (playing) watching = scope.launch {
-            while (true) {
-                look()
-                delay(untilNextLook())
+        if (playing) {
+            _now.value?.book?.let(::beginSpan)
+            watching = scope.launch {
+                while (true) {
+                    look()
+                    delay(untilNextLook())
+                }
             }
         } else {
+            finishSpan()
             savePlace()
         }
     }
@@ -294,6 +342,10 @@ class Playback(
             update()
         }
         if (sleep.leftMs() == 0L) stopForSleep()
+        if (spanBook != null && System.currentTimeMillis() - spanStartedAtMs >= STATS_FLUSH_EVERY_MS) {
+            finishSpan()
+            beginSpan(now.book)
+        }
         if (SystemClock.elapsedRealtime() - savedAt >= SAVE_EVERY_MS) savePlace(now = false)
     }
 
@@ -322,6 +374,7 @@ class Playback(
                 exo.pause()
                 sleep.turnOff()
                 if (heardToTheEnd) _now.value?.let {
+                    finishSpan(it.book.durationMs)
                     _ended.value = it.book
                     onFinished(it.book)
                 }
