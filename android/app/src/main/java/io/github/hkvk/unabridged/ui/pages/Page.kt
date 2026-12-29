@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -62,13 +63,20 @@ fun PageHeader(
     filtered: Boolean = false,
     /** Shows that newer books are being looked for while the known ones stay. */
     refreshing: Boolean = false,
+    /** Shown under the title when a single library source is selected. */
+    subtitle: String? = null,
 ) = Row(
     Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 46.dp),
     Arrangement.spacedBy(8.dp),
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
-    Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
+    Column(Modifier.weight(1f)) {
+        Text(title, Type.page, Modifier.semantics { heading() }, maxLines = 1)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, Type.caption, color = colors.soft, maxLines = 1)
+        }
+    }
     AnimatedVisibility(refreshing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
         WorkingArc(colors.soft, Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for new books" })
     }

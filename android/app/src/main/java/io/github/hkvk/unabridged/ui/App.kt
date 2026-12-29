@@ -163,7 +163,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     }
 
     Box(Modifier.silentWhen(stage.covered)) {
-        WelcomeLayer(app, welcome, PageEdges(top, bottom), actions::addBooks, actions::openSettings)
+        WelcomeLayer(app, welcome, PageEdges(top, bottom), actions::addBooks, actions::connectAbs, actions::openSettings)
     }
 
     now?.let { playing ->

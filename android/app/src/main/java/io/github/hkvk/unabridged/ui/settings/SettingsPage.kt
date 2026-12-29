@@ -50,6 +50,7 @@ import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.isUpdatePromoted
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
@@ -97,6 +98,7 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
     when (layer.screen) {
         SettingsScreen.Main -> Main(app, motion, sheet, inside)
         SettingsScreen.SignIn -> SignInPage(app.audible, edges, motion::back, onDone = motion::close)
+        SettingsScreen.AbsSignIn -> AbsSignInPage(app.abs, inside, motion::back, onDone = motion::close)
         SettingsScreen.Downloads -> DownloadedBooksPage(rememberDownloadedBooks(app), motion::back, { actions.askToRemove(it.id) }, inside, actions::askToRemoveAllDownloads)
         SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
         SettingsScreen.Feedback -> {
@@ -150,6 +152,45 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
             val signIn = { motion.open(SettingsScreen.SignIn) }
             AccountGroup(account, fetchProblem == Problem.SignedOut, signIn, { app.accountWork.signOut(signIn) }, { sheet.ask(signOut { app.accountWork.signOut() }) })
+        }
+        item {
+            val absAccount by app.abs.account.collectAsStateWithLifecycle()
+            val rows = buildList<@Composable () -> Unit> {
+                when (val current = absAccount) {
+                    AbsAccount.SignedOut -> add {
+                        SettingsRow(
+                            R.drawable.ic_plus,
+                            "Connect Audiobookshelf",
+                            note = "Stream and download books from your own server",
+                            onClick = { motion.open(SettingsScreen.AbsSignIn) },
+                        )
+                    }
+                    is AbsAccount.Connected -> {
+                        val status = if (current.offline) "Offline · ${current.username}" else "Audiobookshelf · ${current.username}"
+                        add {
+                            SettingsRow(
+                                R.drawable.ic_account,
+                                current.host,
+                                note = status,
+                                onClick = app.abs::refresh,
+                            )
+                        }
+                        add {
+                            SettingsRow(
+                                R.drawable.ic_logout,
+                                "Sign out of ${current.host}",
+                                onClick = {
+                                    app.abs.signOut()
+                                    if (app.settings.sourceFilter.value == io.github.hkvk.unabridged.book.BookSource.Audiobookshelf) {
+                                        app.settings.setSourceFilter(null)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            SettingsGroup(null, rows)
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()

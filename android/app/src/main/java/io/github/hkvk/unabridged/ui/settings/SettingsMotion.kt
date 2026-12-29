@@ -6,7 +6,7 @@ import androidx.compose.runtime.saveable.Saver
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class SettingsScreen { Main, SignIn, Downloads, WhatsNew, Feedback, Licences }
+enum class SettingsScreen { Main, SignIn, AbsSignIn, Downloads, WhatsNew, Feedback, Licences }
 
 /** One screen of the settings, over the one it was opened from. */
 @Stable

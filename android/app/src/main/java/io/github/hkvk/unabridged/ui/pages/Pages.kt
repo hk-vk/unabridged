@@ -26,6 +26,9 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.bookId
+import io.github.hkvk.unabridged.audible.Account
+import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -80,12 +83,25 @@ fun Pages(
     // Books in a new order are looked at from the first one.
     LaunchedEffect(Unit) { app.settings.libraryView.drop(1).collect { state.library.scrollToItem(0) } }
     val account by app.audible.account.collectAsStateWithLifecycle()
+    val absAccount by app.abs.account.collectAsStateWithLifecycle()
+    val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
     val accountBooks by app.audible.library.books.collectAsStateWithLifecycle()
     val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
-    val refreshing by app.audible.library.refreshing.collectAsStateWithLifecycle()
-    val shelf = shelved ?: NO_BOOKS
+    val audibleRefreshing by app.audible.library.refreshing.collectAsStateWithLifecycle()
+    val absRefreshing by app.abs.refreshing.collectAsStateWithLifecycle()
+    val refreshing = audibleRefreshing || absRefreshing
+    val fullShelf = shelved ?: NO_BOOKS
+    val shelf = remember(fullShelf, sourceFilter) { fullShelf.fromSource(sourceFilter) }
+    val sourceLabel = when (sourceFilter) {
+        null -> null
+        BookSource.Audible -> (account as? Account.SignedIn)?.name?.takeIf { it.isNotBlank() } ?: "Audible"
+        BookSource.Audiobookshelf -> (absAccount as? AbsAccount.Connected)?.host ?: "Audiobookshelf"
+        BookSource.Local -> "Your files"
+    }
+    val absOfflineHost = (absAccount as? AbsAccount.Connected)?.takeIf { it.offline }?.host
+        ?.takeIf { sourceFilter == null || sourceFilter == BookSource.Audiobookshelf }
     val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing)
-    val showsRefresh = rememberTakingLong(refreshing && shelf.books.isNotEmpty())
+    val showsRefresh = rememberTakingLong(refreshing && fullShelf.books.isNotEmpty())
     val cards = rememberPagerState { shelf.cards.size }
 
     val page = LocalPageColors.current.page
@@ -113,10 +129,10 @@ fun Pages(
         val dock = stage.dock
         val at = if (dock.searching) Tab.entries.size else dock.tab.ordinal
         Showing(0, at) {
-            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh)
+            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh, sourceLabel)
         }
         Showing(1, at) {
-            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh)
+            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh, sourceLabel, absOfflineHost)
         }
         Showing(2, at) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
         Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh) }

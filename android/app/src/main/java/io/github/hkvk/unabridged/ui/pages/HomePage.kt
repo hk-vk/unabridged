@@ -41,13 +41,14 @@ fun HomePage(
     glassBehind: Backdrop,
     actions: BookActions,
     refreshing: Boolean,
+    sourceLabel: String? = null,
 ) = LazyColumn(
     Modifier.fillMaxSize(),
     list,
     PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp),
 ) {
     item(key = "header") {
-        PageHeader("Home", glassBehind, actions::openSettings, refreshing = refreshing)
+        PageHeader("Home", glassBehind, actions::openSourceSwitcher, refreshing = refreshing, subtitle = sourceLabel)
     }
     if (shelf.books.isEmpty()) {
         if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { HomeSkeleton() } }

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -26,6 +27,7 @@ import io.github.hkvk.unabridged.ui.sheet.QualitySheet
 import io.github.hkvk.unabridged.ui.sheet.QuestionSheet
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SleepSheet
+import io.github.hkvk.unabridged.ui.sheet.SourceSheet
 import io.github.hkvk.unabridged.ui.sheet.SpeedSheet
 import io.github.hkvk.unabridged.ui.sheet.SupportSheet
 import io.github.hkvk.unabridged.ui.sheet.UpdateSheet
@@ -42,6 +44,26 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
     val pageColors = LocalPageColors.current.forSheet()
     when (state.sheet) {
         Sheet.AddBooks -> return AddBooksSheet(state, pageColors, actions.chooseFiles, actions.chooseFolder)
+        Sheet.Source -> {
+            val selected by app.settings.sourceFilter.collectAsStateWithLifecycle()
+            val audibleAccount by app.audible.account.collectAsStateWithLifecycle()
+            val absAccount by app.abs.account.collectAsStateWithLifecycle()
+            val shelf by app.shelf.collectAsStateWithLifecycle()
+            val counts = remember(shelf) {
+                shelf?.books.orEmpty().groupingBy { it.source }.eachCount()
+            }
+            return SourceSheet(
+                state = state,
+                selectedSource = selected,
+                audibleAccount = audibleAccount,
+                absAccount = absAccount,
+                counts = counts,
+                colors = pageColors,
+                onSelect = app.settings::setSourceFilter,
+                onConnectAbs = actions::connectAbs,
+                onOpenSettings = actions::openSettings,
+            )
+        }
         Sheet.View -> {
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
             // Few libraries have podcasts, so the others aren't asked about them.
