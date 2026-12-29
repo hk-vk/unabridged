@@ -22,6 +22,7 @@ import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.DarkPage
+import io.github.hkvk.unabridged.theme.LightPage
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.QuietButton
@@ -59,7 +60,7 @@ fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, colors: Book
     }
 
 @Composable
-private fun LinesToCome(colors: BookColors) = CompositionLocalProvider(LocalPageColors provides DarkPage) {
+private fun LinesToCome(colors: BookColors) = CompositionLocalProvider(LocalPageColors provides if (colors.dark) DarkPage else LightPage) {
     Skeleton(Modifier.clearAndSetSemantics {}) {
         Column(Modifier.padding(top = 10.dp), Arrangement.spacedBy(10.dp)) {
             for (share in listOf(1f, 0.86f, 0.95f, 0.7f, 0.9f)) TextBlock(ReadingLook().textStyle(), share, color = colors.onField.copy(alpha = 0.16f))

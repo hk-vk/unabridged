@@ -30,12 +30,23 @@ data class BookColors(
     val onField: Color,
     /** The book's own hue, lifted to light: sound bars and spoken words. */
     val glow: Color,
-) {
-    /** The solid play button, filled progress and the chosen row in a sheet. */
-    val light: Color = lerp(glow, Color.White, 0.45f)
-
+    /** The solid play button, filled progress and the chosen row in a sheet, and what is drawn on them. */
+    val light: Color = lerp(glow, Color.White, 0.45f),
+    val onLight: Color = deep,
     /** Sheets and the read-along panel: one shade lighter than the background. */
-    val panel: Color = lerp(field, Color.White, 0.08f)
+    val panel: Color = lerp(field, Color.White, 0.08f),
+    val dark: Boolean = true,
+) {
+    private val tint = if (dark) Color.White else onField
+
+    /** Behind quiet buttons and fields. */
+    val fill: Color = tint.copy(alpha = 0.1f)
+
+    /** What a line still has to fill. */
+    val track: Color = tint.copy(alpha = 0.26f)
+
+    /** The line that shows the place in the chapter. */
+    val wave: Color = if (dark) onField else light
 
     /** The book's colour on a light page. Paler than a light yellow it would turn milky, and greener it would look sour. */
     private fun inLight(lightness: Float, share: Float): Color {
@@ -64,6 +75,18 @@ data class BookColors(
     /** The docked player: the book's own dark on a dark page, and its light on a light one. */
     fun docked(dark: Boolean): DockedColors =
         if (dark) DockedColors(field, onField, glow) else DockedColors(inLight(0.90f, 0.75f), inInk(0.24f, 0.4f), inInk(0.48f, 1f))
+
+    /** The open player, read along and their sheets: as they are on a dark page, and in the docked player's light on a light one. */
+    fun player(onDark: Boolean): BookColors = if (onDark) this else BookColors(
+        field = inLight(0.89f, 0.72f),
+        deep = inLight(0.835f, 0.82f),
+        onField = inInk(0.24f, 0.4f),
+        glow = inInk(0.38f, 1f),
+        light = inInk(0.40f, 0.9f),
+        onLight = inLight(0.97f, 0.2f),
+        panel = inLight(0.92f, 0.52f),
+        dark = false,
+    )
 
     companion object {
         /** [cover] says the hue and how colourful it is, as [dominantColor] finds them. */

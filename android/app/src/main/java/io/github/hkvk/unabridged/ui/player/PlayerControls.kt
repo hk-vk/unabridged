@@ -45,7 +45,7 @@ fun PlayerControls(playing: Boolean, loading: Boolean, playback: Playback, color
     Row(modifier.height(84.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconButton(R.drawable.ic_previous, "Previous chapter", quiet, playback::previousChapter, size = 56.dp, iconSize = 21.dp)
         SkipButton(R.drawable.ic_back_30, "Back 30 seconds", colors.onField, turn = -22f) { playback.skip(-SKIP_MS) }
-        PlayButton(playing, colors.light, colors.deep, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
+        PlayButton(playing, colors.light, colors.onLight, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
         SkipButton(R.drawable.ic_forward_30, "Forward 30 seconds", colors.onField, turn = 22f) { playback.skip(SKIP_MS) }
         IconButton(R.drawable.ic_next, "Next chapter", quiet, playback::nextChapter, size = 56.dp, iconSize = 21.dp)
     }

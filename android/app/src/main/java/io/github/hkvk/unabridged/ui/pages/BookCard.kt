@@ -109,7 +109,7 @@ fun BookCard(
         Box(Modifier.matchParentSize().titleFade(colors) { textTop })
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp).onPlaced { textTop = it.positionInParent().y }) {
             Column(Modifier.padding(end = 72.dp)) {
-                Text(book.title, Type.cardTitle, color = colors.text, maxLines = 2)
+                Text(book.title, Type.cardTitle, color = colors.text, maxLines = 3)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.text.copy(alpha = 0.84f), maxLines = 2)
             }
             ProgressLine(

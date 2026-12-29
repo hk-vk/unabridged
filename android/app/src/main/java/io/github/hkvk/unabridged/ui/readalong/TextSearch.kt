@@ -26,7 +26,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -97,7 +96,7 @@ fun TextSearch(
 
 @Composable
 private fun Field(query: TextFieldState, colors: BookColors, modifier: Modifier, onClose: () -> Unit) = Row(
-    modifier.fillMaxWidth().background(Color.White.copy(alpha = 0.1f), CircleShape).heightIn(min = 50.dp).padding(start = 16.dp),
+    modifier.fillMaxWidth().background(colors.fill, CircleShape).heightIn(min = 50.dp).padding(start = 16.dp),
     Arrangement.spacedBy(10.dp),
     Alignment.CenterVertically,
 ) {

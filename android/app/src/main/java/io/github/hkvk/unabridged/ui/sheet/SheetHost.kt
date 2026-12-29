@@ -65,10 +65,10 @@ data class SheetColors(
 fun BookColors.forSheet() = SheetColors(
     sheet = panel,
     text = onField,
-    fill = Color.White.copy(alpha = 0.1f),
-    track = Color.White.copy(alpha = 0.26f),
+    fill = fill,
+    track = track,
     chosen = light,
-    onChosen = deep,
+    onChosen = onLight,
 )
 
 fun SheetColors.forButtons() = ButtonColors(chosen, onChosen, fill, text)

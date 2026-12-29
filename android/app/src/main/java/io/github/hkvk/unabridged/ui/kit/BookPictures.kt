@@ -46,6 +46,19 @@ fun rememberBookColors(book: Book): BookColors {
     return remember(color) { BookColors.from(Color(color)) }
 }
 
+/** What the open player and its sheets wear, on a light page or a dark one. */
+@Composable
+fun rememberPlayerColors(book: Book): BookColors = rememberBookColors(book).onPage()
+
+@Composable
+fun rememberPlayerColors(listing: Listing): BookColors = rememberBookColors(listing).onPage()
+
+@Composable
+private fun BookColors.onPage(): BookColors {
+    val onDark = LocalPageColors.current.dark
+    return remember(this, onDark) { player(onDark) }
+}
+
 @Composable
 fun rememberBookColors(listing: Listing): BookColors {
     listing.book?.let { return rememberBookColors(it) }

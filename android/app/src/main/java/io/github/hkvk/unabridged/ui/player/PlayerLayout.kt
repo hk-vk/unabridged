@@ -35,9 +35,24 @@ data class PlayerLayout(
     /** How far a finger travels from the player to read along. */
     val readTravel: Float get() = panelTop - panelOpenTop
 
+    /** What the title leaves free for the button beside it, where it had to move up next to one. */
+    val besideTitle: Float get() = if (sideBySide && titleTop < iconsTop + ICONS_ROOM) 36f else 0f
+
+    /** The cover as a picture of its own, between the icons and the title or beside them. */
+    val picture: Rect
+        get() {
+            val top = iconsTop + ICONS_ROOM
+            val bottom = if (sideBySide) cover.bottom - 24 else titleTop - 18
+            val size = minOf(bottom - top, if (sideBySide) cover.width - 48 else width).coerceAtLeast(0f)
+            return Rect(Offset(cover.center.x - size / 2, (top + bottom - size) / 2), Size(size, size))
+        }
+
     /** Whether lines of text fit. */
     val canRead: Boolean get() = panelWidth >= NARROWEST_TEXT
 }
+
+/** The icons at the top and the space under them. */
+internal const val ICONS_ROOM = 48f
 
 private const val COVER_OVERLAP = 36f
 private const val CONTROLS_STEP = 100f
@@ -107,12 +122,14 @@ private fun besideCover(
 ): PlayerLayout {
     val coverWidth = minOf(width * 0.45f, height)
     val left = coverWidth + 32
-    val top = topInset + 48
-    val room = height - bottomInset - 8 - TOOLS_HEIGHT - top
-    // Short screens squeeze the gaps, not the buttons.
-    val fit = (room / (titleHeight + scrubStep + CONTROLS_STEP)).coerceIn(0.7f, 1f)
-    val title = top + ((room - (titleHeight + scrubStep + CONTROLS_STEP)) / 2).coerceAtLeast(0f)
-    val scrub = title + titleHeight * fit
+    val low = height - bottomInset - 8 - TOOLS_HEIGHT
+    val steps = scrubStep + CONTROLS_STEP
+    // Under the icons, or beside them on a short screen.
+    val top = (low - steps - titleHeight).coerceIn(topInset + 8, topInset + 48)
+    // The names keep their whole height. Only the gaps under them get smaller.
+    val fit = ((low - top - titleHeight) / steps).coerceIn(0.7f, 1f)
+    val title = top + ((low - top - titleHeight - steps) / 2).coerceAtLeast(0f)
+    val scrub = title + titleHeight
     val controls = scrub + scrubStep * fit
     return PlayerLayout(
         sideBySide = true,

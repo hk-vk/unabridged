@@ -10,7 +10,7 @@ import io.github.hkvk.unabridged.account.Fetched
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.dock.Tab
-import io.github.hkvk.unabridged.ui.kit.rememberBookColors
+import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.sheet.AllBookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.BookSheet
@@ -80,7 +80,7 @@ fun Finished(app: UnabridgedApp, stage: Stage, actions: BookActions) {
     // What comes next stays put while the sheet is up, even when one of them starts.
     val next = remember(done.id) { shelf?.upNext(done.id).orEmpty() }
     FinishedSheet(
-        stage.sheet, done, next, speed, actions.opening, rememberBookColors(done).forSheet(),
+        stage.sheet, done, next, speed, actions.opening, rememberPlayerColors(done).forSheet(),
         onPlay = { book -> actions.play(book) { plays -> if (plays) stage.showPlayer() else stage.sheet.hide() } },
         onLibrary = {
             stage.sheet.hide()

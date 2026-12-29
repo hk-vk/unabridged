@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.book.fractionAt
 import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.frameClock
@@ -73,13 +74,14 @@ fun Scrubber(
     head: PlayHead,
     speed: Float,
     undoFrom: Long?,
-    onColor: Color,
+    colors: BookColors,
     onJump: (Long) -> Unit,
     onUndo: () -> Unit,
     /** The player is kept ready while it is closed, where nothing should move. */
     shown: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val onColor = colors.onField
     var dragged by remember { mutableStateOf<Float?>(null) }
     val current by rememberUpdatedState(now)
     val fraction = { dragged ?: current.chapter.fractionAt(head.positionMs) }
@@ -91,7 +93,8 @@ fun Scrubber(
             fraction,
             moving = shown && now.playing && dragged == null,
             held = dragged != null,
-            color = onColor,
+            color = colors.wave,
+            track = colors.track,
             modifier = Modifier
                 .semantics {
                     contentDescription = "Place in chapter"
@@ -160,7 +163,7 @@ fun Scrubber(
                 when (shown) {
                     Middle.Chapter -> Label(now.chapter.title, onColor)
                     Middle.Moved -> movedBy?.let { Label((if (it < 0) "-" else "+") + clockTime(abs(it) * 1000), onColor) }
-                    Middle.Undo -> undoFrom?.let { BackTo(now, it, onColor, onUndo) }
+                    Middle.Undo -> undoFrom?.let { BackTo(now, it, colors, onUndo) }
                 }
             }
             Text(
@@ -177,20 +180,20 @@ fun Scrubber(
 private fun Label(text: String, color: Color) = Text(text, Type.time, color = color.copy(alpha = 0.8f), maxLines = 1)
 
 @Composable
-private fun BackTo(now: NowPlaying, from: Long, color: Color, onUndo: () -> Unit) {
+private fun BackTo(now: NowPlaying, from: Long, colors: BookColors, onUndo: () -> Unit) {
     val chapter = now.book.chapters.last { it.startMs <= from }
     val place = if (chapter == now.chapter) clockTime(from - chapter.startMs) else chapter.title
     // Easier to hit than it looks.
     Box(Modifier.requiredHeight(48.dp).pressable(onClick = onUndo), Alignment.Center) {
         Box(
-            Modifier.background(Color.White.copy(alpha = 0.18f), CircleShape).heightIn(min = 26.dp).padding(horizontal = 11.dp),
+            Modifier.background(colors.track.copy(alpha = 0.18f), CircleShape).heightIn(min = 26.dp).padding(horizontal = 11.dp),
             Alignment.Center,
-        ) { Text("Back to $place", Type.time, color = color, maxLines = 1) }
+        ) { Text("Back to $place", Type.time, color = colors.onField, maxLines = 1) }
     }
 }
 
 @Composable
-private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: Color, modifier: Modifier) {
+private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: Color, track: Color, modifier: Modifier) {
     val clock by frameClock(moving, calm = true)
     val swell by animateFloatAsState(if (moving) 1f else 0f, tween(300), label = "wave")
     val grip by animateFloatAsState(if (held) 1f else 0f, tween(200), label = "thumb")
@@ -214,7 +217,7 @@ private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: C
         drawPath(line, color, style = stroke)
         if (x < end - 16) {
             drawLine(
-                Color.White.copy(alpha = 0.26f),
+                track,
                 Offset((x + 10) * unit, middle),
                 Offset((end - 4) * unit, middle),
                 4 * unit,

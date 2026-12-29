@@ -23,9 +23,31 @@ class PlayerLayoutTest {
     }
 
     @Test
+    fun `a picture of the cover stays clear of the icons and the title`() {
+        for ((width, height) in listOf(320f to 568f, 360f to 790f, 412f to 915f, 800f to 1280f, 800f to 360f)) {
+            val it = layout(width, height)
+            val picture = it.picture
+            assertEquals(picture.width, picture.height, 0.01f)
+            assertTrue("$width x $height: $picture", picture.width >= 90f && picture.top >= it.iconsTop + 47.9f && picture.left >= 0f)
+            if (it.sideBySide) assertTrue(picture.right < it.left) else assertTrue(picture.bottom < it.titleTop)
+        }
+    }
+
+    @Test
     fun `a phone on its side puts the cover beside the controls`() {
         assertTrue(layout(800f, 360f).sideBySide)
         assertFalse(layout(360f, 790f).sideBySide)
+    }
+
+    @Test
+    fun `on its side the names have their room, and nothing under them is cut off`() {
+        for ((width, height) in listOf(790f to 360f, 915f to 412f, 754f to 347f)) for (top in listOf(0f, 24f, 40f)) {
+            val it = playerLayout(width, height, topInset = top, bottomInset = 16f, fontScale = 1f)
+            val case = "$width x $height below $top"
+            assertTrue(case, it.scrubTop - it.titleTop >= 100f)
+            assertTrue(case, it.controlsTop - it.scrubTop >= 44f)
+            assertTrue(case, it.toolsTop + 48 <= height)
+        }
     }
 
     @Test

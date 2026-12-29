@@ -79,7 +79,7 @@ fun FullPlayer(
             alpha = part(motion.open, 0.08f, 0.45f)
         },
     ) {
-        TopIcons(motion, layout, colors.onField, sheet)
+        TopIcons(motion, layout, colors, sheet)
         Heading(now, motion, layout, colors.onField)
         val isUp by remember(motion) { derivedStateOf { motion.open == 1f } }
         val showsWords by remember(motion) { derivedStateOf { motion.reading > 0f || motion.stage == READING } }
@@ -91,7 +91,7 @@ fun FullPlayer(
             )
         }
         Scrubber(
-            now, head, speed, undoFrom, colors.onField, playback::jumpTo, playback::undoJump, isShown,
+            now, head, speed, undoFrom, colors, playback::jumpTo, playback::undoJump, isShown,
             Modifier.offset(layout.left.dp, layout.scrubTop.dp).width(layout.width.dp)
                 .graphicsLayer { if (!layout.sideBySide) hop(motion.reading, layout.readingScrubShift) },
         )
@@ -127,12 +127,15 @@ private fun GraphicsLayerScope.hop(reading: Float, shift: Float) {
 }
 
 @Composable
-private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, color: Color, sheet: SheetState) {
+private fun TopIcons(motion: PlayerMotion, layout: PlayerLayout, colors: BookColors, sheet: SheetState) {
+    val color = colors.onField
+    // Keeps the icons and the clock clear of the cover.
+    val shade = if (colors.dark) Color.Black.copy(alpha = 0.42f) else colors.field.copy(alpha = 0.8f)
     Box(
-        Modifier.fillMaxWidth().height((layout.iconsTop + 88).dp)
+        Modifier.fillMaxWidth().height((layout.iconsTop + if (colors.dark) 88f else ICONS_ROOM).dp)
             .graphicsLayer { alpha = (1 - motion.reading * 4).coerceAtLeast(0f) }
             .drawBehind {
-                drawRect(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent)), size = Size(size.width, size.height))
+                drawRect(Brush.verticalGradient(listOf(shade, shade.copy(alpha = 0f))), size = Size(size.width, size.height))
             },
     ) {
         if (motion.stage != READING) {
@@ -163,7 +166,7 @@ private fun Heading(now: NowPlaying, motion: PlayerMotion, layout: PlayerLayout,
     // The words shrink on the way to read along, so more of them fit. Only the title has the close button beside it.
     fun edge(size: Float, spare: Float) = lerp(layout.width, (layout.left * 2 + layout.width - READING_TITLE_LEFT - spare) / size, reading())
     Column(
-        Modifier.offset(layout.left.dp, layout.titleTop.dp).width(layout.width.dp).graphicsLayer {
+        Modifier.offset(layout.left.dp, layout.titleTop.dp).width((layout.width - layout.besideTitle).dp).graphicsLayer {
             if (layout.sideBySide) return@graphicsLayer
             translationX = motion.reading * (READING_TITLE_LEFT - layout.left) * density
             translationY = motion.reading * (layout.readingTitleTop - layout.titleTop) * density

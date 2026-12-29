@@ -123,7 +123,7 @@ fun Lines(
         val isAbove by remember(shown) { derivedStateOf { current < list.firstVisibleItemIndex } }
         AnimatedVisibility(following.browsing, Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = BACK_ABOVE.dp), fadeIn(tween(160)), fadeOut(tween(160))) {
             IconButton(
-                R.drawable.ic_chevron_down, "Back to the voice", colors.deep, following::goBack,
+                R.drawable.ic_chevron_down, "Back to the voice", colors.onLight, following::goBack,
                 Modifier.background(colors.light, CircleShape).rotate(if (isAbove) 180f else 0f), iconSize = 22.dp,
             )
         }

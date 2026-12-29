@@ -81,6 +81,7 @@ fun NowPlayingScreen(
     }
     val onDark = LocalPageColors.current.dark
     val small = remember(colors, onDark) { colors.docked(onDark) }
+    val full = remember(colors, onDark) { colors.player(onDark) }
     val showsMini by remember { derivedStateOf { motion.open < 0.25f } }
 
     Box(Modifier.fillMaxSize()) {
@@ -100,10 +101,11 @@ fun NowPlayingScreen(
                 .drawBehind {
                     // See-through only over the dock's glass. Past its edge the page isn't blurred.
                     val solid = minOf(1f, DOCKED_SOLID + motion.open * 5.6f)
-                    // It deepens while the small player's words leave, before the big one's arrive.
-                    val field = lerp(small.field, colors.field, part(motion.open, 0f, 0.2f))
+                    // On a dark page it deepens while the small player's words leave, before the big one's arrive. On a
+                    // light one the two are nearly the same, and change all the way.
+                    val field = lerp(small.field, full.field, part(motion.open, 0f, if (onDark) 0.2f else 1f))
                     val top = field.copy(alpha = solid)
-                    val bottom = lerp(field, colors.deep, motion.open).copy(alpha = solid)
+                    val bottom = lerp(field, full.deep, motion.open).copy(alpha = solid)
                     drawRect(Brush.verticalGradient(0.45f to top, 1f to bottom))
                 }
                 .draggable(
@@ -114,11 +116,11 @@ fun NowPlayingScreen(
                     onDragStopped = { if (motion.release(it)) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate) },
                 ),
         ) {
-            PlayerCover(now.book, motion, layout, docked)
+            PlayerCover(now.book, motion, layout, onDark, docked)
             if (showsMini) MiniPlayer(now, playback, small, docked, shrunk, motion)
             if (showsFull || fullIsBuilt) {
                 Box(Modifier.placedWhile { showsFull }) {
-                    FullPlayer(now, readAlong, playback, head, motion, layout, colors, docked, sheet)
+                    FullPlayer(now, readAlong, playback, head, motion, layout, full, docked, sheet)
                 }
             }
         }

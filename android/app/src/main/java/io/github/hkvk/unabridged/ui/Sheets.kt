@@ -8,7 +8,7 @@ import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.theme.LocalPageColors
-import io.github.hkvk.unabridged.ui.kit.rememberBookColors
+import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PlayHead
 import io.github.hkvk.unabridged.ui.player.READING
@@ -50,7 +50,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         Sheet.Finished -> return Finished(app, stage, actions)
         Sheet.AllBookmarks -> {
-            val colors = if (now != null && stage.player.stage != DOCKED) rememberBookColors(now.book).forSheet() else pageColors
+            val colors = if (now != null && stage.player.stage != DOCKED) rememberPlayerColors(now.book).forSheet() else pageColors
             return Bookmarks(app, stage, null, colors, actions)
         }
         // From the settings it is about no book in particular.
@@ -60,7 +60,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             return QualitySheet(state, quality, pageColors, app.downloadChoices::setQuality)
         }
         Sheet.Question -> {
-            val colors = if (now != null && stage.player.stage != DOCKED && !stage.settings.isOpen) rememberBookColors(now.book).forSheet() else pageColors
+            val colors = if (now != null && stage.player.stage != DOCKED && !stage.settings.isOpen) rememberPlayerColors(now.book).forSheet() else pageColors
             return QuestionSheet(state, state.question ?: return, colors)
         }
         Sheet.Support -> return SupportSheet(state, pageColors)
@@ -77,7 +77,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         else -> Unit
     }
     val playing = now ?: return
-    val colors = rememberBookColors(playing.book).forSheet()
+    val colors = rememberPlayerColors(playing.book).forSheet()
     val playback = app.playback
     when (state.sheet) {
         Sheet.Chapters -> {

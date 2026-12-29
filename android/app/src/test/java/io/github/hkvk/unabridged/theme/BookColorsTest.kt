@@ -44,6 +44,13 @@ class BookColorsTest {
                 assertTrue("$card", contrast(card.button, surface) >= 3f)
             }
             assertTrue("$card", contrast(card.onButton, card.button) >= 4.5f)
+            val player = book.player(onDark = false)
+            for (surface in listOf(player.field, player.deep, player.panel)) {
+                assertTrue("$player", contrast(player.onField.copy(alpha = 0.8f).compositeOver(surface), surface) >= 4.5f)
+                assertTrue("$player", contrast(player.glow, surface) >= 4.5f)
+                assertTrue("$player", contrast(player.wave, surface) >= 3f)
+            }
+            assertTrue("$player", contrast(player.onLight, player.light) >= 4.5f)
         }
     }
 
@@ -51,8 +58,8 @@ class BookColorsTest {
     fun `cards and the docked player are all pale on a light page and all dark on a dark one`() {
         for (cover in listOf(0xFFFDC72E, 0xFF000000, 0xFF101830, 0xFFFFFFFF, 0xFFB4452F)) {
             val book = BookColors.from(Color(cover))
-            for (field in listOf(book.card(onDark = false).field, book.docked(false).field)) assertTrue(field.toOklch().lightness > 0.8f)
-            for (field in listOf(book.card(onDark = true).field, book.docked(true).field)) assertTrue(field.toOklch().lightness < 0.4f)
+            for (field in listOf(book.card(onDark = false).field, book.docked(false).field, book.player(false).field, book.player(false).panel)) assertTrue(field.toOklch().lightness > 0.8f)
+            for (field in listOf(book.card(onDark = true).field, book.docked(true).field, book.player(true).field)) assertTrue(field.toOklch().lightness < 0.4f)
         }
     }
 

@@ -42,7 +42,7 @@ class ButtonColors(val solid: Color, val onSolid: Color, val fill: Color, val on
 
 fun PageColors.forButtons() = ButtonColors(solid, onSolid, fill, ink)
 
-fun BookColors.forButtons() = ButtonColors(light, deep, Color.White.copy(alpha = 0.1f), onField)
+fun BookColors.forButtons() = ButtonColors(light, onLight, fill, onField)
 
 /** The shape of every button with a background. */
 fun Modifier.pill(color: Color) = background(color, CircleShape).heightIn(min = BUTTON_HEIGHT)
