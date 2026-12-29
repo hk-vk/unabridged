@@ -12,7 +12,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private const val SEND_EVERY_MS = 30_000L
+/** Let cellular/Wi-Fi radios sleep during continuous playback; pause, seek and stop still sync immediately. */
+private const val SEND_EVERY_MS = 2 * 60_000L
 
 /**
  * Keeps one account's places the same here and on Audible. A place is on the

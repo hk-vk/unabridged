@@ -110,15 +110,15 @@ class KeepAheadTest {
     }
 
     @Test
-    fun `fills in the chapter up to the listener once there is enough ahead`() {
+    fun `fills in recent earlier chapter text up to the listener once there is enough ahead`() {
         chapterStarts = listOf(0, 400_000, 900_000)
         placeMs = 600_000
         following {
             advanceTimeBy(6_000)
             assertTrue("what comes next goes first", stream.asked.all { it.first >= 594_000 })
             advanceTimeBy(60_000)
-            assertEquals(stream.furthestMs, text.heardUntil(400_000))
-            assertTrue("other chapters are left alone", stream.kept.all { it >= 400_000 })
+            assertEquals(stream.furthestMs, text.heardUntil(480_000))
+            assertTrue("backfill stops at the 2-minute window behind the listener", stream.kept.all { it >= 480_000 })
             assertEquals(stream.kept.size * 1_000L, stream.fetchedMs)
         }
     }
@@ -136,7 +136,7 @@ class KeepAheadTest {
             }
             return took
         }
-        val straight = timeFor(Ahead.Charging)
+        val straight = timeFor(Ahead(wantedMs = 15 * 60_000L, refillBelowMs = 5 * 60_000L, paced = false))
         folder.root.listFiles()!!.forEach { it.deleteRecursively() }
         stream.kept.clear()
         latest = null

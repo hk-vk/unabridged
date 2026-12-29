@@ -60,7 +60,9 @@ pub(crate) fn attempt(server: &MockServer) -> SignIn {
 
 pub(crate) async fn sign_in(server: &MockServer, vault: Arc<MemoryVault>) -> Arc<Account> {
     let attempt = attempt(server);
-    let key = fixture("test_rsa_key.pem").replace('\n', "\\n");
+    let key = fixture("test_rsa_key.pem")
+        .replace("\r\n", "\n")
+        .replace('\n', "\\n");
     let answer = fixture("register_response.json").replace("PRIVATE_KEY_PLACEHOLDER", &key);
     Mock::given(path("/auth/register"))
         .respond_with(ResponseTemplate::new(200).set_body_string(answer))

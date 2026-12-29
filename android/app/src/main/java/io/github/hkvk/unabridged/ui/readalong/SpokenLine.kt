@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.readalong.LinesAhead
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.theme.BookColors
+import io.github.hkvk.unabridged.ui.kit.calmScreen
 import io.github.hkvk.unabridged.ui.kit.lerp
 import kotlin.math.roundToInt
 
@@ -86,6 +87,7 @@ fun SpokenLine(
         BasicText(
             line.text,
             Modifier.fillMaxWidth()
+                .calmScreen()
                 .graphicsLayer {
                     alpha = light * lerp(textUnder(veil), 1f, shown)
                     renderEffect = if (veil == LinesAhead.Blurred && shown < 1 && BLURS) {

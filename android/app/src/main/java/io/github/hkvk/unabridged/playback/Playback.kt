@@ -39,7 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 const val SKIP_MS = 30_000L
-private const val SAVE_EVERY_MS = 10_000L
+private const val SAVE_EVERY_MS = 30_000L
 /** Flush an active listening stats segment at least this often so long sessions aren't lost on process death. */
 private const val STATS_FLUSH_EVERY_MS = 5 * 60_000L
 

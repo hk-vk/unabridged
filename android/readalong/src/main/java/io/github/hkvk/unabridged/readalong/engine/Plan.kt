@@ -21,7 +21,7 @@ internal data class Ahead(val wantedMs: Long, val refillBelowMs: Long, val paced
     companion object {
         /** Work comes in shorter bursts on battery so the phone stays cool while keeping plenty of text ahead. */
         val OnBattery = Ahead(wantedMs = 5 * 60_000L, refillBelowMs = 2 * 60_000L, paced = true)
-        val Charging = Ahead(wantedMs = 30 * 60_000L, refillBelowMs = 10 * 60_000L, paced = false)
+        val Charging = Ahead(wantedMs = 15 * 60_000L, refillBelowMs = 5 * 60_000L, paced = true)
 
         /** Where data costs money, hardly more is fetched than the player fetches for itself. */
         val OnMeteredData = Ahead(wantedMs = 2 * 60_000L, refillBelowMs = 60_000L, paced = true)

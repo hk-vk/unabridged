@@ -66,13 +66,13 @@ class PlaceSyncTest {
     }
 
     @Test
-    fun `while listening a place goes out every half a minute`() {
+    fun `while listening a place goes out every two minutes`() {
         val places = start()
-        for (second in 0L..60L step 5) {
+        for (second in 0L..240L step 15) {
             time = second * 1_000
             places.heard(BOOK, time, now = false)
         }
-        assertEquals(listOf(0L, 30_000L, 60_000L), sent)
+        assertEquals(listOf(0L, 120_000L, 240_000L), sent)
     }
 
     @Test

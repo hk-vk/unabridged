@@ -23,6 +23,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.theme.DockedColors
@@ -77,8 +80,9 @@ fun MiniPlayer(
                 maxLines = 1,
             )
         }
+        val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
         val showsBars by remember(motion) { derivedStateOf { motion.open < 0.14f && shrinks() < 0.25f } }
-        val barsPlaying = now.playing && !now.loading && showsBars
+        val barsPlaying = now.playing && !now.loading && showsBars && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
         DisposableEffect(playback, barsPlaying) {
             playback.levels.active = barsPlaying
             onDispose { playback.levels.active = false }

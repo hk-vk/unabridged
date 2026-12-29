@@ -13,7 +13,7 @@ class NextLookDelayTest {
             sinceSaveMs = 0L,
             sinceStatsFlushMs = 0L,
         )
-        assertEquals(10_000L, delay)
+        assertEquals(30_000L, delay)
     }
 
     @Test
@@ -49,7 +49,7 @@ class NextLookDelayTest {
             sinceSaveMs = 0L,
             sinceStatsFlushMs = 0L,
         )
-        assertEquals(10_000L, delay)
+        assertEquals(30_000L, delay)
     }
 
     @Test
