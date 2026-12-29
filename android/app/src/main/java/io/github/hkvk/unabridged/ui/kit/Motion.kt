@@ -132,10 +132,10 @@ fun frameClock(running: Boolean, calm: Boolean = false): State<Float> {
     return seconds
 }
 
-/** For what moves by [calmFrame], so it doesn't hold the screen at 120 frames a second. 60 still has a frame near each step. */
-fun Modifier.calmScreen(): Modifier = preferredFrameRate(60f)
+/** For what moves by [calmFrame], so it doesn't hold an LTPO screen at 120 Hz. */
+fun Modifier.calmScreen(): Modifier = preferredFrameRate(30f)
 
-private const val CALM_STEP_NS = 1_000_000_000L / 30
+private const val CALM_STEP_NS = 1_000_000_000L / 20
 
 /**
  * The frame to draw next for what moves all the while a book plays, after the one at [lastNs]. A phone may show 120

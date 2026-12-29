@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -23,6 +24,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun WhatsNewPage(assets: AssetManager, onBack: () -> Unit, onFeedback: () -> Unit, inside: PaddingValues) {
+    val context = LocalContext.current
     val release by produceState<Release?>(null) { value = withContext(Dispatchers.IO) { readWhatsNew(assets) } }
     val soft = LocalPageColors.current.soft
     LazyColumn(Modifier.widthIn(max = 560.dp).fillMaxSize(), contentPadding = inside) {
@@ -35,6 +37,11 @@ fun WhatsNewPage(assets: AssetManager, onBack: () -> Unit, onFeedback: () -> Uni
                 Text(change.body, Type.body, color = soft)
             }
         }
-        item { SettingsGroup(null, listOf({ SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) })) }
+        item {
+            SettingsGroup(null, listOf(
+                { SettingsRow(R.drawable.ic_explore, "Full changelog", "unabridged.cc", onClick = { openInBrowser(context, "https://unabridged.cc/changelog#android") }) },
+                { SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) },
+            ))
+        }
     }
 }

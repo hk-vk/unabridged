@@ -44,6 +44,7 @@ import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Swap
 import io.github.hkvk.unabridged.ui.kit.animationsOn
+import io.github.hkvk.unabridged.ui.kit.calmScreen
 
 private const val GLIDE_MS = 800
 
@@ -94,7 +95,7 @@ fun Lines(
     }
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize().fadingEdges(colors.panel),
+            Modifier.fillMaxSize().calmScreen().fadingEdges(colors.panel),
             list,
             PaddingValues(side, height * look.place.share, side, height),
             userScrollEnabled = canScroll,

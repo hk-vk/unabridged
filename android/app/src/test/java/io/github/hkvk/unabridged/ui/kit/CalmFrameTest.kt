@@ -13,7 +13,7 @@ class CalmFrameTest {
     }
 
     @Test
-    fun `draws about 30 frames a second on any screen`() {
+    fun `draws about 20 frames a second on any screen`() {
         for (rate in listOf(60, 90, 120)) {
             val frame = 1_000_000_000L / rate
             var at = 5_000_000_000L
@@ -23,7 +23,7 @@ class CalmFrameTest {
                 at = (wakes + frame - 1) / frame * frame
                 drawn++
             }
-            assertEquals("at $rate", 300f, drawn.toFloat(), 30f)
+            assertEquals("at $rate", 200f, drawn.toFloat(), 25f)
         }
     }
 }

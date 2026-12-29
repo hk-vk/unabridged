@@ -187,6 +187,7 @@ fun AboutGroup(
     version: String,
     hasNews: Boolean,
     onWhatsNew: () -> Unit,
+    onWebsite: () -> Unit,
     onFeedback: () -> Unit,
     onSupport: () -> Unit,
     onLicences: () -> Unit,
@@ -195,6 +196,7 @@ fun AboutGroup(
 ) = SettingsGroup("About", listOf(
     { SettingsRow(R.drawable.ic_clock, "What’s new", version, note = if (hasNews) "Updated since you last looked" else null, onClick = onWhatsNew) },
     { UpdateRow(version, update, onUpdate) },
+    { SettingsRow(R.drawable.ic_explore, "Website", "unabridged.cc", onClick = onWebsite) },
     { SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) },
     { SettingsRow(R.drawable.ic_heart, "Support Unabridged", onClick = onSupport) },
     { SettingsRow(R.drawable.ic_chapters, "Licences", onClick = onLicences) },

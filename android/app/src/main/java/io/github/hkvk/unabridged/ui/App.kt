@@ -46,6 +46,7 @@ import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.SignIn
 import io.github.hkvk.unabridged.readalong.GettingReady
+import io.github.hkvk.unabridged.readalong.LineStyle
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.DarkPage
 import io.github.hkvk.unabridged.theme.LightPage
@@ -116,7 +117,10 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val playback = app.playback
     val now by playback.now.collectAsStateWithLifecycle()
     KeepScreenAwake(stage, playback)
-    val head = rememberPlayHead(playback) { stage.player.stage == READING || stage.player.reading > 0f }
+    val head = rememberPlayHead(playback) {
+        (stage.player.stage == READING || stage.player.reading > 0f) &&
+            app.readAlong.choices.look.value.style == LineStyle.WordByWord
+    }
     val query = stage.query
     val pages = rememberPagesState(stage.explore)
     val actions = rememberBookActions(app, stage)

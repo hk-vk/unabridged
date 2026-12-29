@@ -87,23 +87,26 @@ fun Scrubber(
     val onColor = colors.onField
     var dragged by remember { mutableStateOf<Float?>(null) }
     val current by rememberUpdatedState(now)
+    // Quantize to whole seconds so Read Along's 20fps PlayHead doesn't re-format strings or redraw a flat scrubber every frame.
+    val headSecondMs by remember { derivedStateOf { (head.positionMs / 1_000L) * 1_000L } }
     val fraction = { dragged ?: current.chapter.fractionAt(head.positionMs) }
+    val displayFraction = { dragged ?: current.chapter.fractionAt(if (animateWave) head.positionMs else headSecondMs) }
     val jump by rememberUpdatedState { to: Float -> onJump(now.chapter.startMs + (now.chapter.lengthMs * to).toLong()) }
-    val passed by remember(now) { derivedStateOf { clockTime((fraction() * now.chapter.lengthMs).toLong()) } }
-    val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - fraction()) * now.chapter.lengthMs / speed).toLong()) } }
+    val passed by remember(now) { derivedStateOf { clockTime(((dragged ?: now.chapter.fractionAt(headSecondMs)) * now.chapter.lengthMs).toLong()) } }
+    val left by remember(now, speed) { derivedStateOf { "-" + clockTime(((1 - (dragged ?: now.chapter.fractionAt(headSecondMs))) * now.chapter.lengthMs / speed).toLong()) } }
     val movedBy by remember(now) {
         derivedStateOf {
-            dragged?.let { ((it - now.chapter.fractionAt(head.positionMs)) * now.chapter.lengthMs).toLong() / 1000 }
+            dragged?.let { ((it - now.chapter.fractionAt(headSecondMs)) * now.chapter.lengthMs).toLong() / 1000 }
         }
     }
     val semanticsFraction by remember(now) {
-        derivedStateOf { ((current.chapter.fractionAt(head.positionMs) * 200f).toInt() / 200f) }
+        derivedStateOf { ((current.chapter.fractionAt(headSecondMs) * 200f).toInt() / 200f) }
     }
 
     Column(modifier) {
         val length = now.chapter.lengthMs
         Wave(
-            fraction,
+            displayFraction,
             moving = animateWave && now.playing && dragged == null,
             held = dragged != null,
             color = colors.wave,
@@ -222,7 +225,7 @@ private fun Wave(fraction: () -> Float, moving: Boolean, held: Boolean, color: C
                 // Flat at both ends, so the wave meets the start and the thumb cleanly.
                 val height = minOf(1f, (at - 4) / 18, (x - 7 - at) / 18).coerceAtLeast(0f)
                 line.lineTo(at * unit, middle + sin(at / 6.2f - clock * 3.2f) * 4.2f * swell * height * unit)
-                at += 2
+                at += 4
             }
             drawPath(line, color, style = stroke)
         } else if (x > 11f) {

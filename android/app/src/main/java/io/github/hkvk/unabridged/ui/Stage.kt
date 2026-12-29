@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.playback.Playback
-import io.github.hkvk.unabridged.playback.Sleep
 import io.github.hkvk.unabridged.ui.bookpage.BookPageMotion
 import io.github.hkvk.unabridged.ui.dock.DockMotion
 import io.github.hkvk.unabridged.ui.dock.Tab
@@ -81,27 +80,24 @@ fun SystemBars(dark: Boolean, stage: Stage) {
     }
 }
 
-/** Keeps the screen awake while Read Along is open and playing, unless covered, searching, or a sleep timer is set. */
+/** Keeps the screen awake while Read Along is open and playing (once a sleep timer pauses playback, this turns off too). */
 internal fun shouldKeepScreenAwake(
     stage: Int,
     searching: Boolean,
     covered: Boolean,
     playing: Boolean,
-    sleep: Sleep,
-): Boolean = stage == READING && !searching && !covered && playing && sleep == Sleep.Off
+): Boolean = stage == READING && !searching && !covered && playing
 
 /** Sets WindowManager's FLAG_KEEP_SCREEN_ON directly so Android keeps the screen awake immediately without waiting for a View layout pass. */
 @Composable
 fun KeepScreenAwake(stage: Stage, playback: Playback) {
     val window = LocalActivity.current?.window ?: return
     val now by playback.now.collectAsStateWithLifecycle()
-    val sleep by playback.sleep.state.collectAsStateWithLifecycle()
     val awake = shouldKeepScreenAwake(
         stage = stage.player.stage,
         searching = stage.player.searching,
         covered = stage.settings.isOpen || stage.sheet.isUp,
         playing = now?.playing == true,
-        sleep = sleep,
     )
     DisposableEffect(window, awake) {
         if (awake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -181,6 +181,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                     app.settings.newsSeen()
                     motion.open(SettingsScreen.WhatsNew)
                 },
+                onWebsite = { openInBrowser(context, "https://unabridged.cc") },
                 onFeedback = { motion.open(SettingsScreen.Feedback) },
                 onSupport = { sheet.show(Sheet.Support) },
                 onLicences = { motion.open(SettingsScreen.Licences) },

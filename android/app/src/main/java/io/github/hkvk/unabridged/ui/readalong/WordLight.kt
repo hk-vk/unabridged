@@ -46,38 +46,71 @@ class WordLight(private val line: TimedLine) {
 
 /** Draws a line whose letters are lit up to [edge], with the newest of them in [glow]. */
 fun DrawScope.drawLit(layout: TextLayoutResult, edge: Float, lit: Color, glow: Color, unlit: Color) {
+    val rows = layout.lineCount
+    if (rows == 0) return
+    val glowStart = edge - GLOW_BEHIND
+    val glowEnd = edge + GLOW_AHEAD
+    // Fast-path: all rows fully lit or fully unlit in a single drawText call.
+    if (layout.getLineEnd(rows - 1, visibleEnd = true) <= glowStart) {
+        drawText(layout, color = lit, topLeft = Offset.Zero)
+        return
+    }
+    if (layout.getLineStart(0) >= glowEnd) {
+        drawText(layout, color = unlit, topLeft = Offset.Zero)
+        return
+    }
     fun colorAt(letter: Float): Color {
         val past = letter - edge
         return if (past < 0) lerp(glow, lit, (-past / GLOW_BEHIND).coerceAtMost(1f)) else lerp(glow, unlit, (past / GLOW_AHEAD).coerceAtMost(1f))
     }
-    val glowStart = edge - GLOW_BEHIND
-    val glowEnd = edge + GLOW_AHEAD
-    for (row in 0 until layout.lineCount) {
+    var firstGlow = rows
+    var lastGlow = -1
+    for (row in 0 until rows) {
         val from = layout.getLineStart(row)
         val to = layout.getLineEnd(row, visibleEnd = true)
-        val left = layout.getLineLeft(row)
-        val width = layout.getLineRight(row) - left
-        if (width <= 0) continue
-        val top = layout.getLineTop(row)
-        val bottom = layout.getLineBottom(row)
-        clipRect(left = -size.width, right = size.width * 2, top = top, bottom = bottom) {
-            when {
-                to <= glowStart -> drawText(layout, color = lit, topLeft = Offset.Zero)
-                from >= glowEnd -> drawText(layout, color = unlit, topLeft = Offset.Zero)
-                else -> {
-                    val f = from.toFloat()
-                    val t = to.toFloat()
-                    fun stop(letter: Float): Pair<Float, Color> {
-                        val at = letter.coerceIn(f, t)
-                        return ((layout.xOf(at, to) - left) / width).coerceIn(0f, 1f) to colorAt(at)
-                    }
-                    val brush = Brush.horizontalGradient(
-                        stop(f), stop(glowStart), stop(edge), stop(glowEnd), stop(t),
-                        startX = left, endX = left + width,
-                    )
-                    drawText(layout, brush, Offset.Zero)
+        if (to > glowStart && from < glowEnd) {
+            if (firstGlow == rows) firstGlow = row
+            lastGlow = row
+        }
+    }
+    // Batch all fully-lit rows above the glow into one drawText call.
+    if (firstGlow > 0) {
+        val litBottom = layout.getLineBottom(firstGlow - 1)
+        clipRect(left = -size.width, right = size.width * 2, top = 0f, bottom = litBottom) {
+            drawText(layout, color = lit, topLeft = Offset.Zero)
+        }
+    }
+    // Draw only the 1–2 rows intersecting the glow band with a horizontal gradient.
+    if (lastGlow >= firstGlow) {
+        for (row in firstGlow..lastGlow) {
+            val from = layout.getLineStart(row)
+            val to = layout.getLineEnd(row, visibleEnd = true)
+            val left = layout.getLineLeft(row)
+            val width = layout.getLineRight(row) - left
+            if (width <= 0f) continue
+            val top = layout.getLineTop(row)
+            val bottom = layout.getLineBottom(row)
+            clipRect(left = -size.width, right = size.width * 2, top = top, bottom = bottom) {
+                val f = from.toFloat()
+                val t = to.toFloat()
+                fun stop(letter: Float): Pair<Float, Color> {
+                    val at = letter.coerceIn(f, t)
+                    return ((layout.xOf(at, to) - left) / width).coerceIn(0f, 1f) to colorAt(at)
                 }
+                val brush = Brush.horizontalGradient(
+                    stop(f), stop(glowStart), stop(edge), stop(glowEnd), stop(t),
+                    startX = left, endX = left + width,
+                )
+                drawText(layout, brush, Offset.Zero)
             }
+        }
+    }
+    // Batch all fully-unlit rows below the glow into one drawText call.
+    val firstUnlit = if (lastGlow >= 0) lastGlow + 1 else firstGlow
+    if (firstUnlit < rows) {
+        val unlitTop = layout.getLineTop(firstUnlit)
+        clipRect(left = -size.width, right = size.width * 2, top = unlitTop, bottom = size.height) {
+            drawText(layout, color = unlit, topLeft = Offset.Zero)
         }
     }
 }

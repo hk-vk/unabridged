@@ -79,7 +79,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }
-        item { AboutGroup("0.1.0", true, {}, {}, {}, {}) }
+        item { AboutGroup("0.1.0", true, {}, {}, {}, {}, {}) }
     }
 }
 

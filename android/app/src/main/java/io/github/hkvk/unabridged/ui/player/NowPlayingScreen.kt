@@ -95,8 +95,9 @@ fun NowPlayingScreen(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    clip = true
-                    shape = Window(docked().inPx(density), motion.open, density)
+                    val clipped = motion.open < 1f
+                    clip = clipped
+                    if (clipped) shape = Window(docked().inPx(density), motion.open, density)
                 }
                 .drawBehind {
                     // See-through only over the dock's glass. Past its edge the page isn't blurred.
