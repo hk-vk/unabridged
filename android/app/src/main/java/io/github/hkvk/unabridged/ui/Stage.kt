@@ -1,15 +1,18 @@
 package io.github.hkvk.unabridged.ui
 
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.hkvk.unabridged.playback.Playback
+import io.github.hkvk.unabridged.playback.Sleep
 import io.github.hkvk.unabridged.ui.bookpage.BookPageMotion
 import io.github.hkvk.unabridged.ui.dock.DockMotion
 import io.github.hkvk.unabridged.ui.dock.Tab
@@ -18,6 +21,7 @@ import io.github.hkvk.unabridged.ui.kit.FollowBack
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.player.PLAYER
 import io.github.hkvk.unabridged.ui.player.PlayerMotion
+import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.settings.SettingsMotion
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import kotlinx.coroutines.CoroutineScope
@@ -58,17 +62,42 @@ fun BackSteps(stage: Stage) {
     FollowBack(stage.sheet.isUp, stage.sheet::leanBack, { stage.sheet.hide() }, stage.sheet::stay)
 }
 
-/** Dark icons on a light page, light ones on a dark page or over the player. */
+/** Dark icons on a light page, and light ones on a dark page. The player follows the page. */
 @Composable
-fun SystemBars(dark: Boolean, stage: Stage) {
+fun SystemBars(dark: Boolean) {
     val window = LocalActivity.current?.window ?: return
-    val overPlayer by remember(stage) { derivedStateOf { stage.player.open > 0.95f && !stage.settings.isOpen } }
-    // Read out here: a read inside the effect wouldn't run it again when the player opens.
-    val darkIcons = !dark && !overPlayer
     SideEffect {
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = darkIcons
-            isAppearanceLightNavigationBars = darkIcons
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
         }
+    }
+}
+
+/** Keeps the screen awake while Read Along is open and playing, unless covered, searching, or a sleep timer is set. */
+internal fun shouldKeepScreenAwake(
+    stage: Int,
+    searching: Boolean,
+    covered: Boolean,
+    playing: Boolean,
+    sleep: Sleep,
+): Boolean = stage == READING && !searching && !covered && playing && sleep == Sleep.Off
+
+/** Sets WindowManager's FLAG_KEEP_SCREEN_ON directly so Android keeps the screen awake immediately without waiting for a View layout pass. */
+@Composable
+fun KeepScreenAwake(stage: Stage, playback: Playback) {
+    val window = LocalActivity.current?.window ?: return
+    val now by playback.now.collectAsStateWithLifecycle()
+    val sleep by playback.sleep.state.collectAsStateWithLifecycle()
+    val awake = shouldKeepScreenAwake(
+        stage = stage.player.stage,
+        searching = stage.player.searching,
+        covered = stage.settings.isOpen || stage.sheet.isUp,
+        playing = now?.playing == true,
+        sleep = sleep,
+    )
+    DisposableEffect(window, awake) {
+        if (awake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { if (awake) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 }

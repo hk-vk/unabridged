@@ -107,7 +107,7 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
         LocalPlainSurfaces provides rememberPlainSurfaces(),
     ) {
         Screen(app, stage)
-        SystemBars(dark, stage)
+        SystemBars(dark)
     }
 }
 
@@ -115,6 +115,7 @@ fun App(app: UnabridgedApp, playerRequests: StateFlow<Int>) {
 private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val playback = app.playback
     val now by playback.now.collectAsStateWithLifecycle()
+    KeepScreenAwake(stage, playback)
     val head = rememberPlayHead(playback) { stage.player.stage == READING || stage.player.reading > 0f }
     val query = stage.query
     val pages = rememberPagesState(stage.explore)
