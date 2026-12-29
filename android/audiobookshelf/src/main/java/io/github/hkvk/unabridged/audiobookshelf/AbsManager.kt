@@ -6,7 +6,6 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsClient
-import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsError
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsException
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsPlaySession
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsServerStatus

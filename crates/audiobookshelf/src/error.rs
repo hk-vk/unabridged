@@ -25,12 +25,12 @@ pub enum AbsError {
     #[error("that address didn't answer like an Audiobookshelf server")]
     NotAudiobookshelf,
     /// The server returned an unexpected HTTP status.
-    #[error("server returned {status}: {message}")]
+    #[error("server returned {status}: {detail}")]
     Http {
         /// HTTP status code.
         status: u16,
         /// Short body or reason phrase.
-        message: String,
+        detail: String,
     },
     /// The configured server address is not a valid HTTP(S) URL.
     #[error("{reason}")]

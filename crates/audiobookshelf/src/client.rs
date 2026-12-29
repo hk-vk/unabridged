@@ -791,7 +791,7 @@ async fn read_http_error(response: Response) -> AbsError {
     let short = message.chars().take(200).collect::<String>();
     AbsError::Http {
         status,
-        message: short,
+        detail: short,
     }
 }
 
