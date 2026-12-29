@@ -537,7 +537,6 @@ impl Shell {
             .border_r_1()
             .border_color(theme.colors.hairline)
             .bg(theme.colors.sidebar)
-            .children(switcher)
             .when_some(explore_item, |sidebar, item| {
                 sidebar.child(item).child(div().h(px(24.)))
             })
@@ -554,6 +553,7 @@ impl Shell {
             .child(div().flex_1())
             .children(whats_new)
             .children(update)
+            .children(switcher)
             .child(settings_item)
             .child(div().h(px(18.)))
             .into_any_element()
@@ -915,11 +915,13 @@ impl Shell {
 
         Some(
             div()
-                .mb(px(14.))
+                .mt(px(8.))
+                .mb(px(6.))
                 .flex()
                 .flex_col()
-                .child(button)
+                .gap(px(4.))
                 .children(menu)
+                .child(button)
                 .into_any_element(),
         )
     }
