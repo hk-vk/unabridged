@@ -246,7 +246,9 @@ class BookActions(
 
     fun chooseView() = stage.sheet.show(Sheet.View)
 
-    fun showAllBooks() = app.settings.setLibraryView(app.settings.libraryView.value.copy(filter = Filter.All))
+    fun showAllBooks() = app.settings.setLibraryView(app.settings.libraryView.value.clearFilters())
+
+    fun removeFilter(filter: Filter) = app.settings.setLibraryView(app.settings.libraryView.value.without(filter))
 
     fun openSettings() = stage.settings.open()
 

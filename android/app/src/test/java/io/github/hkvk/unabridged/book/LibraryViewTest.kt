@@ -181,4 +181,49 @@ class LibraryViewTest {
         assertEquals(1, Shelf(mixed).fromSource(BookSource.Local).books.size)
         assertEquals(3, Shelf(mixed).fromSource(null).books.size)
     }
+
+    @Test
+    fun `combining orthogonal filters intersects them and conflicting filters swap cleanly`() {
+        val cloudUnstarted = audibleBook("C1", "Cloud Unstarted")
+        val cloudInProgress = audibleBook("C2", "Cloud In Progress")
+        val downloadedUnstarted = audibleBook("D1", "Downloaded Unstarted")
+        val downloadedFinished = audibleBook("D2", "Downloaded Finished")
+        val localUnstarted = testBook.listed(null).copy(id = "local-unstarted", title = "Local Unstarted")
+
+        val mixed = listOf(
+            Listing(cloudUnstarted.id, cloudUnstarted.title, "A", "", 60 * MINUTE, 0, null, book = null, audible = cloudUnstarted),
+            Listing(cloudInProgress.id, cloudInProgress.title, "A", "", 60 * MINUTE, 0, Place(10 * MINUTE, updatedAt = 1), book = null, audible = cloudInProgress),
+            Listing(downloadedUnstarted.id, downloadedUnstarted.title, "A", "", 60 * MINUTE, 0, null, book = testBook.copy(id = downloadedUnstarted.id), audible = downloadedUnstarted, download = Download.Done(1000)),
+            Listing(downloadedFinished.id, downloadedFinished.title, "A", "", 60 * MINUTE, 0, Place(60 * MINUTE, updatedAt = 2, finished = true), book = testBook.copy(id = downloadedFinished.id), audible = downloadedFinished, download = Download.Done(1000)),
+            localUnstarted,
+        )
+
+        // HAR-150 example 1: On this phone + Not started
+        val onPhoneNotStarted = LibraryView().toggle(Filter.OnThisPhone).toggle(Filter.NotStarted)
+        assertEquals(listOf(Filter.NotStarted, Filter.OnThisPhone), onPhoneNotStarted.activeFilters)
+        assertEquals(
+            listOf(downloadedUnstarted.id, localUnstarted.id),
+            onPhoneNotStarted.of(mixed).map { it.id },
+        )
+
+        // HAR-150 example 2: Not downloaded + Not started (swaps OnThisPhone -> NotDownloaded)
+        val notDownloadedNotStarted = onPhoneNotStarted.toggle(Filter.NotDownloaded)
+        assertEquals(listOf(Filter.NotStarted, Filter.NotDownloaded), notDownloadedNotStarted.activeFilters)
+        assertEquals(
+            listOf(cloudUnstarted.id),
+            notDownloadedNotStarted.of(mixed).map { it.id },
+        )
+
+        // Toggling a progress filter swaps within Progress without dropping NotDownloaded
+        val notDownloadedInProgress = notDownloadedNotStarted.toggle(Filter.InProgress)
+        assertEquals(listOf(Filter.InProgress, Filter.NotDownloaded), notDownloadedInProgress.activeFilters)
+        assertEquals(
+            listOf(cloudInProgress.id),
+            notDownloadedInProgress.of(mixed).map { it.id },
+        )
+
+        // Toggling an active filter turns it off; clearFilters resets to unfiltered
+        assertEquals(listOf(Filter.NotDownloaded), notDownloadedInProgress.toggle(Filter.InProgress).activeFilters)
+        assertFalse(notDownloadedInProgress.clearFilters().isFiltered)
+    }
 }

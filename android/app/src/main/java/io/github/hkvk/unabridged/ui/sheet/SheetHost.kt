@@ -79,7 +79,14 @@ fun PageColors.forSheet() = SheetColors(raised, ink, fill, fill, solid, onSolid)
 private const val SPARE = 60
 
 @Composable
-fun SheetHost(state: SheetState, title: String, colors: SheetColors, note: String = "", content: @Composable ColumnScope.() -> Unit) {
+fun SheetHost(
+    state: SheetState,
+    title: String,
+    colors: SheetColors,
+    note: String = "",
+    headerEnd: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val density = LocalDensity.current
     val tallest = with(density) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.86f
     Box(Modifier.fillMaxSize(), Alignment.BottomCenter) {
@@ -121,12 +128,15 @@ fun SheetHost(state: SheetState, title: String, colors: SheetColors, note: Strin
         ) {
             Box(Modifier.align(Alignment.CenterHorizontally).size(34.dp, 4.dp).background(colors.text.copy(alpha = 0.4f), CircleShape))
             Row(
-                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 12.dp),
                 Arrangement.SpaceBetween,
-                Alignment.Bottom,
+                Alignment.CenterVertically,
             ) {
                 Text(title, Type.sheetTitle, Modifier.semantics { heading() }, colors.text)
-                if (note.isNotEmpty()) Text(note, Type.small.copy(fontFeatureSettings = "tnum"), color = colors.text.copy(alpha = 0.76f))
+                when {
+                    headerEnd != null -> headerEnd()
+                    note.isNotEmpty() -> Text(note, Type.small.copy(fontFeatureSettings = "tnum"), color = colors.text.copy(alpha = 0.76f))
+                }
             }
             content()
         }

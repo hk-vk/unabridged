@@ -49,12 +49,25 @@ class Settings(private val context: Context) {
 
     private val _libraryView = MutableStateFlow(
         LibraryView(
-            Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
-            Filter.entries.find { it.name == saved.getString("libraryFilter", null) } ?: Filter.All,
-            saved.getBoolean("libraryAsList", false),
+            sort = Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
+            filters = readSavedFilters(),
+            asList = saved.getBoolean("libraryAsList", false),
         ),
     )
     val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
+
+    private fun readSavedFilters(): Set<Filter> {
+        if (saved.contains("libraryFilters")) {
+            val raw = saved.getString("libraryFilters", "").orEmpty()
+            if (raw.isBlank()) return emptySet()
+            return raw.split(",")
+                .mapNotNull { name -> Filter.entries.find { it.name == name } }
+                .filter { it != Filter.All }
+                .toSet()
+        }
+        val legacy = Filter.entries.find { it.name == saved.getString("libraryFilter", null) }
+        return if (legacy != null && legacy != Filter.All) setOf(legacy) else emptySet()
+    }
 
     private val _sourceFilter = MutableStateFlow(
         saved.getString("sourceFilter", null)?.let { name -> BookSource.entries.find { it.name == name } },
@@ -113,7 +126,8 @@ class Settings(private val context: Context) {
         _libraryView.value = view
         saved.edit {
             putString("librarySort", view.sort.name)
-            putString("libraryFilter", view.filter.name)
+            putString("libraryFilters", view.activeFilters.joinToString(",") { it.name })
+            remove("libraryFilter")
             putBoolean("libraryAsList", view.asList)
         }
     }

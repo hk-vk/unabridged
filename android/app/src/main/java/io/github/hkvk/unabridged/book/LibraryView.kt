@@ -25,11 +25,12 @@ enum class Sort(val label: String) {
 
 enum class Filter(val label: String) {
     All("All books"),
+    NotStarted("Not started"),
     InProgress("In progress"),
     Finished("Finished"),
-    NotStarted("Not started"),
     Downloaded("Downloaded"),
     OnThisPhone("On this phone"),
+    NotDownloaded("Not downloaded"),
     YourFiles("Your files"),
     Podcasts("Podcasts");
 
@@ -39,22 +40,59 @@ enum class Filter(val label: String) {
         Finished -> book.finished
         NotStarted -> !book.inProgress && !book.finished
         Downloaded -> book.isDownloaded
+        NotDownloaded -> book.source != BookSource.Local && !book.onPhone
         OnThisPhone -> book.onPhone
         YourFiles -> book.source == BookSource.Local
         Podcasts -> book.audible?.podcast == true || book.absBook?.podcast == true
+    }
+
+    /** Whether [other] belongs to the same mutually exclusive filter group as this filter. */
+    internal fun conflictsWith(other: Filter): Boolean = when (this) {
+        All -> other != All
+        NotStarted, InProgress, Finished -> other == NotStarted || other == InProgress || other == Finished
+        Downloaded, OnThisPhone, NotDownloaded, YourFiles ->
+            other == Downloaded || other == OnThisPhone || other == NotDownloaded || other == YourFiles
+        Podcasts -> false
     }
 }
 
 /** A visual group of books in the library, with an optional heading (used for Series view). */
 data class LibrarySection(val title: String?, val books: List<Listing>)
 
-/** How the library shows its books. */
-data class LibraryView(val sort: Sort = Sort.Added, val filter: Filter = Filter.All, val asList: Boolean = false) {
-    fun of(books: List<Listing>): List<Listing> = sort.arrange(books.filter(filter::keeps))
+/** How the library shows its books. Multiple orthogonal [filters] can be combined (AND). */
+data class LibraryView(
+    val sort: Sort = Sort.Added,
+    val filters: Set<Filter> = emptySet(),
+    val asList: Boolean = false,
+) {
+    constructor(sort: Sort = Sort.Added, filter: Filter, asList: Boolean = false) :
+        this(sort, if (filter == Filter.All) emptySet() else setOf(filter), asList)
+
+    /** Active filters (excluding [Filter.All]), in display order. */
+    val activeFilters: List<Filter>
+        get() = Filter.entries.filter { it != Filter.All && it in filters }
+
+    val isFiltered: Boolean get() = activeFilters.isNotEmpty()
+
+    /** Toggles [filter]: clears it if active, or enables it while swapping out any conflicting filter. */
+    fun toggle(filter: Filter): LibraryView {
+        if (filter == Filter.All) return copy(filters = emptySet())
+        if (filter in filters) return copy(filters = filters - filter)
+        val kept = filters.filterNot { it == Filter.All || filter.conflictsWith(it) }.toSet()
+        return copy(filters = kept + filter)
+    }
+
+    fun without(filter: Filter): LibraryView = copy(filters = filters - filter)
+
+    fun clearFilters(): LibraryView = copy(filters = emptySet())
+
+    fun keeps(book: Listing): Boolean = activeFilters.all { it.keeps(book) }
+
+    fun of(books: List<Listing>): List<Listing> = sort.arrange(books.filter(::keeps))
 
     /** Groups books by series when [sort] is [Sort.Series], or returns a single unheaded section otherwise. */
     fun sections(books: List<Listing>): List<LibrarySection> {
-        val kept = books.filter(filter::keeps)
+        val kept = books.filter(::keeps)
         if (kept.isEmpty()) return emptyList()
         if (sort != Sort.Series) return listOf(LibrarySection(null, sort.arrange(kept)))
 

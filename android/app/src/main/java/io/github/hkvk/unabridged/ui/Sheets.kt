@@ -68,15 +68,22 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         Sheet.View -> {
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
-            val allBooks = app.shelf.value?.books.orEmpty()
-            val hasRemote = allBooks.any { it.source != BookSource.Local }
-            val hasLocal = allBooks.any { it.source == BookSource.Local }
-            val filters = remember(allBooks, view.filter) {
+            val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
+            val shelf by app.shelf.collectAsStateWithLifecycle()
+            val visibleBooks = remember(shelf, sourceFilter) {
+                shelf?.fromSource(sourceFilter)?.books.orEmpty()
+            }
+            val hasRemote = visibleBooks.any { it.source != BookSource.Local }
+            val hasLocal = visibleBooks.any { it.source == BookSource.Local }
+            val filters = remember(visibleBooks, view.filters) {
                 Filter.entries.filter { filter ->
                     when (filter) {
-                        Filter.Podcasts -> filter == view.filter || allBooks.any(filter::keeps)
-                        Filter.Downloaded -> filter == view.filter || hasRemote
-                        Filter.OnThisPhone -> filter == view.filter || (hasLocal && hasRemote)
+                        Filter.All -> false
+                        Filter.Podcasts -> filter in view.filters || visibleBooks.any(filter::keeps)
+                        Filter.Downloaded -> filter in view.filters || (hasRemote && !hasLocal)
+                        Filter.OnThisPhone -> filter in view.filters || (hasRemote && hasLocal)
+                        Filter.NotDownloaded -> filter in view.filters || hasRemote
+                        Filter.YourFiles -> filter in view.filters || (hasRemote && hasLocal)
                         else -> true
                     }
                 }
