@@ -2,6 +2,14 @@
 
 What changed in each version of the Android app, in the form of the desktop app's CHANGELOG.md. The app shows the newest version's section.
 
+## 0.2.1
+
+- **Podcast episodes from Audible and Audiobookshelf.** Opening a podcast now lists its episodes, newest or oldest first. Stream or download individual episodes, and each one keeps its own place and finished mark.
+- **Episode controls in the player.** Step to the previous or next episode right from the player, jump between episodes from the list button, and pick up the next episode when one finishes.
+- **Continue listening for podcasts across devices.** In-progress episodes sync to Home across your phone and desktop, show your latest episode per show, and open the podcast page when tapped.
+- **Add free and Plus titles straight to your library.** Free and Audible Plus podcasts and audiobooks in Explore now offer **Add to library** directly instead of opening Amazon.
+- **Replies to your feedback.** What you send now stays in Settings, under Your feedback, marked Sent, Replied or Done. A dot shows when the developer has answered, and you can write back from there without an account or email.
+
 ## 0.2.0
 
 - **Audiobookshelf support.** Connect your self-hosted Audiobookshelf server (HTTPS, Tailscale or home Wi-Fi) from the welcome screen or Settings — with or without an Audible account.
