@@ -517,7 +517,8 @@ impl Shell {
         if let Some(active) = &self.player {
             active.player.pause();
             let prev_asin = active.asin.clone();
-            let prev_pos = (active.player.position().max(0.) * 1000.) as u64;
+            let prev_pos = (active.player.is_ready() && !active.player.failed())
+                .then(|| (active.player.position().max(0.) * 1000.) as u64);
             self.finish_listening_span(None);
             self.sync_position(cx);
             if crate::abs::is_abs(&prev_asin) {

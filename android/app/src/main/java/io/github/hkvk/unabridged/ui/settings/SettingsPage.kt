@@ -112,18 +112,19 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
             val all by app.conversations.all.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) { app.conversations.check(30.seconds) }
             YourFeedbackPage(all, motion::back, {
-                motion.conversation = it.code
-                motion.open(SettingsScreen.Conversation)
+                motion.open(SettingsScreen.Conversation, it.code)
             }, inside)
         }
         SettingsScreen.Conversation -> {
             val all by app.conversations.all.collectAsStateWithLifecycle()
-            val code = rememberSaveable { motion.conversation.orEmpty() }
+            val code = layer.conversationCode.orEmpty()
             val one = all.find { it.code == code }
-            // Also as answers arrive while it is being read.
-            LaunchedEffect(one?.answers) { one?.let { app.conversations.open(it.code) } }
-            if (one == null) LaunchedEffect(Unit) { motion.back() }
-            else ConversationPage(one, motion::back, { app.conversations.writeBack(one.code, it) }, inside)
+            // Also as answers arrive while it is being read (never while sliding out).
+            LaunchedEffect(one?.answers, layer.isOpen) {
+                if (layer.isOpen) one?.let { app.conversations.open(it.code) }
+            }
+            if (one == null) LaunchedEffect(code) { if (layer.isOpen) motion.back() }
+            else key(code) { ConversationPage(one, motion::back, { app.conversations.writeBack(one.code, it) }, inside) }
         }
         SettingsScreen.Licences -> Licences(app.assets, motion, inside)
     }

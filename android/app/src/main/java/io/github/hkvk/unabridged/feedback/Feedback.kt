@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,7 +69,7 @@ data class Answer(val id: Long, val at: String, val text: String) {
 
 /** Where the website says a conversation stands. */
 @Serializable
-data class Found(val code: String, val status: String, val answers: List<Answer>)
+data class Found(val code: String, val status: String, val answers: List<Answer> = emptyList())
 
 /** The website's side of feedback. Each conversation has a random code, the only way back to it. */
 interface FeedbackSite {
@@ -91,7 +92,7 @@ object Website : FeedbackSite {
     private data class Checked(val threads: List<Found>)
 
     // Once it was taken, an answer that can't be read is no reason to send it again.
-    override suspend fun send(feedback: Feedback) = post("", feedback.json()) { taken(it)?.code }
+    override suspend fun send(feedback: Feedback) = post("", feedback.json()) { taken(it)?.code?.takeIf { c -> c.isNotBlank() } }
 
     override suspend fun writeBack(code: String, message: String) = post(
         "/reply",
@@ -148,9 +149,13 @@ object Website : FeedbackSite {
 }
 
 private fun momentOf(date: String): Long? = try {
-    Instant.parse(date).toEpochMilli()
+    OffsetDateTime.parse(date).toInstant().toEpochMilli()
 } catch (_: DateTimeParseException) {
-    null
+    try {
+        Instant.parse(date).toEpochMilli()
+    } catch (_: DateTimeParseException) {
+        null
+    }
 }
 
 private const val TRY_LATER = "Feedback couldn’t be sent just now. Please try again later."

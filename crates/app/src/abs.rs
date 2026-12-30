@@ -595,14 +595,10 @@ pub fn sign_out() -> anyhow::Result<()> {
 
 /// Closes any open streaming session for `asin` with its final playback position.
 /// Returns `true` if an active streaming session was closed cleanly on the server.
-pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
+pub fn close_session(asin: &audible::Asin, position_ms: Option<u64>) -> bool {
     let Some(record) = find_record(asin) else {
         return false;
     };
-    update_record(asin, |book| {
-        book.position_ms = position_ms;
-        book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
-    });
     let (client, session) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         let session = guard.active_sessions.remove(&record.asin);
@@ -611,10 +607,17 @@ pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
     let (Some(client), Some(active)) = (client, session) else {
         return false;
     };
+    if let Some(pos) = position_ms {
+        update_record(asin, |book| {
+            book.position_ms = pos;
+            book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
+        });
+    }
+    let pos = position_ms.unwrap_or(record.position_ms);
     let elapsed_secs = active.last_sync_at.elapsed().as_secs().min(3600);
     let dur = record.duration_ms;
     matches!(
-        block_on(client.close_session(active.session_id, position_ms, elapsed_secs, dur)),
+        block_on(client.close_session(active.session_id, pos, elapsed_secs, dur)),
         Ok(Ok(()))
     )
 }
@@ -622,7 +625,7 @@ pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
 /// Closes all active streaming sessions (called on app quit).
 /// Returns `true` if `active_asin` had an active session that closed cleanly on the server.
 pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
-    let active_closed = active_asin.is_some_and(|(asin, pos_ms)| close_session(asin, pos_ms));
+    let active_closed = active_asin.is_some_and(|(asin, pos_ms)| close_session(asin, Some(pos_ms)));
     let (client, remaining) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         let active_map = std::mem::take(&mut guard.active_sessions);
@@ -3042,7 +3045,7 @@ mod tests {
         println!("BENCH_READ_ALONG_PREFETCH_M4B_180S: {ra_m4b_ms}ms");
         drop(s2);
         drop(s);
-        let _ = close_session(&m4b_asin, 0);
+        let _ = close_session(&m4b_asin, Some(0));
 
         // 6. Cold Read Along prefetch_time (180s window at 200m) on MP3
         if let Some(mp3) = single_mp3 {
@@ -3056,7 +3059,7 @@ mod tests {
             let ra_mp3_ms = tra.elapsed().as_millis();
             println!("BENCH_READ_ALONG_PREFETCH_MP3_180S: {ra_mp3_ms}ms");
             drop(sm);
-            let _ = close_session(&mp3_asin, 0);
+            let _ = close_session(&mp3_asin, Some(0));
         }
 
         // 7. Multi-file track switch (open track 0, pause 400ms as if playing, then open track 1)
@@ -3084,7 +3087,7 @@ mod tests {
             drop(st1);
             drop(st0);
             drop(ms);
-            let _ = close_session(&m_asin, 0);
+            let _ = close_session(&m_asin, Some(0));
         }
     }
 }

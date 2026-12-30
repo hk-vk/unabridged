@@ -40,16 +40,18 @@ impl Shell {
             let found = cx
                 .background_spawn(async move { feedback::check(&codes) })
                 .await;
-            let Ok(found) = found else { return };
-            let _ = this.update(cx, |this, cx| {
-                if this.conversations.apply(found, began) {
-                    // One that is being read is seen as it arrives.
-                    if let Some(code) = this.open_conversation() {
-                        this.conversations.mark_seen(&code);
+            let _ = this.update(cx, |this, cx| match found {
+                Ok(found) => {
+                    if this.conversations.apply(found, began) {
+                        // One that is being read is seen as it arrives.
+                        if let Some(code) = this.open_conversation() {
+                            this.conversations.mark_seen(&code);
+                        }
+                        this.save_conversations();
+                        cx.notify();
                     }
-                    this.save_conversations();
-                    cx.notify();
                 }
+                Err(_) => this.conversations.check_failed(began),
             });
         })
         .detach();

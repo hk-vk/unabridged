@@ -1,6 +1,5 @@
 package io.github.hkvk.unabridged.account
 
-import io.github.hkvk.unabridged.Settings
 import io.github.hkvk.unabridged.audible.Elsewhere
 import io.github.hkvk.unabridged.audiobookshelf.AbsBook
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
@@ -24,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -39,7 +37,6 @@ class AbsBooks(
     private val abs: AbsManager,
     private val covers: Covers,
     private val places: Places,
-    private val settings: Settings,
     private val scope: CoroutineScope,
 ) {
     private data class OpenSession(
@@ -109,21 +106,6 @@ class AbsBooks(
                 }
             }.collectLatest(::prepareDownloaded)
         }
-        scope.launch {
-            abs.books.map { it != null }.distinctUntilChanged().collectLatest { known ->
-                if (known) reopenLast()
-            }
-        }
-    }
-
-    /** Restores a streamed Audiobookshelf book or podcast episode into the player after a restart. */
-    private suspend fun reopenLast() {
-        val lastId = settings.lastBookId ?: return
-        val ref = parseAbsId(lastId) ?: return
-        if (abs.downloads.value[ref.downloadKey] is AbsDownload.Done) return
-        val last = abs.find(ref.itemId, ref.episodeId) ?: return
-        if (last.podcast) return
-        runCatching { stream(last) }
     }
 
     /** Seeds local place from known server progress on first open and respects remote finished state. */
@@ -346,9 +328,15 @@ class AbsBooks(
         val ids = items.mapTo(HashSet()) { it.first.id }
         val removedIds = onPhone.value.map { it.id }.filter { it !in ids }.toSet()
         onPhone.update { existing -> existing.filter { it.id in ids } }
-        // Prune removed or newly-downloaded books from streamed so removing a download closes playback cleanly.
+        // Prune removed or newly-downloaded books from streamed and close any superseded streaming sessions.
         if (removedIds.isNotEmpty() || ids.isNotEmpty()) {
             streamed.update { existing -> existing.filterNot { it.id in removedIds || it.id in ids } }
+            for ((book, _) in items) {
+                activeSessions.remove(book.downloadKey)?.let { old ->
+                    val elapsed = ((System.currentTimeMillis() - old.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(3600L)
+                    abs.closeSession(old.sessionId, old.lastPositionMs, elapsed, old.durationMs)
+                }
+            }
         }
         for ((book, parts) in items) {
             val color = runCatching { covers.keep(book.id) { abs.coverFile(book.itemId) } }.getOrDefault(0xFF4A4458.toInt())

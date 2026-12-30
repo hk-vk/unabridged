@@ -125,11 +125,11 @@ class AbsManager(
         val cachedBooks = loadBooksCache(url)
         val cachedEpisodes = loadEpisodesCache(url)
         val cachedBookmarks = loadBookmarksCache()
-        // Publish episodes before books so reopenLast() and cover lookup see both consistently.
+        // Scan downloads before publishing books/episodes so downloaded items prepare immediately.
+        scanExistingDownloads()
         cachedEpisodes?.let { _episodes.value = it }
         cachedBooks?.let { _books.value = it }
         cachedBookmarks?.let { _bookmarks.value = it }
-        scanExistingDownloads()
         refresh()
     }
 

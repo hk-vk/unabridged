@@ -274,10 +274,9 @@ impl Shell {
     pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {
         let abs_to_close = self.player.as_ref().and_then(|active| {
             crate::abs::is_abs(&active.asin).then(|| {
-                (
-                    active.asin.clone(),
-                    (active.player.position().max(0.) * 1000.) as u64,
-                )
+                let trusted_pos = (active.player.is_ready() && !active.player.failed())
+                    .then(|| (active.player.position().max(0.) * 1000.) as u64);
+                (active.asin.clone(), trusted_pos)
             })
         });
         if let Some(active) = &mut self.player {

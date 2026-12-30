@@ -57,7 +57,9 @@ class BookActions(
 
     /** Opens the book's own page, or the parent podcast page for an episode. */
     fun open(listing: Listing) {
-        val parentId = listing.parentId?.takeIf { id -> app.shelf.value?.books?.any { it.id == id } == true }
+        val parentId = listing.parentId?.takeIf { id ->
+            app.shelf.value?.books?.any { it.id == id && it.hasEpisodes } == true
+        }
         stage.bookPage.open(parentId ?: listing.id)
     }
 

@@ -39,7 +39,9 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val episodes by app.episodes.collectAsStateWithLifecycle()
     val rawListing = shelf?.books?.find { it.id == rawId } ?: episodes[rawId]
-    val parentListing = rawListing?.parentId?.let { parentId -> shelf?.books?.find { it.id == parentId } }
+    val parentListing = rawListing?.parentId?.let { parentId ->
+        shelf?.books?.find { it.id == parentId && it.hasEpisodes }
+    }
     val listing = parentListing ?: rawListing
     val id = listing?.id ?: rawId
     val speed by app.settings.speed.collectAsStateWithLifecycle()
@@ -60,9 +62,9 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
 
     val open = now?.takeIf { it.book.id == id }
-    val storeDetails = details.value ?: motion.fromStore
+    val storeDetails = details.value ?: motion.fromStore?.takeIf { it.asin == asin }
     val known = pageBook(id, listing, storeDetails, (listing?.book ?: open?.book)?.chapters ?: listing?.chapters.orEmpty())
-    var last by remember(id) { mutableStateOf(known) }
+    var last by remember(rawId) { mutableStateOf(known) }
     // A book that was taken off the shelf stays in sight while its page leaves.
     LaunchedEffect(known) { if (known != null) last = known else motion.close() }
     val book = known ?: last ?: return

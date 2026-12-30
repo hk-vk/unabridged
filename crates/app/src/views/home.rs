@@ -609,11 +609,18 @@ impl Shell {
                                     ))
                                     .child(
                                         Button::new("hero-details")
-                                            .label(if item.parent_asin.is_some() {
-                                                "Episodes"
-                                            } else {
-                                                "Details"
-                                            })
+                                            .label(
+                                                if item.parent_asin.as_deref().is_some_and(|p| {
+                                                    library.items.iter().any(|b| {
+                                                        b.asin.as_str() == p
+                                                            && crate::podcasts::has_episodes(b)
+                                                    })
+                                                }) {
+                                                    "Episodes"
+                                                } else {
+                                                    "Details"
+                                                },
+                                            )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_book(chapters_asin.clone(), cx)
                                             })),

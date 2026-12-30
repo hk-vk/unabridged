@@ -127,7 +127,8 @@ pub(crate) fn send(
     // It was filed, so an answer that can't be read is no reason to send it again.
     Ok(serde_json::from_slice::<Filed>(&answer)
         .ok()
-        .and_then(|filed| filed.code))
+        .and_then(|filed| filed.code)
+        .filter(|code| !code.trim().is_empty()))
 }
 
 #[derive(serde::Deserialize)]
@@ -164,6 +165,7 @@ pub(crate) enum Standing {
 pub(crate) struct Found {
     pub(crate) code: String,
     pub(crate) status: Standing,
+    #[serde(default)]
     pub(crate) answers: Vec<Answer>,
 }
 

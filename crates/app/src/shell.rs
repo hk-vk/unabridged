@@ -536,7 +536,12 @@ impl Shell {
                 .find(&asin)
                 .and_then(|item| item.parent_asin.as_deref())
                 .and_then(|parent| audible::Asin::new(parent).ok())
-                .filter(|parent| library.items.iter().any(|b| &b.asin == parent))
+                .filter(|parent| {
+                    library
+                        .items
+                        .iter()
+                        .any(|b| &b.asin == parent && podcasts::has_episodes(b))
+                })
                 .unwrap_or(asin),
             _ => asin,
         };

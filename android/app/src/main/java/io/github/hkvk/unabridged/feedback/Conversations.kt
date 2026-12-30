@@ -80,11 +80,12 @@ class Conversations(
         when (val outcome = site.send(feedback)) {
             is Outcome.Failed -> outcome
             is Outcome.Done -> {
-                outcome.value?.let { code ->
+                val code = outcome.value?.takeIf { it.isNotBlank() }
+                if (code != null) {
                     sends++
                     change { listOf(Conversation(code, listOf(Sent(now(), feedback.message)))) + it }
                 }
-                Outcome.Done(outcome.value != null)
+                Outcome.Done(code != null)
             }
         }
     }.await()
@@ -110,10 +111,17 @@ class Conversations(
     fun check(every: Duration = 5.minutes) {
         val last = checkedAt
         if (_all.value.isEmpty() || last != null && now() - last in 0..<every.inWholeMilliseconds) return
+        val codes = _all.value.filterNot { it.gone }.take(CHECK_AT_MOST).map { it.code }
+        if (codes.isEmpty()) return
         checkedAt = now()
         val began = sends
         scope.launch {
-            val found = (site.check(_all.value.take(CHECK_AT_MOST).map { it.code }) as? Outcome.Done)?.value ?: return@launch
+            val outcome = site.check(codes)
+            val found = (outcome as? Outcome.Done)?.value
+            if (found == null) {
+                if (began == sends) checkedAt = null
+                return@launch
+            }
             // Something was sent meanwhile, so this may already be old.
             if (began != sends) checkedAt = null else take(found)
         }

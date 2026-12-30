@@ -27,7 +27,7 @@ data class Shelf(
             )
             .filter { item ->
                 val parent = item.parentId
-                parent == null || seenShows.add(parent)
+                parent.isNullOrEmpty() || seenShows.add(parent)
             }
     }
 

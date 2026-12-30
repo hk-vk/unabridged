@@ -124,10 +124,16 @@ impl Shell {
                 }),
             ));
         }
-        if !is_episode || self.page != Page::Book {
+        let has_owned_parent = item.parent_asin.as_deref().is_some_and(|parent| {
+            library
+                .items
+                .iter()
+                .any(|b| b.asin.as_str() == parent && crate::podcasts::has_episodes(b))
+        });
+        if !is_episode || (self.page != Page::Book && has_owned_parent) {
             let asin = asin.clone();
             rows.push((
-                if is_podcast_show || is_episode {
+                if is_podcast_show || has_owned_parent {
                     "Episodes"
                 } else {
                     "Details"

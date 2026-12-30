@@ -114,7 +114,14 @@ impl Conversations {
     }
 
     pub(crate) fn save(&self) -> anyhow::Result<()> {
-        crate::backend::write_json(&path()?, &self.all)
+        let target = path()?;
+        crate::backend::write_json(&target, &self.all)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     pub(crate) fn find(&self, code: &str) -> Option<&Conversation> {
@@ -163,9 +170,25 @@ impl Conversations {
         if self.all.is_empty() || self.checked.is_some_and(|at| at.elapsed() < every) {
             return None;
         }
+        let codes: Vec<_> = self
+            .all
+            .iter()
+            .filter(|one| !one.gone)
+            .take(CHECK_AT_MOST)
+            .map(|one| one.code.clone())
+            .collect();
+        if codes.is_empty() {
+            return None;
+        }
         self.checked = Some(Instant::now());
-        let codes = self.all.iter().take(CHECK_AT_MOST);
-        Some((codes.map(|one| one.code.clone()).collect(), self.sends))
+        Some((codes, self.sends))
+    }
+
+    /// Clears the cooldown after a failed check so returning online retries immediately.
+    pub(crate) fn check_failed(&mut self, began: u64) {
+        if began == self.sends {
+            self.checked = None;
+        }
     }
 
     /// Takes in what a check found. Whether anything changed.

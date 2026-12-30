@@ -269,8 +269,10 @@ impl Library {
         self.sort_by_listened(&mut items);
         let mut seen_shows = std::collections::HashSet::new();
         items.retain(|item| match item.parent_asin.as_deref() {
-            Some(parent) => seen_shows.insert(parent),
-            None => true,
+            Some(parent) if !parent.is_empty() && self.episodes.contains_key(&item.asin) => {
+                seen_shows.insert(parent)
+            }
+            _ => true,
         });
         items
     }
@@ -489,18 +491,33 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             );
             apply_finished_marks(&mut kept, &finished_marks);
             // Write library.json after podcast discovery so episode `listened`
-            // timestamps are persisted for instant cold-start ordering.
+            // timestamps are persisted for instant cold-start ordering, merging
+            // any newer timestamps written concurrently during refresh.
             {
                 let _file = LIBRARY_FILE.lock();
+                if let Ok(bytes) = std::fs::read(&cache)
+                    && let Ok(on_disk) = serde_json::from_slice::<Library>(&bytes)
+                {
+                    for (asin, ts) in on_disk.listened {
+                        let entry = library.listened.entry(asin).or_default();
+                        *entry = (*entry).max(ts);
+                    }
+                }
                 let _ = write_json(&cache, &library);
             }
             if !kept.is_empty() {
                 let _ep_file = EPISODES_FILE.lock();
-                // Merge with any concurrent keep_episode/keep_finished writes made during refresh.
+                // Merge with any concurrent keep_episodes/keep_finished writes made during refresh.
                 let mut on_disk = kept_episodes(&library.account_key);
                 for ep in &kept {
                     if let Some(slot) = on_disk.iter_mut().find(|k| k.asin == ep.asin) {
-                        *slot = ep.clone();
+                        let mut merged = ep.clone();
+                        if merged.product.runtime_length_min.unwrap_or(0) == 0
+                            && slot.product.runtime_length_min.unwrap_or(0) > 0
+                        {
+                            merged.product.runtime_length_min = slot.product.runtime_length_min;
+                        }
+                        *slot = merged;
                     } else {
                         on_disk.push(ep.clone());
                     }
@@ -1163,6 +1180,12 @@ pub fn keep_episodes(
         }
         write_json(&episodes_path(key)?, &kept)?;
     }
+    let listened: Vec<_> = listened
+        .into_iter()
+        .filter(|(asin, ts)| {
+            *ts > 0 && !audible::Asin::new(asin).is_ok_and(|id| crate::abs::is_abs(&id))
+        })
+        .collect();
     if !listened.is_empty() {
         let _file = LIBRARY_FILE.lock();
         let path = account_directory(key)?.join("library.json");
@@ -1171,9 +1194,6 @@ pub fn keep_episodes(
         {
             let mut changed = false;
             for (asin, ts) in listened {
-                if ts <= 0 {
-                    continue;
-                }
                 let entry = library.listened.entry(asin).or_default();
                 if ts > *entry {
                     *entry = ts;

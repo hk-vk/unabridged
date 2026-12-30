@@ -147,18 +147,20 @@ impl Shell {
                             if !page.episodes.contains(&item.asin) {
                                 page.episodes.push(item.asin.clone());
                             }
-                            if !crate::abs::is_abs(&item.asin)
-                                && book_progress(&item).unwrap_or(0.) > 0.
-                                && !book_finished(&item)
-                            {
-                                if let Some(&ts) = found.listened.get(item.asin.as_str()) {
-                                    active_listened.push((item.asin.to_string(), ts));
-                                }
-                                active_episodes.push(item.clone());
-                            }
                             // The one in the player knows its place best.
                             let playing = this.player.as_ref().is_some_and(|p| p.asin == item.asin);
-                            if !(playing && library.episodes.contains_key(&item.asin)) {
+                            let keep_existing =
+                                playing && library.episodes.contains_key(&item.asin);
+                            if !keep_existing {
+                                if !crate::abs::is_abs(&item.asin)
+                                    && book_progress(&item).unwrap_or(0.) > 0.
+                                    && !book_finished(&item)
+                                {
+                                    if let Some(&ts) = found.listened.get(item.asin.as_str()) {
+                                        active_listened.push((item.asin.to_string(), ts));
+                                    }
+                                    active_episodes.push(item.clone());
+                                }
                                 library.episodes.insert(item.asin.clone(), item);
                             }
                         }

@@ -140,21 +140,13 @@ class AudibleLibrary internal constructor(
                 podcastsCheckedAt = now
                 podcastCheckJob?.cancel()
                 podcastCheckJob = scope.launch(Dispatchers.IO) {
-                    var anyNew = false
                     for (show in shows) {
                         if (this@AudibleLibrary.shelf !== shelf) break
                         try {
-                            val page = episodes(show, oldestFirst = false, after = null, includeFinished = false)
-                            if (this@AudibleLibrary.shelf !== shelf) break
-                            for (ep in page.episodes) {
-                                if (ep.progress > 0f && !ep.finished && keptEpisodes.add(ep.asin)) {
-                                    anyNew = true
-                                }
-                            }
+                            episodes(show, oldestFirst = false, after = null, includeFinished = false)
                         } catch (_: AudibleException) {
                         }
                     }
-                    if (anyNew && this@AudibleLibrary.shelf === shelf) saveKeptEpisodes(shelf)
                 }
             }
         } finally {

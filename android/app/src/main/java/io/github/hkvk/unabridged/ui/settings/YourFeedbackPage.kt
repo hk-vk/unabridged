@@ -72,9 +72,15 @@ private fun ConversationRow(one: Conversation, onClick: () -> Unit) = Row(
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
+    val firstLine = one.lines.firstOrNull()?.text?.lineSequence()?.firstOrNull().orEmpty()
+    val lastAt = one.lines.lastOrNull()?.atMs
     Column(Modifier.weight(1f)) {
-        Text(one.lines.first().text.lineSequence().first(), Type.button, maxLines = 1)
-        Text("${one.standing.name}, ${day(one.lines.last().atMs)}", Type.caption, color = colors.soft)
+        Text(firstLine, Type.button, maxLines = 1)
+        Text(
+            if (lastAt != null) "${one.standing.name}, ${day(lastAt)}" else one.standing.name,
+            Type.caption,
+            color = colors.soft,
+        )
     }
     if (one.unread) NewDot(Modifier.semantics { contentDescription = "New reply" })
     Icon(R.drawable.ic_chevron_down, colors.soft, 16.dp, Modifier.rotate(-90f))
