@@ -50,9 +50,10 @@ class BookActions(
     /** Asks to show notifications if Android needs that, so a download's progress is seen. */
     private val askToNotify: () -> Unit,
 ) {
-    /** The id of the book Audible is being asked for, which takes a few seconds. */
+    /** The id of the book Audible/ABS is being asked for, which takes a few seconds. */
     var opening by mutableStateOf<String?>(null)
         private set
+    private var playRequestId = 0
 
     /** Opens the book's own page. */
     fun open(listing: Listing) = stage.bookPage.open(listing.id)
@@ -89,9 +90,15 @@ class BookActions(
             then(false)
             return
         }
-        val book = playable(listing) ?: return stream(listing, atMs, then)
-        start(book, atMs)
-        then(true)
+        val requestId = ++playRequestId
+        val book = playable(listing)
+        if (book != null) {
+            opening = null
+            start(book, atMs)
+            then(true)
+            return
+        }
+        stream(listing, atMs, requestId, then)
     }
 
     private fun start(book: Book, atMs: Long?) {
@@ -101,12 +108,15 @@ class BookActions(
     }
 
     /** Plays a book that isn't on this phone as it arrives. */
-    private fun stream(listing: Listing, atMs: Long?, then: (Boolean) -> Unit) {
+    private fun stream(listing: Listing, atMs: Long?, requestId: Int, then: (Boolean) -> Unit) {
         val wanted = listing.audible
         if (wanted != null) {
-            if (opening != null) return
             opening = listing.id
             app.accountWork.stream(app.accountBooks, wanted, atMs) { book ->
+                if (requestId != playRequestId) {
+                    then(false)
+                    return@stream
+                }
                 opening = null
                 if (book != null) start(book, atMs)
                 then(book != null)
@@ -114,22 +124,30 @@ class BookActions(
             return
         }
         val absWanted = listing.absBook ?: return
-        if (opening != null) return
         opening = listing.id
         app.scope.launch {
-            val book = try {
-                app.absBooks.stream(absWanted)
+            var book: Book? = null
+            try {
+                book = app.absBooks.stream(absWanted)
             } catch (e: AbsException) {
-                app.abs.showNotice(
-                    when (e) {
-                        is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
-                        is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
-                        else -> "Couldn’t start streaming ${absWanted.title}."
-                    },
-                )
-                null
+                if (requestId == playRequestId) {
+                    app.abs.showNotice(
+                        when (e) {
+                            is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
+                            is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
+                            else -> "Couldn’t start streaming ${absWanted.title}."
+                        },
+                    )
+                }
+            } finally {
+                if (requestId == playRequestId) {
+                    opening = null
+                }
             }
-            opening = null
+            if (requestId != playRequestId) {
+                then(false)
+                return@launch
+            }
             if (book != null) start(book, atMs)
             then(book != null)
         }

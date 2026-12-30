@@ -433,6 +433,8 @@ struct Shell {
     pending_purchase: Option<audible::Asin>,
     /// An Included/Free catalog title currently being added directly to the library.
     adding_to_library: Option<audible::Asin>,
+    /// Recently added items held across eventual-consistency library refreshes (120 s TTL).
+    recently_added: Vec<(audible::models::LibraryItem, std::time::Instant)>,
     /// The Account card is asking to confirm a store change.
     confirm_sign_out: bool,
     /// The Account card is asking to confirm signing out of Audiobookshelf.

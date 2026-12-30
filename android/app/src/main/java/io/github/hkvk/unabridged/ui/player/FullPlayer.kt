@@ -84,6 +84,17 @@ fun FullPlayer(
             .filter { it.parentId == parent }
             .sortedWith(compareBy({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }))
     }
+    // If an episode was opened straight from Home on cold start, load its show's episodes
+    // in the background so </>, Episodes sheet, and Finished Up Next have the full list.
+    LaunchedEffect(currentEpisode?.parentId) {
+        val parentId = currentEpisode?.parentId ?: return@LaunchedEffect
+        if (episodeSiblings.size > 1) return@LaunchedEffect
+        val show = app.shelf.value?.books?.find { it.id == parentId } ?: return@LaunchedEffect
+        runCatching {
+            show.absBook?.let { app.abs.episodes(it) }
+            show.audible?.let { app.audible.library.episodes(it, oldestFirst = false, after = null) }
+        }
+    }
     val stepEpisodes = currentEpisode != null && now.book.chapters.size <= 1 && episodeSiblings.size > 1
     val episodeIndex = remember(now.book.id, episodeSiblings) {
         episodeSiblings.indexOfFirst { it.id == now.book.id }
@@ -117,7 +128,7 @@ fun FullPlayer(
         )
         PlayerControls(
             now.playing,
-            now.loading,
+            now.loading || actions.opening != null,
             playback,
             colors,
             Modifier.offset((layout.left - 12).dp, layout.controlsTop.dp).width((layout.width + 24).dp).graphicsLayer {

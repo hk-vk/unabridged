@@ -31,6 +31,7 @@ internal fun absChaptersOrParts(
     raw: List<io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter>,
     title: String,
     durationMs: Long,
+    splitLong: Boolean = true,
 ): List<Chapter> {
     val maxChapterEnd = raw.maxOfOrNull { maxOf(it.startMs, it.endMs).toLong() } ?: 0L
     val totalMs = maxOf(durationMs, maxChapterEnd)
@@ -50,7 +51,7 @@ internal fun absChaptersOrParts(
             )
         }
     }
-    if (totalMs > PART_MS) {
+    if (splitLong && totalMs > PART_MS) {
         val count = ((totalMs + PART_MS - 1) / PART_MS).toInt()
         return (0 until count).map { i ->
             val start = i * PART_MS
@@ -66,7 +67,7 @@ fun AbsBook.playedFromStream(session: AbsPlaySession, coverColor: Int): Book {
     val parts = session.tracks.map { AudioPart(it.url, it.durationMs.toLong()) }
     val partsTotal = parts.sumOf { it.lengthMs }
     val totalMs = maxOf(session.durationMs.toLong(), partsTotal, durationMs)
-    val chapList = absChaptersOrParts(session.chapters.ifEmpty { chapters }, title, totalMs)
+    val chapList = absChaptersOrParts(session.chapters.ifEmpty { chapters }, title, totalMs, splitLong = episodeId == null)
     return Book(
         id = id,
         title = title,
@@ -87,7 +88,7 @@ fun AbsBook.playedFromParts(downloaded: List<io.github.hkvk.unabridged.audiobook
         AudioPart(File(part.path).toURI().toString(), len)
     }
     val totalMs = parts.sumOf { it.lengthMs }.coerceAtLeast(durationMs)
-    val chapList = absChaptersOrParts(chapters, title, totalMs)
+    val chapList = absChaptersOrParts(chapters, title, totalMs, splitLong = episodeId == null)
     return Book(
         id = id,
         title = title,

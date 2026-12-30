@@ -192,6 +192,7 @@ class AbsManager(
                 val stateDeferred = async { active.userState() }
                 libsDeferred.await() to stateDeferred.await()
             }
+            if (client !== active) return
             val (episodeProgress, bookProgress) = state.progress.partition { it.episodeId != null }
             val progressById = bookProgress.associateBy { it.itemId }
             val episodeProgressByKey = episodeProgress.associateBy { it.itemId to it.episodeId!! }
@@ -202,6 +203,7 @@ class AbsManager(
             val rawItems = coroutineScope {
                 libs.map { lib -> async { active.items(lib.id) } }.awaitAll().flatten()
             }
+            if (client !== active) return
 
             // Expand items that actually have missing chapters (and weren't already checked
             // at the same updatedAtMs) with bounded concurrency. Podcasts load episodes when opened.
@@ -244,28 +246,33 @@ class AbsManager(
                     }
                 }
             }
+            if (client !== active) return
             _books.value = allItems
             saveBooksCache(allItems)
-            // Hydrate any podcast that has active server-side episode progress so
-            // episodes started on another device show up in Continue Listening right away.
+            // Hydrate only podcasts that have an active server-side episode not yet cached locally.
+            val knownEpKeys = _episodes.value.values
+                .mapNotNullTo(HashSet()) { ep -> ep.episodeId?.let { ep.itemId to it } }
             val activePodcastIds = episodeProgress
-                .filter { it.positionMs > 0uL && !it.finished }
+                .filter { it.positionMs > 0uL && !it.finished && (it.itemId to it.episodeId!!) !in knownEpKeys }
                 .mapTo(HashSet()) { it.itemId }
             val hydrated = if (activePodcastIds.isNotEmpty()) {
                 val showsById = allItems.filter { it.podcast && it.itemId in activePodcastIds }.associateBy { it.itemId }
                 coroutineScope {
                     showsById.values.map { show ->
                         async {
-                            runCatching { active.item(show.itemId) }.getOrNull()?.episodes.orEmpty().mapNotNull { ep ->
-                                val p = episodeProgressByKey[show.itemId to ep.id]
-                                if (p != null && p.positionMs > 0uL && !p.finished) {
-                                    ep.toAbsBook(show, serverUrl, p)
-                                } else null
+                            semaphore.withPermit {
+                                runCatching { active.item(show.itemId) }.getOrNull()?.episodes.orEmpty().mapNotNull { ep ->
+                                    val p = episodeProgressByKey[show.itemId to ep.id]
+                                    if (p != null && p.positionMs > 0uL && !p.finished) {
+                                        ep.toAbsBook(show, serverUrl, p)
+                                    } else null
+                                }
                             }
                         }
                     }.awaitAll().flatten()
                 }
             } else emptyList()
+            if (client !== active) return
             if (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty()) {
                 val updatedEpisodes = _episodes.updateAndGet { existing ->
                     val refreshed = existing.mapValues { (_, ep) ->
@@ -312,12 +319,15 @@ class AbsManager(
             .filter { it.itemId == podcast.itemId && it.episodeId != null }
             .associateBy { it.episodeId!! }
         val serverUrl = active.serverUrl()
-        val prevById = _episodes.value
-        val mapped = full.episodes
-            .map { ep ->
-                val fresh = ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id])
-                val prev = prevById[fresh.id]
-                when {
+        val rawMapped = full.episodes
+            .map { ep -> ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id]) }
+            .sortedByDescending { it.publishedAtMs }
+        val freshIds = rawMapped.mapTo(HashSet()) { it.id }
+        val downloads = _downloads.value
+        val updated = _episodes.updateAndGet { existing ->
+            val merged = rawMapped.associate { fresh ->
+                val prev = existing[fresh.id]
+                val kept = when {
                     prev == null -> fresh
                     state == null || prev.progressUpdatedAt > fresh.progressUpdatedAt -> fresh.copy(
                         positionMs = prev.positionMs,
@@ -326,17 +336,14 @@ class AbsManager(
                     )
                     else -> fresh
                 }
+                kept.id to kept
             }
-            .sortedByDescending { it.publishedAtMs }
-        val freshIds = mapped.mapTo(HashSet()) { it.id }
-        val downloads = _downloads.value
-        val updated = _episodes.updateAndGet { existing ->
             existing.filterValues { ep ->
                 ep.itemId != podcast.itemId || ep.id in freshIds || ep.downloadKey in downloads
-            } + mapped.associateBy { it.id }
+            } + merged
         }
         saveEpisodesCache(updated.values.toList())
-        mapped
+        rawMapped.mapNotNull { updated[it.id] }
     }
 
     /** Looks up a known book or podcast episode by `(itemId, episodeId)`. */

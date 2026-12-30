@@ -46,6 +46,7 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
         if (_adding.value != null) return
         scope.launch {
             _adding.value = asin
+            var failed: Problem? = null
             try {
                 audible.library.add(asin, fallback)
                 if (_buying.value == asin) _buying.value = null
@@ -53,12 +54,15 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
                 if (error.problem == Problem.NotAvailable) {
                     onFallback()
                 } else {
-                    _problem.value = error.problem
-                    delay(SHOWN_MS)
-                    _problem.value = null
+                    failed = error.problem
                 }
             } finally {
                 if (_adding.value == asin) _adding.value = null
+            }
+            if (failed != null) {
+                _problem.value = failed
+                delay(SHOWN_MS)
+                _problem.value = null
             }
         }
     }

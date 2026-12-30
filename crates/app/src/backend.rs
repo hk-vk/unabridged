@@ -384,6 +384,8 @@ fn keep_finished(key: &str, asin: &str, finished: bool) -> anyhow::Result<()> {
 /// Outcome of adding an Included/Free catalog title straight to the library.
 pub enum AddToLibrary {
     Added(Box<LibraryItem>),
+    /// The PUT succeeded on Audible, but the item wasn't indexed/fetchable yet.
+    AddedPending,
     Ineligible,
 }
 
@@ -399,6 +401,7 @@ pub fn add_to_library(asin: &audible::Asin) -> anyhow::Result<AddToLibrary> {
     match rt.block_on(client.add_to_library(asin)) {
         Ok(()) => {}
         Err(audible::Error::Unauthorized { status: 403, .. })
+        | Err(audible::Error::NotFound { .. })
         | Err(audible::Error::Api {
             status: 400..=407 | 409..=499,
             ..
@@ -431,7 +434,7 @@ pub fn add_to_library(asin: &audible::Asin) -> anyhow::Result<AddToLibrary> {
     };
     Ok(match item {
         Some(item) => AddToLibrary::Added(Box::new(item)),
-        None => AddToLibrary::Ineligible,
+        None => AddToLibrary::AddedPending,
     })
 }
 
@@ -452,7 +455,8 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 listened: Default::default(),
             };
             library.listened = audible_listened(rt, client, &library.items);
-            apply_audible_finished(rt, client, &mut library.items);
+            let finished_marks = fetch_finished_marks(rt, client);
+            apply_finished_marks(&mut library.items, &finished_marks);
             // Before they are sent below: a mark Audible takes is no longer
             // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
@@ -466,15 +470,26 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 rt,
                 client,
                 &library.items,
+                &finished_marks,
                 &mut kept,
                 &mut library.listened,
             );
+            apply_finished_marks(&mut kept, &finished_marks);
             if !kept.is_empty() {
-                apply_audible_finished(rt, client, &mut kept);
                 let _ep_file = EPISODES_FILE.lock();
-                if let Ok(path) = episodes_path(&library.account_key) {
-                    let _ = write_json(&path, &kept);
+                // Merge with any concurrent keep_episode/keep_finished writes made during refresh.
+                let mut on_disk = kept_episodes(&library.account_key);
+                for ep in &kept {
+                    if let Some(slot) = on_disk.iter_mut().find(|k| k.asin == ep.asin) {
+                        *slot = ep.clone();
+                    } else {
+                        on_disk.push(ep.clone());
+                    }
                 }
+                if let Ok(path) = episodes_path(&library.account_key) {
+                    let _ = write_json(&path, &on_disk);
+                }
+                kept = on_disk;
             }
             let started = library.items.iter().cloned().chain(kept.iter().cloned());
             send_pending_positions(rt, client, &library.account_key, started);
@@ -511,18 +526,24 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
 /// Audible's "Mark as finished" list is the record of what the listener
 /// marked, on any device; the library's own flags can lag behind it. Titles
 /// never marked keep the library's flags. Unreachable: the flags stand.
-fn apply_audible_finished(
+fn fetch_finished_marks(
     rt: &tokio::runtime::Runtime,
     client: &Audible,
-    items: &mut [LibraryItem],
-) {
-    let Ok(statuses) = rt.block_on(client.finished_statuses()) else {
-        return;
-    };
-    let marks: std::collections::HashMap<_, _> = statuses
+) -> std::collections::HashMap<audible::Asin, bool> {
+    rt.block_on(client.finished_statuses())
+        .unwrap_or_default()
         .into_iter()
         .map(|status| (status.asin, status.is_marked_as_finished))
-        .collect();
+        .collect()
+}
+
+fn apply_finished_marks(
+    items: &mut [LibraryItem],
+    marks: &std::collections::HashMap<audible::Asin, bool>,
+) {
+    if marks.is_empty() {
+        return;
+    }
     for item in items {
         if let Some(finished) = marks.get(&item.asin) {
             crate::books::set_book_finished(item, *finished);
@@ -873,17 +894,28 @@ fn audible_listened(
         .collect()
 }
 
-/// Checks already-kept episodes and the latest page of owned Audible podcast
-/// shows for episodes started on other devices so Continue Listening stays in sync.
+/// Throttle cross-device podcast show scans so 60-second library refreshes stay fast.
+static LAST_PODCAST_DISCOVERY: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+const PODCAST_DISCOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const DISCOVERY_EPISODES_PER_SHOW: usize = 20;
+
+/// Checks already-kept episodes and (throttled) the newest episodes of owned
+/// Audible podcast shows for episodes started on other devices.
 fn discover_in_progress_audible_episodes(
     rt: &tokio::runtime::Runtime,
     client: &Audible,
     items: &[LibraryItem],
+    finished_marks: &std::collections::HashMap<audible::Asin, bool>,
     kept: &mut Vec<LibraryItem>,
     listened: &mut std::collections::HashMap<String, i64>,
 ) {
-    // Refresh positions on already-kept episodes first.
-    let kept_asins: Vec<_> = kept.iter().map(|e| e.asin.clone()).collect();
+    // Refresh positions on already-kept unfinished episodes.
+    let kept_asins: Vec<_> = kept
+        .iter()
+        .filter(|e| !crate::books::book_finished(e) && finished_marks.get(&e.asin) != Some(&true))
+        .map(|e| e.asin.clone())
+        .collect();
     if !kept_asins.is_empty()
         && let Ok(places) = rt.block_on(client.last_positions(&kept_asins))
     {
@@ -904,7 +936,6 @@ fn discover_in_progress_audible_episodes(
             }
         }
     }
-    // Check the newest page of up to 10 podcast shows for episodes started elsewhere.
     let shows: Vec<_> = items
         .iter()
         .filter(|item| crate::podcasts::has_episodes(item))
@@ -913,14 +944,39 @@ fn discover_in_progress_audible_episodes(
     if shows.is_empty() {
         return;
     }
+    {
+        let mut last = LAST_PODCAST_DISCOVERY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < PODCAST_DISCOVERY_INTERVAL) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    // Fetch show pages with bounded concurrency (4 at a time).
     let pages: Vec<_> = rt.block_on(async {
         let mut out = Vec::with_capacity(shows.len());
-        for show in &shows {
-            if let Ok(page) = client
-                .episodes(&show.asin, EpisodeOrder::NewestFirst, None)
-                .await
-            {
-                out.push((*show, page.episodes));
+        for batch in shows.chunks(4) {
+            let mut handles = Vec::with_capacity(batch.len());
+            for &show in batch {
+                let c = client.clone();
+                let asin = show.asin.clone();
+                handles.push(tokio::spawn(async move {
+                    c.episodes(&asin, EpisodeOrder::NewestFirst, None)
+                        .await
+                        .ok()
+                }));
+            }
+            for (&show, handle) in batch.iter().zip(handles) {
+                if let Ok(Some(page)) = handle.await {
+                    out.push((
+                        show,
+                        page.episodes
+                            .into_iter()
+                            .take(DISCOVERY_EPISODES_PER_SHOW)
+                            .collect::<Vec<_>>(),
+                    ));
+                }
             }
         }
         out
@@ -933,7 +989,9 @@ fn discover_in_progress_audible_episodes(
             name: name.to_owned(),
         });
         for product in products {
-            if kept.iter().any(|k| k.asin == product.asin) {
+            if kept.iter().any(|k| k.asin == product.asin)
+                || finished_marks.get(&product.asin) == Some(&true)
+            {
                 continue;
             }
             let authors = match &contributor {
@@ -972,16 +1030,18 @@ fn discover_in_progress_audible_episodes(
         if let Some(pos) = candidates.iter().position(|c| c.asin == place.asin) {
             let mut ep = candidates.swap_remove(pos);
             crate::books::apply_position(&mut ep, millis, None);
-            if let Some(ts) = place
-                .last_position_heard
-                .last_updated
-                .as_deref()
-                .and_then(parse_audible_time)
-            {
-                let entry = listened.entry(ep.asin.to_string()).or_default();
-                *entry = (*entry).max(ts);
+            if !crate::books::book_finished(&ep) {
+                if let Some(ts) = place
+                    .last_position_heard
+                    .last_updated
+                    .as_deref()
+                    .and_then(parse_audible_time)
+                {
+                    let entry = listened.entry(ep.asin.to_string()).or_default();
+                    *entry = (*entry).max(ts);
+                }
+                kept.push(ep);
             }
-            kept.push(ep);
         }
     }
 }

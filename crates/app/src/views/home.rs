@@ -607,11 +607,17 @@ impl Shell {
                                         true,
                                         cx,
                                     ))
-                                    .child(Button::new("hero-details").label("Details").on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.open_book(chapters_asin.clone(), cx)
-                                        }),
-                                    ))
+                                    .child(
+                                        Button::new("hero-details")
+                                            .label(if item.parent_asin.is_some() {
+                                                "Episodes"
+                                            } else {
+                                                "Details"
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.open_book(chapters_asin.clone(), cx)
+                                            })),
+                                    )
                             })),
                     )
                     // The cover opens its details here.
@@ -682,13 +688,9 @@ impl Shell {
         let hairline = cx.theme().colors.hairline;
         let source_filter = self.prefs.source_filter;
         let items: Vec<_> = library
-            .items
-            .iter()
-            .filter(|item| {
-                source_filter.keeps(item)
-                    && book_progress(item).unwrap_or(0.) > 0.
-                    && !book_finished(item)
-            })
+            .in_progress()
+            .into_iter()
+            .filter(|item| source_filter.keeps(item))
             .collect();
         if !items.is_empty() {
             let remaining: u64 = items

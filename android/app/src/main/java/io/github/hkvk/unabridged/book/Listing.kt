@@ -75,7 +75,12 @@ data class Listing(
     val chapters: List<Chapter>
         get() = book?.chapters
             ?: absBook?.let { abs ->
-                io.github.hkvk.unabridged.account.absChaptersOrParts(abs.chapters, title, lengthMs)
+                io.github.hkvk.unabridged.account.absChaptersOrParts(
+                    abs.chapters,
+                    title,
+                    lengthMs,
+                    splitLong = abs.episodeId == null,
+                )
             }
             ?: listOf(Chapter(title, 0, lengthMs))
 }

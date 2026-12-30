@@ -50,6 +50,7 @@ impl Shell {
                                 library.episodes.entry(asin).or_insert(episode);
                             }
                         }
+                        this.merge_recently_added(&mut library);
                         Account::Ready(library)
                     }
                     Ok(None) => Account::SignedOut,
@@ -246,6 +247,7 @@ impl Shell {
                             library.episodes.entry(asin).or_insert(episode);
                         }
                     }
+                    this.merge_recently_added(&mut library);
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
                     if let Some(asin) = bought {
@@ -296,6 +298,18 @@ impl Shell {
         self.sleep = SleepTimer::Off;
     }
 
+    /// Keeps items added via `Add to library` visible for 2 minutes even if
+    /// Audible's library endpoint hasn't indexed them yet.
+    fn merge_recently_added(&mut self, library: &mut backend::Library) {
+        let ttl = std::time::Duration::from_secs(120);
+        self.recently_added.retain(|(item, added_at)| {
+            added_at.elapsed() < ttl && !library.items.iter().any(|b| b.asin == item.asin)
+        });
+        for (item, _) in self.recently_added.iter().rev() {
+            library.items.insert(0, item.clone());
+        }
+    }
+
     /// Signs out so another Audible store can be chosen. Saves the playing
     /// position first; downloads stay on this Mac.
     pub(crate) fn change_store(&mut self, cx: &mut Context<Self>) {
@@ -303,6 +317,7 @@ impl Shell {
         self.close_player(cx);
         self.pending_purchase = None;
         self.adding_to_library = None;
+        self.recently_added.clear();
         self.podcast = None;
         self.explore_feed = None;
         self.explore_waiting = None;

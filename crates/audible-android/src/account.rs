@@ -92,6 +92,7 @@ impl Account {
                 // 400/403/404 means this account isn't eligible for Plus on this title,
                 // not that the session expired — let the UI fall back to Audible's page.
                 Err(error @ Error::Unauthorized { status: 403, .. })
+                | Err(error @ Error::NotFound { .. })
                 | Err(
                     error @ Error::Api {
                         status: 400..=407 | 409..=499,
@@ -124,12 +125,15 @@ impl Account {
     }
 
     /// A page of a podcast's episodes in `order`, starting after `after`.
+    /// Set `include_finished` to `false` when doing background discovery to skip
+    /// re-fetching the account-wide finished list on every show.
     pub async fn episodes(
         &self,
         podcast_asin: String,
         podcast_title: String,
         order: EpisodeOrder,
         after: Option<EpisodeCursor>,
+        include_finished: bool,
     ) -> Result<EpisodePage, BridgeError> {
         let client = self.client.clone();
         run(async move {
@@ -153,13 +157,17 @@ impl Account {
                     }
                 },
                 async {
-                    client
-                        .finished_statuses()
-                        .await
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| (s.asin.clone(), s))
-                        .collect::<std::collections::HashMap<_, _>>()
+                    if !include_finished {
+                        std::collections::HashMap::new()
+                    } else {
+                        client
+                            .finished_statuses()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|s| (s.asin.clone(), s))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    }
                 }
             );
             let episodes = page
@@ -475,6 +483,7 @@ mod tests {
                 "My Show".into(),
                 EpisodeOrder::NewestFirst,
                 None,
+                true,
             )
             .await
             .unwrap();

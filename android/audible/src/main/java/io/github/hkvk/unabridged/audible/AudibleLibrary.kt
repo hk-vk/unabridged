@@ -15,6 +15,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val REFRESH_EVERY_MS = 60_000L
+private const val PODCAST_CHECK_EVERY_MS = 5 * 60_000L
 
 /** Hold a locally-made finished mark through lagging library() responses even after MarkSync finishes. */
 private const val RECENT_MARK_HOLD_MS = 120_000L
@@ -36,6 +37,8 @@ class AudibleLibrary internal constructor(
     @Volatile
     private var shelf: Shelf? = null
     private var refreshedAt: Long? = null
+    private var podcastsCheckedAt: Long? = null
+    private var podcastCheckJob: kotlinx.coroutines.Job? = null
 
     /** The latest added first. Null until it is known, and when signed out. */
     val books: StateFlow<List<AudibleBook>?> = _books.asStateFlow()
@@ -48,15 +51,20 @@ class AudibleLibrary internal constructor(
     internal suspend fun open(shelf: Shelf) = withContext(Dispatchers.IO) {
         this@AudibleLibrary.shelf = shelf
         refreshedAt = null
+        podcastsCheckedAt = null
+        podcastCheckJob?.cancel()
+        podcastCheckJob = null
         recentMarks.clear()
         recentlyAdded.clear()
         keptEpisodes.clear()
         val waiting = listening.waitingMarks
-        // Load kept episodes BEFORE publishing _books so reopenLast() and catchUp() see them.
+        // Read both caches from disk before publishing so cover lookup for parentAsin
+        // and reopenLast()/catchUp() both see consistent state without a disk-I/O gap.
         val savedEpisodes = shelf.episodes.read().orEmpty().applyingWaitingMarks(waiting)
+        val savedBooks = shelf.library.read()?.applyingWaitingMarks(waiting)
         keptEpisodes.addAll(savedEpisodes.map { it.asin })
         _episodes.value = savedEpisodes.associateBy { it.asin }
-        _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
+        _books.value = savedBooks
         scope.launch {
             try {
                 refresh()
@@ -68,6 +76,9 @@ class AudibleLibrary internal constructor(
 
     internal fun close() {
         shelf = null
+        podcastCheckJob?.cancel()
+        podcastCheckJob = null
+        podcastsCheckedAt = null
         recentMarks.clear()
         recentlyAdded.clear()
         keptEpisodes.clear()
@@ -119,21 +130,30 @@ class AudibleLibrary internal constructor(
             val startedAsins = books.filter { it.progress > 0 && !it.finished }.map { it.asin } +
                 _episodes.value.values.filter { !it.finished && it.asin in keptEpisodes }.map { it.asin }
             listening.check(startedAsins.distinct())
-            // Check newest episodes of owned podcast shows in the background so episodes
-            // started on another device show up in Continue Listening automatically.
+            // Check newest episodes of owned podcast shows (throttled, cancellable) so episodes
+            // started on another device show up in Continue Listening without flooding the API.
             val shows = books.filter { it.hasEpisodes }.take(10)
-            if (shows.isNotEmpty()) {
-                scope.launch(Dispatchers.IO) {
+            val shouldCheckPodcasts = shows.isNotEmpty() &&
+                (podcastsCheckedAt == null || now - podcastsCheckedAt!! >= PODCAST_CHECK_EVERY_MS)
+            if (shouldCheckPodcasts) {
+                podcastsCheckedAt = now
+                podcastCheckJob?.cancel()
+                podcastCheckJob = scope.launch(Dispatchers.IO) {
+                    var anyNew = false
                     for (show in shows) {
                         if (this@AudibleLibrary.shelf !== shelf) break
                         try {
-                            val page = episodes(show, oldestFirst = false, after = null)
-                            page.episodes
-                                .filter { it.progress > 0f && !it.finished }
-                                .forEach(::keepEpisode)
+                            val page = episodes(show, oldestFirst = false, after = null, includeFinished = false)
+                            if (this@AudibleLibrary.shelf !== shelf) break
+                            for (ep in page.episodes) {
+                                if (ep.progress > 0f && !ep.finished && keptEpisodes.add(ep.asin)) {
+                                    anyNew = true
+                                }
+                            }
                         } catch (_: AudibleException) {
                         }
                     }
+                    if (anyNew && this@AudibleLibrary.shelf === shelf) saveKeptEpisodes(shelf)
                 }
             }
         } finally {
@@ -188,11 +208,12 @@ class AudibleLibrary internal constructor(
         podcast: AudibleBook,
         oldestFirst: Boolean,
         after: AudibleEpisodeCursor? = null,
+        includeFinished: Boolean = true,
     ): AudibleEpisodePage {
         val shelf = shelf ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
         val recentBefore = recentMarks.toMap()
         val page = bridged {
-            shelf.account.episodes(podcast.asin, podcast.title, episodeOrder(oldestFirst), after?.bridge)
+            shelf.account.episodes(podcast.asin, podcast.title, episodeOrder(oldestFirst), after?.bridge, includeFinished)
         }
         if (this.shelf !== shelf) throw AudibleException(Problem.SignedOut, "nobody is signed in")
         val waiting = listening.waitingMarks
@@ -231,7 +252,7 @@ class AudibleLibrary internal constructor(
     fun keepEpisode(episode: AudibleBook) {
         val shelf = shelf ?: return
         keptEpisodes.add(episode.asin)
-        _episodes.update { it + (episode.asin to episode) }
+        _episodes.update { it + (episode.asin to (it[episode.asin] ?: episode)) }
         saveKeptEpisodes(shelf)
     }
 

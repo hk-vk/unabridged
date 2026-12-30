@@ -750,23 +750,47 @@ pub fn refresh() -> anyhow::Result<()> {
             records.push(merged);
         }
 
-        // Hydrate any podcast that has active server-side episode progress so
-        // episodes started on another device show up in Continue Listening right away.
-        let active_podcast_ids: HashSet<String> = episode_progress
+        // Hydrate any podcast that has active server-side episode progress not
+        // yet cached locally, with bounded concurrency.
+        let cached_ep_keys: HashSet<(String, String)> = {
+            let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .episodes
+                .iter()
+                .filter_map(|ep| Some((ep.item_id.clone(), ep.episode_id.clone()?)))
+                .collect()
+        };
+        let active_podcast_ids: Vec<String> = episode_progress
             .iter()
-            .filter(|p| p.position_ms > 0 && !p.finished)
+            .filter(|p| {
+                p.position_ms > 0
+                    && !p.finished
+                    && p.episode_id.as_ref().is_some_and(|eid| {
+                        !cached_ep_keys.contains(&(p.item_id.clone(), eid.clone()))
+                    })
+            })
             .map(|p| p.item_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
             .collect();
         let mut hydrated_episodes: Vec<AbsBookRecord> = Vec::new();
-        for show_id in active_podcast_ids {
-            if let Some(show) = records.iter().find(|r| r.item_id == show_id && r.podcast)
-                && let Ok(full) = client.clone().item(show_id).await
-            {
-                for ep in full.episodes {
-                    let mut rec = record_from_episode(show, ep);
-                    apply_episode_progress(&mut rec, &episode_progress);
-                    if rec.position_ms > 0 && !rec.finished {
-                        hydrated_episodes.push(rec);
+        for batch in active_podcast_ids.chunks(6) {
+            let mut handles = Vec::with_capacity(batch.len());
+            for show_id in batch {
+                let c = client.clone();
+                let id = show_id.clone();
+                handles.push(tokio::spawn(async move { c.item(id).await.ok() }));
+            }
+            for (show_id, handle) in batch.iter().zip(handles) {
+                if let Some(show) = records.iter().find(|r| &r.item_id == show_id && r.podcast)
+                    && let Ok(Some(full)) = handle.await
+                {
+                    for ep in full.episodes {
+                        let mut rec = record_from_episode(show, ep);
+                        apply_episode_progress(&mut rec, &episode_progress);
+                        if rec.position_ms > 0 && !rec.finished {
+                            hydrated_episodes.push(rec);
+                        }
                     }
                 }
             }
@@ -795,7 +819,15 @@ pub fn refresh() -> anyhow::Result<()> {
                         .is_ok_and(|asin| downloaded_path(&asin).is_some())
             });
             for episode in &mut guard.episodes {
-                apply_episode_progress(episode, &episode_progress);
+                if let Some(place) = episode_progress
+                    .iter()
+                    .find(|p| p.item_id == episode.item_id && p.episode_id == episode.episode_id)
+                    && place.updated_at_ms >= episode.progress_updated_at_ms
+                {
+                    episode.position_ms = place.position_ms;
+                    episode.finished = place.finished;
+                    episode.progress_updated_at_ms = place.updated_at_ms;
+                }
             }
             for fresh in hydrated_episodes {
                 if let Some(existing) = guard.episodes.iter_mut().find(|e| e.asin == fresh.asin) {
@@ -806,11 +838,9 @@ pub fn refresh() -> anyhow::Result<()> {
                     guard.episodes.push(fresh);
                 }
             }
-            if !guard.episodes.is_empty() {
-                let episodes = guard.episodes.clone();
-                drop(guard);
-                save_records(episodes_cache_path(), &episodes);
-            }
+            let episodes = guard.episodes.clone();
+            drop(guard);
+            save_records(episodes_cache_path(), &episodes);
             Ok(())
         }
         Err(audiobookshelf::AbsError::Offline { reason }) => {

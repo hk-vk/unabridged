@@ -100,9 +100,11 @@ impl Shell {
         let started = book_progress(item).unwrap_or(0.) > 0. && !finished;
         let downloaded = backend::downloaded_path(&key, &asin);
 
+        let is_podcast_show = podcasts::has_episodes(item);
+        let is_episode = item.parent_asin.is_some();
         type Action = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
         let mut rows: Vec<(&'static str, Icon, Action)> = Vec::new();
-        {
+        if !is_podcast_show {
             let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
             rows.push((
                 if is_playing {
@@ -122,8 +124,6 @@ impl Shell {
                 }),
             ));
         }
-        let is_podcast_show = podcasts::has_episodes(item);
-        let is_episode = item.parent_asin.is_some();
         if !is_episode {
             let asin = asin.clone();
             rows.push((
