@@ -6,6 +6,7 @@ mod books;
 mod browser_tab;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
+mod conversations;
 mod discord;
 mod feedback;
 mod file_browser;
@@ -532,6 +533,12 @@ struct Shell {
     /// The email last sent with feedback, offered again until the app quits.
     /// Never written to disk.
     feedback_email: String,
+    /// Feedback sent from this computer and the developer's answers.
+    conversations: conversations::Conversations,
+    /// The Your feedback sheet, when open.
+    conversations_sheet: Option<views::conversations::ConversationsSheet>,
+    /// Focus to restore when the Your feedback sheet closes.
+    conversations_return_focus: Option<gpui_kit::FocusHandle>,
 }
 
 #[cfg(debug_assertions)]

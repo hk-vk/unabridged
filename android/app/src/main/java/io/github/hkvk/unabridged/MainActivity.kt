@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        app.conversations.check()
         // Being connected keeps the service there, ready to take playback to the background.
         connection = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlayerService::class.java))).buildAsync()
     }

@@ -6,7 +6,7 @@ import androidx.compose.runtime.saveable.Saver
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class SettingsScreen { Main, SignIn, AbsSignIn, Downloads, WhatsNew, Feedback, Licences }
+enum class SettingsScreen { Main, SignIn, AbsSignIn, Downloads, WhatsNew, Feedback, YourFeedback, Conversation, Licences }
 
 /** One screen of the settings, over the one it was opened from. */
 @Stable
@@ -20,6 +20,9 @@ class SettingsLayer(val screen: SettingsScreen, internal val slide: Slide) {
 @Stable
 class SettingsMotion(private val scope: CoroutineScope, openAt: List<SettingsScreen> = emptyList()) {
     private val _layers = mutableStateListOf<SettingsLayer>().apply { openAt.forEach { add(layer(it, 1f)) } }
+
+    /** The code of the conversation [SettingsScreen.Conversation] opens on. */
+    var conversation: String? = null
 
     /** From the lowest up. The last ones may be on their way out. */
     val layers: List<SettingsLayer> get() = _layers

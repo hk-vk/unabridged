@@ -21,6 +21,10 @@ import io.github.hkvk.unabridged.audible.bridge.DiscordChoices
 import io.github.hkvk.unabridged.audible.bridge.DiscordStatus
 import io.github.hkvk.unabridged.audible.bridge.ProgressMode
 import io.github.hkvk.unabridged.audible.bridge.ThirdLine
+import io.github.hkvk.unabridged.feedback.Answer
+import io.github.hkvk.unabridged.feedback.Conversation
+import io.github.hkvk.unabridged.feedback.Outcome
+import io.github.hkvk.unabridged.feedback.Sent
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.theme.Accent
@@ -28,6 +32,7 @@ import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.settings.AboutGroup
 import io.github.hkvk.unabridged.ui.settings.AccountGroup
 import io.github.hkvk.unabridged.ui.settings.AppearanceGroup
+import io.github.hkvk.unabridged.ui.settings.ConversationPage
 import io.github.hkvk.unabridged.ui.settings.DiscordGroup
 import io.github.hkvk.unabridged.ui.settings.DownloadedBook
 import io.github.hkvk.unabridged.ui.settings.DownloadedBooksPage
@@ -37,6 +42,7 @@ import io.github.hkvk.unabridged.ui.settings.NotificationsGroup
 import io.github.hkvk.unabridged.ui.settings.ReadAlongGroup
 import io.github.hkvk.unabridged.ui.settings.SettingsTitle
 import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
+import io.github.hkvk.unabridged.ui.settings.YourFeedbackPage
 import io.github.hkvk.unabridged.ui.settings.speechRow
 import io.github.hkvk.unabridged.ui.settings.summed
 import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
@@ -50,6 +56,14 @@ private val inside = PaddingValues(top = 56.dp, bottom = 48.dp)
 private val signedIn = Account.SignedIn("Sample Listener", Store("in", "India"))
 private val kept = List(4) { DownloadedBook("made-up-$it", madeUpShelf.books[it].title, (620L - it * 130) * 1_000_000) }
 
+private val madeUpFeedback = listOf(
+    Conversation(
+        "made-up-1", listOf(Sent(1_798_000_000_000, "Could you add a sort by series in the library?")),
+        listOf(Answer(1, "2026-12-29T10:00:00Z", "Good idea. It’s in the next version.")),
+    ),
+    Conversation("made-up-2", listOf(Sent(1_797_000_000_000, "The finished mark doesn’t stay after I close the app.")), done = true),
+)
+
 /** The settings, where every switch works but changes nothing real. */
 val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
     "settings" to { MadeUpSettings(signedIn) },
@@ -61,7 +75,9 @@ val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
     "sound-quality" to { ChoosingQuality() },
     "discord" to { SharingOnDiscord() },
     "whats-new" to { WhatsNewPage(LocalContext.current.app.assets, {}, {}, inside) },
-    "feedback" to { FeedbackPage(1f, {}, inside) },
+    "feedback" to { FeedbackPage(1f, { Outcome.Done(true) }, {}, inside) },
+    "your-feedback" to { YourFeedbackPage(madeUpFeedback, {}, {}, inside) },
+    "conversation" to { ConversationPage(madeUpFeedback[0], {}, { null }, inside) },
 )
 
 @Composable
@@ -79,7 +95,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }
-        item { AboutGroup("0.1.0", true, {}, {}, {}, {}, {}) }
+        item { AboutGroup("0.1.0", true, {}, {}, {}, {}, {}, conversations = 2, unread = 1) }
     }
 }
 

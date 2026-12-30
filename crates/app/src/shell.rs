@@ -89,6 +89,7 @@ impl Shell {
                 if window.is_window_active() {
                     this.refresh_library(cx);
                     this.refresh_explore(cx);
+                    this.check_feedback_on_return(cx);
                 }
             }),
             cx.subscribe(
@@ -360,9 +361,13 @@ impl Shell {
             feedback: None,
             feedback_generation: 0,
             feedback_email: String::new(),
+            conversations: conversations::Conversations::load(),
+            conversations_sheet: None,
+            conversations_return_focus: None,
         };
         shell.restore(cx);
         shell.offer_whats_new(cx);
+        shell.check_feedback_on_return(cx);
         // Closing the last window lets go of this view before the app quits.
         cx.on_release(|shell, _| {
             shell.keep_own_place();
