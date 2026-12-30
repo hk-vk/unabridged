@@ -8,6 +8,7 @@ use ui::components::{AccessibleControlExt as _, window_focus_ring};
 
 /// The changelog on the web, for everything in one place.
 const CHANGELOG_URL: &str = "https://unabridged.cc/changelog";
+const TITLE: &str = concat!("What’s new in ", env!("CARGO_PKG_VERSION"));
 
 impl Shell {
     /// The first launch after an update offers What's new in the sidebar,
@@ -143,6 +144,26 @@ impl Shell {
                 );
             }
         }
+        body = body.child(
+            div().flex().pt(px(10.)).child(
+                div()
+                    .id("whats-new-web")
+                    .rounded(px(ui::metrics::radius::POPUP))
+                    .accessible_control(
+                        Role::Link,
+                        "Full changelog on the website",
+                        ring,
+                        None,
+                        None,
+                    )
+                    .cursor_pointer()
+                    .type_style(ui::text::CAPTION)
+                    .text_color(colors.ink_secondary)
+                    .hover(|style| style.text_color(colors.ink))
+                    .child("Full changelog ↗")
+                    .on_click(|_, _, cx| cx.open_url(CHANGELOG_URL)),
+            ),
+        );
         let height = (window.viewport_size().height - px(80.)).min(px(600.));
         let sheet = div()
             .id("whats-new")
@@ -189,25 +210,13 @@ impl Shell {
                     .pb(px(14.))
                     .child(
                         div()
+                            .id("whats-new-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label(TITLE)
                             .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .id("whats-new-title")
-                                    .role(Role::Heading)
-                                    .aria_level(1)
-                                    .aria_label("What’s new")
-                                    .type_style(ui::text::SECTION_TITLE)
-                                    .child("What’s new"),
-                            )
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(colors.ink_secondary)
-                                    .child(format!("Unabridged {}", env!("CARGO_PKG_VERSION"))),
-                            ),
+                            .type_style(ui::text::SECTION_TITLE)
+                            .child(TITLE),
                     )
                     .child(
                         IconButton::new("whats-new-close", Icon::Cancel, 12.)
@@ -231,21 +240,30 @@ impl Shell {
                     .border_color(colors.hairline)
                     .child(
                         div()
-                            .id("whats-new-web")
-                            .rounded(px(ui::metrics::radius::POPUP))
-                            .accessible_control(
-                                Role::Link,
-                                "Full changelog on the website",
-                                ring,
-                                None,
-                                None,
-                            )
-                            .cursor_pointer()
-                            .type_style(ui::text::CAPTION)
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(4.))
+                            .type_style(ui::text::BODY)
                             .text_color(colors.ink_secondary)
-                            .hover(|style| style.text_color(colors.ink))
-                            .child("Full changelog on the website ↗")
-                            .on_click(|_, _, cx| cx.open_url(CHANGELOG_URL)),
+                            .child("Enjoying Unabridged?")
+                            .child(
+                                div()
+                                    .id("whats-new-coffee")
+                                    .rounded(px(ui::metrics::radius::POPUP))
+                                    .accessible_control(
+                                        Role::Link,
+                                        "Buy me a coffee",
+                                        ring,
+                                        None,
+                                        None,
+                                    )
+                                    .cursor_pointer()
+                                    .type_style(ui::text::BODY_MEDIUM)
+                                    .text_color(theme.accent.text)
+                                    .hover(|style| style.text_color(colors.ink))
+                                    .child("Buy me a coffee")
+                                    .on_click(|_, _, cx| cx.open_url(crate::COFFEE_URL)),
+                            ),
                     )
                     .child(
                         div()
