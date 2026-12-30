@@ -6,7 +6,7 @@ name: Speech
 
 on:
   pull_request:
-    paths: ['crates/speech/**', 'crates/tinyasr/**', '.github/workflows/speech.yml']
+    paths: ['crates/speech/**', 'crates/tinyasr/**', '.cargo/config.toml', '.github/workflows/speech.yml']
   workflow_dispatch:
 
 permissions:

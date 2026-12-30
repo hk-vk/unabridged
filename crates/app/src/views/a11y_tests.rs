@@ -672,7 +672,23 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
     }
 
-    for q in ["font", "discord", "whisper", "zzzz-no-match", ""] {
+    // Every language pack is listed once asked for, and found by a language's name.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.all_packs_shown = true;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    for q in [
+        "malayalam",
+        "language packs",
+        "font",
+        "discord",
+        "whisper",
+        "zzzz-no-match",
+        "",
+    ] {
         cx.update(|window, cx| {
             let input = shell.read(cx).settings_search.clone();
             input.update(cx, |field, cx| field.set_value(q, window, cx));

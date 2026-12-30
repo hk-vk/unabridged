@@ -293,7 +293,8 @@ mod tests {
 
     /// Downloads a pack and reads real narration with it, as the app does.
     /// `PACK_TEST_AUDIO` is an audio file, `PACK_TEST_LOCALE` its language and
-    /// `PACK_TEST_WORDS` words that must be heard. Ignored: it downloads.
+    /// `PACK_TEST_WORDS` words that must be heard. `PACK_TEST_FROM` starts some
+    /// seconds in. Ignored: it downloads.
     #[test]
     #[ignore]
     fn download_then_read_narration() {
@@ -302,17 +303,23 @@ mod tests {
         let pack = speech::packs_for(&locale).next().expect("a pack");
         let folder = std::env::temp_dir().join("unabridged-pack-test");
         let file = folder.join(format!("{}.tzf", pack.id));
-        let mut last = 0.;
-        download_from(&pack.url(), pack, &file, |progress| last = progress).expect("downloads");
+        let (mut first, mut last) = (None, 0.);
+        download_from(&pack.url(), pack, &file, |progress| {
+            first.get_or_insert(progress);
+            last = progress;
+        })
+        .expect("downloads");
+        println!("download went from {first:?} to {last}");
         assert_eq!(last, 1.);
         let reader = Reader::open(&file, threads()).expect("loads");
         let request = Request::new(&FOREGROUND_REQUESTS, false, &|| false);
+        let from = std::env::var("PACK_TEST_FROM").map_or(0., |from| from.parse().unwrap());
         let start = std::time::Instant::now();
         let lines = transcribe_with(
             &reader,
             pack.code(&locale).unwrap(),
             Path::new(&audio),
-            0.,
+            from,
             36_000.,
             &request,
             |_| {},
@@ -325,7 +332,8 @@ mod tests {
             assert_eq!(line.words.len(), line.text.split_whitespace().count());
             assert!(line.words.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         }
-        println!("{end:.1} s in {took:.2} s, {:.1}x", end / took);
+        let length = end - from;
+        println!("{length:.1} s in {took:.2} s, {:.1}x", length / took);
         let heard = lines.iter().map(|line| line.text.to_lowercase());
         let heard = heard.collect::<Vec<_>>().join(" ");
         for wanted in set("PACK_TEST_WORDS").split_whitespace() {
