@@ -6,6 +6,14 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.6.0
+
+- **Audiobookshelf support.** Connect your self-hosted Audiobookshelf server (HTTPS, Tailscale or home Wi-Fi) to browse, stream and download your library, sync your place, finished marks and bookmarks across devices, and listen offline. Works with or without an Audible account.
+- **Switch between libraries.** View **All books** together with source badges, or focus on **Audible**, **Audiobookshelf**, or **Your files** from the sidebar switcher. Your choice is remembered, and Audible's Explore store hides when you aren't using Audible.
+- **Read along for Audiobookshelf.** On-device transcription now works for both streamed and downloaded Audiobookshelf books, including multi-file MP3 and large M4B books.
+- **Fast Audiobookshelf streaming.** Fast 128 KiB opens, 256 KiB single-flight cached range blocks, background read-ahead, pre-warmed multi-file track transitions, and 4× parallel Read Along prefetching.
+- **Simplified What's new & GPL-3.0 license.** Cleaner What's new dialog with a quiet coffee link, and Unabridged is now licensed under GPL-3.0.
+
 ## 0.5.3
 
 - **Unabridged is now on Android.** Listen on your phone with cover-tinted cards, on-device read along, offline downloads and two-way sync. Get it at [unabridged.cc](https://unabridged.cc).
