@@ -14,6 +14,8 @@ import io.github.hkvk.unabridged.book.Places
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -142,7 +144,11 @@ class AbsBooks(
             val elapsed = ((System.currentTimeMillis() - prev.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(3600L)
             abs.closeSession(prev.sessionId, prev.lastPositionMs, elapsed, prev.durationMs)
         }
-        val session = abs.startPlay(book.itemId)
+        val (session, color) = coroutineScope {
+            val sessionDeferred = async { abs.startPlay(book.itemId) }
+            val colorDeferred = async { covers.keep(book.id) { abs.coverFile(book.itemId) } }
+            sessionDeferred.await() to colorDeferred.await()
+        }
         val totalMs = maxOf(session.durationMs.toLong(), book.durationMs)
         activeSessions[book.itemId] = OpenSession(
             sessionId = session.sessionId,
@@ -150,7 +156,6 @@ class AbsBooks(
             lastPositionMs = session.currentTimeMs.toLong(),
             lastSyncAtMs = System.currentTimeMillis(),
         )
-        val color = covers.keep(book.id) { abs.coverFile(book.itemId) }
         return book.playedFromStream(session, color).also { ready ->
             streamed.update { all ->
                 val next = all.filterNot { it.id == ready.id } + ready

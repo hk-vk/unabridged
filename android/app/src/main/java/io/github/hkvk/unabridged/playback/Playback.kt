@@ -118,7 +118,7 @@ class Playback(
             // A stream fills it in one go and then leaves the network alone, as small top-ups never let the radio rest.
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 16 * 1024))
-                .setBufferDurationsMs(60_000, 180_000, 1_500, 3_000)
+                .setBufferDurationsMs(60_000, 180_000, 500, 1_000)
                 .setTargetBufferBytes(4 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build(),

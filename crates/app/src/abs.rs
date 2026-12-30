@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use audiobookshelf::{
@@ -28,12 +28,18 @@ pub(crate) const ABS_ACCOUNT_KEY: &str =
 
 /// How many streamed Audiobookshelf books keep their disk cache.
 const KEEP_STREAM_BOOKS: usize = 5;
-/// Block size for HTTP Range fetches and in-memory LRU cache (1 MiB).
-const STREAM_BLOCK_SIZE: u64 = 1024 * 1024;
-/// Number of 1 MiB blocks kept hot in RAM per open stream.
-const STREAM_LRU_BLOCKS: usize = 8;
+/// Initial fast-open block size (128 KiB ≈ 8–16s of audiobook audio).
+const INITIAL_OPEN_BLOCK: u64 = 128 * 1024;
+/// Block size for aligned HTTP Range fetches and in-memory LRU cache (256 KiB).
+const STREAM_BLOCK_SIZE: u64 = 256 * 1024;
+/// Number of 256 KiB blocks kept hot in RAM per open stream (8 MiB total).
+const STREAM_LRU_BLOCKS: usize = 32;
+/// How many sequential blocks to prefetch ahead in the background (512 KiB).
+const READAHEAD_BLOCKS: u64 = 2;
 /// Chunk size for Read Along prefetching (512 KiB).
 const PREFETCH_CHUNK_SIZE: u64 = 512 * 1024;
+/// Parallel HTTP Range requests during Read Along prefetch.
+const READ_ALONG_CONCURRENCY: usize = 4;
 
 /// True when `asin` belongs to an Audiobookshelf server book.
 pub fn is_abs(asin: &audible::Asin) -> bool {
@@ -1294,6 +1300,7 @@ pub struct AbsMultiStream {
     tracks: Vec<audiobookshelf::AbsAudioTrack>,
     total_duration_secs: f64,
     opened: Mutex<HashMap<usize, Arc<AbsStream>>>,
+    prewarming: Mutex<HashSet<usize>>,
 }
 
 impl AbsMultiStream {
@@ -1349,7 +1356,13 @@ impl AbsMultiStream {
         out
     }
 
-    pub fn open_track(&self, index: usize) -> anyhow::Result<Arc<AbsStream>> {
+    pub fn open_track(self: &Arc<Self>, index: usize) -> anyhow::Result<Arc<AbsStream>> {
+        let stream = self.open_track_only(index)?;
+        self.prewarm_track(index + 1);
+        Ok(stream)
+    }
+
+    fn open_track_only(&self, index: usize) -> anyhow::Result<Arc<AbsStream>> {
         if let Ok(guard) = self.opened.lock()
             && let Some(existing) = guard.get(&index)
         {
@@ -1372,15 +1385,45 @@ impl AbsMultiStream {
         }
         Ok(stream)
     }
+
+    /// Pre-opens the next track in the background so track boundaries are instant.
+    fn prewarm_track(self: &Arc<Self>, next_index: usize) {
+        if next_index >= self.tracks.len() {
+            return;
+        }
+        if let Ok(guard) = self.opened.lock()
+            && guard.contains_key(&next_index)
+        {
+            return;
+        }
+        if let Ok(mut guard) = self.prewarming.lock()
+            && !guard.insert(next_index)
+        {
+            return;
+        }
+        let this = self.clone();
+        abs_spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let res = this.open_track_only(next_index);
+                if let Ok(mut guard) = this.prewarming.lock() {
+                    guard.remove(&next_index);
+                }
+                if let Ok(stream) = res {
+                    stream.warm_for_start(0.0);
+                }
+            })
+            .await;
+        });
+    }
 }
 
 /// Starts an Audiobookshelf streaming session at `start_secs`, closing any
-/// prior active session for the same book first.
+/// prior active session for the same book asynchronously so playback starts fast.
 pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsPreparedStream> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
 
-    // Close any previous session for this item before starting a fresh one.
+    // Close any previous session asynchronously so we don't pay an extra RTT before playback.
     let prior = state()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1388,12 +1431,14 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         .remove(&record.item_id);
     if let Some(prev) = prior {
         let elapsed = prev.last_sync_at.elapsed().as_secs().min(3600);
-        let _ = block_on(client.clone().close_session(
-            prev.session_id,
-            record.position_ms,
-            elapsed,
-            record.duration_ms,
-        ));
+        let close_client = client.clone();
+        let pos = record.position_ms;
+        let dur = record.duration_ms;
+        abs_spawn(async move {
+            let _ = close_client
+                .close_session(prev.session_id, pos, elapsed, dur)
+                .await;
+        });
     }
 
     let device = std::env::consts::OS.to_string();
@@ -1441,6 +1486,7 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
             track.mime_type.clone(),
             session.duration_ms.max(track.duration_ms) as f64 / 1000.0,
         )?;
+        stream.warm_for_start(start_secs);
         return Ok(AbsPreparedStream::Single(stream));
     }
 
@@ -1452,9 +1498,12 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         tracks: session.tracks,
         total_duration_secs,
         opened: Mutex::new(HashMap::new()),
+        prewarming: Mutex::new(HashSet::new()),
     });
     let track_index = multi.track_index_at(start_secs);
     let stream = multi.open_track(track_index)?;
+    let local_start = (start_secs - multi.track_start_secs(track_index)).max(0.0);
+    stream.warm_for_start(local_start);
     Ok(AbsPreparedStream::Multi {
         multi,
         track_index,
@@ -1554,11 +1603,13 @@ impl RangeIndex {
     }
 }
 
+type InFlightBlock = Arc<(Mutex<Option<Result<Arc<Vec<u8>>, String>>>, Condvar)>;
+
 struct StreamCacheState {
     file: std::fs::File,
     index: RangeIndex,
-    lru: VecDeque<(u64, Vec<u8>)>,
-    prefetching: HashSet<u64>,
+    lru: VecDeque<(u64, Arc<Vec<u8>>)>,
+    in_flight: HashMap<u64, InFlightBlock>,
 }
 
 /// Authenticated random-access HTTP Range stream for an Audiobookshelf track,
@@ -1616,12 +1667,12 @@ impl AbsStream {
         let (total_len, initial_block, mut index) = if let Some(idx) = existing_index {
             (idx.total_len, None, idx)
         } else {
-            // Fetch the first 1 MiB in a single RTT to discover total_len AND warm block 0.
+            // Fetch only the first 128 KiB in a single RTT to discover total_len AND warm block 0 fast.
             let (total, data) = block_on(fetch_range_bytes(
                 &client,
                 &url,
                 0,
-                STREAM_BLOCK_SIZE - 1,
+                INITIAL_OPEN_BLOCK - 1,
             ))??;
             let mut idx = RangeIndex {
                 total_len: total,
@@ -1646,7 +1697,7 @@ impl AbsStream {
             file.write_all(&data)?;
             let _ = file.flush();
             save_range_index(&ranges_path, &index);
-            lru.push_front((0, data));
+            lru.push_front((0, Arc::new(data)));
         } else if index.ranges.is_empty() {
             index.total_len = total_len;
         }
@@ -1665,7 +1716,7 @@ impl AbsStream {
                 file,
                 index,
                 lru,
-                prefetching: HashSet::new(),
+                in_flight: HashMap::new(),
             })),
         });
         if let Ok(mut map_guard) = OPEN_STREAMS.lock() {
@@ -1856,7 +1907,7 @@ impl AbsStream {
         let mut spans: Vec<(u64, u64)> = Vec::new();
 
         // Always keep container start (ID3 / Xing / ftyp).
-        spans.push((0, self.total_len.min(STREAM_BLOCK_SIZE)));
+        spans.push((0, self.total_len.min(INITIAL_OPEN_BLOCK)));
 
         // For MP4/M4B, cache the entire `moov` atom and map time onto `mdat` (not 0..total_len).
         let mut data_region = (0u64, self.total_len);
@@ -1874,19 +1925,15 @@ impl AbsStream {
             data_region = (self.mp3_audio_start(), self.total_len);
         }
 
-        // Map [start_s, end_s) with generous margin onto audio data bytes.
+        // Map [start_s, end_s) with compact safety margin onto audio data bytes.
         let (byte_start, byte_end) = if self.duration_secs > 0.0 && data_region.1 > data_region.0 {
             let data_len = data_region.1 - data_region.0;
-            let margin_s = 30.0;
+            let margin_s = 15.0;
             let from_s = (start_s - margin_s).max(0.0);
             let to_s = (end_s + margin_s).min(self.duration_secs);
             let start_b = data_region.0 + ((from_s / self.duration_secs) * data_len as f64) as u64;
             let end_b = data_region.0 + ((to_s / self.duration_secs) * data_len as f64).ceil() as u64;
-            let pad = if self.uti == "com.apple.m4a-audio" {
-                STREAM_BLOCK_SIZE
-            } else {
-                PREFETCH_CHUNK_SIZE
-            };
+            let pad = STREAM_BLOCK_SIZE;
             let padded_start = start_b.saturating_sub(pad);
             let padded_end = (end_b.saturating_add(pad)).min(self.total_len);
             (padded_start, padded_end)
@@ -1927,72 +1974,161 @@ impl AbsStream {
             return Ok(());
         }
 
+        // Fetch up to READ_ALONG_CONCURRENCY chunks in parallel over pooled keep-alive sockets.
+        let client = self.client.clone();
+        let url = self.url.clone();
+        let cache = self.cache.clone();
         let mut done = 0u64;
-        for (a, b) in chunks {
-            let (_, data) = block_on(fetch_range_bytes(&self.client, &self.url, a, b - 1))??;
-            let len = data.len() as u64;
-            {
-                let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.file.seek(SeekFrom::Start(a))?;
-                guard.file.write_all(&data)?;
-                guard.index.insert(a, a + len);
-                save_range_index(&self.ranges_path, &guard.index);
+        block_on(async {
+            let mut pending = chunks.into_iter();
+            let mut set: tokio::task::JoinSet<anyhow::Result<(u64, Vec<u8>)>> =
+                tokio::task::JoinSet::new();
+            for _ in 0..READ_ALONG_CONCURRENCY {
+                if let Some((a, b)) = pending.next() {
+                    let c = client.clone();
+                    let u = url.clone();
+                    set.spawn(async move {
+                        let (_, data) = fetch_range_bytes(&c, &u, a, b - 1).await?;
+                        Ok((a, data))
+                    });
+                }
             }
-            done += len;
-            if total_missing > 0 {
-                progress((done as f64 / total_missing as f64).min(1.0) as f32);
+            while let Some(joined) = set.join_next().await {
+                if let Some((a, b)) = pending.next() {
+                    let c = client.clone();
+                    let u = url.clone();
+                    set.spawn(async move {
+                        let (_, data) = fetch_range_bytes(&c, &u, a, b - 1).await?;
+                        Ok((a, data))
+                    });
+                }
+                let (a, data) = joined.map_err(|e| anyhow::anyhow!("prefetch task failed: {e}"))??;
+                let len = data.len() as u64;
+                {
+                    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.file.seek(SeekFrom::Start(a))?;
+                    guard.file.write_all(&data)?;
+                    guard.index.insert(a, a + len);
+                }
+                done += len;
+                if total_missing > 0 {
+                    progress((done as f64 / total_missing as f64).min(1.0) as f32);
+                }
             }
-        }
-        {
+            anyhow::Ok(())
+        })??;
+
+        let index_snapshot = {
             let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             let _ = guard.file.flush();
-        }
+            guard.index.clone()
+        };
+        save_range_index(&self.ranges_path, &index_snapshot);
         progress(1.0);
         Ok(())
     }
 
-    fn maybe_prefetch_next(&self, current_offset: u64) {
-        let block_idx = current_offset / STREAM_BLOCK_SIZE;
-        let in_block = current_offset % STREAM_BLOCK_SIZE;
-        if in_block < STREAM_BLOCK_SIZE / 2 {
+    /// Speculatively warms blocks right after opening: tail `moov` for M4B plus
+    /// the resume offset (or early sequential blocks when starting from 0).
+    pub fn warm_for_start(&self, start_secs: f64) {
+        if self.total_len == 0 {
             return;
         }
-        let next_start = (block_idx + 1) * STREAM_BLOCK_SIZE;
-        if next_start >= self.total_len {
-            return;
+        // For M4B/M4A, warm the last aligned block in case `moov` is at the end of the file.
+        if self.uti == "com.apple.m4a-audio" && self.total_len > STREAM_BLOCK_SIZE {
+            let tail_block = ((self.total_len - 1) / STREAM_BLOCK_SIZE) * STREAM_BLOCK_SIZE;
+            self.start_block_fetch(tail_block);
         }
-        let next_end = (next_start + STREAM_BLOCK_SIZE).min(self.total_len);
-        {
+        if start_secs > 10.0 && self.duration_secs > 0.0 {
+            let frac = (start_secs / self.duration_secs).clamp(0.0, 0.99);
+            let approx = ((self.total_len as f64) * frac) as u64;
+            let resume_block = (approx / STREAM_BLOCK_SIZE) * STREAM_BLOCK_SIZE;
+            self.start_block_fetch(resume_block);
+            self.start_block_fetch(resume_block + STREAM_BLOCK_SIZE);
+        } else {
+            // Warm rest of block 0 (if initial open fetched 128 KiB) + block 1.
+            self.start_block_fetch(0);
+            self.start_block_fetch(STREAM_BLOCK_SIZE);
+        }
+    }
+
+    /// Ensures the aligned block at `block_start` is either cached or has a
+    /// single shared in-flight HTTP fetch. Returns the in-flight slot if fetching.
+    fn start_block_fetch(&self, block_start: u64) -> Option<InFlightBlock> {
+        if block_start >= self.total_len {
+            return None;
+        }
+        let block_end = (block_start + STREAM_BLOCK_SIZE).min(self.total_len);
+        let slot = {
             let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.index.contains(next_start, next_end)
-                || !guard.prefetching.insert(next_start)
-            {
-                return;
+            if guard.index.contains(block_start, block_end) {
+                return None;
             }
-        }
+            if let Some(existing) = guard.in_flight.get(&block_start) {
+                return Some(existing.clone());
+            }
+            let slot: InFlightBlock = Arc::new((Mutex::new(None), Condvar::new()));
+            guard.in_flight.insert(block_start, slot.clone());
+            slot
+        };
+
         let client = self.client.clone();
         let url = self.url.clone();
         let cache = self.cache.clone();
         let ranges_path = self.ranges_path.clone();
+        let task_slot = slot.clone();
         abs_spawn(async move {
-            let res = fetch_range_bytes(&client, &url, next_start, next_end - 1).await;
-            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.prefetching.remove(&next_start);
-            if let Ok((_, data)) = res {
-                let len = data.len() as u64;
-                if guard.file.seek(SeekFrom::Start(next_start)).is_ok()
-                    && guard.file.write_all(&data).is_ok()
-                {
-                    guard.index.insert(next_start, next_start + len);
-                    save_range_index(&ranges_path, &guard.index);
-                    push_lru(&mut guard.lru, next_start, data);
+            let res = fetch_range_bytes(&client, &url, block_start, block_end - 1).await;
+            let (outcome, index_snapshot) = match res {
+                Ok((_, data)) => {
+                    let arc_data = Arc::new(data);
+                    let len = arc_data.len() as u64;
+                    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    let write_ok = guard.file.seek(SeekFrom::Start(block_start)).is_ok()
+                        && guard.file.write_all(&arc_data).is_ok();
+                    let snap = if write_ok {
+                        guard.index.insert(block_start, block_start + len);
+                        push_lru(&mut guard.lru, block_start, arc_data.clone());
+                        Some(guard.index.clone())
+                    } else {
+                        None
+                    };
+                    guard.in_flight.remove(&block_start);
+                    (Ok(arc_data), snap)
                 }
+                Err(err) => {
+                    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.in_flight.remove(&block_start);
+                    (Err(err.to_string()), None)
+                }
+            };
+            {
+                let mut done = task_slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *done = Some(outcome);
+                task_slot.1.notify_all();
+            }
+            // Persist range index outside the cache lock so readers never block on disk rename.
+            if let Some(snap) = index_snapshot {
+                let _ = tokio::task::spawn_blocking(move || save_range_index(&ranges_path, &snap))
+                    .await;
             }
         });
+        Some(slot)
+    }
+
+    fn maybe_prefetch_ahead(&self, current_offset: u64) {
+        let block_idx = current_offset / STREAM_BLOCK_SIZE;
+        for step in 1..=READAHEAD_BLOCKS {
+            let next_start = (block_idx + step) * STREAM_BLOCK_SIZE;
+            if next_start >= self.total_len {
+                break;
+            }
+            self.start_block_fetch(next_start);
+        }
     }
 }
 
-fn push_lru(lru: &mut VecDeque<(u64, Vec<u8>)>, start: u64, data: Vec<u8>) {
+fn push_lru(lru: &mut VecDeque<(u64, Arc<Vec<u8>>)>, start: u64, data: Arc<Vec<u8>>) {
     lru.retain(|(s, _)| *s != start);
     lru.push_front((start, data));
     while lru.len() > STREAM_LRU_BLOCKS {
@@ -2049,19 +2185,6 @@ async fn fetch_range_bytes(
         return Ok((total.max(bytes.len() as u64), bytes[s..e].to_vec()));
     }
     Ok((total, bytes))
-}
-
-async fn select_or_closed<T>(
-    mut read: std::pin::Pin<&mut impl std::future::Future<Output = T>>,
-    mut closing: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
-) -> Option<T> {
-    std::future::poll_fn(|cx| {
-        if let std::task::Poll::Ready(value) = read.as_mut().poll(cx) {
-            return std::task::Poll::Ready(Some(value));
-        }
-        closing.as_mut().poll(cx).map(|()| None)
-    })
-    .await
 }
 
 fn save_range_index(path: &Path, index: &RangeIndex) {
@@ -2129,7 +2252,7 @@ impl crate::player::StreamRead for AbsStream {
         }
         let wanted_end = (offset + buf.len() as u64).min(self.total_len);
 
-        // 1. Hot RAM LRU check.
+        // 1. Hot RAM LRU check + 2. Sparse disk cache check.
         {
             let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(pos) = guard
@@ -2143,58 +2266,61 @@ impl crate::player::StreamRead for AbsStream {
                 buf[..n].copy_from_slice(&data[rel..rel + n]);
                 guard.lru.push_front((start, data));
                 drop(guard);
-                self.maybe_prefetch_next(offset + n as u64);
+                self.maybe_prefetch_ahead(offset + n as u64);
                 return Ok(n);
             }
-            // 2. Sparse disk cache check.
             if guard.index.contains(offset, wanted_end) {
                 let to_read = (wanted_end - offset) as usize;
                 guard.file.seek(SeekFrom::Start(offset))?;
                 guard.file.read_exact(&mut buf[..to_read])?;
                 drop(guard);
-                self.maybe_prefetch_next(offset + to_read as u64);
+                self.maybe_prefetch_ahead(offset + to_read as u64);
                 return Ok(to_read);
             }
         }
 
-        // 3. Network range fetch aligned to 1 MiB blocks, cancellable via `closed()`.
+        // 3. Single-flight aligned 256 KiB block fetch: joins any in-flight speculative
+        //    or read-ahead fetch instead of firing a duplicate HTTP request.
+        //    Trigger read-ahead AFTER the foreground block arrives so prefetch
+        //    never competes for bandwidth with an interactive seek.
         let aligned_start = (offset / STREAM_BLOCK_SIZE) * STREAM_BLOCK_SIZE;
-        let fetch_end = (aligned_start + STREAM_BLOCK_SIZE.max(buf.len() as u64))
-            .max(wanted_end)
-            .min(self.total_len);
-        let client = self.client.clone();
-        let url = self.url.clone();
-        let data = block_on(async {
-            let fetch = std::pin::pin!(fetch_range_bytes(&client, &url, aligned_start, fetch_end - 1));
-            let closing = std::pin::pin!(async {
-                while !closed() {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Some(slot) = self.start_block_fetch(aligned_start) {
+            let mut done = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let data = loop {
+                if let Some(res) = done.as_ref() {
+                    match res {
+                        Ok(bytes) => break bytes.clone(),
+                        Err(msg) => return Err(anyhow::anyhow!("{msg}")),
+                    }
                 }
-            });
-            match select_or_closed(fetch, closing).await {
-                Some(Ok((_, bytes))) => Ok(bytes),
-                Some(Err(err)) => Err(err),
-                None => Err(anyhow::anyhow!("Playback was closed")),
-            }
-        })??;
-
-        let fetched_len = data.len() as u64;
-        {
-            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.file.seek(SeekFrom::Start(aligned_start))?;
-            guard.file.write_all(&data)?;
-            guard.index.insert(aligned_start, aligned_start + fetched_len);
-            save_range_index(&self.ranges_path, &guard.index);
+                if closed() {
+                    return Err(anyhow::anyhow!("Playback was closed"));
+                }
+                let (g, _) = slot
+                    .1
+                    .wait_timeout(done, Duration::from_millis(50))
+                    .unwrap_or_else(PoisonError::into_inner);
+                done = g;
+            };
             let rel = (offset - aligned_start) as usize;
             let n = data.len().saturating_sub(rel).min(buf.len());
             if n > 0 {
                 buf[..n].copy_from_slice(&data[rel..rel + n]);
             }
-            push_lru(&mut guard.lru, aligned_start, data);
-            drop(guard);
-            self.maybe_prefetch_next(offset + n as u64);
-            Ok(n)
+            self.maybe_prefetch_ahead(offset + n as u64);
+            return Ok(n);
         }
+
+        // Block completed on disk between our initial check and start_block_fetch.
+        let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let to_read = (wanted_end - offset)
+            .min((aligned_start + STREAM_BLOCK_SIZE).min(self.total_len) - offset)
+            as usize;
+        guard.file.seek(SeekFrom::Start(offset))?;
+        guard.file.read_exact(&mut buf[..to_read])?;
+        drop(guard);
+        self.maybe_prefetch_ahead(offset + to_read as u64);
+        Ok(to_read)
     }
 }
 
@@ -2461,5 +2587,181 @@ mod tests {
         assert_eq!(idx.ranges, vec![(0, 600)]);
         assert!(idx.contains(50, 550));
         assert_eq!(idx.missing(100, 900), vec![(600, 900)]);
+    }
+
+    #[test]
+    #[ignore = "hits the locally signed-in Audiobookshelf server to benchmark streaming latency"]
+    fn streaming_latency_benchmark() {
+        use crate::player::StreamRead as _;
+        use std::time::Instant;
+
+        ensure_loaded();
+        let books = {
+            let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            guard.books.clone()
+        };
+        assert!(!books.is_empty(), "No cached Audiobookshelf books found");
+
+        let single_m4b = books
+            .iter()
+            .find(|b| {
+                b.num_audio_files.unwrap_or(1) == 1
+                    && b.audio_format
+                        .as_deref()
+                        .is_some_and(|f| f.contains("M4B") || f.contains("MOV") || f.contains("QuickTime"))
+            })
+            .or_else(|| books.iter().find(|b| b.num_audio_files.unwrap_or(1) == 1))
+            .expect("need a single-file book")
+            .clone();
+        let single_mp3 = books
+            .iter()
+            .find(|b| b.num_audio_files.unwrap_or(1) == 1 && b.asin != single_m4b.asin)
+            .cloned();
+        let multi = books
+            .iter()
+            .find(|b| b.num_audio_files.unwrap_or(1) > 1)
+            .cloned();
+
+        let clear_cache_for = |asin: &str| {
+            if let Ok(mut map) = OPEN_STREAMS.lock()
+                && let Some(m) = map.as_mut()
+            {
+                m.clear();
+            }
+            if let Ok(dir) = stream_cache_dir()
+                && let Ok(entries) = std::fs::read_dir(dir)
+            {
+                for e in entries.flatten() {
+                    if e.file_name().to_string_lossy().starts_with(asin) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        };
+
+        let m4b_asin = audible::Asin::new(&single_m4b.asin).unwrap();
+        let never_closed = || false;
+        let mut buf = vec![0u8; 64 * 1024];
+
+        // Warm up TCP pool with one quick ping so BEFORE/AFTER aren't skewed by cold DNS.
+        let _ = connection();
+
+        // 1. Cold open + first 64 KiB read (start from 0s)
+        clear_cache_for(&single_m4b.asin);
+        let t0 = Instant::now();
+        let prepared = open_stream(&m4b_asin, 0.0).expect("cold open m4b");
+        let open_ms = t0.elapsed().as_millis();
+        let AbsPreparedStream::Single(s) = prepared else {
+            panic!("expected single stream");
+        };
+        let n = s.read_at(0, &mut buf, &never_closed).expect("first read");
+        let first_read_ms = t0.elapsed().as_millis();
+        assert!(n > 0);
+        println!("BENCH_COLD_OPEN_M4B: open={open_ms}ms total_to_first_audio={first_read_ms}ms len={}", s.len());
+        drop(s);
+
+        // 2. Cold resume at 50%: open + header read + tail moov probe + mid-book read
+        clear_cache_for(&single_m4b.asin);
+        let half_secs = (single_m4b.duration_ms as f64 / 1000.0) * 0.5;
+        let t0 = Instant::now();
+        let AbsPreparedStream::Single(s) =
+            open_stream(&m4b_asin, half_secs).expect("cold resume m4b")
+        else {
+            panic!("expected single stream");
+        };
+        let resume_open_ms = t0.elapsed().as_millis();
+        let len = s.len();
+        let _ = s.read_at(0, &mut buf, &never_closed).unwrap();
+        let tail_off = len.saturating_sub(64 * 1024);
+        let _ = s.read_at(tail_off, &mut buf, &never_closed).unwrap();
+        let mid_off = len / 2;
+        let _ = s.read_at(mid_off, &mut buf, &never_closed).unwrap();
+        let resume_total_ms = t0.elapsed().as_millis();
+        println!("BENCH_COLD_RESUME_50_M4B: open={resume_open_ms}ms header_tail_mid_total={resume_total_ms}ms");
+
+        // 3. Three cold uncached random seeks (64 KiB each)
+        let mut seek_times = Vec::new();
+        for frac in [0.23_f64, 0.67, 0.81] {
+            let off = ((len as f64) * frac) as u64;
+            let ts = Instant::now();
+            let _ = s.read_at(off, &mut buf, &never_closed).unwrap();
+            seek_times.push(ts.elapsed().as_millis());
+        }
+        let avg_seek = seek_times.iter().sum::<u128>() / seek_times.len() as u128;
+        println!("BENCH_UNCACHED_SEEK_M4B: runs={seek_times:?}ms avg={avg_seek}ms");
+
+        // 4. Sequential 2 MiB read from uncached offset (simulates sustained playback + prefetch)
+        let seq_start = ((len as f64) * 0.35) as u64;
+        let tseq = Instant::now();
+        let mut pos = seq_start;
+        let mut read_total = 0usize;
+        while read_total < 2 * 1024 * 1024 {
+            let n = s.read_at(pos, &mut buf, &never_closed).unwrap();
+            if n == 0 {
+                break;
+            }
+            pos += n as u64;
+            read_total += n;
+            // Small pacing like AVPlayer decoding ahead (15ms per 64 KiB)
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let seq_ms = tseq.elapsed().as_millis();
+        println!("BENCH_SEQ_2MIB_M4B: total={seq_ms}ms bytes={read_total}");
+
+        // 5. Cold Read Along prefetch_time (180s window at 200m) on M4B
+        clear_cache_for(&single_m4b.asin);
+        let AbsPreparedStream::Single(s2) = open_stream(&m4b_asin, 12000.0).unwrap() else {
+            panic!("expected single");
+        };
+        let tra = Instant::now();
+        s2.prefetch_time(12000.0, 12180.0, &|_| {}).unwrap();
+        let ra_m4b_ms = tra.elapsed().as_millis();
+        println!("BENCH_READ_ALONG_PREFETCH_M4B_180S: {ra_m4b_ms}ms");
+        drop(s2);
+        drop(s);
+        let _ = close_session(&m4b_asin, 0);
+
+        // 6. Cold Read Along prefetch_time (180s window at 200m) on MP3
+        if let Some(mp3) = single_mp3 {
+            let mp3_asin = audible::Asin::new(&mp3.asin).unwrap();
+            clear_cache_for(&mp3.asin);
+            let AbsPreparedStream::Single(sm) = open_stream(&mp3_asin, 12000.0).unwrap() else {
+                panic!("expected single mp3");
+            };
+            let tra = Instant::now();
+            sm.prefetch_time(12000.0, 12180.0, &|_| {}).unwrap();
+            let ra_mp3_ms = tra.elapsed().as_millis();
+            println!("BENCH_READ_ALONG_PREFETCH_MP3_180S: {ra_mp3_ms}ms");
+            drop(sm);
+            let _ = close_session(&mp3_asin, 0);
+        }
+
+        // 7. Multi-file track switch (open track 0, pause 400ms as if playing, then open track 1)
+        if let Some(m) = multi {
+            let m_asin = audible::Asin::new(&m.asin).unwrap();
+            clear_cache_for(&m.asin);
+            let t0 = Instant::now();
+            let AbsPreparedStream::Multi {
+                multi: ms,
+                track_index,
+                stream: st0,
+            } = open_stream(&m_asin, 0.0).unwrap()
+            else {
+                panic!("expected multi");
+            };
+            let m_open_ms = t0.elapsed().as_millis();
+            let _ = st0.read_at(0, &mut buf, &never_closed).unwrap();
+            // Simulate listening for 400ms before advancing to track 1
+            std::thread::sleep(Duration::from_millis(400));
+            let t_next = Instant::now();
+            let st1 = ms.open_track(track_index + 1).unwrap();
+            let _ = st1.read_at(0, &mut buf, &never_closed).unwrap();
+            let next_track_ms = t_next.elapsed().as_millis();
+            println!("BENCH_MULTI_OPEN_AND_NEXT: open={m_open_ms}ms next_track={next_track_ms}ms");
+            drop(st1);
+            drop(st0);
+            drop(ms);
+            let _ = close_session(&m_asin, 0);
+        }
     }
 }
