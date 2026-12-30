@@ -383,7 +383,7 @@ impl Shell {
                 .child(intro("Connecting to Audible", if cfg!(target_os = "macos") { "You’re signed in. Registering this Mac and loading your library; you can leave this window open." } else { "You’re signed in. Registering this PC and loading your library; you can leave this window open." }))
                 .child(status("Loading your library…"))
                 .into_any_element(),
-            Account::Loading if self.own_files_only() =>
+            Account::Loading if self.own_files_only() || self.abs_connection.is_some() =>
                 loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx),
             Account::Loading => base().child(heading("Connecting to Audible"))
                 .child(loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx)).into_any_element(),

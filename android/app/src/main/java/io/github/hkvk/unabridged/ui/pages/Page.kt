@@ -40,7 +40,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.app
-import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.hasUpdateBadge
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -99,13 +98,6 @@ fun PageHeader(
         combine(app.updates.state, app.updates.dismissedVersion, ::hasUpdateBadge).distinctUntilChanged()
     }
     val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
-    val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
-    val switcherIcon = when (sourceFilter) {
-        BookSource.Audiobookshelf -> R.drawable.ic_audiobookshelf
-        BookSource.Local -> R.drawable.ic_folder
-        BookSource.Audible -> R.drawable.ic_headphones
-        null -> R.drawable.ic_account
-    }
     Box {
         Row(
             Modifier
@@ -120,7 +112,7 @@ fun PageHeader(
             Arrangement.spacedBy(2.dp),
             Alignment.CenterVertically,
         ) {
-            Icon(switcherIcon, colors.ink, 20.dp)
+            Icon(R.drawable.ic_account, colors.ink, 20.dp)
             Icon(R.drawable.ic_switch_vertical, colors.soft, 14.dp)
         }
         if (hasUpdate) {

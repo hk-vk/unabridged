@@ -258,10 +258,14 @@ class AbsManager(
         }
     }
 
+    /** Sanitizes a server `itemId` for safe use as a single local path segment. */
+    private fun safeItemKey(itemId: String): String =
+        itemId.replace('/', '_').replace('\\', '_').replace("..", "_")
+
     /** Downloads and caches the cover for [itemId], refreshing if server metadata updated. */
     suspend fun coverFile(itemId: String, width: Int = 600): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "abs_covers").apply { mkdirs() }
-        val file = File(dir, "$itemId.jpg")
+        val file = File(dir, "${safeItemKey(itemId)}.jpg")
         val updatedAt = _books.value?.find { it.itemId == itemId }?.updatedAt ?: 0L
         if (file.isFile && file.length() > 0L && updatedAt <= file.lastModified() + 5_000L) {
             return@withContext file
@@ -301,15 +305,20 @@ class AbsManager(
             try {
                 active.syncSession(
                     sessionId,
-                    currentTimeMs.toULong(),
-                    timeListenedSecs.toULong(),
-                    durationMs.toULong(),
+                    currentTimeMs.coerceAtLeast(0L).toULong(),
+                    timeListenedSecs.coerceAtLeast(0L).toULong(),
+                    durationMs.coerceAtLeast(0L).toULong(),
                 )
             } catch (e: AbsException.Http) {
                 if (e.status.toInt() == 404) {
                     onSessionExpired()
                     try {
-                        active.setProgress(itemId, currentTimeMs.toULong(), durationMs.toULong(), false)
+                        active.setProgress(
+                            itemId,
+                            currentTimeMs.coerceAtLeast(0L).toULong(),
+                            durationMs.coerceAtLeast(0L).toULong(),
+                            false,
+                        )
                         return@launch
                     } catch (_: AbsException) {
                     }
@@ -350,9 +359,9 @@ class AbsManager(
             try {
                 active.closeSession(
                     sessionId,
-                    currentTimeMs.toULong(),
-                    timeListenedSecs.toULong(),
-                    durationMs.toULong(),
+                    currentTimeMs.coerceAtLeast(0L).toULong(),
+                    timeListenedSecs.coerceAtLeast(0L).toULong(),
+                    durationMs.coerceAtLeast(0L).toULong(),
                 )
             } catch (_: AbsException) {
             }
@@ -402,7 +411,7 @@ class AbsManager(
         }
         scope.launch(Dispatchers.IO) {
             try {
-                active.setProgress(itemId, positionMs.toULong(), durationMs.toULong(), false)
+                active.setProgress(itemId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), false)
             } catch (_: AbsException) {
             }
         }
@@ -424,7 +433,7 @@ class AbsManager(
         }
         scope.launch(Dispatchers.IO) {
             try {
-                active.setProgress(itemId, positionMs.toULong(), durationMs.toULong(), finished)
+                active.setProgress(itemId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
             } catch (_: AbsException) {
                 if (finished) {
                     enqueueSession(
@@ -449,7 +458,7 @@ class AbsManager(
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                active.createBookmark(itemId, timeMs.toULong(), title)
+                active.createBookmark(itemId, timeMs.coerceAtLeast(0L).toULong(), title)
             } catch (_: AbsException) {
             }
         }
@@ -460,7 +469,7 @@ class AbsManager(
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
-                active.deleteBookmark(itemId, timeMs.toULong())
+                active.deleteBookmark(itemId, timeMs.coerceAtLeast(0L).toULong())
             } catch (_: AbsException) {
             }
         }
@@ -483,7 +492,7 @@ class AbsManager(
                     _downloads.update { it + (itemId to AbsDownload.Failed("Server returned no audio files.")) }
                     return@launch
                 }
-                val dir = File(downloadsRoot, itemId).apply { mkdirs() }
+                val dir = File(downloadsRoot, safeItemKey(itemId)).apply { mkdirs() }
                 val total = files.sumOf { it.sizeBytes.toLong() }.coerceAtLeast(1L)
                 var doneBytes = 0L
                 val savedParts = mutableListOf<AbsDownloadedPart>()
@@ -526,23 +535,30 @@ class AbsManager(
                 }
                 _downloads.update { it + (itemId to AbsDownload.Done(savedParts)) }
             } catch (_: CancellationException) {
-                val running = _downloads.value[itemId] as? AbsDownload.Running
-                val frac = if (running != null && running.totalBytes > 0L) {
-                    (running.downloadedBytes.toFloat() / running.totalBytes.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-                _downloads.update { it + (itemId to AbsDownload.Paused(frac)) }
+                if (client != null) {
+                    val running = _downloads.value[itemId] as? AbsDownload.Running
+                    val frac = if (running != null && running.totalBytes > 0L) {
+                        (running.downloadedBytes.toFloat() / running.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    _downloads.update { it + (itemId to AbsDownload.Paused(frac)) }
+                }
             } catch (e: AbsException) {
-                _downloads.update { it + (itemId to AbsDownload.Failed(e.message ?: "Download failed")) }
+                if (client != null) {
+                    _downloads.update { it + (itemId to AbsDownload.Failed(e.message ?: "Download failed")) }
+                }
             } finally {
-                downloadJobs.remove(itemId)
+                val thisJob = coroutineContext[Job]
+                if (thisJob != null) {
+                    downloadJobs.remove(itemId, thisJob)
+                }
             }
         }
         downloadJobs[itemId] = job
     }
 
-    /** Pauses an active download, keeping partial bytes for resume. */
+    /** Pauses an active download, keeping partial bytes for resume. Leaves job in map until settled so removeDownload joins cleanly. */
     fun pauseDownload(itemId: String) {
-        downloadJobs.remove(itemId)?.cancel()
+        downloadJobs[itemId]?.cancel()
     }
 
     /** Deletes downloaded files for [itemId], waiting for any active job to stop first so Paused can't race back. */
@@ -551,7 +567,7 @@ class AbsManager(
         job?.cancel()
         scope.launch(Dispatchers.IO) {
             job?.join()
-            File(downloadsRoot, itemId).deleteRecursively()
+            File(downloadsRoot, safeItemKey(itemId)).deleteRecursively()
             _downloads.update { it - itemId }
         }
     }
@@ -565,6 +581,7 @@ class AbsManager(
         client = null
         downloadJobs.values.forEach { it.cancel() }
         downloadJobs.clear()
+        synchronized(queueLock) { saveQueueLocked(emptyList()) }
         _account.value = AbsAccount.SignedOut
         _books.value = null
         _bookmarks.value = emptyMap()
@@ -654,22 +671,25 @@ class AbsManager(
     private suspend fun flushOfflineSessions(active: AbsClient) {
         val snapshot = synchronized(queueLock) { loadQueueLocked() }
         if (snapshot.isEmpty()) return
-        val resolvedIds = HashSet<String>()
+        // Track id -> flushed updatedAtMs so concurrently coalesced newer updates survive.
+        val resolved = HashMap<String, Long>()
         for (entry in snapshot) {
             try {
                 active.reportLocalSession(entry.toBridge())
-                resolvedIds.add(entry.id)
+                resolved[entry.id] = entry.updatedAtMs
             } catch (e: AbsException.Http) {
                 val status = e.status.toInt()
                 val permanentClientError = status in 400..499 && status != 401 && status != 408 && status != 429
-                if (permanentClientError) resolvedIds.add(entry.id)
+                if (permanentClientError) resolved[entry.id] = entry.updatedAtMs
             } catch (_: AbsException) {
             }
         }
-        if (resolvedIds.isEmpty()) return
-        // Re-read under lock and drop only resolved entries so concurrently enqueued sessions survive.
+        if (resolved.isEmpty()) return
         synchronized(queueLock) {
-            val current = loadQueueLocked().filterNot { it.id in resolvedIds }
+            val current = loadQueueLocked().filter { entry ->
+                val flushedAt = resolved[entry.id]
+                flushedAt == null || entry.updatedAtMs > flushedAt
+            }
             saveQueueLocked(current)
         }
     }
@@ -677,10 +697,10 @@ class AbsManager(
     private fun QueuedLocalSession.toBridge() = AbsSessionLocal(
         id = id,
         itemId = itemId,
-        durationMs = durationMs.toULong(),
-        currentTimeMs = currentTimeMs.toULong(),
-        timeListenedSecs = timeListenedSecs.toULong(),
-        startTimeMs = startTimeMs.toULong(),
+        durationMs = durationMs.coerceAtLeast(0L).toULong(),
+        currentTimeMs = currentTimeMs.coerceAtLeast(0L).toULong(),
+        timeListenedSecs = timeListenedSecs.coerceAtLeast(0L).toULong(),
+        startTimeMs = startTimeMs.coerceAtLeast(0L).toULong(),
         startedAtMs = startedAtMs,
         updatedAtMs = updatedAtMs,
     )

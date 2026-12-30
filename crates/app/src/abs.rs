@@ -214,14 +214,36 @@ impl AbsVault for DesktopAbsVault {
                 reason: e.to_string(),
             })?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, &secret).map_err(|e| AbsVaultError::Failed {
-            reason: e.to_string(),
-        })?;
+        let tmp = unique_tmp_path(&self.path);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| AbsVaultError::Failed {
+                    reason: e.to_string(),
+                })?;
+            file.write_all(&secret).map_err(|e| AbsVaultError::Failed {
+                reason: e.to_string(),
+            })?;
+            file.sync_all().map_err(|e| AbsVaultError::Failed {
+                reason: e.to_string(),
+            })?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(
+                |e| AbsVaultError::Failed {
+                    reason: e.to_string(),
+                },
+            )?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, &secret).map_err(|e| AbsVaultError::Failed {
+                reason: e.to_string(),
+            })?;
         }
         std::fs::rename(&tmp, &self.path).map_err(|e| AbsVaultError::Failed {
             reason: e.to_string(),
@@ -471,6 +493,17 @@ pub fn sign_out() -> anyhow::Result<()> {
     if let Ok(path) = books_cache_path() {
         let _ = std::fs::remove_file(path);
     }
+    {
+        let _guard = OFFLINE_QUEUE_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        save_offline_queue(&[]);
+    }
+    if let Ok(mut map_guard) = OPEN_STREAMS.lock()
+        && let Some(map) = map_guard.as_mut()
+    {
+        map.clear();
+    }
     if let Ok(vault) = DesktopAbsVault::default_path() {
         let _ = vault.delete();
     }
@@ -486,9 +519,10 @@ pub fn sign_out() -> anyhow::Result<()> {
 }
 
 /// Closes any open streaming session for `asin` with its final playback position.
-pub fn close_session(asin: &audible::Asin, position_ms: u64) {
+/// Returns `true` if an active streaming session was closed cleanly on the server.
+pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
     let Some(record) = find_record(asin) else {
-        return;
+        return false;
     };
     let (client, session) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
@@ -496,18 +530,20 @@ pub fn close_session(asin: &audible::Asin, position_ms: u64) {
         (guard.client.clone(), session)
     };
     let (Some(client), Some(active)) = (client, session) else {
-        return;
+        return false;
     };
     let elapsed_secs = active.last_sync_at.elapsed().as_secs().min(3600);
     let dur = record.duration_ms;
-    let _ = block_on(client.close_session(active.session_id, position_ms, elapsed_secs, dur));
+    matches!(
+        block_on(client.close_session(active.session_id, position_ms, elapsed_secs, dur)),
+        Ok(Ok(()))
+    )
 }
 
 /// Closes all active streaming sessions (called on app quit).
-pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) {
-    if let Some((asin, pos_ms)) = active_asin {
-        close_session(asin, pos_ms);
-    }
+/// Returns `true` if `active_asin` had an active session that closed cleanly on the server.
+pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
+    let active_closed = active_asin.is_some_and(|(asin, pos_ms)| close_session(asin, pos_ms));
     let (client, remaining) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         let active_map = std::mem::take(&mut guard.active_sessions);
@@ -524,12 +560,12 @@ pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) {
             .collect();
         (guard.client.clone(), list)
     };
-    let Some(client) = client else {
-        return;
-    };
-    for (sid, pos, elapsed, dur) in remaining {
-        let _ = block_on(client.clone().close_session(sid, pos, elapsed, dur));
+    if let Some(client) = client {
+        for (sid, pos, elapsed, dur) in remaining {
+            let _ = block_on(client.clone().close_session(sid, pos, elapsed, dur));
+        }
     }
+    active_closed
 }
 
 /// Refreshes libraries, items, progress, and bookmarks from the connected
@@ -1699,7 +1735,7 @@ impl AbsStream {
         let mut mdat = None;
         let mut offset = 0u64;
         for _ in 0..32 {
-            if offset + 8 > self.total_len {
+            if self.total_len.saturating_sub(offset) < 8 {
                 break;
             }
             let Ok(header) = self.read_header_bytes(offset, 16) else {
@@ -1723,11 +1759,14 @@ impl AbsStream {
             if size < 8 {
                 break;
             }
-            let box_end = (offset + size).min(self.total_len);
+            let box_end = offset.saturating_add(size).min(self.total_len);
             if kind == b"moov" {
                 moov = Some((offset, box_end));
             } else if kind == b"mdat" {
                 mdat = Some((offset, box_end));
+            }
+            if box_end <= offset {
+                break;
             }
             offset = box_end;
         }
@@ -1797,7 +1836,10 @@ impl AbsStream {
             .unwrap_or(0);
         let actual_byte = raw_start + sync as u64;
         let actual_start_s = (actual_byte.saturating_sub(audio_start) as f64 / bytes_per_sec).max(0.0);
-        let slice_path = unique_tmp_path(&self.cache_path).with_extension("mp3");
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut slice_name = self.cache_path.file_name().unwrap_or_default().to_os_string();
+        slice_name.push(format!(".slice.{}.{seq}.mp3", std::process::id()));
+        let slice_path = self.cache_path.with_file_name(slice_name);
         std::fs::write(&slice_path, &buf[sync..]).ok()?;
         Some((slice_path, actual_start_s))
     }
@@ -2000,7 +2042,8 @@ async fn fetch_range_bytes(
         .ok_or_else(|| anyhow::anyhow!("Server didn't report audio file length"))?;
     let bytes = resp.bytes().await?.to_vec();
     // Guard against proxies/servers ignoring Range and returning 200 OK with full file.
-    if status == reqwest::StatusCode::OK && start > 0 {
+    let expected_len = end.saturating_sub(start).saturating_add(1);
+    if status == reqwest::StatusCode::OK && (start > 0 || bytes.len() as u64 > expected_len) {
         let s = (start as usize).min(bytes.len());
         let e = ((end as usize).saturating_add(1)).min(bytes.len());
         return Ok((total.max(bytes.len() as u64), bytes[s..e].to_vec()));
@@ -2144,7 +2187,9 @@ impl crate::player::StreamRead for AbsStream {
             save_range_index(&self.ranges_path, &guard.index);
             let rel = (offset - aligned_start) as usize;
             let n = data.len().saturating_sub(rel).min(buf.len());
-            buf[..n].copy_from_slice(&data[rel..rel + n]);
+            if n > 0 {
+                buf[..n].copy_from_slice(&data[rel..rel + n]);
+            }
             push_lru(&mut guard.lru, aligned_start, data);
             drop(guard);
             self.maybe_prefetch_next(offset + n as u64);
@@ -2328,7 +2373,8 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
         return;
     }
     let server_url = client.server_url();
-    let mut resolved_ids: HashSet<String> = HashSet::new();
+    // Track id -> flushed updated_at_ms so a concurrently coalesced newer update survives.
+    let mut resolved: HashMap<String, i64> = HashMap::new();
     for entry in &snapshot {
         let outcome = block_on(client.clone().report_local_session(AbsSessionLocal {
             id: entry.id.clone(),
@@ -2342,7 +2388,7 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
         }));
         match outcome {
             Ok(Ok(())) => {
-                resolved_ids.insert(entry.id.clone());
+                resolved.insert(entry.id.clone(), entry.updated_at_ms);
                 let id = make_asin(&server_url, &entry.item_id);
                 if let Ok(asin) = audible::Asin::new(&id) {
                     crate::backend::mark_abs_synced(&asin, entry.current_time_ms);
@@ -2352,20 +2398,24 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
             Ok(Err(audiobookshelf::AbsError::Http { status, .. }))
                 if (400..500).contains(&status) && status != 401 && status != 408 && status != 429 =>
             {
-                resolved_ids.insert(entry.id.clone());
+                resolved.insert(entry.id.clone(), entry.updated_at_ms);
             }
             _ => {}
         }
     }
-    if resolved_ids.is_empty() {
+    if resolved.is_empty() {
         return;
     }
-    // Re-read under lock and remove only resolved IDs so concurrently enqueued entries survive.
+    // Re-read under lock and drop only entries that weren't updated while flushing.
     let _guard = OFFLINE_QUEUE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let mut current = load_offline_queue();
-    current.retain(|e| !resolved_ids.contains(&e.id));
+    current.retain(|e| {
+        resolved
+            .get(&e.id)
+            .is_none_or(|&flushed_at| e.updated_at_ms > flushed_at)
+    });
     save_offline_queue(&current);
 }
 
@@ -2375,8 +2425,8 @@ mod tests {
 
     #[test]
     fn deterministic_abs_asin_is_valid() {
-        let id1 = make_asin("http://audiobookshelf:13378/", "li_abc123");
-        let id2 = make_asin("http://audiobookshelf:13378", "li_abc123");
+        let id1 = make_asin("http://books.local:13378/", "li_abc123");
+        let id2 = make_asin("http://books.local:13378", "li_abc123");
         assert_eq!(id1, id2);
         assert_eq!(id1.len(), 20);
         assert!(id1.starts_with("ABS00"));
@@ -2386,7 +2436,7 @@ mod tests {
 
     #[test]
     fn host_of_formats_non_default_ports() {
-        assert_eq!(host_of("http://audiobookshelf:13378"), "audiobookshelf:13378");
+        assert_eq!(host_of("http://books.local:13378"), "books.local:13378");
         assert_eq!(host_of("https://books.example.com"), "books.example.com");
         assert_eq!(host_of("https://books.example.com:443/abs"), "books.example.com");
     }

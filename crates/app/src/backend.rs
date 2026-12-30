@@ -1217,10 +1217,20 @@ pub fn position_elsewhere(key: &str, asin: &audible::Asin) -> Option<Elsewhere> 
 static SEEN: std::sync::Mutex<std::collections::BTreeMap<(String, String), Vec<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+fn seen_key(key: &str, asin: &audible::Asin) -> String {
+    if crate::local::is_local(asin) {
+        String::new()
+    } else if crate::abs::is_abs(asin) {
+        crate::abs::ABS_ACCOUNT_KEY.to_owned()
+    } else {
+        key.to_owned()
+    }
+}
+
 /// Notes that Audible's place is known here, so a save may replace it.
 pub fn place_seen(key: &str, asin: &audible::Asin, millis: u64) {
     if let Ok(mut seen) = SEEN.lock() {
-        seen.entry((key.to_owned(), asin.to_string()))
+        seen.entry((seen_key(key, asin), asin.to_string()))
             .or_default()
             .push(millis);
     }
@@ -1228,14 +1238,14 @@ pub fn place_seen(key: &str, asin: &audible::Asin, millis: u64) {
 
 pub fn place_is_seen(key: &str, asin: &audible::Asin, millis: u64) -> bool {
     SEEN.lock().is_ok_and(|seen| {
-        seen.get(&(key.to_owned(), asin.to_string()))
+        seen.get(&(seen_key(key, asin), asin.to_string()))
             .is_some_and(|places| places.contains(&millis))
     })
 }
 
 fn last_seen(key: &str, asin: &audible::Asin) -> Option<u64> {
     let seen = SEEN.lock().ok()?;
-    seen.get(&(key.to_owned(), asin.to_string()))?
+    seen.get(&(seen_key(key, asin), asin.to_string()))?
         .last()
         .copied()
 }

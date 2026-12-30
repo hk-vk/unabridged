@@ -270,7 +270,25 @@ pub fn locale_for(language: Option<&str>, marketplace: &str) -> Result<&'static 
     let language = language
         .map(|l| l.trim().to_ascii_lowercase().replace([' ', '-'], "_"))
         .filter(|l| !l.is_empty());
-    let locale = match language.as_deref().unwrap_or("english") {
+    let key = language.as_deref().unwrap_or("english");
+    if let Some(locale) = match_locale(key, marketplace) {
+        return Ok(locale);
+    }
+    // Fall back unlisted BCP-47 regional subtags (e.g. `en_nz`, `de_at`, `es_ar`, `fr_ch`)
+    // to their primary language subtag.
+    if let Some((primary, _)) = key.split_once('_')
+        && let Some(locale) = match_locale(primary, marketplace)
+    {
+        return Ok(locale);
+    }
+    Err(format!(
+        "Read along isn’t available for books in {} yet.",
+        language_name(key)
+    ))
+}
+
+fn match_locale(key: &str, marketplace: &str) -> Option<&'static str> {
+    let locale = match key {
         "english" | "en" | "eng" => match marketplace {
             "United Kingdom" => "en-GB",
             "Australia" => "en-AU",
@@ -322,14 +340,9 @@ pub fn locale_for(language: Option<&str>, marketplace: &str) -> Result<&'static 
         "tamil" | "ta" | "tam" | "ta_in" => "ta-IN",
         "telugu" | "te" | "tel" | "te_in" => "te-IN",
         "urdu" | "ur" | "urd" | "ur_in" => "ur-IN",
-        other => {
-            return Err(format!(
-                "Read along isn’t available for books in {} yet.",
-                language_name(other)
-            ));
-        }
+        _ => return None,
     };
-    Ok(locale)
+    Some(locale)
 }
 
 /// The name of a speech language from [`locale_for`], as shown when macOS

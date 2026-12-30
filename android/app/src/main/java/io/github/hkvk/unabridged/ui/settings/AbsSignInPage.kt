@@ -65,6 +65,7 @@ fun AbsSignInPage(
 
     BackHandler(enabled = probed != null) {
         probed = null
+        password = ""
         error = null
     }
 
@@ -120,6 +121,7 @@ fun AbsSignInPage(
         SettingsTitle(if (probed == null) "Connect Audiobookshelf" else "Sign in") {
             if (probed != null) {
                 probed = null
+                password = ""
                 error = null
             } else {
                 onBack()

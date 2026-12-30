@@ -542,7 +542,10 @@ impl AbsClient {
                 if all.len() as u64 >= total {
                     return Ok(all);
                 }
-                let total_pages = (total as usize).div_ceil(ITEMS_PAGE_SIZE);
+                let total_pages = usize::try_from(total)
+                    .unwrap_or(usize::MAX)
+                    .div_ceil(ITEMS_PAGE_SIZE)
+                    .min(500);
                 let mut stream = futures_util::stream::iter(1..total_pages)
                     .map(|page| {
                         let client = self.clone();

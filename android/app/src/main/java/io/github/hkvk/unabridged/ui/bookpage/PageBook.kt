@@ -108,7 +108,7 @@ private fun absComingWords(download: AbsDownload, online: Boolean): String = whe
         val pct = if (download.totalBytes > 0) ((download.downloadedBytes * 100) / download.totalBytes).toInt().coerceIn(0, 100) else 0
         "Downloading, $pct%"
     }
-    is AbsDownload.Paused -> "Download paused."
+    is AbsDownload.Paused -> if (download.fraction > 0f) "Download paused at ${(download.fraction * 100).toInt()}%." else "Download paused."
     is AbsDownload.Done -> "Getting it ready"
     is AbsDownload.Failed -> download.message
 }

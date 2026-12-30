@@ -1038,9 +1038,13 @@ impl Shell {
                         .child(
                             Button::new("abs-back")
                                 .label("Back")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.abs_probed = None;
                                     this.abs_error = None;
+                                    this.abs_password
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    this.abs_address
+                                        .update(cx, |input, cx| input.focus(window, cx));
                                     cx.notify();
                                 })),
                         )

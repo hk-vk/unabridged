@@ -59,9 +59,11 @@ impl Shell {
     }
 
     /// Whether the listener signed out, or moved on from it, while the
-    /// account was still loading.
+    /// account was still loading. Note: do NOT check `own_files_only()` on
+    /// `Account::Ready` here, because ABS-only users load cached `own_files()`
+    /// first and still want `restore()`'s refreshed ABS library applied.
     fn left_account(&self) -> bool {
-        self.own_files_only() || matches!(self.account, Account::SignedOut | Account::SigningIn(_))
+        self.prefs.own_files || matches!(self.account, Account::SignedOut | Account::SigningIn(_))
     }
 
     fn load_own_files(&mut self, cx: &mut Context<Self>) {

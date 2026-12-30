@@ -404,8 +404,15 @@ impl Shell {
                 let version = backend::register_save(&active.asin);
                 let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
             } else if crate::abs::is_abs(&active.asin) {
-                crate::abs::close_all_sessions(Some((&active.asin, millis)));
-                backend::mark_abs_synced(&active.asin, millis);
+                let closed = crate::abs::close_all_sessions(Some((&active.asin, millis)));
+                if closed {
+                    backend::mark_abs_synced(&active.asin, millis);
+                } else {
+                    // Downloaded ABS book or offline close: sync directly or queue offline,
+                    // keeping Positions/<asin>.json pending if offline.
+                    let version = backend::register_save(&active.asin);
+                    let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
+                }
                 return;
             }
         }
@@ -1013,8 +1020,11 @@ impl Shell {
                     return;
                 }
             }
-            active.abs_switching_track = false;
+            let cancelled_switch = std::mem::replace(&mut active.abs_switching_track, false);
             active.player.skip(seconds);
+            if cancelled_switch && active.was_playing {
+                let _ = active.player.play();
+            }
             self.seek_generation += 1;
             self.sync_position(cx);
             cx.notify();
@@ -1039,8 +1049,11 @@ impl Shell {
                 return;
             }
         }
-        active.abs_switching_track = false;
+        let cancelled_switch = std::mem::replace(&mut active.abs_switching_track, false);
         active.player.seek(target);
+        if cancelled_switch && active.was_playing {
+            let _ = active.player.play();
+        }
         let asin = active.asin.clone();
         self.seek_generation += 1;
         let generation = self.seek_generation;
@@ -1133,6 +1146,7 @@ impl Shell {
                 }) {
                     Ok(()) => this.sync_position(cx),
                     Err(err) => {
+                        active.was_playing = false;
                         this.download_notice = Some(format!("Couldn’t switch chapter: {err}"));
                     }
                 }

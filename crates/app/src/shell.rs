@@ -29,7 +29,7 @@ impl Shell {
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
         let abs_address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("http://audiobookshelf:13378"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("books.example.com"));
         let abs_username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
         let abs_password = cx.new(|cx| {
             InputState::new(window, cx)

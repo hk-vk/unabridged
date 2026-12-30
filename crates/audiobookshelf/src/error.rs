@@ -87,7 +87,10 @@ impl AbsError {
             };
         }
         let message = error.to_string();
-        if message.contains("insecure connection") || message.contains("cleartext") {
+        if message.contains("insecure connection")
+            || message.contains("insecure redirect")
+            || message.contains("cleartext")
+        {
             return Self::CleartextRefused { host: message };
         }
         Self::Other { reason: message }
