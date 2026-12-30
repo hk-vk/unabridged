@@ -177,7 +177,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                         val status = when {
                             absRefreshing -> "Refreshing…"
                             current.offline -> "Offline · ${current.username} · Tap to retry"
-                            else -> "Audiobookshelf · ${current.username} · Tap to refresh"
+                            else -> "${current.username} · Tap to refresh"
                         }
                         add {
                             SettingsRow(
@@ -190,7 +190,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                         add {
                             SettingsRow(
                                 R.drawable.ic_logout,
-                                "Sign out of Audiobookshelf",
+                                "Sign out",
                                 onClick = {
                                     sheet.ask(
                                         io.github.hkvk.unabridged.ui.sheet.signOutAbs(current.host) {
@@ -206,7 +206,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                     }
                 }
             }
-            SettingsGroup(null, rows)
+            SettingsGroup("Audiobookshelf", rows)
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()
