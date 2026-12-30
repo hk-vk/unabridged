@@ -8,8 +8,8 @@
 <h1 align="center">Unabridged</h1>
 
 <p align="center">
-  A better Audible client for Mac, Windows, Linux and Android.<br>
-  Your whole Audible library in a fast, native app.
+  A native Audible and Audiobookshelf client for Mac, Windows, Linux and Android.<br>
+  All your audiobooks in one fast app. Free and open source.
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/github/sponsors/hk-vk?label=Sponsor&logo=GitHub&color=ea4aaa" alt="Sponsor on GitHub"></a>
+  <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/badge/Sponsor-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
   <a href="https://buymeacoffee.com/hkvk"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
 </p>
 
@@ -35,19 +35,27 @@
   <img src="docs/media/library.jpg" alt="The Unabridged library: Long Winter Light to continue at 62%, with the books you're still listening to below" width="760">
 </p>
 
-On a Mac, Audible's app is its iPhone and iPad app. Unabridged is a real Mac app
-for the Audible library you already own: offline downloads, a chapter-first
-player, read along and a floating mini player, with your place synced to your
-phone.
+Unabridged plays the Audible books you own, the books on your Audiobookshelf
+server and your own audiobook files, with offline downloads, a chapter-first
+player and read along. Your place in Audible and Audiobookshelf books stays in
+sync between your computer and your phone.
 
-Free and open source, for macOS 14 or later on Apple silicon, Windows 10 and 11,
-Linux, and Android 8 or later.
+For macOS 14 or later on Apple silicon, Windows 10 and 11, Linux, and Android 8
+or later.
 
 ## Features
 
 **One-click sign-in with Amazon.** Pick your Audible store, sign in with Amazon
 in your browser, and your whole library comes in. No passwords pass through
 the app.
+
+**Your Audiobookshelf server.** Connect it with its address and your account,
+then stream or download your books. Your place syncs with the server, and read
+along works there too.
+
+**Your own audiobook files.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
+AIFF files, or a whole folder, and listen to them beside your Audible books.
+You don't need an Audible account to use them.
 
 **A player built around the book.** Each book's player takes its colour from the
 cover. Chapters, speeds from 0.75× to 2.5×, a sleep timer and bookmarks.
@@ -56,7 +64,7 @@ cover. Chapters, speeds from 0.75× to 2.5×, a sleep timer and bookmarks.
 Click a line you missed to jump back to it. macOS 26 uses Apple’s built-in
 speech recognition. macOS 14 and 15, and languages it doesn’t handle, use an
 open Whisper model you download once: most accurate (575 MB) or smaller
-(265 MB). Transcription stays on your Mac.
+(265 MB). Transcription stays on your device.
 
 **Your reading font.** Six reading fonts are built in, or use any font on your
 computer, one from Google Fonts, or a font file.
@@ -72,10 +80,6 @@ offline. Either way, pick up where you left off on your phone.
 
 **Show what you're listening to on Discord.** Your book, chapter and live
 progress on your profile, if you turn it on.
-
-**Your own audiobook files.** Drop in MP3, M4B, M4A, AAC, WAV, FLAC or
-AIFF files, or a whole folder, and listen to them beside your Audible books.
-You don't need an Audible account to use them.
 
 <table>
   <tr>
