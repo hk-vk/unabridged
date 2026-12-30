@@ -19,6 +19,8 @@ includes or builds on the following, each under its own license.
 | [Hugeicons](https://hugeicons.com) free set | MIT | `assets/icons` |
 | Rust crates listed in `Cargo.lock` | Their own licenses, mostly MIT and/or Apache-2.0 | Compiled into the app |
 | [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Unlicense / MIT | Local speech inference |
+| [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram | Apache-2.0 | Reading language packs; its source is in `crates/tinyasr`, on Android too |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | Telling speech from silence; `crates/speech/assets/silero_vad.onnx.gz` |
 | [Symphonia](https://github.com/pdeljanov/Symphonia) | MPL-2.0 | Audiobook decoding |
 
 ## Optional speech model
@@ -28,6 +30,15 @@ Read along can download the multilingual Whisper base model, quantised as
 (81,768,585 bytes), converted from [OpenAI Whisper](https://github.com/openai/whisper)
 (MIT). SHA-256: `c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9`.
 The model is downloaded only on request and can be removed in Settings.
+
+## Optional language packs
+
+Read along can download [TinyASR](https://github.com/dkaraush/tinyasr)'s language
+packs by Telegram (Apache-2.0), trained mainly on
+[YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0). They come
+from a pinned commit of its repository, with their checksums in
+`crates/speech/src/packs.rs`. Each is downloaded only on request and can be
+removed in Settings.
 
 ## Code derived from other projects
 

@@ -35,6 +35,7 @@ class SavedTextTest {
         SavedText.of(folder.root, "English", 3_600_000).add(first)
         assertEquals(listOf(first), SavedText.of(folder.root, "English", 3_600_900).read())
         assertEquals("another recording", emptyList<Piece>(), SavedText.of(folder.root, "English", 3_700_000).read())
+        assertEquals("another engine's", listOf(first), SavedText.of(folder.root, listOf("Better", "English"), 3_600_000).read())
         assertEquals("another language", emptyList<Piece>(), SavedText.of(folder.root, "French", 3_600_000).read())
     }
 

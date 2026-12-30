@@ -90,7 +90,7 @@ private fun NeedsBook(download: Download?, colors: BookColors, onDownload: () ->
 
 @Composable
 private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, colors: BookColors) {
-    val model = needs.language.model
+    val model = needs.model
     when (val state = needs.state) {
         is ModelState.Downloading -> {
             Line("Adding ${needs.language} speech", colors)
@@ -105,6 +105,8 @@ private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, c
             val left = ((1 - state.fraction) * model.megabytes).toInt()
             val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
             SolidButton(add, colors = colors.forButtons()) { does.addSpeech(model) }
+            val also = model.languages - needs.language
+            if (also.isNotEmpty()) Text("Also reads ${also.joinToString()}.", Type.body, color = colors.onField)
             QuietButton("This book isn’t in ${needs.language}", colors = colors.forButtons(), onClick = does.chooseLanguage)
         }
         ModelState.Ready -> Unit

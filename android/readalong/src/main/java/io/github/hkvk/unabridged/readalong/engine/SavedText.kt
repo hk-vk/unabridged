@@ -58,12 +58,18 @@ internal class SavedText(private val file: File) {
         private const val SAME_LENGTH_MS = 2_000L
 
         /** The text in [folder] of the recording that [kind] was made from, or where to keep it. */
-        fun of(folder: File, kind: String, lengthMs: Long): SavedText {
-            val before = folder.listFiles().orEmpty().find { file ->
-                val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
-                length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+        fun of(folder: File, kind: String, lengthMs: Long): SavedText = of(folder, listOf(kind), lengthMs)
+
+        /** The same for the first of [kinds] there is text of. New text is of the first kind. */
+        fun of(folder: File, kinds: List<String>, lengthMs: Long): SavedText {
+            val files = folder.listFiles().orEmpty()
+            val before = kinds.firstNotNullOfOrNull { kind ->
+                files.find { file ->
+                    val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
+                    length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+                }
             }
-            return SavedText(before ?: File(folder, "$kind-$lengthMs.jsonl"))
+            return SavedText(before ?: File(folder, "${kinds.first()}-$lengthMs.jsonl"))
         }
     }
 

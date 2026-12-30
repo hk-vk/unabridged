@@ -164,6 +164,7 @@ jobs:
             unzip -l "$APK" | grep -q "lib/$ABI/libaudible_android.so"
             unzip -l "$APK" | grep -q "lib/$ABI/libaudiobookshelf.so"
             unzip -l "$APK" | grep -q "lib/$ABI/libreadalong.so"
+            unzip -l "$APK" | grep -q "lib/$ABI/libspeech.so"
             if [ "$ABI" = "arm64-v8a" ]; then
               unzip -l "$APK" | grep -q "lib/$ABI/libreadalong-dotprod.so"
             fi

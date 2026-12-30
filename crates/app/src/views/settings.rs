@@ -1584,34 +1584,37 @@ impl Shell {
                 })
         };
 
-        if apple
-            && query_matches(
-                query,
-                &[
-                    "read along",
-                    "speech",
-                    "recognition",
-                    "engine",
-                    "apple",
-                    "whisper",
-                    "transcript",
-                    "model",
-                    "automatic",
-                    "accurate",
-                    "fast",
-                ],
-            )
-        {
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "speech",
+                "recognition",
+                "engine",
+                "apple",
+                "whisper",
+                "transcript",
+                "model",
+                "automatic",
+                "accurate",
+                "fast",
+                "language packs",
+            ],
+        ) {
             let locale = self.read_along.as_ref().map(|read| read.locale);
-            let apple_offered = preference == Preference::Apple
-                || locale
-                    .filter(|locale| !locale.is_empty())
-                    .is_none_or(|locale| crate::transcript::apple_known(locale) != Some(false));
+            let apple_offered = apple
+                && (preference == Preference::Apple
+                    || locale
+                        .filter(|locale| !locale.is_empty())
+                        .is_none_or(|locale| {
+                            crate::transcript::apple_known(locale) != Some(false)
+                        }));
             let engine_button = |preference_choice: Preference, label: &'static str| {
                 Button::new(match preference_choice {
                     Preference::Automatic => "settings-engine-automatic",
                     Preference::Apple => "settings-engine-apple",
                     Preference::Whisper => "settings-engine-whisper",
+                    Preference::Packs => "settings-engine-packs",
                 })
                 .label(label)
                 .toggled(preference == preference_choice)
@@ -1630,6 +1633,7 @@ impl Shell {
             if apple_offered {
                 buttons.push(engine_button(Preference::Apple, "Apple"));
             }
+            buttons.push(engine_button(Preference::Packs, "Language packs"));
             buttons.extend(crate::whisper::Model::choices().into_iter().map(|model| {
                 let label = if crate::whisper::installed(model) {
                     format!("Whisper {}", model.label())
@@ -1654,11 +1658,17 @@ impl Shell {
                 }))
             }));
             let caption = match preference {
+                Preference::Automatic if apple => {
+                    "Picks for each book. Your Mac’s built-in speech recognition where it’s best, and a small language pack for other languages."
+                }
                 Preference::Automatic => {
-                    "Uses your Mac’s built-in speech recognition, and Whisper for languages it doesn’t know."
+                    "Picks for each book: what this computer already has for its language, or else a small language pack."
                 }
                 Preference::Apple => {
-                    "Your Mac’s built-in speech recognition. Books in languages it doesn’t know use Whisper."
+                    "Your Mac’s built-in speech recognition. Books in languages it doesn’t know use a language pack."
+                }
+                Preference::Packs => {
+                    "A small download for each language that runs on any computer and lights each word as it’s spoken."
                 }
                 Preference::Whisper => {
                     "Whisper, an open speech model, for every book. Fast runs smoothly on most computers; Most accurate is better with accents and names."
@@ -1760,60 +1770,166 @@ impl Shell {
                     })
                     .detach();
                 }));
-            let mut model_row = div().flex().flex_col().gap(px(14.)).child(setting_row(
-                "Whisper speech model".into(),
-                caption,
-                action,
-                &theme,
-            ));
-            if !apple {
-                let model_buttons = crate::whisper::Model::choices()
-                    .into_iter()
-                    .map(|model| {
-                        model_button(model, model.choice_label(), current == model).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if this.speech_model_busy || crate::whisper::selected() == model {
-                                    return;
-                                }
-                                this.choose_speech_model(model, cx);
-                                cx.notify();
-                            }),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                model_row = model_row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(10.))
-                        .children(model_buttons),
-                );
-            }
+            let model_row = setting_row("Whisper speech model".into(), caption, action, &theme);
             rows.push(model_row.into_any_element());
-        } else if !apple
-            && query_matches(
-                query,
-                &["read along", "whisper", "speech", "model", "transcript"],
-            )
-        {
-            rows.push(
-                setting_row(
-                    "Speech model".into(),
-                    device_copy(
-                        "Not downloaded yet. Open Read along while listening to download an on-device Whisper model onto this Mac.",
-                    ),
-                    div(),
-                    &theme,
-                )
-                .into_any_element(),
-            );
         }
+
+        rows.extend(self.language_pack_rows(query, &theme, cx));
 
         if rows.is_empty() {
             return None;
         }
         let content = stack_rows(rows, theme.colors.hairline);
         Some(settings_section(Icon::Subtitle, "Read along", content, cx))
+    }
+
+    /// The language packs: those on this computer, and every other one once
+    /// the listener asks to see them, each to add or remove by itself.
+    fn language_pack_rows(
+        &self,
+        query: &str,
+        theme: &ui::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        const WORDS: &[&str] = &[
+            "read along",
+            "language packs",
+            "speech",
+            "model",
+            "download",
+            "remove",
+            "transcript",
+        ];
+        // Searching for a language finds its pack, downloaded or not.
+        let named = |pack: &speech::Pack| !query.is_empty() && query_matches(query, &pack.names());
+        let about = query_matches(query, WORDS);
+        let mut packs: Vec<&'static speech::Pack> = speech::PACKS
+            .iter()
+            .filter(|pack| {
+                let here = crate::packs::installed(pack)
+                    || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack);
+                named(pack) || (about && (here || self.all_packs_shown))
+            })
+            .collect();
+        packs.sort_by_key(|pack| crate::packs::title(pack, None));
+        let mut rows = Vec::new();
+        if about {
+            let shown = self.all_packs_shown;
+            let toggle = Button::new("settings-show-language-packs")
+                .label(if shown { "Show fewer" } else { "Add languages" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.all_packs_shown = !shown;
+                    cx.notify();
+                }));
+            rows.push(
+                setting_row(
+                    "Language packs".into(),
+                    device_copy(
+                        "Read along offers the right one when you open a book. Add them here to have them ready on this Mac.",
+                    ),
+                    toggle,
+                    theme,
+                )
+                .into_any_element(),
+            );
+        }
+        rows.extend(packs.into_iter().map(|pack| {
+            let title = crate::packs::title(pack, None);
+            let size = format!("{} MB", pack.megabytes());
+            let progress = self.pack_download.as_ref().filter(|(p, _)| *p == pack);
+            let caption = match progress {
+                Some((_, progress)) => {
+                    let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
+                    format!("Downloading… {:.0}%", done * 100.)
+                }
+                None => size,
+            };
+            let button = if progress.is_some() {
+                div().into_any_element()
+            } else if crate::packs::installed(pack) {
+                Button::new(format!("settings-remove-pack-{}", pack.id))
+                    .label("Remove")
+                    .aria_label(format!("Remove {title}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)))
+                    .into_any_element()
+            } else {
+                Button::new(format!("settings-add-pack-{}", pack.id))
+                    .label("Add")
+                    .aria_label(format!("Add {title}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_pack(pack, cx)))
+                    .into_any_element()
+            };
+            setting_row(title, caption, button, theme).into_any_element()
+        }));
+        rows
+    }
+
+    /// Downloads a language pack from Settings, one at a time.
+    fn add_pack(&mut self, pack: &'static speech::Pack, cx: &mut Context<Self>) {
+        if self.pack_download.is_some() {
+            return;
+        }
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.pack_download = Some((pack, progress.clone()));
+        cx.notify();
+        // Redraws the percentage while the download runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let busy = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.pack_download.is_some()
+                });
+                if !busy.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::packs::download(pack, |fraction| {
+                        progress.store(fraction.to_bits(), std::sync::atomic::Ordering::Relaxed)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pack_download = None;
+                match result {
+                    Ok(()) => this.pack_changed(pack, cx),
+                    Err(error) => this.download_notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_pack(&mut self, pack: &'static speech::Pack, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::packs::remove(pack) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.pack_changed(pack, cx),
+                    Err(error) => this.download_notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the open chapter again if the pack is for its language.
+    fn pack_changed(&mut self, pack: &speech::Pack, cx: &mut Context<Self>) {
+        let reads = |read: &crate::ReadAlong| pack.code(read.locale).is_some();
+        if self.read_along.as_ref().is_some_and(reads) {
+            self.retry_read_along(cx);
+        }
     }
 
     /// Switches read along to Whisper with `model`, downloading it first if

@@ -1,8 +1,10 @@
 package io.github.hkvk.unabridged.readalong.engine
 
 import com.sun.net.httpserver.HttpServer
+import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.security.MessageDigest
+import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -35,15 +37,17 @@ class SpeechModelsTest {
         id = "test",
         url = "http://127.0.0.1:${server.address.port}/model",
         bytes = bytes.size.toLong(),
-        sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) },
+        sha256 = sha256(bytes),
     )
+
+    private fun sha256(of: ByteArray) = MessageDigest.getInstance("SHA-256").digest(of).joinToString("") { "%02x".format(it) }
 
     @After
     fun stop() = server.stop(0)
 
     private fun models() = SpeechModels(folder.root, CoroutineScope(Dispatchers.Default), listOf(model))
 
-    private fun SpeechModels.downloadIt() = runBlocking {
+    private fun SpeechModels.downloadIt(model: SpeechModel = this@SpeechModelsTest.model) = runBlocking {
         download(model)
         state(model).first { it !is ModelState.Downloading }
     }
@@ -69,6 +73,26 @@ class SpeechModelsTest {
 
         served = bytes
         assertEquals(ModelState.Ready, models.downloadIt())
+    }
+
+    @Test
+    fun `unpacks a language pack`() {
+        served = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
+        fun pack(unpacked: Long) = SpeechModel("pack", model.url, served.size.toLong(), sha256(served), unpacked)
+
+        val pack = pack(bytes.size.toLong())
+        val models = SpeechModels(folder.root, CoroutineScope(Dispatchers.Default), listOf(pack))
+        assertEquals(ModelState.Ready, models.downloadIt(pack))
+        assertArrayEquals(bytes, models.file(pack).readBytes())
+        assertEquals("nothing else is left", listOf("pack.tzf"), folder.root.list()!!.toList())
+
+        runBlocking { models.delete(pack) }
+        val wrong = pack(5)
+        assertEquals(
+            ModelState.Missing(0f, ModelProblem.Damaged),
+            SpeechModels(folder.root, CoroutineScope(Dispatchers.Default), listOf(wrong)).downloadIt(wrong),
+        )
+        assertEquals(0, folder.root.list()!!.size)
     }
 
     @Test

@@ -26,4 +26,8 @@ fun speechRow(model: SpeechModel, onDelete: () -> Unit): @Composable () -> Unit 
     SettingsRow(R.drawable.ic_hard_drive, "Delete ${nameOf(model)}", "${model.megabytes} MB", "The text it wrote stays", onDelete)
 }
 
-private fun nameOf(model: SpeechModel) = if (model == SpeechModel.English) "English speech" else "speech for other languages"
+private fun nameOf(model: SpeechModel) = when {
+    model.isPack -> "${model.languages.joinToString()} speech"
+    model == SpeechModel.English -> "English speech"
+    else -> "speech for other languages"
+}

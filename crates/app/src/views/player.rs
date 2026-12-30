@@ -1206,7 +1206,11 @@ pub(crate) fn read_along_list(
         }
         transcript::Phase::NeedsModel => {
             let language = transcript::speech_name(read.locale);
-            let whisper = transcript::engine(read.locale) == transcript::Engine::Whisper;
+            let engine = transcript::engine(read.locale);
+            let whisper = engine == transcript::Engine::Whisper;
+            // A pack of its own language, where that's what read along needs.
+            let pack =
+                crate::packs::pack_for(read.locale).filter(|_| engine == transcript::Engine::Pack);
             let chip = |id: &'static str, label: String| {
                 Chip::new(id)
                     .label(label)
@@ -1256,30 +1260,54 @@ pub(crate) fn read_along_list(
                     .collect::<Vec<_>>()
             } else {
                 let entity = entity.clone();
-                vec![
-                    chip("download-speech-model", format!("Add {language} speech")).on_click(
-                        move |_, _, cx| {
-                            let _ = entity.update(cx, |this, cx| this.download_speech_model(cx));
-                        },
+                let label = match pack {
+                    Some(pack) => format!(
+                        "Add {} speech ({} MB)",
+                        transcript::language_of(read.locale),
+                        pack.megabytes()
                     ),
+                    None => format!("Add {language} speech"),
+                };
+                vec![
+                    chip("download-speech-model", label).on_click(move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.download_speech_model(cx));
+                    }),
                 ]
             };
-            let other = if !whisper {
-                Some(switch(
+            let to_whisper = || {
+                switch(
                     "read-along-use-whisper",
                     "Use Whisper instead",
                     transcript::Preference::Whisper,
-                ))
-            } else if transcript::preference() == transcript::Preference::Whisper
-                && transcript::apple_known(read.locale) != Some(false)
-            {
-                Some(switch(
+                )
+            };
+            let to_apple = || {
+                switch(
                     "read-along-use-apple",
                     "Use built-in speech instead",
                     transcript::Preference::Apple,
-                ))
-            } else {
-                None
+                )
+            };
+            let apple = transcript::apple_available()
+                && transcript::apple_known(read.locale) != Some(false);
+            let other = match engine {
+                transcript::Engine::Pack if apple => Some(to_apple()),
+                transcript::Engine::Pack => crate::whisper::language(read.locale)
+                    .is_ok()
+                    .then(to_whisper),
+                transcript::Engine::Apple => Some(to_whisper()),
+                transcript::Engine::Whisper
+                    if transcript::preference() == transcript::Preference::Whisper && apple =>
+                {
+                    Some(to_apple())
+                }
+                transcript::Engine::Whisper => crate::packs::pack_for(read.locale).map(|_| {
+                    switch(
+                        "read-along-use-pack",
+                        "Use a language pack instead",
+                        transcript::Preference::Packs,
+                    )
+                }),
             };
             return div()
                 .flex()
@@ -1291,6 +1319,19 @@ pub(crate) fn read_along_list(
                         .text_color(palette.on_field_muted)
                         .child(if whisper {
                             "Read along transcribes on this computer with an open speech model, a one-time download. Fast runs smoothly on most computers; Most accurate is better with accents and names on faster machines. Nothing leaves your computer.".to_string()
+                        } else if let Some(pack) = pack {
+                            let name = transcript::language_of(read.locale);
+                            let reads = if pack.names().len() > 1 {
+                                format!(
+                                    " This one reads {}.",
+                                    crate::packs::title(pack, Some(name))
+                                )
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "Read along writes the words down on this computer as you listen, with a small one-time download for the language.{reads} Nothing leaves your computer."
+                            )
                         } else {
                             format!(
                                 "Read along uses your Mac’s built-in speech recognition. macOS needs to add {language} speech first. It’s a one-time download that macOS keeps. Nothing leaves your Mac."
@@ -1317,17 +1358,21 @@ pub(crate) fn read_along_list(
                     div()
                         .type_style(ui::text::CAPTION.tabular())
                         .text_color(palette.on_field_muted)
-                        .child(
-                            if transcript::engine(read.locale) == transcript::Engine::Whisper {
+                        .child(match transcript::engine(read.locale) {
+                            transcript::Engine::Whisper => {
                                 format!("Downloading speech model… {:.0}%", progress * 100.)
-                            } else {
-                                format!(
-                                    "Adding {} speech… {:.0}%",
-                                    transcript::speech_name(read.locale),
-                                    progress * 100.
-                                )
-                            },
-                        ),
+                            }
+                            engine => format!(
+                                "Adding {} speech… {:.0}%",
+                                match engine {
+                                    transcript::Engine::Pack => {
+                                        transcript::language_of(read.locale)
+                                    }
+                                    _ => transcript::speech_name(read.locale),
+                                },
+                                progress * 100.
+                            ),
+                        }),
                 )
                 .child(
                     SegmentedProgress::new(0., *progress, 0.)

@@ -1,3 +1,5 @@
+import org.gradle.process.ExecOperations
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.serialization)
@@ -27,6 +29,63 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+/** Cargo keeps one set of build files, so the variants take turns. */
+abstract class SpeechCargoTurn : BuildService<BuildServiceParameters.None>
+
+/** Builds the Rust library that reads language packs, which desktop uses too. */
+abstract class BuildSpeechLibrary @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Input
+    abstract val abi: Property<String>
+
+    @get:Internal
+    abstract val repository: DirectoryProperty
+
+    @get:Internal
+    abstract val ndk: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val libraries: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val installed = File(System.getProperty("user.home"), ".cargo/bin/cargo")
+        exec.exec {
+            workingDir = repository.get().asFile
+            // The same folder as the other Rust libraries, so CI caches them together.
+            environment("CARGO_TARGET_DIR", workingDir.resolve("target/audible-android"))
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
+            commandLine(
+                listOf(if (installed.exists()) installed.path else "cargo", "ndk", "-t", abi.get(), "-P", "26") +
+                    listOf("-o", libraries.get().asFile.path, "build", "--locked", "-p", "speech", "--profile", "android"),
+            )
+        }
+    }
+}
+
+val speechCargoTurn = gradle.sharedServices.registerIfAbsent("speechCargoTurn", SpeechCargoTurn::class) { maxParallelUsages = 1 }
+
+androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar(Char::uppercase)
+        val library = tasks.register<BuildSpeechLibrary>("build${name}SpeechLibrary") {
+            val root = rootProject.layout.projectDirectory.dir("..")
+            repository = root
+            ndk = sdkComponents.ndkDirectory
+            abi = providers.gradleProperty("abi").orElse("arm64-v8a")
+            sources.from(
+                listOf("speech", "tinyasr").map { root.dir("crates/$it").asFileTree.matching { exclude("target") } },
+                listOf("Cargo.toml", "Cargo.lock", "rust-toolchain.toml").map(root::file),
+            )
+            usesService(speechCargoTurn)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(library, BuildSpeechLibrary::libraries)
     }
 }
 

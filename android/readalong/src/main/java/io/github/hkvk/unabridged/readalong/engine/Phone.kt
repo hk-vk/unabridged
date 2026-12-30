@@ -51,10 +51,15 @@ internal class Phone(context: Context) {
     /** About 4 GB or less. Such a phone rarely has [MODEL_BYTES] to spare, so it is given shorter pieces. */
     val isSmall: Boolean = memory().totalMem < SMALL_BYTES
 
-    /** Whether a speech model fits beside everything else. Without the room, Android would close apps, this one too. */
-    fun hasRoomForModel(): Boolean {
+    /** Whether [model] fits beside everything else. Without the room, Android would close apps, this one too. */
+    fun hasRoomFor(model: SpeechModel): Boolean {
         val memory = memory()
-        return !memory.lowMemory && memory.availMem - memory.threshold >= if (isSmall) SMALL_MODEL_BYTES else MODEL_BYTES
+        val needed = when {
+            model.isPack -> PACK_BYTES
+            isSmall -> SMALL_MODEL_BYTES
+            else -> MODEL_BYTES
+        }
+        return !memory.lowMemory && memory.availMem - memory.threshold >= needed
     }
 
     private fun memory() = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)
@@ -68,6 +73,9 @@ internal class Phone(context: Context) {
          * rest is the model's file, which Android can drop and read again.
          */
         const val SMALL_MODEL_BYTES = 300L * 1024 * 1024
+
+        /** A language pack took 92 MB at most on a computer, all of it included. */
+        const val PACK_BYTES = 150L * 1024 * 1024
         const val SMALL_BYTES = 4L * 1024 * 1024 * 1024
         const val LOW_PERCENT = 15
     }

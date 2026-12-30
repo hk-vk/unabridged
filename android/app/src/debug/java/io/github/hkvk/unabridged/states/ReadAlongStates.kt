@@ -27,6 +27,7 @@ import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
+import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.readalong.engine.TimedText
@@ -63,11 +64,12 @@ val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
     "read-writing" to { Offered(nothing) },
     "read-press-play" to { Offered(nothing.copy(note = "Press play to see the words")) },
     "read-offline" to { Offered(nothing.copy(note = "You're offline", stuck = true)) },
-    "read-needs-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Missing(0f, null))) },
-    "read-adding-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Downloading(0.4f))) },
-    "read-speech-stopped" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
+    "read-needs-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Missing(0f, null))) },
+    "read-adding-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Downloading(0.4f))) },
+    "read-speech-stopped" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
+    "read-needs-pack" to { SpokenLanguage.Malayalam.let { Offered(ReadAlongState.NeedsSpeech(it, it.models.first(), ModelState.Missing(0f, null))) } },
     "read-needs-book" to { Offered(ReadAlongState.NeedsBook(null)) },
-    "read-language" to { Offered(ReadAlongState.NotInLanguage("Hindi")) },
+    "read-language" to { Offered(ReadAlongState.NotInLanguage("Welsh")) },
 )
 
 private val sentences = listOf(

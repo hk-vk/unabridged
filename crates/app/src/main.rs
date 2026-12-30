@@ -16,6 +16,7 @@ mod library_view;
 mod local;
 mod malayalam;
 mod media;
+mod packs;
 mod paths;
 mod pdf;
 mod phrases;
@@ -498,6 +499,13 @@ struct Shell {
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.
     speech_model_progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    /// The language pack Settings is downloading, with its progress as above.
+    pack_download: Option<(
+        &'static speech::Pack,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    )>,
+    /// Settings lists every language pack, and not only the downloaded ones.
+    all_packs_shown: bool,
     /// The transcript on Now Playing.
     read_along_follow: Follow,
     /// The transcript in the expanded mini player.
@@ -957,6 +965,7 @@ fn main() {
             }
             async {
                 whisper::shutdown();
+                packs::shutdown();
                 #[cfg(not(target_os = "macos"))]
                 self_update::install_on_quit();
             }

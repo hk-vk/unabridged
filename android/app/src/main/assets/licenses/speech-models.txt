@@ -7,3 +7,9 @@ It was converted to GGUF and made smaller with eight-bit numbers by the transcri
 Other languages: Whisper small by OpenAI, licensed under the Apache License 2.0. https://huggingface.co/openai/whisper-small
 
 It was converted in the same way. https://huggingface.co/handy-computer/whisper-small-gguf
+
+Language packs: TinyASR by Telegram, licensed under the Apache License 2.0, as is the code that reads them. https://github.com/dkaraush/tinyasr
+
+They were trained mainly on YODAS v3 by ESPnet, licensed under CC BY 3.0. https://huggingface.co/datasets/espnet/yodas3
+
+Speech is told from silence with Silero VAD, licensed under MIT. https://github.com/snakers4/silero-vad
