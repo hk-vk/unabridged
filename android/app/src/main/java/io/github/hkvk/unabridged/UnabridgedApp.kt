@@ -29,6 +29,7 @@ import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
 import io.github.hkvk.unabridged.discord.listeningTo
 import io.github.hkvk.unabridged.discord.shareListening
+import io.github.hkvk.unabridged.feedback.Conversations
 import io.github.hkvk.unabridged.importing.AudioDocuments
 import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
@@ -77,6 +78,7 @@ class UnabridgedApp : Application() {
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
+    val conversations by lazy { Conversations(JsonFile(File(filesDir, "feedback.json"), Conversations.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
     val absBooks by lazy { AbsBooks(abs, covers, places, scope) }

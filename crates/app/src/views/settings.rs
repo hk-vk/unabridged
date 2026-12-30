@@ -2107,6 +2107,33 @@ impl Shell {
             );
         }
 
+        if !self.conversations.all.is_empty()
+            && query_matches(
+                query,
+                &["about", "your feedback", "reply", "replies", "developer"],
+            )
+        {
+            let unread = self.conversations.unread();
+            let caption = match unread {
+                0 => "What you’ve sent, and any replies.".into(),
+                1 => "1 new reply".into(),
+                count => format!("{count} new replies"),
+            };
+            let action = div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .when(unread > 0, |el| {
+                    el.child(div().size(px(8.)).rounded_full().bg(theme.accent.text))
+                })
+                .child(Button::new("your-feedback").label("View…").on_click(
+                    cx.listener(|this, _, window, cx| this.open_conversations(window, cx)),
+                ));
+            rows.push(
+                setting_row("Your feedback".into(), caption, action, &theme).into_any_element(),
+            );
+        }
+
         if query_matches(
             query,
             &[

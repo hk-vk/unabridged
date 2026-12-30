@@ -98,6 +98,8 @@ fun PageHeader(
         combine(app.updates.state, app.updates.dismissedVersion, ::hasUpdateBadge).distinctUntilChanged()
     }
     val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
+    val conversations by app.conversations.all.collectAsStateWithLifecycle()
+    val hasReply = conversations.any { it.unread }
     Box {
         Row(
             Modifier
@@ -105,7 +107,9 @@ fun PageHeader(
                 .clip(CircleShape)
                 .clickable(onClick = onAccount)
                 .semantics {
-                    contentDescription = if (hasUpdate) "Switch library or open settings, an update is ready" else "Switch library or open settings"
+                    contentDescription = "Switch library or open settings" +
+                        (if (hasUpdate) ", an update is ready" else "") +
+                        (if (hasReply) ", your feedback has a new reply" else "")
                 }
                 .heightIn(min = 44.dp)
                 .padding(start = 12.dp, end = 8.dp),
@@ -115,7 +119,7 @@ fun PageHeader(
             Icon(R.drawable.ic_account, colors.ink, 20.dp)
             Icon(R.drawable.ic_switch_vertical, colors.soft, 14.dp)
         }
-        if (hasUpdate) {
+        if (hasUpdate || hasReply) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(1.dp).size(11.dp)
                     .background(Color(0xFFE5484D), CircleShape)

@@ -14,6 +14,8 @@ pub(crate) struct FeedbackForm {
     email: Entity<InputState>,
     include_details: bool,
     status: Status,
+    /// Whether an answer can reach this app, once sent.
+    answerable: bool,
     /// Focuses the Done button once after transitioning to `Status::Sent`.
     sent_needs_focus: bool,
     /// Which opening of the form a send belongs to, so a reply that comes
@@ -55,6 +57,7 @@ impl Shell {
             email,
             include_details: true,
             status: Status::Editing,
+            answerable: false,
             sent_needs_focus: false,
             generation: self.feedback_generation,
         });
@@ -113,20 +116,27 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let sent = cx
                 .background_spawn({
-                    let email = email.clone();
+                    let (message, email) = (message.clone(), email.clone());
                     async move { feedback::send(&message, &email, &details) }
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if sent.is_ok() {
+                let answerable = matches!(sent, Ok(Some(_)));
+                let sent = sent.map(|code| {
                     this.feedback_email = email;
-                }
+                    if let Some(code) = code {
+                        let now = chrono::Utc::now().timestamp_millis();
+                        this.conversations.started(code, &message, now);
+                        this.save_conversations();
+                    }
+                });
                 if let Some(form) = &mut this.feedback
                     && form.generation == generation
                 {
                     form.status = match sent {
                         Ok(()) => {
                             form.sent_needs_focus = true;
+                            form.answerable = answerable;
                             Status::Sent
                         }
                         Err(error) => Status::Failed(error.to_string()),
@@ -185,7 +195,9 @@ impl Shell {
                 .pb(px(20.))
                 .child(div().type_style(ui::text::CALLOUT.semibold()).child("Thank you!"))
                 .child(caption(
-                    if form.email.read(cx).value().trim().is_empty() {
+                    if form.answerable {
+                        "Your feedback was sent. It’s read by the developer, and any reply shows up in Settings, under Your feedback. It’s never made public."
+                    } else if form.email.read(cx).value().trim().is_empty() {
                         "Your feedback was sent. It’s read by the developer, and it’s never made public."
                     } else {
                         "Your feedback was sent. It’s read by the developer, who may reply by email. It’s never made public."
@@ -249,7 +261,7 @@ impl Shell {
                         .child(label("Email (optional)"))
                         .child(TextField::new(&form.email).aria_label("Email address (optional)"))
                         .child(caption(
-                            "Only if you’d like a reply. It’s never made public or saved on this computer.".into(),
+                            "Only if you’d like a reply by email too. It’s never made public or saved on this computer.".into(),
                         )),
                 )
                 .child(

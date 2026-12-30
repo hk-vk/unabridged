@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -197,14 +198,34 @@ fun AboutGroup(
     onLicences: () -> Unit,
     update: UpdateState = UpdateState.Idle,
     onUpdate: () -> Unit = {},
-) = SettingsGroup("About", listOf(
+    /** How many conversations there are, and how many hold a new reply. */
+    conversations: Int = 0,
+    unread: Int = 0,
+    onConversations: () -> Unit = {},
+) = SettingsGroup("About", listOfNotNull(
     { SettingsRow(R.drawable.ic_clock, "What’s new", version, note = if (hasNews) "Updated since you last looked" else null, onClick = onWhatsNew) },
     { UpdateRow(version, update, onUpdate) },
     { SettingsRow(R.drawable.ic_explore, "Website", "unabridged.cc", onClick = onWebsite) },
     { SettingsRow(R.drawable.ic_message, "Send feedback", onClick = onFeedback) },
+    if (conversations == 0) null else ({ YourFeedbackRow(conversations, unread, onConversations) }),
     { SettingsRow(R.drawable.ic_heart, "Support Unabridged", onClick = onSupport) },
     { SettingsRow(R.drawable.ic_chapters, "Licences", onClick = onLicences) },
 ))
+
+@Composable
+private fun YourFeedbackRow(conversations: Int, unread: Int, onClick: () -> Unit) {
+    val news = when (unread) {
+        0 -> null
+        1 -> "1 new reply"
+        else -> "$unread new replies"
+    }
+    val count = if (news == null) "$conversations" else null
+    RowFrame(R.drawable.ic_chapters, "Your feedback", news, count, Modifier.pressable(pressedScale = 0.98f, onClick = onClick)) {
+        // The words beside it already say so.
+        if (news != null) NewDot(Modifier.clearAndSetSemantics {})
+        Icon(R.drawable.ic_chevron_down, LocalPageColors.current.soft, 16.dp, Modifier.rotate(-90f))
+    }
+}
 
 @Composable
 private fun UpdateRow(version: String, state: UpdateState, onClick: () -> Unit) = when (state) {

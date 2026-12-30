@@ -1,4 +1,4 @@
-package io.github.hkvk.unabridged.ui.settings
+package io.github.hkvk.unabridged.feedback
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -32,11 +32,4 @@ class FeedbackTest {
             "listener", "listener@example", "two@at@example.com", "space in@example.com", "[link](x)@example.com",
             "@example.com", "listener@.com", "listener@example.", "me\u200b@example.com", "\u0430pple@example.com",
         ).forEach { assertNotNull(it, problem("Hi", it)) }
-    }
-
-    @Test
-    fun `only a filed message counts as sent`() {
-        assertNull(refusal(201))
-        listOf(200, 302, 400, 413, 429, 500, 503).forEach { assertNotNull(refusal(it)) }
-    }
-}
+    }}

@@ -504,7 +504,14 @@ impl Shell {
             next_nav(self.nav("Finished", Icon::CheckmarkCircle, Page::Finished, cx));
         let whats_new = whats_new.map(&mut next_nav);
         let update = update.map(&mut next_nav);
-        let settings_item = next_nav(self.nav("Settings", Icon::Settings, Page::Settings, cx));
+        let settings_item = self.nav("Settings", Icon::Settings, Page::Settings, cx);
+        let settings_item = next_nav(if self.conversations.unread() > 0 {
+            settings_item
+                .aria_label("Settings, new reply to your feedback")
+                .trailing(div().size(px(6.)).rounded_full().bg(theme.accent.text))
+        } else {
+            settings_item
+        });
         let switcher = self.sidebar_source_switcher(cx);
 
         div()
@@ -784,6 +791,7 @@ impl Shell {
             .children(book_menu)
             .children(self.whats_new_sheet(window, cx))
             .children(self.feedback_sheet(window, cx))
+            .children(self.conversations_sheet(window, cx))
             .children(self.discord_sheet(window, cx))
             .children(self.abs_connect_sheet(window, cx))
             .children(self.read_along_context_menu_view(window, cx))

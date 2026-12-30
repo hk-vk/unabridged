@@ -7,6 +7,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 ## Unreleased
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.
+- **Replies to your feedback, on desktop and Android.** What you send now stays in Settings, under Your feedback, marked Sent, Replied or Done. A dot shows when the developer has answered, and you can write back from there. No account or email needed.
 
 ## 0.6.0
 
