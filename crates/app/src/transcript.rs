@@ -661,10 +661,11 @@ fn transcribe(
         let mut lines = Vec::new();
         for (track_idx, local_from, local_to) in multi.tracks_overlapping(from, to) {
             let offset = multi.track_start_secs(track_idx);
-            let track = multi.open_track(track_idx).map_err(|error| {
-                format!("Couldn’t open track from Audiobookshelf: {error}")
-            })?;
-            if let Some((slice_path, slice_offset)) = track.extract_mp3_slice(local_from, local_to) {
+            let track = multi
+                .open_track(track_idx)
+                .map_err(|error| format!("Couldn’t open track from Audiobookshelf: {error}"))?;
+            if let Some((slice_path, slice_offset)) = track.extract_mp3_slice(local_from, local_to)
+            {
                 let mut segment = span.clone();
                 segment.audio = slice_path.clone();
                 let sf = (local_from - slice_offset).max(0.);

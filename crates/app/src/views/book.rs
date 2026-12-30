@@ -43,10 +43,17 @@ impl Shell {
             if title.is_empty() {
                 return None;
             }
-            Some(match s.sequence.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                Some(seq) => format!("{title}, book {seq}"),
-                None => title.to_string(),
-            })
+            Some(
+                match s
+                    .sequence
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    Some(seq) => format!("{title}, book {seq}"),
+                    None => title.to_string(),
+                },
+            )
         }) {
             facts.push(("Series", series));
         }

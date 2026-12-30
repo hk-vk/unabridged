@@ -251,7 +251,10 @@ impl Shell {
             .iter()
             .any(|i| !crate::local::is_local(&i.asin) && !crate::abs::is_abs(&i.asin));
         let has_abs = library.items.iter().any(|i| crate::abs::is_abs(&i.asin));
-        let has_local = library.items.iter().any(|i| crate::local::is_local(&i.asin));
+        let has_local = library
+            .items
+            .iter()
+            .any(|i| crate::local::is_local(&i.asin));
         (has_audible as u8 + has_abs as u8 + has_local as u8) > 1
     }
 

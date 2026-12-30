@@ -1347,16 +1347,18 @@ fn keep_and_send(
             let later = error
                 .downcast_ref::<audible::Error>()
                 .is_some_and(audible::Error::is_transient)
-                || error.downcast_ref::<audiobookshelf::AbsError>().is_some_and(|e| {
-                    matches!(
-                        e,
-                        audiobookshelf::AbsError::Offline { .. }
-                            | audiobookshelf::AbsError::Http {
-                                status: 408 | 429 | 500..=599,
-                                ..
-                            }
-                    )
-                });
+                || error
+                    .downcast_ref::<audiobookshelf::AbsError>()
+                    .is_some_and(|e| {
+                        matches!(
+                            e,
+                            audiobookshelf::AbsError::Offline { .. }
+                                | audiobookshelf::AbsError::Http {
+                                    status: 408 | 429 | 500..=599,
+                                    ..
+                                }
+                        )
+                    });
             Ok(if later {
                 PlaceSync::Waiting
             } else {
@@ -1802,11 +1804,7 @@ pub fn update_bookmark(
 
 /// Merges a server-side bookmark into local storage without re-uploading it,
 /// deduplicating within 1 second so millisecond local bookmarks don't duplicate.
-pub fn merge_remote_bookmark(
-    key: &str,
-    asin: &audible::Asin,
-    position: u64,
-) -> anyhow::Result<()> {
+pub fn merge_remote_bookmark(key: &str, asin: &audible::Asin, position: u64) -> anyhow::Result<()> {
     let _guard = BOOKMARK_SERIAL
         .lock()
         .map_err(|_| anyhow::anyhow!("Could not access bookmarks"))?;

@@ -249,8 +249,12 @@ impl Shell {
     /// Stops the book in the player and closes it, saving its place.
     pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {
         let abs_to_close = self.player.as_ref().and_then(|active| {
-            crate::abs::is_abs(&active.asin)
-                .then(|| (active.asin.clone(), (active.player.position().max(0.) * 1000.) as u64))
+            crate::abs::is_abs(&active.asin).then(|| {
+                (
+                    active.asin.clone(),
+                    (active.player.position().max(0.) * 1000.) as u64,
+                )
+            })
         });
         if let Some(active) = &mut self.player {
             active.player.pause();

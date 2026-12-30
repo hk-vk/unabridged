@@ -28,8 +28,7 @@ impl Shell {
         });
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
-        let abs_address =
-            cx.new(|cx| InputState::new(window, cx).placeholder("books.example.com"));
+        let abs_address = cx.new(|cx| InputState::new(window, cx).placeholder("books.example.com"));
         let abs_username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
         let abs_password = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1032,7 +1031,8 @@ impl Shell {
         self.source_menu_open = false;
         self.abs_password
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.abs_address.update(cx, |input, cx| input.focus(window, cx));
+        self.abs_address
+            .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -1103,7 +1103,9 @@ impl Shell {
         let server_url = status.server_url;
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move { crate::abs::sign_in(server_url, username, password) })
+                .background_spawn(
+                    async move { crate::abs::sign_in(server_url, username, password) },
+                )
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.abs_working = false;
@@ -1181,11 +1183,7 @@ impl Shell {
         {
             self.completed = None;
         }
-        if self
-            .selected_book
-            .as_ref()
-            .is_some_and(crate::abs::is_abs)
-        {
+        if self.selected_book.as_ref().is_some_and(crate::abs::is_abs) {
             self.selected_book = None;
             if self.page == Page::Book {
                 self.page = Page::Library;

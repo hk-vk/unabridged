@@ -80,11 +80,9 @@ pub(crate) fn download_display(
         bytes as f64 / 1_000_000.0
     }
     match event {
-        audible::DownloadEvent::Licensing => (
-            "Preparing download",
-            "Getting the book ready".into(),
-            None,
-        ),
+        audible::DownloadEvent::Licensing => {
+            ("Preparing download", "Getting the book ready".into(), None)
+        }
         audible::DownloadEvent::Downloading(progress) => {
             let amount = match progress.total {
                 Some(total) if total > 0 => {

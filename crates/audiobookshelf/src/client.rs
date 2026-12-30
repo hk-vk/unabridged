@@ -63,7 +63,11 @@ pub async fn probe_server(address: String) -> Result<AbsServerStatus, AbsError> 
         let base = normalize_server_url(&address)?;
         let client = build_client(&base)?;
         let url = join_server_url(&base, "/status")?;
-        let response = client.get(url).send().await.map_err(AbsError::from_reqwest)?;
+        let response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(AbsError::from_reqwest)?;
         if !response.status().is_success() {
             return Err(AbsError::NotAudiobookshelf);
         }
@@ -144,7 +148,9 @@ pub async fn sign_in_abs(
         let store = VaultStore::new(vault);
         store.save(&saved)?;
 
-        Ok(Arc::new(AbsClient::from_session(base, client, saved, store)?))
+        Ok(Arc::new(AbsClient::from_session(
+            base, client, saved, store,
+        )?))
     })
     .await
 }
@@ -260,7 +266,9 @@ impl AbsClient {
             .await
             .map_err(AbsError::from_reqwest)?;
 
-        if response.status() == StatusCode::UNAUTHORIZED || response.status() == StatusCode::FORBIDDEN {
+        if response.status() == StatusCode::UNAUTHORIZED
+            || response.status() == StatusCode::FORBIDDEN
+        {
             return Err(AbsError::Unauthorized {
                 reason: "your session expired; sign in again".into(),
             });
@@ -298,9 +306,7 @@ impl AbsClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, AbsError> {
-        let response = self
-            .send_authed(Method::GET, path, None::<&()>)
-            .await?;
+        let response = self.send_authed(Method::GET, path, None::<&()>).await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(AbsError::Unauthorized {
                 reason: "your session expired; sign in again".into(),
@@ -433,11 +439,9 @@ impl AbsClient {
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let bytes = chunk.map_err(AbsError::from_reqwest)?;
-            file.write_all(&bytes)
-                .await
-                .map_err(|e| AbsError::Other {
-                    reason: format!("couldn't write download: {e}"),
-                })?;
+            file.write_all(&bytes).await.map_err(|e| AbsError::Other {
+                reason: format!("couldn't write download: {e}"),
+            })?;
             written += bytes.len() as u64;
             if let Some(cb) = &progress
                 && written.saturating_sub(last_reported) >= 65_536
@@ -600,9 +604,7 @@ impl AbsClient {
     pub async fn cover(self: Arc<Self>, item_id: String, width: u32) -> Result<Vec<u8>, AbsError> {
         run(async move {
             let path = format!("/api/items/{item_id}/cover?width={width}");
-            let response = self
-                .send_authed(Method::GET, &path, None::<&()>)
-                .await?;
+            let response = self.send_authed(Method::GET, &path, None::<&()>).await?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 return Err(AbsError::Unauthorized {
                     reason: "your session expired; sign in again".into(),
@@ -627,7 +629,11 @@ impl AbsClient {
             Ok(AbsUserState {
                 user_id: user.id,
                 username: user.username,
-                progress: user.media_progress.into_iter().map(convert_progress).collect(),
+                progress: user
+                    .media_progress
+                    .into_iter()
+                    .map(convert_progress)
+                    .collect(),
                 bookmarks: user.bookmarks.into_iter().map(convert_bookmark).collect(),
             })
         })
@@ -665,10 +671,7 @@ impl AbsClient {
     /// Forces a token refresh if `failed_token` is still the active access token,
     /// returning the current (refreshed) access token. Passing the exact token that
     /// received 401 prevents concurrent 401s from triggering duplicate refreshes.
-    pub async fn refresh_auth(
-        self: Arc<Self>,
-        failed_token: String,
-    ) -> Result<String, AbsError> {
+    pub async fn refresh_auth(self: Arc<Self>, failed_token: String) -> Result<String, AbsError> {
         run(async move {
             let token = if failed_token.is_empty() {
                 self.current_access_token()
@@ -930,9 +933,7 @@ impl AbsClient {
         run(async move {
             let secs = (time_ms / 1000).to_string();
             let path = format!("/api/me/item/{item_id}/bookmark/{secs}");
-            let response = self
-                .send_authed(Method::DELETE, &path, None::<&()>)
-                .await?;
+            let response = self.send_authed(Method::DELETE, &path, None::<&()>).await?;
             if response.status() == StatusCode::UNAUTHORIZED {
                 return Err(AbsError::Unauthorized {
                     reason: "your session expired; sign in again".into(),
@@ -1121,9 +1122,14 @@ mod tests {
             .await;
 
         let vault = Arc::new(MemVault::default());
-        let client = sign_in_abs(server.uri(), "maya".into(), "supersecret!".into(), vault.clone())
-            .await
-            .unwrap();
+        let client = sign_in_abs(
+            server.uri(),
+            "maya".into(),
+            "supersecret!".into(),
+            vault.clone(),
+        )
+        .await
+        .unwrap();
 
         let stored = String::from_utf8(vault.load().unwrap().unwrap()).unwrap();
         assert!(!stored.contains("supersecret!"));
@@ -1200,7 +1206,11 @@ mod tests {
             .unwrap();
         assert_eq!(play.tracks.len(), 2);
         assert_eq!(play.tracks[1].start_offset_ms, 1_800_000);
-        assert!(play.tracks[0].url.ends_with("/public/session/sess-1/track/0"));
+        assert!(
+            play.tracks[0]
+                .url
+                .ends_with("/public/session/sess-1/track/0")
+        );
         assert_eq!(play.chapters.len(), 2);
 
         client

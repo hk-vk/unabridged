@@ -793,7 +793,10 @@ impl Shell {
         let theme = cx.theme().clone();
         let has_audible = !library.is_own_files();
         let has_abs = self.abs_connection.is_some();
-        let has_local = library.items.iter().any(|i| crate::local::is_local(&i.asin));
+        let has_local = library
+            .items
+            .iter()
+            .any(|i| crate::local::is_local(&i.asin));
         let current = self.prefs.source_filter;
         let icon_for = |opt: library_view::SourceFilter| match opt {
             library_view::SourceFilter::All => Icon::Layers,
@@ -926,35 +929,35 @@ impl Shell {
                 );
             }
             if !has_abs {
-                list = list
-                    .child(div().h(px(1.)).my(px(4.)).bg(theme.colors.hairline))
-                    .child(
-                        div()
-                            .id("source-connect-abs")
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .hover(|s| s.bg(theme.colors.fill))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                ui::icon(Icon::Plus)
-                                    .flex_none()
-                                    .size(px(14.))
-                                    .text_color(theme.accent.text),
-                            )
-                            .child(
-                                div()
-                                    .type_style(ui::text::CAPTION)
-                                    .text_color(theme.colors.ink)
-                                    .child("Connect Audiobookshelf"),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_abs_connect(window, cx)),
-                            ),
-                    );
+                list =
+                    list.child(div().h(px(1.)).my(px(4.)).bg(theme.colors.hairline))
+                        .child(
+                            div()
+                                .id("source-connect-abs")
+                                .cursor_pointer()
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .hover(|s| s.bg(theme.colors.fill))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    ui::icon(Icon::Plus)
+                                        .flex_none()
+                                        .size(px(14.))
+                                        .text_color(theme.accent.text),
+                                )
+                                .child(
+                                    div()
+                                        .type_style(ui::text::CAPTION)
+                                        .text_color(theme.colors.ink)
+                                        .child("Connect Audiobookshelf"),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_abs_connect(window, cx)
+                                })),
+                        );
             }
             list
         });
@@ -1123,12 +1126,14 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, window, cx| this.close_abs_connect(window, cx)))
-                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        this.close_abs_connect(window, cx);
-                        cx.stop_propagation();
-                    }
-                }))
+                .on_key_down(
+                    cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_abs_connect(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
                 .child(
                     div()
                         .id("abs-connect-dialog")

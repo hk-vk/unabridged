@@ -296,7 +296,11 @@ fn clean_audio_format(raw: Option<String>) -> Option<String> {
         return None;
     }
     let lower = t.to_ascii_lowercase();
-    if lower.contains("quicktime") || lower.contains("mov") || lower.contains("mp4") || lower.contains("m4b") {
+    if lower.contains("quicktime")
+        || lower.contains("mov")
+        || lower.contains("mp4")
+        || lower.contains("m4b")
+    {
         Some("M4B".into())
     } else if lower.contains("mp2/3") || lower.contains("mpeg audio") || lower == "mp3" {
         Some("MP3".into())
@@ -461,7 +465,11 @@ pub fn probe(address: String) -> anyhow::Result<AbsServerStatus> {
 
 /// Signs in to Audiobookshelf, saves tokens to the private vault, and fetches
 /// libraries and books.
-pub fn sign_in(address: String, username: String, password: String) -> anyhow::Result<AbsConnection> {
+pub fn sign_in(
+    address: String,
+    username: String,
+    password: String,
+) -> anyhow::Result<AbsConnection> {
     let vault = Arc::new(DesktopAbsVault::default_path()?);
     let client = block_on(sign_in_abs(address, username, password, vault))??;
     {
@@ -561,7 +569,12 @@ pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
                     .iter()
                     .find(|b| b.item_id == item_id)
                     .map_or((0, 0), |b| (b.position_ms, b.duration_ms));
-                (active.session_id, pos, active.last_sync_at.elapsed().as_secs().min(3600), dur)
+                (
+                    active.session_id,
+                    pos,
+                    active.last_sync_at.elapsed().as_secs().min(3600),
+                    dur,
+                )
             })
             .collect();
         (guard.client.clone(), list)
@@ -593,7 +606,8 @@ pub fn refresh() -> anyhow::Result<()> {
     };
 
     let fetched = block_on(async {
-        let (libs, user) = tokio::try_join!(client.clone().libraries(), client.clone().user_state())?;
+        let (libs, user) =
+            tokio::try_join!(client.clone().libraries(), client.clone().user_state())?;
         let progress_by_id: HashMap<String, audiobookshelf::AbsMediaProgress> = user
             .progress
             .into_iter()
@@ -675,11 +689,9 @@ pub fn refresh() -> anyhow::Result<()> {
             records.push(merged);
         }
 
-        Ok::<(String, Vec<AbsBookRecord>, Vec<audiobookshelf::AbsBookmark>), audiobookshelf::AbsError>((
-            server_url,
-            records,
-            user.bookmarks,
-        ))
+        Ok::<(String, Vec<AbsBookRecord>, Vec<audiobookshelf::AbsBookmark>), audiobookshelf::AbsError>(
+            (server_url, records, user.bookmarks),
+        )
     })?;
 
     match fetched {
@@ -718,7 +730,10 @@ pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
         return;
     };
     let item_id = record.item_id;
-    let title = format!("Bookmark at {}", model::format::clock(Duration::from_millis(position_ms)));
+    let title = format!(
+        "Bookmark at {}",
+        model::format::clock(Duration::from_millis(position_ms))
+    );
     abs_spawn(async move {
         if add {
             let _ = client.create_bookmark(item_id, position_ms, title).await;
@@ -742,8 +757,7 @@ fn record_from_item(
     let num_audio_files = item
         .num_audio_files
         .or_else(|| (!item.audio_files.is_empty()).then_some(item.audio_files.len() as u32));
-    let chapters_checked =
-        expanded || !item.chapters.is_empty() || item.num_chapters == Some(0);
+    let chapters_checked = expanded || !item.chapters.is_empty() || item.num_chapters == Some(0);
     AbsBookRecord {
         asin,
         server_url: server_url.to_string(),
@@ -922,10 +936,7 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
 
 /// Merges Audiobookshelf books into `items` and records their listening
 /// timestamps in `listened`.
-pub fn merge(
-    items: &mut Vec<audible::models::LibraryItem>,
-    listened: &mut HashMap<String, i64>,
-) {
+pub fn merge(items: &mut Vec<audible::models::LibraryItem>, listened: &mut HashMap<String, i64>) {
     ensure_loaded();
     let abs_items = library_items();
     items.retain(|item| !is_abs(&item.asin));
@@ -1222,10 +1233,7 @@ pub fn download(
         let safe_name = if file.filename.is_empty() {
             format!("part_{idx:03}.mp3")
         } else {
-            format!(
-                "{idx:03}_{}",
-                file.filename.replace(['/', '\\', '\0'], "_")
-            )
+            format!("{idx:03}_{}", file.filename.replace(['/', '\\', '\0'], "_"))
         };
         let target = dir.join(safe_name);
         let bridge = Arc::new(FileProgressBridge {
@@ -1668,12 +1676,8 @@ impl AbsStream {
             (idx.total_len, None, idx)
         } else {
             // Fetch only the first 128 KiB in a single RTT to discover total_len AND warm block 0 fast.
-            let (total, data) = block_on(fetch_range_bytes(
-                &client,
-                &url,
-                0,
-                INITIAL_OPEN_BLOCK - 1,
-            ))??;
+            let (total, data) =
+                block_on(fetch_range_bytes(&client, &url, 0, INITIAL_OPEN_BLOCK - 1))??;
             let mut idx = RangeIndex {
                 total_len: total,
                 ranges: Vec::new(),
@@ -1886,9 +1890,14 @@ impl AbsStream {
             })
             .unwrap_or(0);
         let actual_byte = raw_start + sync as u64;
-        let actual_start_s = (actual_byte.saturating_sub(audio_start) as f64 / bytes_per_sec).max(0.0);
+        let actual_start_s =
+            (actual_byte.saturating_sub(audio_start) as f64 / bytes_per_sec).max(0.0);
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut slice_name = self.cache_path.file_name().unwrap_or_default().to_os_string();
+        let mut slice_name = self
+            .cache_path
+            .file_name()
+            .unwrap_or_default()
+            .to_os_string();
         slice_name.push(format!(".slice.{}.{seq}.mp3", std::process::id()));
         let slice_path = self.cache_path.with_file_name(slice_name);
         std::fs::write(&slice_path, &buf[sync..]).ok()?;
@@ -1932,7 +1941,8 @@ impl AbsStream {
             let from_s = (start_s - margin_s).max(0.0);
             let to_s = (end_s + margin_s).min(self.duration_secs);
             let start_b = data_region.0 + ((from_s / self.duration_secs) * data_len as f64) as u64;
-            let end_b = data_region.0 + ((to_s / self.duration_secs) * data_len as f64).ceil() as u64;
+            let end_b =
+                data_region.0 + ((to_s / self.duration_secs) * data_len as f64).ceil() as u64;
             let pad = STREAM_BLOCK_SIZE;
             let padded_start = start_b.saturating_sub(pad);
             let padded_end = (end_b.saturating_add(pad)).min(self.total_len);
@@ -2002,7 +2012,8 @@ impl AbsStream {
                         Ok((a, data))
                     });
                 }
-                let (a, data) = joined.map_err(|e| anyhow::anyhow!("prefetch task failed: {e}"))??;
+                let (a, data) =
+                    joined.map_err(|e| anyhow::anyhow!("prefetch task failed: {e}"))??;
                 let len = data.len() as u64;
                 {
                     let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2330,7 +2341,9 @@ pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
     let progress = block_on(client.item_progress(record.item_id))??;
-    Ok(progress.filter(|p| p.position_ms > 0).map(|p| p.position_ms))
+    Ok(progress
+        .filter(|p| p.position_ms > 0)
+        .map(|p| p.position_ms))
 }
 
 /// Sends an updated playback position to Audiobookshelf (using active session
@@ -2392,12 +2405,7 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
             sync_res
         }
     } else {
-        block_on(client.set_progress(
-            record.item_id.clone(),
-            millis,
-            record.duration_ms,
-            false,
-        ))?
+        block_on(client.set_progress(record.item_id.clone(), millis, record.duration_ms, false))?
     };
 
     if let Err(err) = res {
@@ -2522,7 +2530,10 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
             }
             // Drop permanent client errors (400/404/422) so they don't loop forever.
             Ok(Err(audiobookshelf::AbsError::Http { status, .. }))
-                if (400..500).contains(&status) && status != 401 && status != 408 && status != 429 =>
+                if (400..500).contains(&status)
+                    && status != 401
+                    && status != 408
+                    && status != 429 =>
             {
                 resolved.insert(entry.id.clone(), entry.updated_at_ms);
             }
@@ -2564,7 +2575,10 @@ mod tests {
     fn host_of_formats_non_default_ports() {
         assert_eq!(host_of("http://books.local:13378"), "books.local:13378");
         assert_eq!(host_of("https://books.example.com"), "books.example.com");
-        assert_eq!(host_of("https://books.example.com:443/abs"), "books.example.com");
+        assert_eq!(
+            host_of("https://books.example.com:443/abs"),
+            "books.example.com"
+        );
     }
 
     #[test]
@@ -2606,9 +2620,9 @@ mod tests {
             .iter()
             .find(|b| {
                 b.num_audio_files.unwrap_or(1) == 1
-                    && b.audio_format
-                        .as_deref()
-                        .is_some_and(|f| f.contains("M4B") || f.contains("MOV") || f.contains("QuickTime"))
+                    && b.audio_format.as_deref().is_some_and(|f| {
+                        f.contains("M4B") || f.contains("MOV") || f.contains("QuickTime")
+                    })
             })
             .or_else(|| books.iter().find(|b| b.num_audio_files.unwrap_or(1) == 1))
             .expect("need a single-file book")
@@ -2657,7 +2671,10 @@ mod tests {
         let n = s.read_at(0, &mut buf, &never_closed).expect("first read");
         let first_read_ms = t0.elapsed().as_millis();
         assert!(n > 0);
-        println!("BENCH_COLD_OPEN_M4B: open={open_ms}ms total_to_first_audio={first_read_ms}ms len={}", s.len());
+        println!(
+            "BENCH_COLD_OPEN_M4B: open={open_ms}ms total_to_first_audio={first_read_ms}ms len={}",
+            s.len()
+        );
         drop(s);
 
         // 2. Cold resume at 50%: open + header read + tail moov probe + mid-book read
@@ -2677,7 +2694,9 @@ mod tests {
         let mid_off = len / 2;
         let _ = s.read_at(mid_off, &mut buf, &never_closed).unwrap();
         let resume_total_ms = t0.elapsed().as_millis();
-        println!("BENCH_COLD_RESUME_50_M4B: open={resume_open_ms}ms header_tail_mid_total={resume_total_ms}ms");
+        println!(
+            "BENCH_COLD_RESUME_50_M4B: open={resume_open_ms}ms header_tail_mid_total={resume_total_ms}ms"
+        );
 
         // 3. Three cold uncached random seeks (64 KiB each)
         let mut seek_times = Vec::new();

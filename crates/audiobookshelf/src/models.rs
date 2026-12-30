@@ -536,21 +536,22 @@ pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
     };
 
     item.has_cover = m.cover_path.as_deref().is_some_and(|p| !p.is_empty());
-    item.ebook_format = m
-        .ebook_format
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            m.ebook_file
-                .as_ref()
-                .and_then(|v| v.get("ebookFormat"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-        });
+    item.ebook_format = m.ebook_format.filter(|s| !s.is_empty()).or_else(|| {
+        m.ebook_file
+            .as_ref()
+            .and_then(|v| v.get("ebookFormat"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
     item.has_ebook = m.ebook_file.is_some() || item.ebook_format.is_some();
     item.duration_ms = secs_to_ms(m.duration);
     item.size_bytes = m.size.unwrap_or(0);
-    item.tags = m.tags.into_iter().filter(|s| !s.trim().is_empty()).collect();
+    item.tags = m
+        .tags
+        .into_iter()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
     item.num_chapters = m.num_chapters;
     item.num_audio_files = m.num_audio_files;
     item.chapters = m.chapters.into_iter().map(convert_chapter).collect();

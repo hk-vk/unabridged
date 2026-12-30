@@ -56,16 +56,15 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(
-                div()
-                    .type_style(ui::text::BODY)
-                    .text_color(color)
-                    .child(if self.abs_connection.is_some() {
-                        device_copy("Saved on this Mac · Audiobookshelf bookmarks sync with your server")
-                    } else {
-                        device_copy("Saved on this Mac")
-                    }),
-            )
+            .child(div().type_style(ui::text::BODY).text_color(color).child(
+                if self.abs_connection.is_some() {
+                    device_copy(
+                        "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
+                    )
+                } else {
+                    device_copy("Saved on this Mac")
+                },
+            ))
             .children(
                 entries
                     .into_iter()
@@ -387,11 +386,15 @@ impl Shell {
                     device_copy("Download a title from your library to listen on this Mac.")
                 } else if self.page == Page::Search {
                     "Try a different title, author or narrator.".into()
-                } else if library.is_own_files() || self.prefs.source_filter != library_view::SourceFilter::All {
+                } else if library.is_own_files()
+                    || self.prefs.source_filter != library_view::SourceFilter::All
+                {
                     match self.page {
                         Page::Progress => "Books you start listening to show here.",
                         Page::Finished => "Books you finish show here.",
-                        _ if self.prefs.source_filter == library_view::SourceFilter::Audiobookshelf => {
+                        _ if self.prefs.source_filter
+                            == library_view::SourceFilter::Audiobookshelf =>
+                        {
                             "Books from your connected Audiobookshelf server show here."
                         }
                         _ if self.abs_connection.is_some() => {

@@ -1967,7 +1967,10 @@ impl Shell {
             } else if conn.offline {
                 format!("Offline · Signed in as {} on {}", conn.username, conn.host)
             } else {
-                format!("Connected · Signed in as {} on {}", conn.username, conn.host)
+                format!(
+                    "Connected · Signed in as {} on {}",
+                    conn.username, conn.host
+                )
             };
             let actions = div()
                 .flex()

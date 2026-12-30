@@ -411,7 +411,8 @@ impl Shell {
                     // Downloaded ABS book or offline close: sync directly or queue offline,
                     // keeping Positions/<asin>.json pending if offline.
                     let version = backend::register_save(&active.asin);
-                    let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
+                    let _ =
+                        backend::save_position(&active.account_key, &active.asin, millis, version);
                 }
                 return;
             }
@@ -1036,7 +1037,9 @@ impl Shell {
             return;
         }
         self.finish_listening_span(None);
-        let Some(active) = &mut self.player else { return };
+        let Some(active) = &mut self.player else {
+            return;
+        };
         let target = active.player.duration() * f64::from(fraction.clamp(0., 1.));
         if let Some(multi) = active.abs_multi.clone()
             && active.player.is_ready()
@@ -1094,12 +1097,7 @@ impl Shell {
     }
 
     /// Switches a multi-file Audiobookshelf stream to `track_index` at `local_secs`.
-    fn switch_abs_track(
-        &mut self,
-        track_index: usize,
-        local_secs: f64,
-        cx: &mut Context<Self>,
-    ) {
+    fn switch_abs_track(&mut self, track_index: usize, local_secs: f64, cx: &mut Context<Self>) {
         let Some(active) = &mut self.player else {
             return;
         };
@@ -1139,9 +1137,13 @@ impl Shell {
                     active.abs_track_index = track_index;
                     active.abs_stream = Some(stream);
                     active.was_playing = was_playing;
-                    active
-                        .player
-                        .swap_track(player, offset, multi.duration(), local_secs, was_playing)?;
+                    active.player.swap_track(
+                        player,
+                        offset,
+                        multi.duration(),
+                        local_secs,
+                        was_playing,
+                    )?;
                     Ok(())
                 }) {
                     Ok(()) => this.sync_position(cx),
