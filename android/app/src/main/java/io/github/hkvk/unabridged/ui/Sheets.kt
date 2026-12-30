@@ -115,7 +115,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
         Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
         Sheet.More -> {
-            val listing = remember(playing.book.id) { app.shelf.value?.books?.find { it.id == playing.book.id } }
+            val listing = remember(playing.book.id) { app.findListing(playing.book.id) }
             MoreSheet(
                 state, playing.book, colors, actions.isDownload(playing.book),
                 onReadAlong = if (stage.player.last < READING) null else ({
@@ -125,10 +125,13 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 onAddBookmark = {
                     val posMs = playback.positionMs
                     app.bookmarks.add(playing.book, posMs)
-                    io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(playing.book.id)?.second?.let { itemId ->
-                        val chapter = playing.book.chapters[playing.book.chapterIndexAt(posMs)].title
-                        app.abs.createBookmark(itemId, posMs, chapter)
-                    }
+                    io.github.hkvk.unabridged.audiobookshelf.parseAbsId(playing.book.id)
+                        ?.takeIf { it.episodeId == null }
+                        ?.itemId
+                        ?.let { itemId ->
+                            val chapter = playing.book.chapters[playing.book.chapterIndexAt(posMs)].title
+                            app.abs.createBookmark(itemId, posMs, chapter)
+                        }
                     state.show(Sheet.Bookmarks)
                 },
                 onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },

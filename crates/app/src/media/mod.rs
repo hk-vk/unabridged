@@ -186,9 +186,7 @@ impl Shell {
         let next = self.player.as_ref().map(|active| {
             let author = match &self.account {
                 Account::Ready(library) => library
-                    .items
-                    .iter()
-                    .find(|item| item.asin == active.asin)
+                    .find(&active.asin)
                     .map(|item| item.author_names())
                     .unwrap_or_default(),
                 _ => String::new(),

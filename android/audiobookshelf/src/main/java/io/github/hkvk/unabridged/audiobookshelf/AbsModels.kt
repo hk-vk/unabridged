@@ -11,14 +11,38 @@ const val ABS_PREFIX = "abs:"
 /** Builds the canonical Unabridged book ID for an Audiobookshelf item. */
 fun absBookId(serverUrl: String, itemId: String): String = "$ABS_PREFIX${serverHostKey(serverUrl)}:$itemId"
 
-/** Extracts `(serverKey, itemId)` from an `abs:<host>:<itemId>` ID, or null. */
-fun parseAbsBookId(bookId: String): Pair<String, String>? {
+/** Builds the canonical Unabridged ID for an Audiobookshelf podcast episode. */
+fun absEpisodeId(serverUrl: String, itemId: String, episodeId: String): String =
+    "$ABS_PREFIX${serverHostKey(serverUrl)}:$itemId~$episodeId"
+
+/** Safe single-segment key used for download maps and local folder names. */
+fun absDownloadKey(itemId: String, episodeId: String?): String =
+    if (episodeId != null) "${itemId}__${episodeId}" else itemId
+
+/** Parsed server host, item ID, and optional podcast episode ID from an `abs:` ID. */
+data class AbsRef(val host: String, val itemId: String, val episodeId: String? = null) {
+    val downloadKey: String get() = absDownloadKey(itemId, episodeId)
+}
+
+/** Extracts [AbsRef] from `abs:<host>:<itemId>` or `abs:<host>:<itemId>~<episodeId>`, or null. */
+fun parseAbsId(bookId: String): AbsRef? {
     if (!bookId.startsWith(ABS_PREFIX)) return null
     val rest = bookId.removePrefix(ABS_PREFIX)
     val sep = rest.lastIndexOf(':')
     if (sep <= 0 || sep == rest.lastIndex) return null
-    return rest.substring(0, sep) to rest.substring(sep + 1)
+    val host = rest.substring(0, sep)
+    val tail = rest.substring(sep + 1)
+    val tilde = tail.indexOf('~')
+    return if (tilde > 0 && tilde < tail.lastIndex) {
+        AbsRef(host, tail.substring(0, tilde), tail.substring(tilde + 1))
+    } else {
+        AbsRef(host, tail, null)
+    }
 }
+
+/** Extracts `(serverKey, itemId)` from an `abs:<host>:<itemId>` ID, or null. */
+fun parseAbsBookId(bookId: String): Pair<String, String>? =
+    parseAbsId(bookId)?.let { it.host to it.itemId }
 
 /** True when [bookId] belongs to an Audiobookshelf server. */
 fun isAbsBookId(bookId: String): Boolean = bookId.startsWith(ABS_PREFIX)
@@ -45,10 +69,11 @@ sealed interface AbsAccount {
     ) : AbsAccount
 }
 
-/** One book item from an Audiobookshelf server ready for Unabridged's shelf. */
+/** One book or podcast episode from an Audiobookshelf server ready for Unabridged's shelf. */
 data class AbsBook(
     val serverUrl: String,
     val itemId: String,
+    val episodeId: String? = null,
     val libraryId: String,
     val title: String,
     val subtitle: String? = null,
@@ -59,6 +84,7 @@ data class AbsBook(
     val descriptionPlain: String? = null,
     val publishedYear: String? = null,
     val publishedDate: String? = null,
+    val publishedAtMs: Long = 0L,
     val publisher: String? = null,
     val language: String? = null,
     val isbn: String? = null,
@@ -79,6 +105,8 @@ data class AbsBook(
     val audioBitRate: Int? = null,
     val audioFormat: String? = null,
     val numAudioFiles: Int? = null,
+    val audioIno: String? = null,
+    val audioFilename: String? = null,
     val chaptersChecked: Boolean = false,
     val chapters: List<AbsChapter>,
     /** Remote progress snapshot from `/api/me`, if any. */
@@ -86,7 +114,12 @@ data class AbsBook(
     val finished: Boolean = false,
     val progressUpdatedAt: Long = 0,
 ) {
-    val id: String get() = absBookId(serverUrl, itemId)
+    val id: String
+        get() = if (episodeId != null) absEpisodeId(serverUrl, itemId, episodeId) else absBookId(serverUrl, itemId)
+    val parentId: String?
+        get() = episodeId?.let { absBookId(serverUrl, itemId) }
+    val downloadKey: String
+        get() = absDownloadKey(itemId, episodeId)
 }
 
 /** One downloaded audio file of an Audiobookshelf book with its exact duration and size. */
@@ -114,6 +147,7 @@ sealed interface AbsDownload {
 data class QueuedLocalSession(
     val id: String,
     val itemId: String,
+    val episodeId: String? = null,
     val durationMs: Long,
     val currentTimeMs: Long,
     val timeListenedSecs: Long,
@@ -139,6 +173,7 @@ internal data class CachedAbsChapter(
 internal data class CachedAbsBook(
     val serverUrl: String,
     val itemId: String,
+    val episodeId: String? = null,
     val libraryId: String,
     val title: String,
     val subtitle: String? = null,
@@ -149,6 +184,7 @@ internal data class CachedAbsBook(
     val descriptionPlain: String? = null,
     val publishedYear: String? = null,
     val publishedDate: String? = null,
+    val publishedAtMs: Long = 0L,
     val publisher: String? = null,
     val language: String? = null,
     val isbn: String? = null,
@@ -169,6 +205,8 @@ internal data class CachedAbsBook(
     val audioBitRate: Int? = null,
     val audioFormat: String? = null,
     val numAudioFiles: Int? = null,
+    val audioIno: String? = null,
+    val audioFilename: String? = null,
     val chaptersChecked: Boolean = false,
     val chapters: List<CachedAbsChapter> = emptyList(),
     val positionMs: Long = 0L,
@@ -178,6 +216,7 @@ internal data class CachedAbsBook(
     fun toAbsBook(): AbsBook = AbsBook(
         serverUrl = serverUrl,
         itemId = itemId,
+        episodeId = episodeId,
         libraryId = libraryId,
         title = title,
         subtitle = subtitle,
@@ -188,6 +227,7 @@ internal data class CachedAbsBook(
         descriptionPlain = descriptionPlain,
         publishedYear = publishedYear,
         publishedDate = publishedDate,
+        publishedAtMs = publishedAtMs,
         publisher = publisher,
         language = language,
         isbn = isbn,
@@ -208,6 +248,8 @@ internal data class CachedAbsBook(
         audioBitRate = audioBitRate,
         audioFormat = audioFormat,
         numAudioFiles = numAudioFiles,
+        audioIno = audioIno,
+        audioFilename = audioFilename,
         chaptersChecked = chaptersChecked,
         chapters = chapters.map { AbsChapter(it.title, it.startMs.coerceAtLeast(0L).toULong(), it.endMs.coerceAtLeast(0L).toULong()) },
         positionMs = positionMs,
@@ -219,6 +261,7 @@ internal data class CachedAbsBook(
 internal fun AbsBook.toCached(): CachedAbsBook = CachedAbsBook(
     serverUrl = serverUrl,
     itemId = itemId,
+    episodeId = episodeId,
     libraryId = libraryId,
     title = title,
     subtitle = subtitle,
@@ -229,6 +272,7 @@ internal fun AbsBook.toCached(): CachedAbsBook = CachedAbsBook(
     descriptionPlain = descriptionPlain,
     publishedYear = publishedYear,
     publishedDate = publishedDate,
+    publishedAtMs = publishedAtMs,
     publisher = publisher,
     language = language,
     isbn = isbn,
@@ -249,6 +293,8 @@ internal fun AbsBook.toCached(): CachedAbsBook = CachedAbsBook(
     audioBitRate = audioBitRate,
     audioFormat = audioFormat,
     numAudioFiles = numAudioFiles,
+    audioIno = audioIno,
+    audioFilename = audioFilename,
     chaptersChecked = chaptersChecked,
     chapters = chapters.map { CachedAbsChapter(it.title, it.startMs.toLong(), it.endMs.toLong()) },
     positionMs = positionMs,

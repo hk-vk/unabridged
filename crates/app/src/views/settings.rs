@@ -2334,9 +2334,7 @@ impl Shell {
             .iter()
             .filter_map(|book| {
                 let title = library
-                    .items
-                    .iter()
-                    .find(|item| item.asin == book.asin)
+                    .find(&book.asin)
                     .and_then(|item| item.product.title.clone())
                     .unwrap_or_else(|| book.asin.to_string());
                 if section_matches_downloads || query_matches(query, &[&title]) {

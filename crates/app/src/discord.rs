@@ -58,7 +58,7 @@ impl Shell {
         let active = self.player.as_ref()?;
         let (author, marketplace, library_cover) = match &self.account {
             Account::Ready(library) => {
-                let item = library.items.iter().find(|item| item.asin == active.asin);
+                let item = library.find(&active.asin);
                 let author = item.map(|item| item.author_names()).unwrap_or_default();
                 let cover = item
                     .and_then(|item| item.product.cover_url(500))

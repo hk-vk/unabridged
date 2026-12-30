@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.audible
 
+import io.github.hkvk.unabridged.audible.bridge.EpisodeCursor
+import io.github.hkvk.unabridged.audible.bridge.EpisodeOrder
 import io.github.hkvk.unabridged.audible.bridge.LibraryBook
 import java.time.DateTimeException
 import java.time.Instant
@@ -28,9 +30,30 @@ data class AudibleBook(
     val markedAt: Long? = null,
     /** A podcast or an episode of one. */
     val podcast: Boolean = false,
+    /** A podcast show whose episodes are listed and played one by one. */
+    val hasEpisodes: Boolean = false,
+    /** The podcast's ASIN, for an episode of one. */
+    val parentAsin: String? = null,
+    /** Release date (`YYYY-MM-DD`), when Audible gives one. */
+    val releaseDate: String? = null,
 ) {
     val id: String get() = "audible:$asin"
 }
+
+/** Where the next page of an Audible podcast starts. */
+data class AudibleEpisodeCursor(val page: UInt, val backwards: Boolean) {
+    internal val bridge: EpisodeCursor get() = EpisodeCursor(page, backwards)
+}
+
+/** One page of an Audible podcast's episodes. */
+data class AudibleEpisodePage(
+    val episodes: List<AudibleBook>,
+    val total: Int,
+    val next: AudibleEpisodeCursor?,
+)
+
+internal fun episodeOrder(oldestFirst: Boolean): EpisodeOrder =
+    if (oldestFirst) EpisodeOrder.OLDEST_FIRST else EpisodeOrder.NEWEST_FIRST
 
 /** A book's place in a series. The number is as Audible writes it: "1", "2.5". */
 @Serializable
@@ -52,6 +75,9 @@ internal fun LibraryBook.toAudibleBook() = AudibleBook(
     largeCoverUrl = largeCoverUrl,
     markedAt = markedAtMs,
     podcast = podcast,
+    hasEpisodes = hasEpisodes,
+    parentAsin = parentAsin,
+    releaseDate = releaseDate,
 )
 
 /** These books, with the marks in [ours] for those whose [marks] Audible may not have yet. */

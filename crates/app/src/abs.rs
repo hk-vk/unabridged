@@ -13,9 +13,10 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use audiobookshelf::{
-    AbsChapter, AbsClient, AbsDownloadProgress, AbsItem, AbsPlaySession, AbsSeries,
-    AbsServerStatus, AbsSessionLocal, AbsVault, AbsVaultError, block_on as abs_block_on,
-    probe_server, restore_abs_client, sign_in_abs, spawn as abs_spawn,
+    AbsAudioFile, AbsChapter, AbsClient, AbsDownloadProgress, AbsEpisode, AbsItem,
+    AbsMediaProgress, AbsPlaySession, AbsSeries, AbsServerStatus, AbsSessionLocal, AbsVault,
+    AbsVaultError, block_on as abs_block_on, probe_server, restore_abs_client, sign_in_abs,
+    spawn as abs_spawn,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -54,6 +55,11 @@ pub fn make_asin(server_url: &str, item_id: &str) -> String {
     hasher.update(item_id.as_bytes());
     let hex = hex::encode_upper(hasher.finalize());
     format!("{PREFIX}{}", &hex[..15])
+}
+
+/// The id of an episode, the same way.
+fn episode_asin(server_url: &str, item_id: &str, episode_id: &str) -> String {
+    make_asin(server_url, &format!("{item_id}/{episode_id}"))
 }
 
 /// Connection info shown in Settings and the library switcher.
@@ -103,6 +109,9 @@ struct AbsBookRecord {
     pub asin: String,
     pub server_url: String,
     pub item_id: String,
+    /// Which of the podcast `item_id`'s episodes this is, if it is one.
+    #[serde(default)]
+    pub episode_id: Option<String>,
     pub library_id: String,
     pub title: String,
     #[serde(default)]
@@ -174,6 +183,8 @@ struct AbsBookRecord {
 struct QueuedOfflineSession {
     id: String,
     item_id: String,
+    #[serde(default)]
+    episode_id: Option<String>,
     duration_ms: u64,
     current_time_ms: u64,
     time_listened_secs: u64,
@@ -272,9 +283,24 @@ struct State {
     client: Option<Arc<AbsClient>>,
     offline: bool,
     books: Vec<AbsBookRecord>,
+    /// Episodes of the podcasts opened here, apart from the library's titles.
+    episodes: Vec<AbsBookRecord>,
     loaded_from_disk: bool,
-    /// Active streaming sessions by `item_id`.
+    /// Active streaming sessions by ASIN.
     active_sessions: HashMap<String, ActiveSession>,
+}
+
+impl State {
+    fn record(&self, asin: &str) -> Option<&AbsBookRecord> {
+        let mut records = self.books.iter().chain(&self.episodes);
+        records.find(|record| record.asin == asin)
+    }
+
+    /// The place and length to close the session for `asin` with.
+    fn place(&self, asin: &str) -> (u64, u64) {
+        self.record(asin)
+            .map_or((0, 0), |record| (record.position_ms, record.duration_ms))
+    }
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -332,6 +358,10 @@ fn books_cache_path() -> anyhow::Result<PathBuf> {
     Ok(root_dir()?.join("books.json"))
 }
 
+fn episodes_cache_path() -> anyhow::Result<PathBuf> {
+    Ok(root_dir()?.join("episodes.json"))
+}
+
 fn offline_queue_path() -> anyhow::Result<PathBuf> {
     Ok(root_dir()?.join("offline_sessions.json"))
 }
@@ -361,10 +391,41 @@ fn ensure_loaded() {
     {
         guard.books = books;
     }
+    if let Ok(path) = episodes_cache_path()
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(episodes) = serde_json::from_slice::<Vec<AbsBookRecord>>(&bytes)
+    {
+        guard.episodes = episodes;
+    }
 }
 
-fn save_books_cache(books: &[AbsBookRecord]) {
-    if let Ok(path) = books_cache_path() {
+/// Changes the saved record of `asin`, a book or an episode, and returns it.
+fn update_record(
+    asin: &audible::Asin,
+    change: impl FnOnce(&mut AbsBookRecord),
+) -> Option<AbsBookRecord> {
+    let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    let State {
+        books, episodes, ..
+    } = &mut *guard;
+    let record = books
+        .iter_mut()
+        .chain(episodes.iter_mut())
+        .find(|record| record.asin == asin.as_str())?;
+    change(record);
+    let updated = record.clone();
+    let (path, records) = if updated.episode_id.is_some() {
+        (episodes_cache_path(), episodes.clone())
+    } else {
+        (books_cache_path(), books.clone())
+    };
+    drop(guard);
+    save_records(path, &records);
+    Some(updated)
+}
+
+fn save_records(path: anyhow::Result<PathBuf>, books: &[AbsBookRecord]) {
+    if let Ok(path) = path {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -489,22 +550,22 @@ pub fn sign_out() -> anyhow::Result<()> {
     let (client, sessions) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         let active_map = std::mem::take(&mut guard.active_sessions);
-        let sessions: Vec<(String, String, u64, u64)> = active_map
+        let sessions: Vec<(String, u64, u64)> = active_map
             .into_iter()
-            .map(|(item_id, active)| {
-                let (pos, dur) = guard
-                    .books
-                    .iter()
-                    .find(|b| b.item_id == item_id)
-                    .map_or((0, 0), |b| (b.position_ms, b.duration_ms));
-                (item_id, active.session_id, pos, dur)
+            .map(|(asin, active)| {
+                let (pos, dur) = guard.place(&asin);
+                (active.session_id, pos, dur)
             })
             .collect();
         guard.books.clear();
+        guard.episodes.clear();
         guard.offline = false;
         (guard.client.take(), sessions)
     };
-    if let Ok(path) = books_cache_path() {
+    for path in [books_cache_path(), episodes_cache_path()]
+        .into_iter()
+        .flatten()
+    {
         let _ = std::fs::remove_file(path);
     }
     {
@@ -523,7 +584,7 @@ pub fn sign_out() -> anyhow::Result<()> {
     }
     if let Some(client) = client {
         abs_spawn(async move {
-            for (_, sid, pos, dur) in sessions {
+            for (sid, pos, dur) in sessions {
                 let _ = client.clone().close_session(sid, pos, 0, dur).await;
             }
             let _ = client.sign_out().await;
@@ -540,7 +601,7 @@ pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
     };
     let (client, session) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        let session = guard.active_sessions.remove(&record.item_id);
+        let session = guard.active_sessions.remove(&record.asin);
         (guard.client.clone(), session)
     };
     let (Some(client), Some(active)) = (client, session) else {
@@ -563,12 +624,8 @@ pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
         let active_map = std::mem::take(&mut guard.active_sessions);
         let list: Vec<(String, u64, u64, u64)> = active_map
             .into_iter()
-            .map(|(item_id, active)| {
-                let (pos, dur) = guard
-                    .books
-                    .iter()
-                    .find(|b| b.item_id == item_id)
-                    .map_or((0, 0), |b| (b.position_ms, b.duration_ms));
+            .map(|(asin, active)| {
+                let (pos, dur) = guard.place(&asin);
                 (
                     active.session_id,
                     pos,
@@ -608,8 +665,11 @@ pub fn refresh() -> anyhow::Result<()> {
     let fetched = block_on(async {
         let (libs, user) =
             tokio::try_join!(client.clone().libraries(), client.clone().user_state())?;
-        let progress_by_id: HashMap<String, audiobookshelf::AbsMediaProgress> = user
+        let (episode_progress, progress): (Vec<_>, Vec<_>) = user
             .progress
+            .into_iter()
+            .partition(|p| p.episode_id.is_some());
+        let progress_by_id: HashMap<String, AbsMediaProgress> = progress
             .into_iter()
             .map(|p| (p.item_id.clone(), p))
             .collect();
@@ -634,7 +694,8 @@ pub fn refresh() -> anyhow::Result<()> {
         // unchanged `updated_at_ms` with `chapters_checked == true`.
         let mut need_expand: Vec<usize> = Vec::new();
         for (idx, item) in raw_items.iter().enumerate() {
-            if !item.chapters.is_empty() || item.num_chapters == Some(0) {
+            // A podcast's episodes are read when it is opened.
+            if item.podcast || !item.chapters.is_empty() || item.num_chapters == Some(0) {
                 continue;
             }
             if let Some(prev) = previous.get(&item.id)
@@ -689,18 +750,24 @@ pub fn refresh() -> anyhow::Result<()> {
             records.push(merged);
         }
 
-        Ok::<(String, Vec<AbsBookRecord>, Vec<audiobookshelf::AbsBookmark>), audiobookshelf::AbsError>(
-            (server_url, records, user.bookmarks),
-        )
+        Ok::<_, audiobookshelf::AbsError>((server_url, records, episode_progress, user.bookmarks))
     })?;
 
     match fetched {
-        Ok((server_url, records, bookmarks)) => {
-            save_books_cache(&records);
+        Ok((server_url, records, episode_progress, bookmarks)) => {
+            save_records(books_cache_path(), &records);
             merge_server_bookmarks(&server_url, &bookmarks);
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
             guard.books = records;
             guard.offline = false;
+            if !guard.episodes.is_empty() {
+                for episode in &mut guard.episodes {
+                    apply_episode_progress(episode, &episode_progress);
+                }
+                let episodes = guard.episodes.clone();
+                drop(guard);
+                save_records(episodes_cache_path(), &episodes);
+            }
             Ok(())
         }
         Err(audiobookshelf::AbsError::Offline { reason }) => {
@@ -710,6 +777,112 @@ pub fn refresh() -> anyhow::Result<()> {
         }
         Err(other) => Err(other.into()),
     }
+}
+
+/// Puts the server's place and finished mark into an episode. Without one, it
+/// hasn't been started, or it was reset.
+fn apply_episode_progress(episode: &mut AbsBookRecord, progress: &[AbsMediaProgress]) {
+    let place = progress
+        .iter()
+        .find(|p| p.item_id == episode.item_id && p.episode_id == episode.episode_id);
+    episode.position_ms = place.map_or(0, |p| p.position_ms);
+    episode.finished = place.is_some_and(|p| p.finished);
+    episode.progress_updated_at_ms = place.map_or(0, |p| p.updated_at_ms);
+}
+
+/// A podcast's episodes from the server, newest first. When it can't be
+/// reached, the ones known from before; the error if there are none.
+pub fn episodes(podcast: &audible::Asin) -> anyhow::Result<Vec<audible::models::LibraryItem>> {
+    let show = find_record(podcast).ok_or_else(|| anyhow::anyhow!("Podcast not found"))?;
+    match fetch_episodes(&show) {
+        Err(error) if known_episodes(&show).is_empty() => return Err(error),
+        _ => {}
+    }
+    let mut episodes = known_episodes(&show);
+    // A steady order for episodes released together: as the server has them.
+    episodes.sort_by_key(|episode| std::cmp::Reverse(episode.added_at_ms));
+    Ok(episodes.into_iter().filter_map(library_item).collect())
+}
+
+fn known_episodes(show: &AbsBookRecord) -> Vec<AbsBookRecord> {
+    let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut episodes = guard.episodes.clone();
+    episodes.retain(|episode| episode.item_id == show.item_id);
+    episodes
+}
+
+fn fetch_episodes(show: &AbsBookRecord) -> anyhow::Result<()> {
+    let client = active_client()?;
+    let (item, user) = block_on(async {
+        tokio::try_join!(
+            client.clone().item(show.item_id.clone()),
+            client.clone().user_state()
+        )
+    })??;
+    let mut fresh: Vec<_> = item
+        .episodes
+        .into_iter()
+        .map(|episode| record_from_episode(show, episode))
+        .collect();
+    for episode in &mut fresh {
+        apply_episode_progress(episode, &user.progress);
+    }
+    let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    // One removed from the server still plays from its download.
+    guard.episodes.retain(|old| {
+        old.item_id != show.item_id
+            || (!fresh.iter().any(|new| new.asin == old.asin)
+                && audible::Asin::new(&old.asin).is_ok_and(|asin| downloaded_path(&asin).is_some()))
+    });
+    guard.episodes.extend(fresh);
+    let episodes = guard.episodes.clone();
+    drop(guard);
+    save_records(episodes_cache_path(), &episodes);
+    Ok(())
+}
+
+/// An episode as a title of its own, credited to its podcast.
+fn record_from_episode(show: &AbsBookRecord, episode: AbsEpisode) -> AbsBookRecord {
+    let released = chrono::DateTime::from_timestamp_millis(episode.published_at_ms)
+        .filter(|_| episode.published_at_ms > 0)
+        .map(|time| time.format("%Y-%m-%d").to_string());
+    let file = episode.audio_file;
+    AbsBookRecord {
+        asin: episode_asin(&show.server_url, &show.item_id, &episode.id),
+        episode_id: Some(episode.id),
+        title: episode.title,
+        subtitle: None,
+        author: show.title.clone(),
+        authors: vec![show.title.clone()],
+        // Show notes would make the saved list many times larger.
+        description: None,
+        description_plain: None,
+        published_year: None,
+        published_date: released,
+        duration_ms: episode.duration_ms,
+        added_at_ms: episode.published_at_ms,
+        size_bytes: file.size_bytes,
+        audio_codec: file.codec,
+        audio_bit_rate: file.bit_rate,
+        audio_format: clean_audio_format(file.format),
+        num_audio_files: Some(1),
+        chapters_checked: true,
+        chapters: episode.chapters.into_iter().map(cached_chapter).collect(),
+        ..show.clone()
+    }
+}
+
+/// Every episode known here, by its id.
+pub fn episode_items() -> HashMap<audible::Asin, audible::models::LibraryItem> {
+    ensure_loaded();
+    let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    let episodes = guard.episodes.clone();
+    drop(guard);
+    episodes
+        .into_iter()
+        .filter_map(library_item)
+        .map(|item| (item.asin.clone(), item))
+        .collect()
 }
 
 fn merge_server_bookmarks(server_url: &str, bookmarks: &[audiobookshelf::AbsBookmark]) {
@@ -726,6 +899,10 @@ pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
     let Some(record) = find_record(asin) else {
         return;
     };
+    // The server keeps bookmarks for a whole podcast, not by episode.
+    if record.episode_id.is_some() {
+        return;
+    }
     let Ok(client) = active_client() else {
         return;
     };
@@ -743,10 +920,18 @@ pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
     });
 }
 
+fn cached_chapter(chapter: AbsChapter) -> CachedChapter {
+    CachedChapter {
+        title: chapter.title,
+        start_ms: chapter.start_ms,
+        end_ms: chapter.end_ms,
+    }
+}
+
 fn record_from_item(
     server_url: &str,
     item: AbsItem,
-    progress: Option<&audiobookshelf::AbsMediaProgress>,
+    progress: Option<&AbsMediaProgress>,
     expanded: bool,
 ) -> AbsBookRecord {
     let asin = make_asin(server_url, &item.id);
@@ -762,6 +947,7 @@ fn record_from_item(
         asin,
         server_url: server_url.to_string(),
         item_id: item.id,
+        episode_id: None,
         library_id: item.library_id,
         title: item.title,
         subtitle: item.subtitle,
@@ -802,15 +988,7 @@ fn record_from_item(
         audio_format,
         num_audio_files,
         chapters_checked,
-        chapters: item
-            .chapters
-            .into_iter()
-            .map(|c: AbsChapter| CachedChapter {
-                title: c.title,
-                start_ms: c.start_ms,
-                end_ms: c.end_ms,
-            })
-            .collect(),
+        chapters: item.chapters.into_iter().map(cached_chapter).collect(),
         position_ms: progress.map_or(0, |p| p.position_ms),
         finished: progress.is_some_and(|p| p.finished),
         progress_updated_at_ms: progress.map_or(0, |p| p.updated_at_ms),
@@ -822,9 +1000,7 @@ fn find_record(asin: &audible::Asin) -> Option<AbsBookRecord> {
     state()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .books
-        .iter()
-        .find(|b| b.asin == asin.as_str())
+        .record(asin.as_str())
         .cloned()
 }
 
@@ -836,116 +1012,133 @@ pub fn library_items() -> Vec<audible::models::LibraryItem> {
         .unwrap_or_else(PoisonError::into_inner)
         .books
         .clone();
-    books
-        .into_iter()
-        .filter_map(|book| {
-            let added = chrono::DateTime::from_timestamp_millis(book.added_at_ms)
-                .unwrap_or_default()
-                .to_rfc3339();
-            let percent = if book.finished {
-                100.0
-            } else if book.duration_ms > 0 && book.position_ms > 0 {
-                (book.position_ms as f64 / book.duration_ms as f64 * 100.0).clamp(0.0, 100.0)
-            } else {
-                0.0
-            };
-            let remaining_secs = if book.finished {
-                0
-            } else {
-                book.duration_ms.saturating_sub(book.position_ms) / 1000
-            };
-            let authors: Vec<_> = if !book.authors.is_empty() {
-                book.authors
-                    .iter()
-                    .map(|name| serde_json::json!({"name": name}))
-                    .collect()
-            } else {
-                book.author
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|name| serde_json::json!({"name": name}))
-                    .collect()
-            };
-            let narrators: Vec<_> = if !book.narrators.is_empty() {
-                book.narrators
-                    .iter()
-                    .map(|name| serde_json::json!({"name": name}))
-                    .collect()
-            } else {
-                book.narrator
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|name| serde_json::json!({"name": name}))
-                    .collect()
-            };
-            let series: Vec<_> = book
-                .series
-                .iter()
-                .map(|s| {
-                    serde_json::json!({
-                        "title": s.name,
-                        "sequence": s.sequence,
-                    })
-                })
-                .collect();
-            let images = if book.has_cover {
-                serde_json::json!({"500": format!("abs:{}", book.asin)})
-            } else {
-                serde_json::json!({})
-            };
-            let summary = book.description.or(book.description_plain);
-            let format_type = if book.abridged == Some(true) {
-                "abridged"
-            } else {
-                "unabridged"
-            };
-            let release_date = book.published_date.or(book.published_year);
-            serde_json::from_value(serde_json::json!({
-                "asin": book.asin,
-                "title": book.title,
-                "subtitle": book.subtitle,
-                "authors": authors,
-                "narrators": narrators,
-                "series": series,
-                "publisher_summary": summary,
-                "publisher_name": book.publisher,
-                "release_date": release_date,
-                "language": book.language,
-                "runtime_length_min": book.duration_ms.div_ceil(60_000),
-                "content_type": if book.podcast { "Podcast" } else { "Product" },
-                "content_delivery_type": "SinglePartBook",
-                "format_type": format_type,
-                "product_images": images,
-                "purchase_date": added,
-                "is_finished": book.finished,
-                "percent_complete": percent,
-                "listening_status": {
-                    "is_finished": book.finished,
-                    "percent_complete": percent,
-                    "time_remaining_seconds": remaining_secs,
-                },
-                "status": "Active",
-                "origin_type": "Audiobookshelf",
-            }))
-            .ok()
-        })
-        .collect()
+    books.into_iter().filter_map(library_item).collect()
 }
 
-/// Merges Audiobookshelf books into `items` and records their listening
-/// timestamps in `listened`.
-pub fn merge(items: &mut Vec<audible::models::LibraryItem>, listened: &mut HashMap<String, i64>) {
+fn library_item(book: AbsBookRecord) -> Option<audible::models::LibraryItem> {
+    let added = chrono::DateTime::from_timestamp_millis(book.added_at_ms)
+        .unwrap_or_default()
+        .to_rfc3339();
+    let percent = if book.finished {
+        100.0
+    } else if book.duration_ms > 0 && book.position_ms > 0 {
+        (book.position_ms as f64 / book.duration_ms as f64 * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let remaining_secs = if book.finished {
+        0
+    } else {
+        book.duration_ms.saturating_sub(book.position_ms) / 1000
+    };
+    let authors: Vec<_> = if !book.authors.is_empty() {
+        book.authors
+            .iter()
+            .map(|name| serde_json::json!({"name": name}))
+            .collect()
+    } else {
+        book.author
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| serde_json::json!({"name": name}))
+            .collect()
+    };
+    let narrators: Vec<_> = if !book.narrators.is_empty() {
+        book.narrators
+            .iter()
+            .map(|name| serde_json::json!({"name": name}))
+            .collect()
+    } else {
+        book.narrator
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| serde_json::json!({"name": name}))
+            .collect()
+    };
+    let series: Vec<_> = book
+        .series
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "title": s.name,
+                "sequence": s.sequence,
+            })
+        })
+        .collect();
+    let images = if book.has_cover {
+        serde_json::json!({"500": format!("abs:{}", book.asin)})
+    } else {
+        serde_json::json!({})
+    };
+    let summary = book.description.or(book.description_plain);
+    let format_type = if book.abridged == Some(true) {
+        "abridged"
+    } else {
+        "unabridged"
+    };
+    let release_date = book.published_date.or(book.published_year);
+    serde_json::from_value(serde_json::json!({
+        "asin": book.asin,
+        "title": book.title,
+        "subtitle": book.subtitle,
+        "authors": authors,
+        "narrators": narrators,
+        "series": series,
+        "publisher_summary": summary,
+        "publisher_name": book.publisher,
+        "release_date": release_date,
+        "language": book.language,
+        // A podcast has no length of its own.
+            "runtime_length_min": (book.duration_ms > 0 || !book.podcast)
+                .then(|| book.duration_ms.div_ceil(60_000)),
+        "content_type": if book.podcast { "Podcast" } else { "Product" },
+        "content_delivery_type": match (&book.episode_id, book.podcast) {
+                (Some(_), _) => "PodcastEpisode",
+                (None, true) => "PodcastParent",
+                (None, false) => "SinglePartBook",
+            },
+            "parent_asin": book
+                .episode_id
+                .is_some()
+                .then(|| make_asin(&book.server_url, &book.item_id)),
+        "format_type": format_type,
+        "product_images": images,
+        "purchase_date": added,
+        "is_finished": book.finished,
+        "percent_complete": percent,
+        "listening_status": {
+            "is_finished": book.finished,
+            "percent_complete": percent,
+            "time_remaining_seconds": remaining_secs,
+        },
+        "status": "Active",
+        "origin_type": "Audiobookshelf",
+    }))
+    .ok()
+}
+
+/// Puts the server's books and known episodes into the library, with when each
+/// was last listened to.
+pub fn merge(library: &mut crate::backend::Library) {
+    let crate::backend::Library {
+        items,
+        episodes,
+        listened,
+        ..
+    } = library;
     ensure_loaded();
     let abs_items = library_items();
     items.retain(|item| !is_abs(&item.asin));
+    episodes.retain(|asin, _| !is_abs(asin));
+    episodes.extend(episode_items());
     if !abs_items.is_empty() {
         items.extend(abs_items);
         items.sort_by(|a, b| b.purchase_date.cmp(&a.purchase_date));
     }
     let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-    for book in &guard.books {
+    for book in guard.books.iter().chain(&guard.episodes) {
         if book.progress_updated_at_ms > 0 {
             let secs = book.progress_updated_at_ms / 1000;
             let entry = listened.entry(book.asin.clone()).or_default();
@@ -998,19 +1191,10 @@ pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::C
     if let Ok(client) = active_client()
         && let Ok(Ok(full)) = block_on(client.item(record.item_id.clone()))
     {
-        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
+        let updated = update_record(asin, |cached| {
             cached.chapters_checked = true;
             if !full.chapters.is_empty() {
-                cached.chapters = full
-                    .chapters
-                    .into_iter()
-                    .map(|c| CachedChapter {
-                        title: c.title,
-                        start_ms: c.start_ms,
-                        end_ms: c.end_ms,
-                    })
-                    .collect();
+                cached.chapters = full.chapters.into_iter().map(cached_chapter).collect();
             }
             if let Some(first) = full.audio_files.first() {
                 cached.audio_codec = first.codec.clone();
@@ -1029,13 +1213,9 @@ pub fn fetch_chapters(asin: &audible::Asin) -> anyhow::Result<audible::models::C
             if cached.tags.is_empty() {
                 cached.tags = full.tags;
             }
-            let updated = cached.clone();
-            let snapshot = guard.books.clone();
-            drop(guard);
-            save_books_cache(&snapshot);
-            if let Some(info) = chapter_info_from_record(&updated) {
-                return Ok(info);
-            }
+        });
+        if let Some(info) = updated.as_ref().and_then(chapter_info_from_record) {
+            return Ok(info);
         }
     }
     chapter_info_from_record(&record).ok_or_else(|| anyhow::anyhow!("No chapters"))
@@ -1218,18 +1398,27 @@ pub fn download(
     let dir = downloads_dir(asin)?;
     std::fs::create_dir_all(&dir)?;
 
-    let mut full = block_on(client.clone().item(record.item_id.clone()))??;
-    full.audio_files.sort_by_key(|f| f.index);
+    let full = block_on(client.clone().item(record.item_id.clone()))??;
+    let (mut files, chapters): (Vec<AbsAudioFile>, _) = match &record.episode_id {
+        Some(id) => full
+            .episodes
+            .into_iter()
+            .find(|episode| &episode.id == id)
+            .map(|episode| (vec![episode.audio_file], episode.chapters))
+            .ok_or_else(|| anyhow::anyhow!("This episode is no longer on the server"))?,
+        None => (full.audio_files, full.chapters),
+    };
+    files.sort_by_key(|f| f.index);
     anyhow::ensure!(
-        !full.audio_files.is_empty(),
+        !files.is_empty(),
         "Audiobookshelf server returned no audio files for this book"
     );
-    let total_bytes: u64 = full.audio_files.iter().map(|f| f.size_bytes).sum();
+    let total_bytes: u64 = files.iter().map(|f| f.size_bytes).sum();
     let mut downloaded_so_far = 0u64;
-    let mut parts = Vec::with_capacity(full.audio_files.len());
+    let mut parts = Vec::with_capacity(files.len());
     let mut offset_ms = 0u64;
 
-    for (idx, file) in full.audio_files.iter().enumerate() {
+    for (idx, file) in files.iter().enumerate() {
         let safe_name = if file.filename.is_empty() {
             format!("part_{idx:03}.mp3")
         } else {
@@ -1251,7 +1440,7 @@ pub fn download(
         let len_ms = if file.duration_ms > 0 {
             file.duration_ms
         } else {
-            record.duration_ms / full.audio_files.len().max(1) as u64
+            record.duration_ms / files.len().max(1) as u64
         };
         parts.push(crate::local::AudioPart {
             path: target,
@@ -1261,23 +1450,11 @@ pub fn download(
         offset_ms += len_ms;
     }
 
-    if !full.chapters.is_empty() {
-        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
+    if !chapters.is_empty() {
+        update_record(asin, |cached| {
             cached.chapters_checked = true;
-            cached.chapters = full
-                .chapters
-                .into_iter()
-                .map(|c| CachedChapter {
-                    title: c.title,
-                    start_ms: c.start_ms,
-                    end_ms: c.end_ms,
-                })
-                .collect();
-        }
-        let snapshot = guard.books.clone();
-        drop(guard);
-        save_books_cache(&snapshot);
+            cached.chapters = chapters.into_iter().map(cached_chapter).collect();
+        });
     }
 
     let manifest = dir.join("parts.json");
@@ -1436,7 +1613,7 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .active_sessions
-        .remove(&record.item_id);
+        .remove(&record.asin);
     if let Some(prev) = prior {
         let elapsed = prev.last_sync_at.elapsed().as_secs().min(3600);
         let close_client = client.clone();
@@ -1450,38 +1627,36 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
     }
 
     let device = std::env::consts::OS.to_string();
-    let session: AbsPlaySession =
-        block_on(client.clone().start_play(record.item_id.clone(), device))??;
+    let session: AbsPlaySession = block_on(client.clone().start_play(
+        record.item_id.clone(),
+        record.episode_id.clone(),
+        device,
+    ))??;
     anyhow::ensure!(
         !session.tracks.is_empty(),
         "Audiobookshelf server returned no playable tracks"
     );
-    {
-        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        guard.active_sessions.insert(
-            record.item_id.clone(),
+    state()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .active_sessions
+        .insert(
+            record.asin.clone(),
             ActiveSession {
                 session_id: session.session_id.clone(),
                 last_sync_at: std::time::Instant::now(),
             },
         );
-        if !session.chapters.is_empty()
-            && let Some(cached) = guard.books.iter_mut().find(|b| b.asin == asin.as_str())
-        {
+    if !session.chapters.is_empty() {
+        update_record(asin, |cached| {
             cached.chapters_checked = true;
             cached.chapters = session
                 .chapters
                 .iter()
-                .map(|c| CachedChapter {
-                    title: c.title.clone(),
-                    start_ms: c.start_ms,
-                    end_ms: c.end_ms,
-                })
+                .cloned()
+                .map(cached_chapter)
                 .collect();
-            let snapshot = guard.books.clone();
-            drop(guard);
-            save_books_cache(&snapshot);
-        }
+        });
     }
 
     if session.tracks.len() == 1 {
@@ -2340,7 +2515,7 @@ impl crate::player::StreamRead for AbsStream {
 pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let client = active_client()?;
-    let progress = block_on(client.item_progress(record.item_id))??;
+    let progress = block_on(client.item_progress(record.item_id, record.episode_id))??;
     Ok(progress
         .filter(|p| p.position_ms > 0)
         .map(|p| p.position_ms))
@@ -2352,23 +2527,17 @@ pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
 pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let prev_ms = record.position_ms;
-    {
-        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(book) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
-            book.position_ms = millis;
-            book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
-        }
-        let snapshot = guard.books.clone();
-        drop(guard);
-        save_books_cache(&snapshot);
-    }
+    update_record(asin, |book| {
+        book.position_ms = millis;
+        book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
+    });
 
     let Ok(client) = active_client() else {
         return Ok(());
     };
     let (session_id, listened_secs) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(active) = guard.active_sessions.get_mut(&record.item_id) {
+        if let Some(active) = guard.active_sessions.get_mut(&record.asin) {
             let now = std::time::Instant::now();
             let elapsed = now.duration_since(active.last_sync_at).as_secs().min(300);
             active.last_sync_at = now;
@@ -2394,9 +2563,10 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .active_sessions
-                .remove(&record.item_id);
+                .remove(&record.asin);
             block_on(client.set_progress(
                 record.item_id.clone(),
+                record.episode_id.clone(),
                 millis,
                 record.duration_ms,
                 false,
@@ -2405,7 +2575,13 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
             sync_res
         }
     } else {
-        block_on(client.set_progress(record.item_id.clone(), millis, record.duration_ms, false))?
+        block_on(client.set_progress(
+            record.item_id.clone(),
+            record.episode_id.clone(),
+            millis,
+            record.duration_ms,
+            false,
+        ))?
     };
 
     if let Err(err) = res {
@@ -2413,6 +2589,7 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
         enqueue_offline_session(QueuedOfflineSession {
             id: format!("desktop-{}-{}", record.item_id, now_ms),
             item_id: record.item_id,
+            episode_id: record.episode_id,
             duration_ms: record.duration_ms,
             current_time_ms: millis,
             time_listened_secs: listened_secs,
@@ -2429,19 +2606,19 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
 pub fn set_finished(asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let pos = if finished { record.duration_ms } else { 0 };
-    {
-        let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(book) = guard.books.iter_mut().find(|b| b.asin == asin.as_str()) {
-            book.finished = finished;
-            book.position_ms = if finished { 0 } else { book.position_ms };
-            book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
-        }
-        let snapshot = guard.books.clone();
-        drop(guard);
-        save_books_cache(&snapshot);
-    }
+    update_record(asin, |book| {
+        book.finished = finished;
+        book.position_ms = if finished { 0 } else { book.position_ms };
+        book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
+    });
     let client = active_client()?;
-    block_on(client.set_progress(record.item_id, pos, record.duration_ms, finished))??;
+    block_on(client.set_progress(
+        record.item_id,
+        record.episode_id,
+        pos,
+        record.duration_ms,
+        finished,
+    ))??;
     Ok(())
 }
 
@@ -2477,7 +2654,11 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
         .unwrap_or_else(PoisonError::into_inner);
     let mut queue = load_offline_queue();
     // Coalesce consecutive offline entries for the same book so 30s ticks don't spam the server.
-    if let Some(existing) = queue.iter_mut().rev().find(|q| q.item_id == entry.item_id) {
+    if let Some(existing) = queue
+        .iter_mut()
+        .rev()
+        .find(|q| q.item_id == entry.item_id && q.episode_id == entry.episode_id)
+    {
         existing.current_time_ms = entry.current_time_ms;
         existing.time_listened_secs = existing
             .time_listened_secs
@@ -2513,6 +2694,7 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
         let outcome = block_on(client.clone().report_local_session(AbsSessionLocal {
             id: entry.id.clone(),
             item_id: entry.item_id.clone(),
+            episode_id: entry.episode_id.clone(),
             duration_ms: entry.duration_ms,
             current_time_ms: entry.current_time_ms,
             time_listened_secs: entry.time_listened_secs,
@@ -2523,7 +2705,10 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
         match outcome {
             Ok(Ok(())) => {
                 resolved.insert(entry.id.clone(), entry.updated_at_ms);
-                let id = make_asin(&server_url, &entry.item_id);
+                let id = match &entry.episode_id {
+                    Some(episode) => episode_asin(&server_url, &entry.item_id, episode),
+                    None => make_asin(&server_url, &entry.item_id),
+                };
                 if let Ok(asin) = audible::Asin::new(&id) {
                     crate::backend::mark_abs_synced(&asin, entry.current_time_ms);
                 }

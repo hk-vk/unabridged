@@ -76,6 +76,7 @@ class BookActions(
     fun showMore(listing: Listing) = stage.sheet.showAbout(listing.id)
 
     fun playOrPause(listing: Listing) {
+        if (listing.hasEpisodes) return open(listing)
         val now = app.playback.now.value
         if (now?.book?.id == listing.id && now.playing) return app.playback.pause()
         play(listing)
@@ -162,20 +163,23 @@ class BookActions(
 
     fun download(listing: Listing) {
         askToNotify()
-        listing.audible?.let { app.audible.downloads.start(it) }
-        listing.absBook?.let { app.abs.download(it.itemId) }
+        listing.audible?.let {
+            if (it.parentAsin != null) app.audible.library.keepEpisode(it)
+            app.audible.downloads.start(it)
+        }
+        listing.absBook?.let { app.abs.download(it.itemId, it.episodeId) }
     }
 
     fun pauseDownload(listing: Listing) {
         listing.audible?.let { app.audible.downloads.pause(it.asin) }
-        listing.absBook?.let { app.abs.pauseDownload(it.itemId) }
+        listing.absBook?.let { app.abs.pauseDownload(it.itemId, it.episodeId) }
     }
 
     private fun removeDownload(listing: Listing) {
         // Or the next start would bring it back to the player as a streamed book.
         if (listing.book != null && app.settings.lastBookId == listing.id) app.settings.lastBookId = null
         listing.audible?.let { app.accountWork.removeDownload(it.asin) }
-        listing.absBook?.let { app.abs.removeDownload(it.itemId) }
+        listing.absBook?.let { app.abs.removeDownload(it.itemId, it.episodeId) }
     }
 
     fun isStreamed(book: Book): Boolean = listingOf(book).let { (it?.audible != null || it?.absBook != null) && it.book == null }
@@ -199,7 +203,7 @@ class BookActions(
 
     fun askToRemoveAllDownloads() = stage.sheet.ask(
         removeAllDownloads {
-            app.shelf.value?.books.orEmpty()
+            (app.shelf.value?.books.orEmpty() + app.episodes.value.values)
                 .filter { it.download is Download.Done || it.absDownload is AbsDownload.Done }
                 .forEach(::removeDownload)
         },
@@ -207,7 +211,7 @@ class BookActions(
 
     private fun listingOf(book: Book): Listing? = listingOf(book.id)
 
-    private fun listingOf(id: String): Listing? = app.shelf.value?.books?.find { it.id == id }
+    private fun listingOf(id: String): Listing? = app.findListing(id)
 
     fun addBooks() = stage.sheet.show(Sheet.AddBooks)
 

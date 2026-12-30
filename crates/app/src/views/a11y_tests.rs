@@ -382,6 +382,7 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
             ],
             offline: true,
             listened: Default::default(),
+            episodes: Default::default(),
         });
         shell.page = Page::AllBooks;
     });
@@ -469,6 +470,7 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
                 items: vec![sample_local_item("LOCALBOOK1", "The Mountain Is You")],
                 offline: true,
                 listened: Default::default(),
+                episodes: Default::default(),
             });
             let job = std::sync::Arc::new(std::sync::Mutex::new(transcript::Job {
                 phase: transcript::Phase::Ready,
@@ -704,6 +706,7 @@ fn open_library(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
             items: vec![sample_local_item("LOCALBOOK1", "Dune")],
             offline: true,
             listened: Default::default(),
+            episodes: Default::default(),
         });
         shell.page = Page::AllBooks;
     });

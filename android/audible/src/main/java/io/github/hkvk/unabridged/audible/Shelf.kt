@@ -16,6 +16,7 @@ import io.github.hkvk.unabridged.audible.bridge.Contents as BridgeContents
 internal class Shelf(val account: BridgeAccount, private val folder: File, streamed: File) {
     val streams = Streams(account, streamed)
     val library = SavedJson(File(folder, "library.json"), ListSerializer(AudibleBook.serializer()))
+    val episodes = SavedJson(File(folder, "episodes.json"), ListSerializer(AudibleBook.serializer()))
     val downloads = SavedJson(File(folder, "downloads.json"), Wanted.serializer)
     val places = SavedJson(File(folder, "places.json"), placesSerializer)
     val elsewhere = SavedJson(File(folder, "elsewhere.json"), elsewhereSerializer)

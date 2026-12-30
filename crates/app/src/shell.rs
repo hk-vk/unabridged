@@ -21,6 +21,11 @@ impl Shell {
         let library_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search titles, authors or narrators")
         });
+        let episode_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search episodes")
+                .clean_on_escape()
+        });
         let settings_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search settings")
@@ -97,6 +102,17 @@ impl Shell {
                             this.page = Page::Search;
                         } else if empty && this.page == Page::Search {
                             this.page = Page::Library;
+                        }
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &episode_search,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if this.searching_episodes(cx) {
+                            this.load_more_episodes(cx);
                         }
                         cx.notify();
                     }
@@ -259,6 +275,8 @@ impl Shell {
             transcript_search_scroll: Default::default(),
             transcript_match_cursor: None,
             browse_name: None,
+            podcast: None,
+            episode_search,
             _subscriptions: subscriptions,
             search_results: Vec::new(),
             showing_search: false,
@@ -505,11 +523,16 @@ impl Shell {
     }
 
     pub(crate) fn open_book(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
-        self.selected_book = Some(asin);
+        let podcast = matches!(&self.account, Account::Ready(library)
+            if library.find(&asin).is_some_and(podcasts::has_episodes));
+        self.selected_book = Some(asin.clone());
         if self.page != Page::Book {
             self.previous_page = self.page;
         }
         self.show_from_top(Page::Book);
+        if podcast {
+            self.open_podcast(asin, cx);
+        }
         cx.notify();
     }
 
@@ -1117,7 +1140,7 @@ impl Shell {
                         this.abs_error = None;
                         match &mut this.account {
                             Account::Ready(library) => {
-                                crate::abs::merge(&mut library.items, &mut library.listened);
+                                crate::abs::merge(library);
                                 this.index_covers(cx);
                             }
                             _ => {
@@ -1155,7 +1178,7 @@ impl Shell {
                 this.refreshing = false;
                 this.abs_connection = result.1;
                 if let Account::Ready(library) = &mut this.account {
-                    crate::abs::merge(&mut library.items, &mut library.listened);
+                    crate::abs::merge(library);
                     this.index_covers(cx);
                 }
                 if let Err(err) = result.0 {
@@ -1198,6 +1221,7 @@ impl Shell {
         }
         if let Account::Ready(library) = &mut self.account {
             library.items.retain(|item| !crate::abs::is_abs(&item.asin));
+            library.episodes.retain(|asin, _| !crate::abs::is_abs(asin));
         }
         cx.notify();
     }

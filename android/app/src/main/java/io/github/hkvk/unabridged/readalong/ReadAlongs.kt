@@ -11,7 +11,7 @@ import io.github.hkvk.unabridged.audiobookshelf.AbsDataSourceFactory
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.audiobookshelf.AbsManager
 import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
-import io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId
+import io.github.hkvk.unabridged.audiobookshelf.parseAbsId
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.audible.languageLabel
 import io.github.hkvk.unabridged.book.Book
@@ -128,9 +128,10 @@ class ReadAlongs(
         if (book == null) return@combine null
         val isAudible = book.id.startsWith(AUDIBLE)
         val isAbs = isAbsBookId(book.id)
-        val absItemId = if (isAbs) parseAbsBookId(book.id)?.second else null
+        val absRef = if (isAbs) parseAbsId(book.id) else null
+        val absItemId = absRef?.itemId
         val streamed = (isAudible && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done) ||
-            (isAbs && absDownloads[absItemId] !is AbsDownload.Done)
+            (isAbs && absDownloads[absRef?.downloadKey] !is AbsDownload.Done)
         val chosen = languages[book.id]
         if (chosen != null) {
             return@combine Wanted(book, streamed, chosen, tries)
@@ -197,10 +198,13 @@ class ReadAlongs(
     fun downloadBook() {
         val id = playback.now.value?.book?.id ?: return
         if (isAbsBookId(id)) {
-            parseAbsBookId(id)?.second?.let(abs::download)
+            parseAbsId(id)?.let { abs.download(it.itemId, it.episodeId) }
             return
         }
-        audible.library.books.value?.find { it.id == id }?.let(audible.downloads::start)
+        audible.library.findById(id)?.let {
+            if (it.parentAsin != null) audible.library.keepEpisode(it)
+            audible.downloads.start(it)
+        }
     }
 
     fun tryAgain() = tries.update { it + 1 }

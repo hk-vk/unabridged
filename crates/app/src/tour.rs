@@ -43,6 +43,7 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                 account_key: "d".repeat(64),
                 offline: true,
                 listened: Default::default(),
+                episodes: Default::default(),
             });
             shell.reload_local_books(cx);
             shell.page = Page::OnThisMac;

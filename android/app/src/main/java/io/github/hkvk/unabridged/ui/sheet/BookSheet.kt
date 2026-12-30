@@ -39,12 +39,29 @@ fun BookSheet(
     /** Whether Discord never shows it, or null when nothing is shared there. */
     hiddenOnDiscord: Boolean?,
     actions: BookActions,
-) = SheetHost(state, if (onItsPage) "More" else listingDownloadNote(book) ?: "Book", colors) {
+) = SheetHost(
+    state,
+    when {
+        onItsPage -> "More"
+        book.hasEpisodes -> "Podcast"
+        book.isEpisode -> listingDownloadNote(book) ?: "Episode"
+        else -> listingDownloadNote(book) ?: "Book"
+    },
+    colors,
+) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (!onItsPage) {
             About(book, colors)
+            if (book.hasEpisodes) {
+                ActionRow(R.drawable.ic_library, "View episodes", null, colors) {
+                    state.hide()
+                    actions.open(book)
+                }
+                return@Column
+            }
             PlayRow(state, book, colors, actions)
         }
+        if (book.hasEpisodes) return@Column
         ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors) { state.showAbout(book.id, Sheet.BookmarksOf) }
         val isFinished = remember { book.finished }
         FinishedRow(isFinished, colors) {
@@ -77,7 +94,8 @@ private fun About(book: Listing, colors: SheetColors) {
         Column {
             Text(book.title, Type.rowTitle, color = colors.text, maxLines = 3)
             Text(book.author, Type.small, Modifier.padding(top = 4.dp), quiet, maxLines = 2)
-            Text("${spokenTime(book.lengthMs)} · ${sourceShortLabel(book)}", Type.small, color = quiet)
+            val detail = if (book.hasEpisodes) "Podcast" else spokenTime(book.lengthMs)
+            Text("$detail · ${sourceShortLabel(book)}", Type.small, color = quiet)
         }
     }
     val about = aboutDownload(book)

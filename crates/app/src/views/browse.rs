@@ -29,7 +29,7 @@ impl Shell {
             .bookmarks
             .iter()
             .filter_map(|(asin, position)| {
-                let item = library.items.iter().find(|item| &item.asin == asin)?;
+                let item = library.find(asin)?;
                 if !source_filter.keeps(item) {
                     return None;
                 }

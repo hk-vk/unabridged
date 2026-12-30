@@ -20,6 +20,7 @@ mod pdf;
 mod phrases;
 mod playback;
 mod player;
+mod podcasts;
 mod region;
 mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -377,6 +378,9 @@ struct Shell {
     transcript_search_scroll: gpui_kit::ScrollHandle,
     transcript_match_cursor: Option<usize>,
     browse_name: Option<String>,
+    /// The podcast page's episodes.
+    podcast: Option<podcasts::PodcastPage>,
+    episode_search: Entity<InputState>,
     _subscriptions: Vec<gpui_kit::Subscription>,
     search_results: Vec<audible::models::Product>,
     showing_search: bool,

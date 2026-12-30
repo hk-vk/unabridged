@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.
+
 ## 0.6.0
 
 - **Audiobookshelf support.** Connect your self-hosted Audiobookshelf server (HTTPS, Tailscale or home Wi-Fi) to browse, stream and download your library, sync your place, finished marks and bookmarks across devices, and listen offline. Works with or without an Audible account.

@@ -274,7 +274,8 @@ private fun Colophon(version: String) = Column(
 @Composable
 private fun rememberDownloadedBooks(app: UnabridgedApp): List<DownloadedBook> {
     val shelf by app.shelf.collectAsStateWithLifecycle()
-    return remember(shelf) { downloadedBooks(shelf?.books.orEmpty()) }
+    val episodes by app.episodes.collectAsStateWithLifecycle()
+    return remember(shelf, episodes) { downloadedBooks(shelf?.books.orEmpty() + episodes.values) }
 }
 
 /** Looks again on return, as the phone's settings may have changed. */

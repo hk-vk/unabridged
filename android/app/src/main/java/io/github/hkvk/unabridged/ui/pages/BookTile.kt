@@ -125,6 +125,7 @@ fun CoverRow(
 
 /** "44%, 6 hr 12 min left", or the length of a book not started. */
 fun progressNote(book: Listing, speed: Float): String = when {
+    book.hasEpisodes -> "Podcast"
     book.book == null && book.download != null -> downloadNote(book.download)
     book.book == null && book.absDownload != null -> absDownloadNote(book.absDownload)
     book.finished -> "Finished"

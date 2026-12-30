@@ -5,7 +5,7 @@ import io.github.hkvk.unabridged.audiobookshelf.AbsBook
 import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.audiobookshelf.AbsManager
 import io.github.hkvk.unabridged.audiobookshelf.absBookId
-import io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId
+import io.github.hkvk.unabridged.audiobookshelf.parseAbsId
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.Listing
@@ -62,7 +62,18 @@ class AbsBooks(
             val playableById = local.associateBy { it.id };
             { places ->
                 books.orEmpty().map { item ->
-                    item.listed(playableById[item.id], places[item.id], downloads[item.itemId])
+                    item.listed(playableById[item.id], places[item.id], downloads[item.downloadKey])
+                }
+            }
+        }
+
+    /** Known podcast episodes, keyed by their `Listing.id`. */
+    val episodeListings: Flow<(Map<String, Place>) -> Map<String, Listing>> =
+        combine(abs.episodes, abs.downloads, onPhone) { episodes, downloads, local ->
+            val playableById = local.associateBy { it.id };
+            { places ->
+                episodes.mapValues { (_, ep) ->
+                    ep.listed(playableById[ep.id], places[ep.id], downloads[ep.downloadKey])
                 }
             }
         }
@@ -81,9 +92,9 @@ class AbsBooks(
             }
         }
         scope.launch {
-            combine(abs.books, abs.downloads) { books, downloads ->
-                books.orEmpty().mapNotNull { book ->
-                    val done = downloads[book.itemId] as? AbsDownload.Done ?: return@mapNotNull null
+            combine(abs.books, abs.episodes, abs.downloads) { books, episodes, downloads ->
+                (books.orEmpty() + episodes.values).mapNotNull { book ->
+                    val done = downloads[book.downloadKey] as? AbsDownload.Done ?: return@mapNotNull null
                     book to done.parts
                 }
             }.distinctUntilChanged().collectLatest(::prepareDownloaded)
@@ -92,10 +103,10 @@ class AbsBooks(
 
     /** Seeds local place from known server progress on first open and respects remote finished state. */
     fun seedPlaceOnOpen(book: Book): Long? {
-        val (_, itemId) = parseAbsBookId(book.id) ?: return null
+        val ref = parseAbsId(book.id) ?: return null
         val here = places.all.value[book.id]
-        val absBook = abs.books.value?.find { it.itemId == itemId }
-        val sessionPos = activeSessions[itemId]?.lastPositionMs ?: 0L
+        val absBook = abs.find(ref.itemId, ref.episodeId)
+        val sessionPos = activeSessions[ref.downloadKey]?.lastPositionMs ?: 0L
         val remotePos = maxOf(absBook?.positionMs ?: 0L, sessionPos)
         val remoteUpdated = absBook?.progressUpdatedAt ?: 0L
         if (absBook?.finished == true) {
@@ -114,8 +125,8 @@ class AbsBooks(
 
     /** Pushes a periodic (30s) or paused-seek position save to Audiobookshelf so progress never lags. */
     fun saveProgress(bookId: String, positionMs: Long, durationMs: Long) {
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
-        val session = activeSessions[itemId]
+        val ref = parseAbsId(bookId) ?: return
+        val session = activeSessions[ref.downloadKey]
         if (session != null) {
             val now = System.currentTimeMillis()
             val elapsed = ((now - session.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(300L)
@@ -123,34 +134,35 @@ class AbsBooks(
             session.lastPositionMs = positionMs
             session.lastSyncAtMs = now
             abs.syncSession(
-                itemId = itemId,
+                itemId = ref.itemId,
+                episodeId = ref.episodeId,
                 sessionId = session.sessionId,
                 currentTimeMs = positionMs,
                 startTimeMs = prevPos,
                 timeListenedSecs = elapsed,
                 durationMs = durationMs,
                 startedAtMs = now - elapsed * 1000L,
-                onSessionExpired = { activeSessions.remove(itemId) },
+                onSessionExpired = { activeSessions.remove(ref.downloadKey) },
             )
         } else {
-            abs.setProgress(itemId, positionMs, durationMs)
+            abs.setProgress(ref.itemId, ref.episodeId, positionMs, durationMs)
         }
     }
 
-    /** Starts a streaming session for [book] and returns a playable [Book]. */
+    /** Starts a streaming session for [book] (or podcast episode) and returns a playable [Book]. */
     suspend fun stream(book: AbsBook): Book {
-        // Close any previous open session for this book before opening a fresh one.
-        activeSessions.remove(book.itemId)?.let { prev ->
+        // Close any previous open session for this book/episode before opening a fresh one.
+        activeSessions.remove(book.downloadKey)?.let { prev ->
             val elapsed = ((System.currentTimeMillis() - prev.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(3600L)
             abs.closeSession(prev.sessionId, prev.lastPositionMs, elapsed, prev.durationMs)
         }
         val (session, color) = coroutineScope {
-            val sessionDeferred = async { abs.startPlay(book.itemId) }
+            val sessionDeferred = async { abs.startPlay(book.itemId, book.episodeId) }
             val colorDeferred = async { covers.keep(book.id) { abs.coverFile(book.itemId) } }
             sessionDeferred.await() to colorDeferred.await()
         }
         val totalMs = maxOf(session.durationMs.toLong(), book.durationMs)
-        activeSessions[book.itemId] = OpenSession(
+        activeSessions[book.downloadKey] = OpenSession(
             sessionId = session.sessionId,
             durationMs = totalMs,
             lastPositionMs = session.currentTimeMs.toLong(),
@@ -161,8 +173,8 @@ class AbsBooks(
                 val next = all.filterNot { it.id == ready.id } + ready
                 if (next.size > 4) {
                     next.dropLast(4).forEach { evicted ->
-                        parseAbsBookId(evicted.id)?.second?.let { id ->
-                            activeSessions.remove(id)?.let { old ->
+                        parseAbsId(evicted.id)?.downloadKey?.let { key ->
+                            activeSessions.remove(key)?.let { old ->
                                 abs.closeSession(old.sessionId, old.lastPositionMs, 0L, old.durationMs)
                             }
                         }
@@ -175,9 +187,9 @@ class AbsBooks(
 
     /** Checks the server's current progress for [bookId] and flags a conflict if another device moved. */
     fun checkRemote(bookId: String) {
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
+        val ref = parseAbsId(bookId) ?: return
         scope.launch {
-            val remote = abs.itemProgress(itemId) ?: return@launch
+            val remote = abs.itemProgress(ref.itemId, ref.episodeId) ?: return@launch
             val remotePos = remote.positionMs.toLong()
             if (remotePos <= 0L) return@launch
             val here = places.all.value[bookId]
@@ -209,11 +221,11 @@ class AbsBooks(
     /** Listener chose to stay at [positionMs] and push it to Audiobookshelf. */
     fun stay(bookId: String, positionMs: Long, durationMs: Long) {
         _elsewhere.update { it - bookId }
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
-        abs.setProgress(itemId, positionMs, durationMs)
+        val ref = parseAbsId(bookId) ?: return
+        abs.setProgress(ref.itemId, ref.episodeId, positionMs, durationMs)
     }
 
-    /** Reports listening progress for an `abs:` book using real wall-clock listening seconds. */
+    /** Reports listening progress for an `abs:` book or episode using real wall-clock listening seconds. */
     fun recordListening(
         bookId: String,
         startAtMs: Long,
@@ -223,27 +235,29 @@ class AbsBooks(
         durationMs: Long,
         @Suppress("UNUSED_PARAMETER") speed: Float,
     ) {
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
+        val ref = parseAbsId(bookId) ?: return
         // Audiobookshelf expects real wall-clock seconds listened, not speed-multiplied audio seconds.
         val listenedSecs = ((endAtMs - startAtMs).coerceAtLeast(0L) / 1000L)
         if (listenedSecs <= 0L && endPositionMs == startPositionMs) return
-        val session = activeSessions[itemId]
+        val session = activeSessions[ref.downloadKey]
         if (session != null) {
             session.lastPositionMs = endPositionMs
             session.lastSyncAtMs = endAtMs
             abs.syncSession(
-                itemId = itemId,
+                itemId = ref.itemId,
+                episodeId = ref.episodeId,
                 sessionId = session.sessionId,
                 currentTimeMs = endPositionMs,
                 startTimeMs = startPositionMs,
                 timeListenedSecs = listenedSecs,
                 durationMs = durationMs,
                 startedAtMs = startAtMs,
-                onSessionExpired = { activeSessions.remove(itemId) },
+                onSessionExpired = { activeSessions.remove(ref.downloadKey) },
             )
         } else {
             abs.recordOfflineListening(
-                itemId = itemId,
+                itemId = ref.itemId,
+                episodeId = ref.episodeId,
                 durationMs = durationMs,
                 startTimeMs = startPositionMs,
                 currentTimeMs = endPositionMs,
@@ -255,17 +269,17 @@ class AbsBooks(
 
     /** Closes any active streaming session for [bookId] with final position and elapsed time. */
     fun closeSession(bookId: String, positionMs: Long, durationMs: Long) {
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
-        val session = activeSessions.remove(itemId) ?: return
+        val ref = parseAbsId(bookId) ?: return
+        val session = activeSessions.remove(ref.downloadKey) ?: return
         val elapsed = ((System.currentTimeMillis() - session.lastSyncAtMs).coerceAtLeast(0L) / 1000L).coerceAtMost(3600L)
         abs.closeSession(session.sessionId, positionMs, elapsed, durationMs.coerceAtLeast(session.durationMs))
     }
 
-    /** Marks an `abs:` book finished or unfinished on the server. */
+    /** Marks an `abs:` book or episode finished or unfinished on the server. */
     fun setFinished(bookId: String, positionMs: Long, durationMs: Long, finished: Boolean) {
-        val (_, itemId) = parseAbsBookId(bookId) ?: return
+        val ref = parseAbsId(bookId) ?: return
         _elsewhere.update { it - bookId }
-        abs.setFinished(itemId, positionMs, durationMs, finished)
+        abs.setFinished(ref.itemId, ref.episodeId, positionMs, durationMs, finished)
     }
 
     /** Syncs server bookmarks into local storage when ABS refreshes. */

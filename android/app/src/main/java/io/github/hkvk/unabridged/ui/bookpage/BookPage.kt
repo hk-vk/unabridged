@@ -98,5 +98,22 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
             // Taps must not fall through to the page below.
             .pointerInput(Unit) { detectTapGestures {} }
             .background(LocalPageColors.current.page),
-    ) { BookPageContent(book, BookMoment(open?.playing == true, actions.opening == id, online, speed, buying), missing, edges, does) }
+    ) {
+        if (listing != null && listing.hasEpisodes) {
+            PodcastPageContent(
+                app = app,
+                book = book,
+                podcast = listing,
+                now = now,
+                speed = speed,
+                missing = missing,
+                edges = edges,
+                actions = actions,
+                back = motion::close,
+                tryAgainSummary = { tries++ },
+            )
+        } else {
+            BookPageContent(book, BookMoment(open?.playing == true, actions.opening == id, online, speed, buying), missing, edges, does)
+        }
+    }
 }

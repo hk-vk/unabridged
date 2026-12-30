@@ -19,6 +19,7 @@ mod long_list;
 pub(crate) mod menus;
 pub(crate) mod mini_player;
 pub(crate) mod player;
+mod podcast;
 mod releases;
 pub(crate) mod settings;
 mod whats_new;
@@ -360,7 +361,7 @@ impl Shell {
             Page::Library if !library.items.is_empty() => self.home_view(library, window, cx),
             Page::Progress => self.progress_view(library, window, cx),
             Page::CatalogBook => self.catalog_book_view(library, cx),
-            Page::Book => self.book_view(library, cx),
+            Page::Book => self.book_view(library, window, cx),
             Page::BookPdf => self.book_pdf_view(cx),
             Page::Explore => self.explore_view(window, cx),
             Page::NewReleases => self.releases_view(library, window, cx),

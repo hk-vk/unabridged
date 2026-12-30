@@ -50,10 +50,21 @@ class AccountBooks(
             { places -> books.orEmpty().map { it.listed(playable[it.id], places[it.id], elsewhere[it.asin], downloads[it.asin]) } }
         }
 
+    /** Known podcast episodes, keyed by their `Listing.id`. */
+    val episodeListings: Flow<(Map<String, Place>) -> Map<String, Listing>> =
+        combine(audible.library.episodes, audible.downloads.all, audible.listening.elsewhere, onPhone) { episodes, downloads, elsewhere, onPhone ->
+            val playable = onPhone.associateBy { it.id };
+            { places ->
+                episodes.values.associate { ep ->
+                    ep.id to ep.listed(playable[ep.id], places[ep.id], elsewhere[ep.asin], downloads[ep.asin])
+                }
+            }
+        }
+
     init {
         scope.launch {
-            combine(audible.library.books, audible.downloads.all) { books, downloads ->
-                books.orEmpty().filter { downloads[it.asin] is Download.Done }
+            combine(audible.library.books, audible.library.episodes, audible.downloads.all) { books, episodes, downloads ->
+                (books.orEmpty() + episodes.values).filter { downloads[it.asin] is Download.Done }
             }.distinctUntilChanged().collectLatest(::prepare)
         }
         scope.launch {
@@ -65,6 +76,7 @@ class AccountBooks(
 
     /** Gets a book that isn't on this phone ready to play as it arrives, from [atMs] or else where it was left. */
     suspend fun stream(book: AudibleBook, atMs: Long?): Book = supervisorScope {
+        if (book.parentAsin != null) audible.library.keepEpisode(book)
         val asked = SystemClock.elapsedRealtime()
         val about = async {
             if (startsFromAccount(book)) audible.listening.look(book.asin)
@@ -92,7 +104,8 @@ class AccountBooks(
 
     /** The player had this book when the app closed. Its chapters are on the phone, so it needs no connection to show. */
     private suspend fun reopenLast() {
-        val last = audible.library.books.value?.find { it.id == settings.lastBookId } ?: return
+        val lastId = settings.lastBookId ?: return
+        val last = audible.library.findById(lastId) ?: return
         if (audible.downloads.all.value[last.asin] is Download.Done) return
         val book = open(last)?.also(::keepStreamed) ?: return
         // The likeliest book to be played next, so most of the wait for it can be over by then.

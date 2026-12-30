@@ -19,8 +19,9 @@ pub use client::{
 };
 pub use error::{AbsError, AbsVaultError};
 pub use models::{
-    AbsAudioFile, AbsAudioTrack, AbsBookmark, AbsChapter, AbsItem, AbsLibrary, AbsMediaProgress,
-    AbsPlaySession, AbsSeries, AbsServerStatus, AbsSessionLocal, AbsUserState, DownloadEvent,
+    AbsAudioFile, AbsAudioTrack, AbsBookmark, AbsChapter, AbsEpisode, AbsItem, AbsLibrary,
+    AbsMediaProgress, AbsPlaySession, AbsSeries, AbsServerStatus, AbsSessionLocal, AbsUserState,
+    DownloadEvent,
 };
 pub use runtime::{block_on, spawn};
 pub use vault::AbsVault;

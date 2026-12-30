@@ -25,6 +25,14 @@ use crate::models::{
 use crate::runtime::run;
 use crate::vault::{AbsVault, SavedSession, VaultStore};
 
+/// `path` for a book, or with the episode's id after it for a podcast episode.
+fn with_episode(path: String, episode_id: Option<&str>) -> String {
+    match episode_id {
+        Some(id) => format!("{path}/{id}"),
+        None => path,
+    }
+}
+
 const ITEMS_PAGE_SIZE: usize = 100;
 const SUPPORTED_MIME_TYPES: &[&str] = &[
     "audio/mpeg",
@@ -640,14 +648,15 @@ impl AbsClient {
         .await
     }
 
-    /// Fetches the signed-in user's progress for a single item via
-    /// `GET /api/me/progress/:itemId` (returns `None` on 404).
+    /// Fetches the signed-in user's progress for a book or podcast episode via
+    /// `GET /api/me/progress/:itemId/:episodeId?` (returns `None` on 404).
     pub async fn item_progress(
         self: Arc<Self>,
         item_id: String,
+        episode_id: Option<String>,
     ) -> Result<Option<AbsMediaProgress>, AbsError> {
         run(async move {
-            let path = format!("/api/me/progress/{item_id}");
+            let path = with_episode(format!("/api/me/progress/{item_id}"), episode_id.as_deref());
             let response = self.send_authed(Method::GET, &path, None::<&()>).await?;
             if response.status() == StatusCode::NOT_FOUND {
                 return Ok(None);
@@ -683,14 +692,16 @@ impl AbsClient {
         .await
     }
 
-    /// Starts a playback session for streaming via `POST /api/items/:id/play`.
+    /// Starts a playback session for streaming a book or podcast episode via
+    /// `POST /api/items/:id/play/:episodeId?`.
     pub async fn start_play(
         self: Arc<Self>,
         item_id: String,
+        episode_id: Option<String>,
         device_name: String,
     ) -> Result<AbsPlaySession, AbsError> {
         run(async move {
-            let path = format!("/api/items/{item_id}/play");
+            let path = with_episode(format!("/api/items/{item_id}/play"), episode_id.as_deref());
             let payload = PlayRequest {
                 device_info: DeviceInfo {
                     client_name: "Unabridged",
@@ -830,13 +841,14 @@ impl AbsClient {
             let body = serde_json::json!({
                 "id": session.id,
                 "libraryItemId": session.item_id,
+                "episodeId": session.episode_id,
                 "duration": ms_to_secs(session.duration_ms),
                 "currentTime": ms_to_secs(session.current_time_ms),
                 "timeListened": session.time_listened_secs,
                 "startTime": ms_to_secs(session.start_time_ms),
                 "startedAt": session.started_at_ms,
                 "updatedAt": session.updated_at_ms,
-                "mediaType": "book",
+                "mediaType": if session.episode_id.is_some() { "podcast" } else { "book" },
                 "playMethod": 3,
             });
             let response = self
@@ -855,16 +867,18 @@ impl AbsClient {
         .await
     }
 
-    /// Updates progress or finished state directly via `PATCH /api/me/progress/:id`.
+    /// Updates a book or podcast episode's progress or finished state directly
+    /// via `PATCH /api/me/progress/:id/:episodeId?`.
     pub async fn set_progress(
         self: Arc<Self>,
         item_id: String,
+        episode_id: Option<String>,
         position_ms: u64,
         duration_ms: u64,
         finished: bool,
     ) -> Result<(), AbsError> {
         run(async move {
-            let path = format!("/api/me/progress/{item_id}");
+            let path = with_episode(format!("/api/me/progress/{item_id}"), episode_id.as_deref());
             let progress = if duration_ms > 0 {
                 (position_ms as f64 / duration_ms as f64).clamp(0.0, 1.0)
             } else if finished {
@@ -1201,7 +1215,7 @@ mod tests {
             .unwrap();
         let play = client
             .clone()
-            .start_play("li-1".into(), "Pixel".into())
+            .start_play("li-1".into(), None, "Pixel".into())
             .await
             .unwrap();
         assert_eq!(play.tracks.len(), 2);
@@ -1222,6 +1236,7 @@ mod tests {
             .report_local_session(AbsSessionLocal {
                 id: "local-1".into(),
                 item_id: "li-1".into(),
+                episode_id: None,
                 duration_ms: 3_600_000,
                 current_time_ms: 200_000,
                 time_listened_secs: 50,
@@ -1231,6 +1246,91 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_podcast_episode_is_listed_played_and_kept_apart() {
+        let server = MockServer::start().await;
+        let answer = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("POST"))
+            .and(path("/login"))
+            .respond_with(answer(serde_json::json!({
+                "user": { "id": "u1", "username": "maya", "accessToken": "tok" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/items/pod-1"))
+            .respond_with(answer(serde_json::json!({
+                "id": "pod-1", "libraryId": "lib-2", "mediaType": "podcast",
+                "media": {
+                    "metadata": { "title": "Harbour Tales", "author": "Mara Quill" },
+                    "episodes": [
+                        {
+                            "id": "ep-1", "title": "Fog signals", "season": "1", "episode": "5",
+                            "publishedAt": 1_700_000_000_000_i64, "chapters": [],
+                            "audioFile": { "ino": "7", "duration": 61.5, "metadata": { "filename": "fog.mp3", "size": 9 } }
+                        },
+                        { "id": "ep-2", "title": "Not downloaded" }
+                    ]
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/items/pod-1/play/ep-1"))
+            .respond_with(answer(serde_json::json!({
+                "id": "sess-9", "libraryItemId": "pod-1", "duration": 61.5, "currentTime": 0,
+                "audioTracks": [{ "index": 1, "startOffset": 0, "duration": 61.5, "contentUrl": "/public/session/sess-9/track/1" }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/me/progress/pod-1/ep-1"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/me/progress/pod-1/ep-1"))
+            .respond_with(answer(serde_json::json!({
+                "libraryItemId": "pod-1", "episodeId": "ep-1", "currentTime": 30, "duration": 61.5
+            })))
+            .mount(&server)
+            .await;
+
+        let vault = Arc::new(MemVault::default());
+        let client = sign_in_abs(server.uri(), "maya".into(), "pw".into(), vault)
+            .await
+            .unwrap();
+        let podcast = client.clone().item("pod-1".into()).await.unwrap();
+        assert!(podcast.podcast);
+        assert_eq!(podcast.author, "Mara Quill");
+        assert_eq!(podcast.episodes.len(), 1, "only episodes with audio");
+        let episode = &podcast.episodes[0];
+        assert_eq!(episode.duration_ms, 61_500);
+        assert_eq!(episode.audio_file.ino, "7");
+
+        let id = Some(episode.id.clone());
+        let play = client
+            .clone()
+            .start_play("pod-1".into(), id.clone(), "Mac".into())
+            .await
+            .unwrap();
+        assert_eq!(play.tracks.len(), 1);
+        client
+            .clone()
+            .set_progress("pod-1".into(), id.clone(), 30_000, 61_500, false)
+            .await
+            .unwrap();
+        let place = client
+            .item_progress("pod-1".into(), id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(place.position_ms, 30_000);
+        assert_eq!(place.episode_id.as_deref(), Some("ep-1"));
     }
 
     #[tokio::test]

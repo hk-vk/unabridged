@@ -115,7 +115,7 @@ impl Shell {
             generation,
         });
         let already = matches!(&self.account, Account::Ready(library)
-            if library.items.iter().any(|item| item.asin == asin && crate::books::book_finished(item)));
+            if library.find(&asin).is_some_and(crate::books::book_finished));
         if already {
             if let Some(done) = &mut self.completed {
                 done.synced = Some(true);
@@ -137,7 +137,7 @@ impl Shell {
     ) {
         let key = match &mut self.account {
             Account::Ready(library) => {
-                if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+                if let Some(item) = library.find_mut(&asin) {
                     crate::books::set_book_finished(item, finished);
                 }
                 library.account_key.clone()
@@ -146,6 +146,7 @@ impl Shell {
             _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
             _ => return,
         };
+        self.keep_episode(&asin, cx);
         cx.notify();
         let asin_for_result = asin.clone();
         cx.spawn(async move |this, cx| {
@@ -215,7 +216,7 @@ impl Shell {
             let library = cx.background_spawn(async { backend::refresh() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
-                if let Ok(Some(library)) = library
+                if let Ok(Some(mut library)) = library
                     && !library.offline
                     && !this.own_files_only()
                     && matches!(this.account, Account::Ready(_))
@@ -224,6 +225,12 @@ impl Shell {
                         .pending_purchase
                         .clone()
                         .filter(|asin| library.items.iter().any(|item| &item.asin == asin));
+                    // Ones listed but never played aren't saved anywhere.
+                    if let Account::Ready(old) = &mut this.account {
+                        for (asin, episode) in old.episodes.drain() {
+                            library.episodes.entry(asin).or_insert(episode);
+                        }
+                    }
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
                     if let Some(asin) = bought {
@@ -915,6 +922,7 @@ impl Shell {
         if self.download.is_some() {
             return;
         }
+        self.keep_episode(&asin, cx);
         let event = std::sync::Arc::new(std::sync::Mutex::new(audible::DownloadEvent::Licensing));
         self.download = Some(ActiveDownload {
             asin: asin.clone(),
@@ -948,7 +956,9 @@ impl Shell {
         let asins = library
             .items
             .iter()
-            .map(|item| item.asin.clone())
+            .map(|item| &item.asin)
+            .chain(library.episodes.keys())
+            .cloned()
             .collect::<Vec<_>>();
         self.bookmarks_loading = true;
         cx.spawn(async move |this, cx| {

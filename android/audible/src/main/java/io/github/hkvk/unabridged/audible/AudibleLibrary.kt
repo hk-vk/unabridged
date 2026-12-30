@@ -26,10 +26,12 @@ class AudibleLibrary internal constructor(
     private val scope: CoroutineScope,
 ) {
     private val _books = MutableStateFlow<List<AudibleBook>?>(null)
+    private val _episodes = MutableStateFlow<Map<String, AudibleBook>>(emptyMap())
     private val _refreshing = MutableStateFlow(false)
     private val oneRefresh = Mutex()
     private val recentMarks = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val recentlyAdded = ConcurrentHashMap<String, Pair<AudibleBook, Long>>()
+    private val keptEpisodes = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var shelf: Shelf? = null
@@ -38,6 +40,9 @@ class AudibleLibrary internal constructor(
     /** The latest added first. Null until it is known, and when signed out. */
     val books: StateFlow<List<AudibleBook>?> = _books.asStateFlow()
 
+    /** Known podcast episodes (opened, played, downloaded, or marked), keyed by ASIN. */
+    val episodes: StateFlow<Map<String, AudibleBook>> = _episodes.asStateFlow()
+
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
     internal suspend fun open(shelf: Shelf) = withContext(Dispatchers.IO) {
@@ -45,8 +50,12 @@ class AudibleLibrary internal constructor(
         refreshedAt = null
         recentMarks.clear()
         recentlyAdded.clear()
+        keptEpisodes.clear()
         val waiting = listening.waitingMarks
         _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
+        val savedEpisodes = shelf.episodes.read().orEmpty().applyingWaitingMarks(waiting)
+        keptEpisodes.addAll(savedEpisodes.map { it.asin })
+        _episodes.value = savedEpisodes.associateBy { it.asin }
         scope.launch {
             try {
                 refresh()
@@ -60,7 +69,9 @@ class AudibleLibrary internal constructor(
         shelf = null
         recentMarks.clear()
         recentlyAdded.clear()
+        keptEpisodes.clear()
         _books.value = null
+        _episodes.value = emptyMap()
     }
 
     /** Asks Audible for the list again, at most once a minute unless [force]d. */
@@ -132,24 +143,98 @@ class AudibleLibrary internal constructor(
         }
     }
 
-    /** Marks a book finished or not, here at once and on Audible when it can be reached. */
+    /** Fetches a page of [podcast]'s episodes from Audible, keeping known marks and progress. */
+    suspend fun episodes(
+        podcast: AudibleBook,
+        oldestFirst: Boolean,
+        after: AudibleEpisodeCursor? = null,
+    ): AudibleEpisodePage {
+        val shelf = shelf ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
+        val page = bridged {
+            shelf.account.episodes(podcast.asin, podcast.title, episodeOrder(oldestFirst), after?.bridge)
+        }
+        val waiting = listening.waitingMarks
+        val marks = waiting.keys + recentMarks.keys
+        val existing = _episodes.value
+        val items = page.episodes
+            .map { raw ->
+                val ep = raw.toAudibleBook()
+                ep.copy(
+                    coverUrl = ep.coverUrl ?: podcast.coverUrl,
+                    largeCoverUrl = ep.largeCoverUrl ?: podcast.largeCoverUrl,
+                )
+            }
+            .keepingMarks(marks, existing.values.toList())
+            .applyingWaitingMarks(waiting)
+        _episodes.update { current -> current + items.associateBy { it.asin } }
+        val started = items.filter { it.progress > 0 && !it.finished }.map { it.asin }
+        if (started.isNotEmpty()) listening.check(started)
+        return AudibleEpisodePage(
+            episodes = items,
+            total = page.total.toInt(),
+            next = page.next?.let { AudibleEpisodeCursor(it.page, it.backwards) },
+        )
+    }
+
+    /** Persists an episode so its title and metadata survive app restarts (e.g. when played, downloaded, or marked). */
+    fun keepEpisode(episode: AudibleBook) {
+        val shelf = shelf ?: return
+        keptEpisodes.add(episode.asin)
+        _episodes.update { it + (episode.asin to episode) }
+        saveKeptEpisodes(shelf)
+    }
+
+    /** Finds a book or known podcast episode by ASIN. */
+    fun find(asin: String): AudibleBook? = _books.value?.find { it.asin == asin } ?: _episodes.value[asin]
+
+    /** Finds a book or known podcast episode by Unabridged ID (`audible:<asin>`). */
+    fun findById(id: String): AudibleBook? =
+        _books.value?.find { it.id == id } ?: _episodes.value.values.find { it.id == id }
+
+    /** Marks a book or podcast episode finished or not, here at once and on Audible when it can be reached. */
     fun setFinished(asin: String, finished: Boolean) {
         val shelf = shelf ?: return
         val now = System.currentTimeMillis()
         recentMarks[asin] = finished to now
         listening.mark(asin, finished)
         _books.update { all -> all?.map { if (it.asin == asin) it.copy(finished = finished, markedAt = now) else it } }
+        var episodeUpdated = false
+        _episodes.update { all ->
+            val ep = all[asin] ?: return@update all
+            episodeUpdated = true
+            keptEpisodes.add(asin)
+            all + (asin to ep.copy(finished = finished, markedAt = now))
+        }
         scope.launch {
             oneRefresh.withLock {
                 val books = _books.value
                 if (books != null && this@AudibleLibrary.shelf === shelf) withContext(Dispatchers.IO) { shelf.library.write(books) }
             }
         }
+        if (episodeUpdated) saveKeptEpisodes(shelf)
+    }
+
+    private fun saveKeptEpisodes(shelf: Shelf) {
+        scope.launch {
+            oneRefresh.withLock {
+                if (this@AudibleLibrary.shelf !== shelf) return@withLock
+                val kept = _episodes.value.filterKeys { it in keptEpisodes }.values.toList()
+                withContext(Dispatchers.IO) { shelf.episodes.write(kept) }
+            }
+        }
     }
 
     /** The cover, about 500 pixels wide, or null when it can't be had now. */
-    suspend fun cover(book: AudibleBook): File? = covers.file(book.asin, book.coverUrl)
+    suspend fun cover(book: AudibleBook): File? {
+        val url = book.coverUrl ?: book.parentAsin?.let { find(it)?.coverUrl }
+        val key = if (book.coverUrl != null) book.asin else (book.parentAsin ?: book.asin)
+        return covers.file(key, url)
+    }
 
     /** The cover for the player and the lock screen, over 1000 pixels wide when Audible has one. */
-    suspend fun largeCover(book: AudibleBook): File? = covers.large(book.asin, book.largeCoverUrl)
+    suspend fun largeCover(book: AudibleBook): File? {
+        val url = book.largeCoverUrl ?: book.parentAsin?.let { find(it)?.largeCoverUrl }
+        val key = if (book.largeCoverUrl != null) book.asin else (book.parentAsin ?: book.asin)
+        return covers.large(key, url)
+    }
 }

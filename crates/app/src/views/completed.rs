@@ -60,7 +60,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == done.asin)?;
+        let item = library.find(&done.asin)?;
         let key = library.account_key.clone();
         let palette = cx
             .theme()
@@ -389,7 +389,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == done.asin)?;
+        let item = library.find(&done.asin)?;
         let palette = cx
             .theme()
             .book_palette(self.palettes.get(&done.asin).copied());

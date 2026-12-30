@@ -221,7 +221,7 @@ impl Shell {
         let version = backend::register_save(&asin);
         // Progress everywhere follows this place straight away.
         if let Account::Ready(library) = &mut self.account {
-            if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+            if let Some(item) = library.find_mut(&asin) {
                 crate::books::apply_position(item, millis, length);
             }
             library.mark_listened(&asin);
@@ -438,6 +438,14 @@ impl Shell {
         start_at: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        // A podcast has nothing to play itself: show what it has.
+        if matches!(&self.account, Account::Ready(library)
+            if library.find(&asin).is_some_and(podcasts::has_episodes))
+        {
+            self.open_book(asin, cx);
+            return;
+        }
+        self.keep_episode(&asin, cx);
         self.completed = None;
         // A book whose audio failed opens again, from where it got to.
         let retry = self
@@ -513,7 +521,7 @@ impl Shell {
         // downloaded book plays from this Mac, any other streams from Audible.
         let streaming = local.is_none();
         let item = match &self.account {
-            Account::Ready(library) => library.items.iter().find(|item| item.asin == asin),
+            Account::Ready(library) => library.find(&asin),
             _ => None,
         };
         let duration = item
@@ -1738,9 +1746,7 @@ impl Shell {
         let (language, marketplace) = match &self.account {
             Account::Ready(library) => (
                 library
-                    .items
-                    .iter()
-                    .find(|item| item.asin == active.asin)
+                    .find(&active.asin)
                     .and_then(|item| item.product.language.clone()),
                 library.marketplace.as_str(),
             ),

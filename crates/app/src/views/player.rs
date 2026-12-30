@@ -28,7 +28,7 @@ impl Shell {
         // their edges line up.
         let measure = cover_size + content_gap + 560.;
         let book = match &self.account {
-            Account::Ready(library) => library.items.iter().find(|item| item.asin == active.asin),
+            Account::Ready(library) => library.find(&active.asin),
             _ => None,
         };
         let subtitle = book.and_then(|item| item.subtitle.clone());

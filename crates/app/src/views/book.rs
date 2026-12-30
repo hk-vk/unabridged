@@ -591,13 +591,14 @@ impl Shell {
     pub(crate) fn book_view(
         &self,
         library: &backend::Library,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let base = page_base;
         let Some(item) = self
             .selected_book
             .as_ref()
-            .and_then(|asin| library.items.iter().find(|item| &item.asin == asin))
+            .and_then(|asin| library.find(asin))
         else {
             return base()
                 .child(heading("Book not found"))
@@ -607,6 +608,9 @@ impl Shell {
                 )
                 .into_any_element();
         };
+        if podcasts::has_episodes(item) {
+            return self.podcast_view(library, item, window, cx);
+        }
         let local_path = backend::downloaded_path(&library.account_key, &item.asin);
         let sentence = if book_finished(item) {
             Some("You finished this book.".to_string())

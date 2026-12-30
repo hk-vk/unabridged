@@ -88,7 +88,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == asin)?;
+        let item = library.find(&asin)?;
         let colors = cx.theme().colors;
         let ring = window_focus_ring(cx);
         let key = library.account_key.clone();
