@@ -86,7 +86,8 @@ fun storeResultNote(book: BookDetails): String? {
         else if (!book.audiobook) add("Other audio")
         val length = book.lengthMs
         if (length != null && length > 0L) add(spokenTime(length))
-        if (book.included) add("Included")
+        if (book.free) add("Free")
+        else if (book.included) add("Included")
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }

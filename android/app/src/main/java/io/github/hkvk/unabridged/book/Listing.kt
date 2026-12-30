@@ -49,13 +49,38 @@ data class Listing(
     val finished: Boolean get() = place?.finished == true
     val inProgress: Boolean get() = positionMs > 0
 
+    /** Whether this is a podcast show whose episodes are opened and played one by one. */
+    val hasEpisodes: Boolean
+        get() = audible?.hasEpisodes == true || absBook?.podcast == true
+
+    /** Whether this is an individual episode of a podcast. */
+    val isEpisode: Boolean
+        get() = audible?.parentAsin != null || absBook?.episodeId != null
+
+    /** The owning podcast's ID, when this is an episode. */
+    val parentId: String?
+        get() = audible?.parentAsin?.let { "audible:$it" } ?: absBook?.parentId
+
+    /** Release date (`YYYY-MM-DD`) for Audible episodes, if known. */
+    val releaseDate: String?
+        get() = audible?.releaseDate
+
+    /** Release timestamp (epoch ms) for Audiobookshelf episodes, if known. */
+    val publishedAtMs: Long
+        get() = absBook?.publishedAtMs ?: 0L
+
     /** How far into the book the listener is. A finished book starts over. */
     val positionMs: Long get() = place?.takeUnless { it.finished }?.positionMs ?: 0
 
     val chapters: List<Chapter>
         get() = book?.chapters
             ?: absBook?.let { abs ->
-                io.github.hkvk.unabridged.account.absChaptersOrParts(abs.chapters, title, lengthMs)
+                io.github.hkvk.unabridged.account.absChaptersOrParts(
+                    abs.chapters,
+                    title,
+                    lengthMs,
+                    splitLong = abs.episodeId == null,
+                )
             }
             ?: listOf(Chapter(title, 0, lengthMs))
 }

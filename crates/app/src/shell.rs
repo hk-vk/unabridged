@@ -21,6 +21,11 @@ impl Shell {
         let library_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search titles, authors or narrators")
         });
+        let episode_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search episodes")
+                .clean_on_escape()
+        });
         let settings_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search settings")
@@ -84,6 +89,7 @@ impl Shell {
                 if window.is_window_active() {
                     this.refresh_library(cx);
                     this.refresh_explore(cx);
+                    this.check_feedback_on_return(cx);
                 }
             }),
             cx.subscribe(
@@ -97,6 +103,17 @@ impl Shell {
                             this.page = Page::Search;
                         } else if empty && this.page == Page::Search {
                             this.page = Page::Library;
+                        }
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.subscribe(
+                &episode_search,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        if this.searching_episodes(cx) {
+                            this.load_more_episodes(cx);
                         }
                         cx.notify();
                     }
@@ -259,6 +276,8 @@ impl Shell {
             transcript_search_scroll: Default::default(),
             transcript_match_cursor: None,
             browse_name: None,
+            podcast: None,
+            episode_search,
             _subscriptions: subscriptions,
             search_results: Vec::new(),
             showing_search: false,
@@ -290,6 +309,8 @@ impl Shell {
             library_fetched: None,
             refreshing: false,
             pending_purchase: None,
+            adding_to_library: None,
+            recently_added: Vec::new(),
             confirm_sign_out: false,
             confirm_abs_sign_out: false,
             abs_dialog_focus: cx.focus_handle(),
@@ -340,9 +361,13 @@ impl Shell {
             feedback: None,
             feedback_generation: 0,
             feedback_email: String::new(),
+            conversations: conversations::Conversations::load(),
+            conversations_sheet: None,
+            conversations_return_focus: None,
         };
         shell.restore(cx);
         shell.offer_whats_new(cx);
+        shell.check_feedback_on_return(cx);
         // Closing the last window lets go of this view before the app quits.
         cx.on_release(|shell, _| {
             shell.keep_own_place();
@@ -505,11 +530,31 @@ impl Shell {
     }
 
     pub(crate) fn open_book(&mut self, asin: audible::Asin, cx: &mut Context<Self>) {
-        self.selected_book = Some(asin);
-        if self.page != Page::Book {
+        // Opening a podcast episode navigates to its parent podcast page when owned.
+        let target = match &self.account {
+            Account::Ready(library) => library
+                .find(&asin)
+                .and_then(|item| item.parent_asin.as_deref())
+                .and_then(|parent| audible::Asin::new(parent).ok())
+                .filter(|parent| {
+                    library
+                        .items
+                        .iter()
+                        .any(|b| &b.asin == parent && podcasts::has_episodes(b))
+                })
+                .unwrap_or(asin),
+            _ => asin,
+        };
+        let podcast = matches!(&self.account, Account::Ready(library)
+            if library.find(&target).is_some_and(podcasts::has_episodes));
+        self.selected_book = Some(target.clone());
+        if self.page != Page::Book && self.page != Page::CatalogBook {
             self.previous_page = self.page;
         }
         self.show_from_top(Page::Book);
+        if podcast {
+            self.open_podcast(target, cx);
+        }
         cx.notify();
     }
 
@@ -1117,7 +1162,7 @@ impl Shell {
                         this.abs_error = None;
                         match &mut this.account {
                             Account::Ready(library) => {
-                                crate::abs::merge(&mut library.items, &mut library.listened);
+                                crate::abs::merge(library);
                                 this.index_covers(cx);
                             }
                             _ => {
@@ -1155,7 +1200,7 @@ impl Shell {
                 this.refreshing = false;
                 this.abs_connection = result.1;
                 if let Account::Ready(library) = &mut this.account {
-                    crate::abs::merge(&mut library.items, &mut library.listened);
+                    crate::abs::merge(library);
                     this.index_covers(cx);
                 }
                 if let Err(err) = result.0 {
@@ -1165,6 +1210,104 @@ impl Shell {
             });
         })
         .detach();
+    }
+
+    /// Adds a Free Tier or Plus catalog item straight to the Audible library,
+    /// transitioning directly to its Book/Podcast page once added (falling back
+    /// to opening the Audible web page when ineligible).
+    pub(crate) fn add_to_library(
+        &mut self,
+        asin: audible::Asin,
+        fallback_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.adding_to_library.is_some() {
+            return;
+        }
+        self.adding_to_library = Some(asin.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn({
+                    let asin = asin.clone();
+                    async move { backend::add_to_library(&asin) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Bail out if the user signed out or started another action while in flight.
+                if this.adding_to_library.as_ref() != Some(&asin)
+                    || !matches!(this.account, Account::Ready(_))
+                {
+                    return;
+                }
+                this.adding_to_library = None;
+                let catalog_fallback = this
+                    .selected_catalog_book
+                    .clone()
+                    .filter(|b| b.asin == asin)
+                    .map(|product| audible::models::LibraryItem {
+                        product,
+                        purchase_date: Some(chrono::Utc::now().to_rfc3339()),
+                        library_status: None,
+                        percent_complete: Some(0.0),
+                        is_finished: Some(false),
+                        listening_status: None,
+                        status: Some("Active".into()),
+                        origin_type: None,
+                        parent_asin: None,
+                        pdf_url: None,
+                    });
+                match result {
+                    Ok(backend::AddToLibrary::Added(item)) => {
+                        this.adopt_added_item(*item, cx);
+                    }
+                    Ok(backend::AddToLibrary::AddedPending) => {
+                        if let Some(item) = catalog_fallback {
+                            this.adopt_added_item(item, cx);
+                        } else {
+                            this.library_fetched = None;
+                            this.refresh_library(cx);
+                        }
+                    }
+                    Ok(backend::AddToLibrary::Ineligible) => {
+                        if let Some(url) = fallback_url {
+                            cx.open_url(&url);
+                            this.pending_purchase = Some(asin);
+                        }
+                    }
+                    Err(error) => {
+                        this.download_notice = Some(format!("Could not add to library: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn adopt_added_item(&mut self, item: audible::models::LibraryItem, cx: &mut Context<Self>) {
+        let asin = item.asin.clone();
+        self.recently_added.retain(|(b, _)| b.asin != asin);
+        self.recently_added
+            .push((item.clone(), std::time::Instant::now()));
+        if let Account::Ready(library) = &mut self.account
+            && !library.items.iter().any(|b| b.asin == asin)
+        {
+            library.items.insert(0, item);
+        }
+        self.pending_purchase = None;
+        self.index_covers(cx);
+        if self.page == Page::CatalogBook
+            && self
+                .selected_catalog_book
+                .as_ref()
+                .is_some_and(|b| b.asin == asin)
+        {
+            self.selected_catalog_book = None;
+            self.open_book(asin, cx);
+        }
+        self.library_fetched = None;
+        self.refresh_library(cx);
     }
 
     pub(crate) fn abs_sign_out(&mut self, cx: &mut Context<Self>) {
@@ -1183,6 +1326,13 @@ impl Shell {
         {
             self.completed = None;
         }
+        if self
+            .podcast
+            .as_ref()
+            .is_some_and(|page| crate::abs::is_abs(&page.podcast))
+        {
+            self.podcast = None;
+        }
         if self.selected_book.as_ref().is_some_and(crate::abs::is_abs) {
             self.selected_book = None;
             if self.page == Page::Book {
@@ -1198,6 +1348,7 @@ impl Shell {
         }
         if let Account::Ready(library) = &mut self.account {
             library.items.retain(|item| !crate::abs::is_abs(&item.asin));
+            library.episodes.retain(|asin, _| !crate::abs::is_abs(asin));
         }
         cx.notify();
     }

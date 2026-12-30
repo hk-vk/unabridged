@@ -34,6 +34,7 @@ data class DownloadedBook(val id: String, val title: String, val bytes: Long)
 
 /** The largest first, as they are looked at to make room. */
 fun downloadedBooks(books: List<Listing>): List<DownloadedBook> = books
+    .distinctBy { it.id }
     .mapNotNull { book ->
         val audibleBytes = (book.download as? Download.Done)?.bytes
         val absBytes = (book.absDownload as? AbsDownload.Done)?.totalBytes

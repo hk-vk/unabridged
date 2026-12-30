@@ -69,4 +69,43 @@ class ShelfTest {
         val shelf = shelf(emptyList(), emptyMap(), listOf(part("ten", "10"), part("extra", null), part("two", "2")))
         assertEquals(listOf("two", "ten", "extra"), shelf.matching("the saga").map { it.id })
     }
+
+    @Test
+    fun `continue listening keeps only the most recently listened episode per podcast`() {
+        fun episode(asin: String, parentAsin: String, updatedAt: Long) = Listing(
+            id = "audible:$asin",
+            title = "Episode $asin",
+            author = "Show $parentAsin",
+            narrator = "",
+            lengthMs = 30 * MINUTE,
+            addedAt = 0,
+            place = Place(10 * MINUTE, updatedAt),
+            book = null,
+            audible = AudibleBook(
+                asin = asin,
+                title = "Episode $asin",
+                subtitle = null,
+                authors = listOf("Show $parentAsin"),
+                narrators = emptyList(),
+                series = emptyList(),
+                lengthMs = 30 * MINUTE,
+                coverUrl = null,
+                progress = 0.3f,
+                finished = false,
+                addedAt = 0,
+                downloadable = true,
+                podcast = true,
+                parentAsin = parentAsin,
+            ),
+        )
+        val shelf = Shelf(
+            books = listOf(account("book1", 9, Place(MINUTE, updatedAt = 200))),
+            inProgressEpisodes = listOf(
+                episode("EP1", "SHOW1", updatedAt = 100),
+                episode("EP2", "SHOW1", updatedAt = 300),
+                episode("EP3", "SHOW2", updatedAt = 50),
+            ),
+        )
+        assertEquals(listOf("audible:EP2", "book1", "audible:EP3"), shelf.cards.map { it.id })
+    }
 }

@@ -29,7 +29,7 @@ impl Shell {
             .bookmarks
             .iter()
             .filter_map(|(asin, position)| {
-                let item = library.items.iter().find(|item| &item.asin == asin)?;
+                let item = library.find(asin)?;
                 if !source_filter.keeps(item) {
                     return None;
                 }
@@ -701,14 +701,15 @@ impl Shell {
                 ),
             )
             .child(status)
-            .child(
+            .child({
+                let is_podcast_show = podcasts::has_episodes(item);
                 div()
                     .flex()
                     .items_center()
                     .justify_end()
                     .min_w(px(94.))
                     .gap(px(2.))
-                    .child(
+                    .children((!is_podcast_show).then(|| {
                         IconButton::new(format!("finished-{asin}"), Icon::CheckmarkCircle, 16.)
                             .hit_area(30.)
                             .shown_in(group.clone())
@@ -722,9 +723,11 @@ impl Shell {
                             .aria_label(finish_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_finished(finish_asin.clone(), !finished, cx)
-                            })),
-                    )
-                    .children(if downloaded {
+                            }))
+                    }))
+                    .children(if is_podcast_show {
+                        None
+                    } else if downloaded {
                         Some(
                             IconButton::new(format!("reveal-{asin}"), Icon::Folder, 16.)
                                 .hit_area(30.)
@@ -760,7 +763,7 @@ impl Shell {
                             .hit_area(30.)
                             .color(theme_ink)
                             .hover_fill(theme_fill)
-                            .tooltip("Play")
+                            .tooltip(if is_podcast_show { "Episodes" } else { "Play" })
                             .aria_label(play_label)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_player(
@@ -770,8 +773,8 @@ impl Shell {
                                     cx,
                                 )
                             })),
-                    ),
-            )
+                    )
+            })
             .into_any_element()
     }
 }

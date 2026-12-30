@@ -144,6 +144,33 @@ pub struct AbsItem {
     pub chapters: Vec<AbsChapter>,
     /// Audio files belonging to the item (populated by full item fetch).
     pub audio_files: Vec<AbsAudioFile>,
+    /// Episodes on the server, for a podcast (populated by full item fetch).
+    pub episodes: Vec<AbsEpisode>,
+}
+
+/// One episode of a podcast, from `GET /api/items/:id?expanded=1`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AbsEpisode {
+    /// Server episode id.
+    pub id: String,
+    /// Title.
+    pub title: String,
+    /// Subtitle, if any.
+    pub subtitle: Option<String>,
+    /// Show notes (plain or HTML from the feed).
+    pub description: Option<String>,
+    /// Season, as the feed writes it.
+    pub season: Option<String>,
+    /// Number inside the season, as the feed writes it.
+    pub number: Option<String>,
+    /// Release time in epoch milliseconds, or when it was added if the feed has none.
+    pub published_at_ms: i64,
+    /// Duration in milliseconds.
+    pub duration_ms: u64,
+    /// Chapters, if the file or feed has any.
+    pub chapters: Vec<AbsChapter>,
+    /// The episode's one audio file.
+    pub audio_file: AbsAudioFile,
 }
 
 /// Listening progress for one item from `/api/me`.
@@ -151,6 +178,8 @@ pub struct AbsItem {
 pub struct AbsMediaProgress {
     /// Library item id.
     pub item_id: String,
+    /// The podcast episode this is for, rather than a book.
+    pub episode_id: Option<String>,
     /// Total duration in milliseconds.
     pub duration_ms: u64,
     /// Current playback position in milliseconds.
@@ -230,6 +259,8 @@ pub struct AbsSessionLocal {
     pub id: String,
     /// Library item id.
     pub item_id: String,
+    /// The podcast episode, if it is one.
+    pub episode_id: Option<String>,
     /// Total duration in milliseconds.
     pub duration_ms: u64,
     /// Position reached at the end of the session in milliseconds.
@@ -344,6 +375,32 @@ pub(crate) struct WireMedia {
     pub(crate) audio_files: Vec<WireAudioFile>,
     pub(crate) ebook_file: Option<serde_json::Value>,
     pub(crate) ebook_format: Option<String>,
+    #[serde(default)]
+    pub(crate) episodes: Vec<WireEpisode>,
+}
+
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WireEpisode {
+    pub(crate) id: String,
+    pub(crate) title: Option<String>,
+    pub(crate) subtitle: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) season: Option<String>,
+    pub(crate) episode: Option<String>,
+    pub(crate) published_at: Option<i64>,
+    pub(crate) added_at: Option<i64>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub(crate) chapters: Vec<WireChapter>,
+    pub(crate) audio_file: Option<WireAudioFile>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -352,6 +409,8 @@ pub(crate) struct WireMetadata {
     pub(crate) title: Option<String>,
     pub(crate) subtitle: Option<String>,
     pub(crate) author_name: Option<String>,
+    /// A podcast's author, which books give as `authorName`.
+    pub(crate) author: Option<String>,
     #[serde(default)]
     pub(crate) authors: Vec<WireName>,
     pub(crate) narrator_name: Option<String>,
@@ -416,6 +475,7 @@ pub(crate) struct WireFileMetadata {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WireProgress {
     pub(crate) library_item_id: String,
+    pub(crate) episode_id: Option<String>,
     pub(crate) duration: Option<f64>,
     pub(crate) current_time: Option<f64>,
     pub(crate) is_finished: Option<bool>,
@@ -492,6 +552,43 @@ pub(crate) fn convert_chapter(c: WireChapter) -> AbsChapter {
     }
 }
 
+fn convert_audio_file(position: usize, f: WireAudioFile) -> AbsAudioFile {
+    let (filename, size) = f
+        .metadata
+        .map(|md| (md.filename, md.size))
+        .unwrap_or_default();
+    AbsAudioFile {
+        ino: f.ino.unwrap_or_default(),
+        index: f.index.unwrap_or(position as u32),
+        filename: filename.unwrap_or_default(),
+        size_bytes: size.unwrap_or(0),
+        duration_ms: secs_to_ms(f.duration),
+        mime_type: f.mime_type.unwrap_or_else(|| "audio/mpeg".into()),
+        codec: f.codec.filter(|s| !s.is_empty()),
+        bit_rate: f.bit_rate.filter(|&b| b > 0),
+        channels: f.channels.filter(|&c| c > 0),
+        format: f.format.filter(|s| !s.is_empty()),
+    }
+}
+
+/// An episode the server has the audio of, or `None` for one it doesn't.
+fn convert_episode(wire: WireEpisode) -> Option<AbsEpisode> {
+    let text = |value: Option<String>| value.filter(|s| !s.trim().is_empty());
+    let audio_file = convert_audio_file(0, wire.audio_file?);
+    Some(AbsEpisode {
+        id: wire.id,
+        title: text(wire.title).unwrap_or_else(|| "Untitled".into()),
+        subtitle: text(wire.subtitle),
+        description: text(wire.description),
+        season: text(wire.season),
+        number: text(wire.episode),
+        published_at_ms: wire.published_at.or(wire.added_at).unwrap_or(0),
+        duration_ms: audio_file.duration_ms,
+        chapters: wire.chapters.into_iter().map(convert_chapter).collect(),
+        audio_file,
+    })
+}
+
 pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
     let media = wire.media;
     let podcast = wire.media_type.as_deref() == Some("podcast");
@@ -529,6 +626,7 @@ pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
         num_audio_files: None,
         chapters: Vec::new(),
         audio_files: Vec::new(),
+        episodes: Vec::new(),
     };
 
     let Some(m) = media else {
@@ -559,23 +657,9 @@ pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
         .audio_files
         .into_iter()
         .enumerate()
-        .map(|(i, f)| AbsAudioFile {
-            ino: f.ino.unwrap_or_default(),
-            index: f.index.unwrap_or(i as u32),
-            filename: f
-                .metadata
-                .as_ref()
-                .and_then(|md| md.filename.clone())
-                .unwrap_or_default(),
-            size_bytes: f.metadata.as_ref().and_then(|md| md.size).unwrap_or(0),
-            duration_ms: secs_to_ms(f.duration),
-            mime_type: f.mime_type.unwrap_or_else(|| "audio/mpeg".into()),
-            codec: f.codec.filter(|s| !s.is_empty()),
-            bit_rate: f.bit_rate.filter(|&b| b > 0),
-            channels: f.channels.filter(|&c| c > 0),
-            format: f.format.filter(|s| !s.is_empty()),
-        })
+        .map(|(i, f)| convert_audio_file(i, f))
         .collect();
+    item.episodes = m.episodes.into_iter().filter_map(convert_episode).collect();
 
     if let Some(md) = m.metadata {
         let authors_vec: Vec<String> = md
@@ -586,6 +670,7 @@ pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
             .collect();
         let author = md
             .author_name
+            .or(md.author)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| authors_vec.join(", "));
         let authors = if !authors_vec.is_empty() {
@@ -669,6 +754,7 @@ pub(crate) fn convert_item(wire: WireItem) -> AbsItem {
 pub(crate) fn convert_progress(p: WireProgress) -> AbsMediaProgress {
     AbsMediaProgress {
         item_id: p.library_item_id,
+        episode_id: p.episode_id.filter(|id| !id.is_empty()),
         duration_ms: secs_to_ms(p.duration),
         position_ms: secs_to_ms(p.current_time),
         finished: p.is_finished.unwrap_or(false),

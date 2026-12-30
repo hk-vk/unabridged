@@ -44,6 +44,12 @@ pub struct LibraryBook {
     pub downloadable: bool,
     /// A podcast or an episode of one.
     pub podcast: bool,
+    /// A podcast show whose episodes are listed and played one by one.
+    pub has_episodes: bool,
+    /// The podcast's ASIN, for an episode of one.
+    pub parent_asin: Option<String>,
+    /// Release date (`YYYY-MM-DD`), when Audible gives one.
+    pub release_date: Option<String>,
 }
 
 /// A place in a series.
@@ -78,7 +84,10 @@ impl LibraryBook {
             large_cover_url: item.cover_url(LARGE_COVER_PX).map(str::to_owned),
             downloadable: item.is_downloadable(),
             podcast: is_podcast(&item.product),
-            asin: item.asin.to_string(),
+            has_episodes: item.product.content_delivery_type.as_deref() == Some("PodcastParent"),
+            asin: item.product.asin.to_string(),
+            parent_asin: item.parent_asin,
+            release_date: item.product.release_date,
             added: item
                 .library_status
                 .and_then(|status| status.date_added)
@@ -89,6 +98,77 @@ impl LibraryBook {
             narrators: names(item.product.narrators),
             series: item.product.series.into_iter().filter_map(series).collect(),
             length_min: item.product.runtime_length_min.unwrap_or(0),
+        }
+    }
+
+    /// Synthesizes a `LibraryBook` from a catalog `Product` right after `PUT /1.0/library/item`
+    /// succeeds, before Audible's library endpoint finishes indexing the newly added title.
+    pub(crate) fn from_catalog_added(product: Product) -> Self {
+        let now = chrono::Utc::now().to_rfc3339();
+        Self {
+            finished: false,
+            marked_at_ms: None,
+            percent: 0.,
+            cover_url: product.cover_url(COVER_PX).map(str::to_owned),
+            large_cover_url: product.cover_url(LARGE_COVER_PX).map(str::to_owned),
+            downloadable: product.is_downloadable(),
+            podcast: is_podcast(&product),
+            has_episodes: product.has_episodes(),
+            asin: product.asin.to_string(),
+            parent_asin: None,
+            release_date: product.release_date,
+            added: Some(now),
+            title: product.title.unwrap_or_default(),
+            subtitle: product.subtitle,
+            authors: names(product.authors),
+            narrators: names(product.narrators),
+            series: product.series.into_iter().filter_map(series).collect(),
+            length_min: product.runtime_length_min.unwrap_or(0),
+        }
+    }
+
+    /// Converts a catalog podcast episode into a playable `LibraryBook`.
+    pub(crate) fn from_episode(
+        product: Product,
+        parent_asin: &str,
+        show_title: &str,
+        position_ms: Option<u64>,
+        marks: &HashMap<Asin, FinishedStatus>,
+    ) -> Self {
+        let mark = marks.get(&product.asin);
+        let length_min = product.runtime_length_min.unwrap_or(0);
+        let percent = match (position_ms, length_min) {
+            (Some(ms), mins) if mins > 0 => {
+                (ms as f64 / (mins as f64 * 60_000.0) * 100.0).clamp(0., 100.)
+            }
+            _ => 0.,
+        };
+        let authors = if !show_title.is_empty() {
+            vec![show_title.to_owned()]
+        } else {
+            names(product.authors.clone())
+        };
+        Self {
+            finished: mark.is_some_and(|mark| mark.is_marked_as_finished),
+            marked_at_ms: mark
+                .and_then(|mark| mark.event_timestamp.as_deref())
+                .and_then(time_ms),
+            percent,
+            cover_url: product.cover_url(COVER_PX).map(str::to_owned),
+            large_cover_url: product.cover_url(LARGE_COVER_PX).map(str::to_owned),
+            downloadable: product.is_downloadable(),
+            podcast: true,
+            has_episodes: false,
+            parent_asin: Some(parent_asin.to_owned()),
+            release_date: product.release_date,
+            asin: product.asin.to_string(),
+            added: None,
+            title: product.title.unwrap_or_default(),
+            subtitle: product.subtitle,
+            authors,
+            narrators: Vec::new(),
+            series: product.series.into_iter().filter_map(series).collect(),
+            length_min,
         }
     }
 }

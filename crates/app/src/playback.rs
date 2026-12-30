@@ -220,11 +220,21 @@ impl Shell {
             (active.player.duration() > 0.).then(|| (active.player.duration() * 1000.) as u64);
         let version = backend::register_save(&asin);
         // Progress everywhere follows this place straight away.
+        let mut persist_episode = false;
         if let Account::Ready(library) = &mut self.account {
-            if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+            let is_episode = library.episodes.contains_key(&asin);
+            if let Some(item) = library.find_mut(&asin) {
+                let had_progress = crate::books::book_progress(item).unwrap_or(0.) > 0.;
+                let had_runtime = item.product.runtime_length_min.unwrap_or(0) > 0;
                 crate::books::apply_position(item, millis, length);
+                if is_episode && (!had_progress || !had_runtime) {
+                    persist_episode = true;
+                }
             }
             library.mark_listened(&asin);
+        }
+        if persist_episode {
+            self.keep_episode(&asin, cx);
         }
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -438,6 +448,14 @@ impl Shell {
         start_at: Option<u64>,
         cx: &mut Context<Self>,
     ) {
+        // A podcast has nothing to play itself: show what it has.
+        if matches!(&self.account, Account::Ready(library)
+            if library.find(&asin).is_some_and(podcasts::has_episodes))
+        {
+            self.open_book(asin, cx);
+            return;
+        }
+        self.keep_episode(&asin, cx);
         self.completed = None;
         // A book whose audio failed opens again, from where it got to.
         let retry = self
@@ -499,7 +517,8 @@ impl Shell {
         if let Some(active) = &self.player {
             active.player.pause();
             let prev_asin = active.asin.clone();
-            let prev_pos = (active.player.position().max(0.) * 1000.) as u64;
+            let prev_pos = (active.player.is_ready() && !active.player.failed())
+                .then(|| (active.player.position().max(0.) * 1000.) as u64);
             self.finish_listening_span(None);
             self.sync_position(cx);
             if crate::abs::is_abs(&prev_asin) {
@@ -513,7 +532,7 @@ impl Shell {
         // downloaded book plays from this Mac, any other streams from Audible.
         let streaming = local.is_none();
         let item = match &self.account {
-            Account::Ready(library) => library.items.iter().find(|item| item.asin == asin),
+            Account::Ready(library) => library.find(&asin),
             _ => None,
         };
         let duration = item
@@ -1738,9 +1757,7 @@ impl Shell {
         let (language, marketplace) = match &self.account {
             Account::Ready(library) => (
                 library
-                    .items
-                    .iter()
-                    .find(|item| item.asin == active.asin)
+                    .find(&active.asin)
                     .and_then(|item| item.product.language.clone()),
                 library.marketplace.as_str(),
             ),

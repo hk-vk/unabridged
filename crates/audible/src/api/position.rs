@@ -12,18 +12,28 @@ use crate::models::{Asin, LastPositionsResponse, TitlePosition};
 /// limit is undocumented, so lookups are chunked conservatively.
 pub const ASINS_PER_REQUEST: usize = 25;
 
-/// Fetch the last position heard for each ASIN. Chunks run in parallel; if some
-/// chunks succeed and one fails, the partial results are still returned.
+/// Max concurrent batch lookups so large libraries or podcast checks don't burst.
+const MAX_CONCURRENT_CHUNKS: usize = 4;
+
+/// Fetch the last position heard for each ASIN. Chunks run with bounded
+/// concurrency; if some chunks succeed and one fails, partial results are returned.
 pub async fn get(http: &HttpClient, asins: &[Asin]) -> Result<Vec<TitlePosition>> {
     if asins.is_empty() {
         return Ok(Vec::new());
     }
-    let chunks = asins.chunks(ASINS_PER_REQUEST).map(|chunk| async move {
-        let list = chunk.iter().map(Asin::as_str).collect::<Vec<_>>().join(",");
-        http.get_json::<LastPositionsResponse>("/1.0/annotations/lastpositions", &[("asins", list)])
+    let all_chunks: Vec<&[Asin]> = asins.chunks(ASINS_PER_REQUEST).collect();
+    let mut results = Vec::with_capacity(all_chunks.len());
+    for batch in all_chunks.chunks(MAX_CONCURRENT_CHUNKS) {
+        let futs = batch.iter().map(|chunk| async move {
+            let list = chunk.iter().map(Asin::as_str).collect::<Vec<_>>().join(",");
+            http.get_json::<LastPositionsResponse>(
+                "/1.0/annotations/lastpositions",
+                &[("asins", list)],
+            )
             .await
-    });
-    let results = join_all(chunks).await;
+        });
+        results.extend(join_all(futs).await);
+    }
     let mut out = Vec::with_capacity(asins.len());
     let mut failure = None;
     let mut any = false;

@@ -1,6 +1,7 @@
 //! Feedback from Settings, sent to the website's `/api/feedback`, which files
 //! it in a private GitHub repository. No account is needed, and nothing sent
-//! is made public.
+//! is made public. The website answers with a code, which reads the developer's
+//! answers and writes back; `crate::conversations` keeps those.
 //!
 //! The app is open source, so it holds no secret: the website keeps the
 //! GitHub credentials and does its own checks. All this sends is what the
@@ -8,6 +9,7 @@
 //! is on, the details listed beside it. Even the user agent is a bare
 //! "Unabridged", so turning the details off really leaves them out.
 use anyhow::{Result, bail};
+use reqwest::StatusCode;
 
 /// Where feedback goes. The site's Worker answers it.
 const ENDPOINT: &str = "https://unabridged.cc/api/feedback";
@@ -110,13 +112,120 @@ fn body(message: &str, email: &str, details: &[(&'static str, String)]) -> serde
     })
 }
 
-/// Sends feedback; blocks, so run it off the main thread. The error is a
-/// sentence for the form.
-pub(crate) fn send(message: &str, email: &str, details: &[(&'static str, String)]) -> Result<()> {
+/// Sends feedback; blocks, so run it off the main thread. Gives the code of
+/// the conversation it starts, or nothing from a website too old to have them.
+/// The error is a sentence for the form.
+pub(crate) fn send(
+    message: &str,
+    email: &str,
+    details: &[(&'static str, String)],
+) -> Result<Option<String>> {
     if let Some(problem) = problem(message, email) {
         bail!(problem);
     }
-    let body = serde_json::to_vec(&body(message, email, details))?;
+    let answer = post("", &body(message, email, details), StatusCode::CREATED)?;
+    // It was filed, so an answer that can't be read is no reason to send it again.
+    Ok(serde_json::from_slice::<Filed>(&answer)
+        .ok()
+        .and_then(|filed| filed.code)
+        .filter(|code| !code.trim().is_empty()))
+}
+
+#[derive(serde::Deserialize)]
+struct Filed {
+    code: Option<String>,
+}
+
+/// What the developer wrote.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Answer {
+    pub(crate) id: u64,
+    /// Milliseconds since 1970; the website sends a date in words.
+    #[serde(deserialize_with = "moment")]
+    pub(crate) at: i64,
+    pub(crate) text: String,
+}
+
+/// Where the website says a conversation stands.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Standing {
+    Sent,
+    Replied,
+    Done,
+    /// No such conversation, or it was deleted.
+    Unknown,
+    /// Can't be told right now, or a word newer than this app.
+    #[serde(other)]
+    Unavailable,
+}
+
+/// What a check found out about one conversation.
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct Found {
+    pub(crate) code: String,
+    pub(crate) status: Standing,
+    #[serde(default)]
+    pub(crate) answers: Vec<Answer>,
+}
+
+/// Looks for answers; blocks, like [`send`].
+pub(crate) fn check(codes: &[String]) -> Result<Vec<Found>> {
+    #[derive(serde::Deserialize)]
+    struct Checked {
+        threads: Vec<Found>,
+    }
+    let answer = post(
+        "/check",
+        &serde_json::json!({ "codes": codes }),
+        StatusCode::OK,
+    )?;
+    Ok(serde_json::from_slice::<Checked>(&answer)?.threads)
+}
+
+/// Writes back in the conversation `code` opens; blocks, like [`send`]. Gives
+/// when it was sent, by the website's clock.
+pub(crate) fn write_back(code: &str, message: &str) -> Result<i64> {
+    if let Some(problem) = problem(message, "") {
+        bail!(problem);
+    }
+    let answer = post(
+        "/reply",
+        &serde_json::json!({ "code": code, "message": message.trim() }),
+        StatusCode::CREATED,
+    )?;
+    Ok(serde_json::from_slice::<serde_json::Value>(&answer)
+        .ok()
+        .and_then(|answer| parse_moment(answer["at"].as_str()?))
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis()))
+}
+
+fn parse_moment(text: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|at| at.timestamp_millis())
+}
+
+/// A moment as the website writes it, or as this app saved it.
+fn moment<'de, D: serde::Deserializer<'de>>(from: D) -> std::result::Result<i64, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Moment {
+        Saved(i64),
+        Sent(String),
+    }
+    match <Moment as serde::Deserialize>::deserialize(from)? {
+        Moment::Saved(at) => Ok(at),
+        Moment::Sent(text) => {
+            parse_moment(&text).ok_or_else(|| serde::de::Error::custom("not a date"))
+        }
+    }
+}
+
+/// Posts to the feedback address and `path` under it, and gives the answer when
+/// its status is `expected`.
+fn post(path: &str, body: &serde_json::Value, expected: StatusCode) -> Result<Vec<u8>> {
+    let body = serde_json::to_vec(body)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -129,7 +238,7 @@ pub(crate) fn send(message: &str, email: &str, details: &[(&'static str, String)
             .user_agent("Unabridged")
             .build()?;
         let response = match client
-            .post(endpoint())
+            .post(endpoint() + path)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .header("X-Unabridged-Client", "app")
             .body(body)
@@ -142,10 +251,15 @@ pub(crate) fn send(message: &str, email: &str, details: &[(&'static str, String)
             }
         };
         let status = response.status();
-        if status == reqwest::StatusCode::CREATED {
-            return Ok(());
+        if status != expected {
+            bail!(refusal(status.as_u16()));
         }
-        bail!(refusal(status.as_u16()))
+        // It was taken; losing the rest of the answer doesn't undo that.
+        Ok(response
+            .bytes()
+            .await
+            .map(|bytes| bytes.to_vec())
+            .unwrap_or_default())
     })
 }
 
@@ -153,6 +267,7 @@ pub(crate) fn send(message: &str, email: &str, details: &[(&'static str, String)
 /// are the app's own, never the site's, so nothing it answers is shown.
 fn refusal(status: u16) -> &'static str {
     match status {
+        404 => "This conversation is no longer available.",
         413 => "That’s longer than the 5,000 characters a message can be.",
         400 | 415 => "The website didn’t accept this message. Check the email, or try again later.",
         429 => "A lot of feedback has come in. Please try again later.",
@@ -178,12 +293,19 @@ mod tests {
             std::env::var("UNABRIDGED_FEEDBACK_URL").is_ok(),
             "set UNABRIDGED_FEEDBACK_URL to the local site"
         );
-        send(
+        let code = send(
             "Test from cargo test: the feedback form reaches the site.",
             "listener@example.com",
             &details(1.25, Some("downloaded")),
         )
         .unwrap();
+        // And the conversation it starts can be read and answered.
+        let code = code.expect("the site gives a code");
+        let codes = [code.clone(), "f".repeat(64)];
+        let found = check(&codes).unwrap();
+        assert_eq!(found[0].status, Standing::Sent);
+        assert_eq!(found[1].status, Standing::Unknown);
+        assert!(write_back(&code, "Test: writing back.").unwrap() > 0);
     }
 
     #[test]
@@ -202,6 +324,21 @@ mod tests {
         assert!(!looks_like_email("secur\u{202e}ity@example.com"));
         assert!(!looks_like_email("me\u{200b}@example.com"));
         assert!(!looks_like_email("аpple@example.com"));
+    }
+
+    #[test]
+    fn a_check_reads_what_the_website_answers() {
+        let read = |status: &str| {
+            serde_json::from_value::<Found>(serde_json::json!({
+                "code": "a", "status": status,
+                "answers": [{ "id": 7, "at": "2026-12-31T10:00:00Z", "text": "Fixed" }],
+            }))
+            .unwrap()
+        };
+        assert_eq!(read("replied").status, Standing::Replied);
+        assert_eq!(read("replied").answers[0].at, 1_798_711_200_000);
+        assert_eq!(read("unknown").status, Standing::Unknown);
+        assert_eq!(read("something newer").status, Standing::Unavailable);
     }
 
     #[test]

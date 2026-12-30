@@ -13,6 +13,7 @@ use tracing::{info, warn};
 use crate::api::catalog::{self, CatalogQuery};
 use crate::api::content::{self, ContentDrm, License};
 use crate::api::library::{self, LibraryQuery};
+use crate::api::podcast;
 use crate::api::position;
 use crate::api::stats::{self, ListeningEvent};
 use crate::auth::{self, LoginSession};
@@ -359,6 +360,17 @@ impl Audible {
     /// missing).
     pub async fn finished_statuses(&self) -> Result<Vec<crate::models::FinishedStatus>> {
         crate::api::finished::statuses(&self.http).await
+    }
+
+    /// Some of a podcast's episodes: the first in `order`, or the ones
+    /// `after` says.
+    pub async fn episodes(
+        &self,
+        podcast: &Asin,
+        order: podcast::EpisodeOrder,
+        after: Option<podcast::EpisodeCursor>,
+    ) -> Result<podcast::EpisodePage> {
+        podcast::episodes(&self.http, podcast, order, after).await
     }
 
     /// Mark a title finished or unfinished on Audible.

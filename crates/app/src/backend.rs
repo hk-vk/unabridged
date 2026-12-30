@@ -1,5 +1,6 @@
 //! Account and library operations, run away from GPUI's main thread.
 
+pub use audible::api::podcast::{EpisodeCursor, EpisodeOrder};
 use audible::{
     Audible, AudibleClient, auth::LoginSession, credentials::CredentialStore, models::LibraryItem,
 };
@@ -188,6 +189,11 @@ fn store() -> anyhow::Result<Arc<dyn CredentialStore>> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Library {
     pub items: Vec<LibraryItem>,
+    /// Podcast episodes known here: the ones on the page last opened, and any
+    /// played, downloaded or marked before. The library lists only their
+    /// podcasts, which `parent_asin` names.
+    #[serde(skip)]
+    pub episodes: std::collections::HashMap<audible::Asin, LibraryItem>,
     pub marketplace: String,
     pub account_key: String,
     #[serde(skip)]
@@ -208,34 +214,66 @@ const OWN_FILES_KEY: &str = "000000000000000000000000000000000000000000000000000
 pub fn own_files() -> Library {
     let mut library = Library {
         items: crate::local::library_items(),
+        episodes: Default::default(),
         marketplace: String::new(),
         account_key: OWN_FILES_KEY.into(),
         offline: false,
         listened: Default::default(),
     };
-    crate::abs::merge(&mut library.items, &mut library.listened);
+    crate::abs::merge(&mut library);
     apply_local_positions(&mut library);
     library
 }
 
 impl Library {
+    /// A book, or an episode known here.
+    pub fn find(&self, asin: &audible::Asin) -> Option<&LibraryItem> {
+        let book = self.items.iter().find(|item| &item.asin == asin);
+        book.or_else(|| self.episodes.get(asin))
+    }
+
+    pub fn find_mut(&mut self, asin: &audible::Asin) -> Option<&mut LibraryItem> {
+        let book = self.items.iter_mut().find(|item| &item.asin == asin);
+        book.or_else(|| self.episodes.get_mut(asin))
+    }
+
     /// Whether this is [`own_files`], with no Audible account behind it.
     pub fn is_own_files(&self) -> bool {
         self.account_key == OWN_FILES_KEY
     }
 
-    /// Books in progress, most recently listened to first; books with no
-    /// known time keep the library's order after them.
+    /// Books and podcast episodes in progress, most recently listened to first;
+    /// items with no known time keep their order after them. At most one
+    /// (the most recently listened) episode is shown per podcast show.
     pub fn in_progress(&self) -> Vec<&LibraryItem> {
+        let mut seen = std::collections::HashSet::new();
+        let mut episodes: Vec<_> = self.episodes.values().collect();
+        // Give episodes (stored in a HashMap) a deterministic order before stable listen-time sort.
+        episodes.sort_by(|a, b| {
+            b.product
+                .release_date
+                .cmp(&a.product.release_date)
+                .then_with(|| a.asin.as_str().cmp(b.asin.as_str()))
+        });
         let mut items: Vec<_> = self
             .items
             .iter()
+            .chain(episodes)
             .filter(|item| {
-                crate::books::book_progress(item).unwrap_or(0.) > 0.
+                !crate::podcasts::has_episodes(item)
+                    && crate::books::book_progress(item).unwrap_or(0.) > 0.
                     && !crate::books::book_finished(item)
+                    && seen.insert(item.asin.as_str())
             })
             .collect();
         self.sort_by_listened(&mut items);
+        let mut seen_shows = std::collections::HashSet::new();
+        items.retain(|item| match item.parent_asin.as_deref() {
+            Some(parent) if !parent.is_empty() && self.episodes.contains_key(&item.asin) => {
+                seen_shows.insert(parent)
+            }
+            _ => true,
+        });
         items
     }
 
@@ -319,7 +357,10 @@ fn adopt_own_records(accounts: &std::path::Path) {
     }
 }
 
-fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyhow::Result<()> {
+pub(crate) fn write_json(
+    path: &std::path::Path,
+    value: &impl serde::Serialize,
+) -> anyhow::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("Invalid cache path"))?;
@@ -333,21 +374,87 @@ fn write_json(path: &std::path::Path, value: &impl serde::Serialize) -> anyhow::
 /// Held while an account's saved library changes.
 static LIBRARY_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Puts a mark Audible saved into the saved library, which opening the app
-/// offline shows until the next refresh.
+/// Puts a mark Audible saved into the saved library (or kept episodes),
+/// which opening the app offline shows until the next refresh.
 fn keep_finished(key: &str, asin: &str, finished: bool) -> anyhow::Result<()> {
-    let _file = LIBRARY_FILE.lock();
-    let path = account_directory(key)?.join("library.json");
-    let mut library = serde_json::from_slice::<Library>(&std::fs::read(&path)?)?;
-    if let Some(item) = library
-        .items
-        .iter_mut()
-        .find(|item| item.asin.as_ref() == asin)
     {
+        let _file = LIBRARY_FILE.lock();
+        let path = account_directory(key)?.join("library.json");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(mut library) = serde_json::from_slice::<Library>(&bytes)
+            && let Some(item) = library
+                .items
+                .iter_mut()
+                .find(|item| item.asin.as_ref() == asin)
+        {
+            crate::books::set_book_finished(item, finished);
+            write_json(&path, &library)?;
+        }
+    }
+    let _episodes_file = EPISODES_FILE.lock();
+    let mut kept = kept_episodes(key);
+    if let Some(item) = kept.iter_mut().find(|item| item.asin.as_ref() == asin) {
         crate::books::set_book_finished(item, finished);
-        write_json(&path, &library)?;
+        let _ = write_json(&episodes_path(key)?, &kept);
     }
     Ok(())
+}
+
+/// Outcome of adding an Included/Free catalog title straight to the library.
+pub enum AddToLibrary {
+    Added(Box<LibraryItem>),
+    /// The PUT succeeded on Audible, but the item wasn't indexed/fetchable yet.
+    AddedPending,
+    Ineligible,
+}
+
+/// Adds a Free Tier or Plus catalog item directly to the Audible library,
+/// returning the new `LibraryItem` right away (retrying once on eventual
+/// consistency, or synthesizing from the catalog entry).
+pub fn add_to_library(asin: &audible::Asin) -> anyhow::Result<AddToLibrary> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = signed_in("Sign in to add titles to your library")?;
+    match rt.block_on(client.add_to_library(asin)) {
+        Ok(()) => {}
+        Err(audible::Error::Unauthorized { status: 403, .. })
+        | Err(audible::Error::NotFound { .. })
+        | Err(audible::Error::Api {
+            status: 400..=407 | 409..=499,
+            ..
+        }) => return Ok(AddToLibrary::Ineligible),
+        Err(error) => return Err(error.into()),
+    }
+    let item = match rt.block_on(client.library_item(asin)) {
+        Ok(item) => Some(item),
+        Err(_) => {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            match rt.block_on(client.library_item(asin)) {
+                Ok(item) => Some(item),
+                Err(_) => rt
+                    .block_on(client.catalog_product(asin))
+                    .ok()
+                    .map(|product| LibraryItem {
+                        product,
+                        purchase_date: Some(chrono::Utc::now().to_rfc3339()),
+                        library_status: None,
+                        percent_complete: Some(0.0),
+                        is_finished: Some(false),
+                        listening_status: None,
+                        status: Some("Active".into()),
+                        origin_type: None,
+                        parent_asin: None,
+                        pdf_url: None,
+                    }),
+            }
+        }
+    };
+    Ok(match item {
+        Some(item) => AddToLibrary::Added(Box::new(item)),
+        None => AddToLibrary::AddedPending,
+    })
 }
 
 fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Result<Library> {
@@ -360,25 +467,74 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
         Ok(items) => {
             let mut library = Library {
                 items,
+                episodes: Default::default(),
                 marketplace,
                 account_key,
                 offline: false,
                 listened: Default::default(),
             };
             library.listened = audible_listened(rt, client, &library.items);
-            apply_audible_finished(rt, client, &mut library.items);
+            let finished_marks = fetch_finished_marks(rt, client);
+            apply_finished_marks(&mut library.items, &finished_marks);
             // Before they are sent below: a mark Audible takes is no longer
             // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
+            remember_account(&library.account_key);
+            let mut kept = kept_episodes(&library.account_key);
+            discover_in_progress_audible_episodes(
+                rt,
+                client,
+                &library.items,
+                &finished_marks,
+                &mut kept,
+                &mut library.listened,
+            );
+            apply_finished_marks(&mut kept, &finished_marks);
+            // Write library.json after podcast discovery so episode `listened`
+            // timestamps are persisted for instant cold-start ordering, merging
+            // any newer timestamps written concurrently during refresh.
             {
                 let _file = LIBRARY_FILE.lock();
+                if let Ok(bytes) = std::fs::read(&cache)
+                    && let Ok(on_disk) = serde_json::from_slice::<Library>(&bytes)
+                {
+                    for (asin, ts) in on_disk.listened {
+                        let entry = library.listened.entry(asin).or_default();
+                        *entry = (*entry).max(ts);
+                    }
+                }
                 let _ = write_json(&cache, &library);
             }
-            remember_account(&library.account_key);
-            send_pending_positions(rt, client, &library.account_key, &library.items);
+            if !kept.is_empty() {
+                let _ep_file = EPISODES_FILE.lock();
+                // Merge with any concurrent keep_episodes/keep_finished writes made during refresh.
+                let mut on_disk = kept_episodes(&library.account_key);
+                for ep in &kept {
+                    if let Some(slot) = on_disk.iter_mut().find(|k| k.asin == ep.asin) {
+                        let mut merged = ep.clone();
+                        if merged.product.runtime_length_min.unwrap_or(0) == 0
+                            && slot.product.runtime_length_min.unwrap_or(0) > 0
+                        {
+                            merged.product.runtime_length_min = slot.product.runtime_length_min;
+                        }
+                        *slot = merged;
+                    } else {
+                        on_disk.push(ep.clone());
+                    }
+                }
+                if let Ok(path) = episodes_path(&library.account_key) {
+                    let _ = write_json(&path, &on_disk);
+                }
+                kept = on_disk;
+            }
+            let started = library.items.iter().cloned().chain(kept.iter().cloned());
+            send_pending_positions(rt, client, &library.account_key, started);
             let _ = crate::abs::refresh();
             crate::local::merge(&mut library.items);
-            crate::abs::merge(&mut library.items, &mut library.listened);
+            crate::abs::merge(&mut library);
+            library
+                .episodes
+                .extend(kept.into_iter().map(|item| (item.asin.clone(), item)));
             apply_local_positions(&mut library);
             apply_pending_finished(&mut library);
             send_pending_finished_in_background(&library.account_key);
@@ -392,7 +548,8 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             {
                 library.offline = true;
                 crate::local::merge(&mut library.items);
-                crate::abs::merge(&mut library.items, &mut library.listened);
+                crate::abs::merge(&mut library);
+                add_kept_episodes(&mut library);
                 apply_local_positions(&mut library);
                 apply_pending_finished(&mut library);
                 return Ok(library);
@@ -405,18 +562,24 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
 /// Audible's "Mark as finished" list is the record of what the listener
 /// marked, on any device; the library's own flags can lag behind it. Titles
 /// never marked keep the library's flags. Unreachable: the flags stand.
-fn apply_audible_finished(
+fn fetch_finished_marks(
     rt: &tokio::runtime::Runtime,
     client: &Audible,
-    items: &mut [LibraryItem],
-) {
-    let Ok(statuses) = rt.block_on(client.finished_statuses()) else {
-        return;
-    };
-    let marks: std::collections::HashMap<_, _> = statuses
+) -> std::collections::HashMap<audible::Asin, bool> {
+    rt.block_on(client.finished_statuses())
+        .unwrap_or_default()
         .into_iter()
         .map(|status| (status.asin, status.is_marked_as_finished))
-        .collect();
+        .collect()
+}
+
+fn apply_finished_marks(
+    items: &mut [LibraryItem],
+    marks: &std::collections::HashMap<audible::Asin, bool>,
+) {
+    if marks.is_empty() {
+        return;
+    }
     for item in items {
         if let Some(finished) = marks.get(&item.asin) {
             crate::books::set_book_finished(item, *finished);
@@ -458,7 +621,11 @@ fn update_pending_finished(
 /// A mark still waiting to reach Audible shows as made.
 fn apply_pending_finished(library: &mut Library) {
     let pending = pending_finished(&library.account_key);
-    for item in &mut library.items {
+    for item in library
+        .items
+        .iter_mut()
+        .chain(library.episodes.values_mut())
+    {
         if let Some(finished) = pending.get(item.asin.as_ref()) {
             crate::books::set_book_finished(item, *finished);
         }
@@ -763,6 +930,158 @@ fn audible_listened(
         .collect()
 }
 
+/// Throttle cross-device podcast show scans so 60-second library refreshes stay fast.
+static LAST_PODCAST_DISCOVERY: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+const PODCAST_DISCOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const DISCOVERY_EPISODES_PER_SHOW: usize = 20;
+
+/// Checks already-kept episodes and (throttled) the newest episodes of owned
+/// Audible podcast shows for episodes started on other devices.
+fn discover_in_progress_audible_episodes(
+    rt: &tokio::runtime::Runtime,
+    client: &Audible,
+    items: &[LibraryItem],
+    finished_marks: &std::collections::HashMap<audible::Asin, bool>,
+    kept: &mut Vec<LibraryItem>,
+    listened: &mut std::collections::HashMap<String, i64>,
+) {
+    // Refresh positions on already-kept unfinished episodes.
+    let kept_asins: Vec<_> = kept
+        .iter()
+        .filter(|e| !crate::books::book_finished(e) && finished_marks.get(&e.asin) != Some(&true))
+        .map(|e| e.asin.clone())
+        .collect();
+    if !kept_asins.is_empty()
+        && let Ok(places) = rt.block_on(client.last_positions(&kept_asins))
+    {
+        for place in places {
+            if let Some(ts) = place
+                .last_position_heard
+                .last_updated
+                .as_deref()
+                .and_then(parse_audible_time)
+            {
+                let entry = listened.entry(place.asin.to_string()).or_default();
+                *entry = (*entry).max(ts);
+            }
+            if let Some(millis) = place.last_position_heard.position()
+                && let Some(item) = kept.iter_mut().find(|item| item.asin == place.asin)
+            {
+                crate::books::apply_position(item, millis, None);
+            }
+        }
+    }
+    let shows: Vec<_> = items
+        .iter()
+        .filter(|item| crate::podcasts::has_episodes(item))
+        .take(10)
+        .collect();
+    if shows.is_empty() {
+        return;
+    }
+    {
+        let mut last = LAST_PODCAST_DISCOVERY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < PODCAST_DISCOVERY_INTERVAL) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    // Fetch show pages with bounded concurrency (4 at a time).
+    let pages: Vec<_> = rt.block_on(async {
+        let mut out = Vec::with_capacity(shows.len());
+        for batch in shows.chunks(4) {
+            let mut handles = Vec::with_capacity(batch.len());
+            for &show in batch {
+                let c = client.clone();
+                let asin = show.asin.clone();
+                handles.push(tokio::spawn(async move {
+                    c.episodes(&asin, EpisodeOrder::NewestFirst, None)
+                        .await
+                        .ok()
+                }));
+            }
+            for (&show, handle) in batch.iter().zip(handles) {
+                if let Ok(Some(page)) = handle.await {
+                    out.push((
+                        show,
+                        page.episodes
+                            .into_iter()
+                            .take(DISCOVERY_EPISODES_PER_SHOW)
+                            .collect::<Vec<_>>(),
+                    ));
+                }
+            }
+        }
+        out
+    });
+    let mut candidates: Vec<LibraryItem> = Vec::new();
+    for (show, products) in pages {
+        let show_title = show.title.as_deref().filter(|t| !t.trim().is_empty());
+        let contributor = show_title.map(|name| audible::models::Contributor {
+            asin: Some(show.asin.to_string()),
+            name: name.to_owned(),
+        });
+        for product in products {
+            if kept.iter().any(|k| k.asin == product.asin)
+                || finished_marks.get(&product.asin) == Some(&true)
+            {
+                continue;
+            }
+            let authors = match &contributor {
+                Some(c) => vec![c.clone()],
+                None => product.authors,
+            };
+            candidates.push(LibraryItem {
+                product: audible::models::Product {
+                    authors,
+                    narrators: Vec::new(),
+                    ..product
+                },
+                purchase_date: None,
+                library_status: None,
+                percent_complete: None,
+                is_finished: None,
+                listening_status: None,
+                status: None,
+                origin_type: None,
+                parent_asin: Some(show.asin.to_string()),
+                pdf_url: None,
+            });
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let asins: Vec<_> = candidates.iter().map(|c| c.asin.clone()).collect();
+    let Ok(places) = rt.block_on(client.last_positions(&asins)) else {
+        return;
+    };
+    for place in places {
+        let Some(millis) = place.last_position_heard.position().filter(|&ms| ms > 0) else {
+            continue;
+        };
+        if let Some(pos) = candidates.iter().position(|c| c.asin == place.asin) {
+            let mut ep = candidates.swap_remove(pos);
+            crate::books::apply_position(&mut ep, millis, None);
+            if !crate::books::book_finished(&ep) {
+                if let Some(ts) = place
+                    .last_position_heard
+                    .last_updated
+                    .as_deref()
+                    .and_then(parse_audible_time)
+                {
+                    let entry = listened.entry(ep.asin.to_string()).or_default();
+                    *entry = (*entry).max(ts);
+                }
+                kept.push(ep);
+            }
+        }
+    }
+}
+
 /// Audible's `last_updated`: RFC 3339, or `2024-01-01 12:34:56.789` in UTC.
 fn parse_audible_time(text: &str) -> Option<i64> {
     if let Ok(time) = chrono::DateTime::parse_from_rfc3339(text) {
@@ -784,28 +1103,245 @@ fn apply_local_positions(library: &mut Library) {
             adopt_own_records(&support.join("Accounts"));
         }
     });
-    for item in &mut library.items {
-        let Some(saved) = local_position(&library.account_key, &item.asin) else {
-            continue;
-        };
-        // The place's file is rewritten each time listening saves it, so its
-        // time is when the book was last listened to on this Mac.
-        if let Some(saved_at) = position_path(&library.account_key, &item.asin)
-            .ok()
-            .and_then(|path| std::fs::metadata(path).ok()?.modified().ok())
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        {
-            let saved_at = saved_at.as_secs() as i64;
+    for item in library
+        .items
+        .iter_mut()
+        .chain(library.episodes.values_mut())
+    {
+        if let Some(saved_at) = apply_local_position(&library.account_key, item) {
             let listened = library.listened.entry(item.asin.to_string()).or_default();
             *listened = (*listened).max(saved_at);
         }
-        let audible = crate::books::book_progress(item).unwrap_or(0.);
-        let mut local = item.clone();
-        crate::books::apply_position(&mut local, saved.millis, None);
-        if saved.pending || crate::books::book_progress(&local).unwrap_or(0.) > audible {
-            *item = local;
+    }
+}
+
+/// [`apply_local_positions`] for one book. Returns when it was last listened
+/// to on this Mac, in Unix seconds.
+fn apply_local_position(key: &str, item: &mut LibraryItem) -> Option<i64> {
+    let saved = local_position(key, &item.asin)?;
+    let audible = crate::books::book_progress(item).unwrap_or(0.);
+    let mut local = item.clone();
+    crate::books::apply_position(&mut local, saved.millis, None);
+    if saved.pending || crate::books::book_progress(&local).unwrap_or(0.) > audible {
+        *item = local;
+    }
+    // The place's file is rewritten each time listening saves it, so its
+    // time is when the book was last listened to on this Mac.
+    let modified = std::fs::metadata(position_path(key, &item.asin).ok()?)
+        .ok()?
+        .modified()
+        .ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(since.as_secs() as i64)
+}
+
+/// Held while an account's saved episodes change.
+static EPISODES_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn episodes_path(key: &str) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(key)?.join("episodes.json"))
+}
+
+/// The Audible episodes played, downloaded or marked on this Mac. Audible's
+/// library doesn't list them, so this is what knows a download's name.
+fn kept_episodes(key: &str) -> Vec<LibraryItem> {
+    episodes_path(key)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn add_kept_episodes(library: &mut Library) {
+    let kept = kept_episodes(&library.account_key);
+    library
+        .episodes
+        .extend(kept.into_iter().map(|item| (item.asin.clone(), item)));
+}
+
+/// Remembers Audible episodes and any known `listened` timestamps for the next
+/// cold launch so recently listened podcasts appear immediately before refresh.
+/// Audiobookshelf's episodes are saved with the server's books.
+pub fn keep_episodes(
+    key: &str,
+    episodes: Vec<LibraryItem>,
+    listened: Vec<(String, i64)>,
+) -> anyhow::Result<()> {
+    let episodes: Vec<_> = episodes
+        .into_iter()
+        .filter(|ep| !crate::abs::is_abs(&ep.asin))
+        .collect();
+    if !episodes.is_empty() {
+        let _file = EPISODES_FILE.lock();
+        let mut kept = kept_episodes(key);
+        for episode in episodes {
+            kept.retain(|item| item.asin != episode.asin);
+            kept.push(episode);
+        }
+        write_json(&episodes_path(key)?, &kept)?;
+    }
+    let listened: Vec<_> = listened
+        .into_iter()
+        .filter(|(asin, ts)| {
+            *ts > 0 && !audible::Asin::new(asin).is_ok_and(|id| crate::abs::is_abs(&id))
+        })
+        .collect();
+    if !listened.is_empty() {
+        let _file = LIBRARY_FILE.lock();
+        let path = account_directory(key)?.join("library.json");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(mut library) = serde_json::from_slice::<Library>(&bytes)
+        {
+            let mut changed = false;
+            for (asin, ts) in listened {
+                let entry = library.listened.entry(asin).or_default();
+                if ts > *entry {
+                    *entry = ts;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = write_json(&path, &library);
+            }
         }
     }
+    Ok(())
+}
+
+/// Some of a podcast's episodes, with how far the listener is in each.
+pub struct Episodes {
+    pub items: Vec<LibraryItem>,
+    /// How many the podcast has.
+    pub total: usize,
+    pub next: Option<EpisodeCursor>,
+    /// Unix seconds when each episode was last listened to, when known.
+    pub listened: std::collections::HashMap<String, i64>,
+}
+
+/// A podcast's episodes: the first in `order`, or the ones `after` says.
+pub fn episodes(
+    key: &str,
+    podcast: &LibraryItem,
+    order: EpisodeOrder,
+    after: Option<EpisodeCursor>,
+) -> anyhow::Result<Episodes> {
+    let mut found = if crate::abs::is_abs(&podcast.asin) {
+        let (mut items, listened) = crate::abs::episodes(&podcast.asin)?;
+        if order == EpisodeOrder::OldestFirst {
+            items.reverse();
+        }
+        Episodes {
+            total: items.len(),
+            items,
+            next: None,
+            listened,
+        }
+    } else {
+        audible_episodes(podcast, order, after)?
+    };
+    let pending = pending_finished(key);
+    for item in &mut found.items {
+        if let Some(saved_at) = apply_local_position(key, item) {
+            let entry = found.listened.entry(item.asin.to_string()).or_default();
+            *entry = (*entry).max(saved_at);
+        }
+        if let Some(finished) = pending.get(item.asin.as_ref()) {
+            crate::books::set_book_finished(item, *finished);
+        }
+    }
+    Ok(found)
+}
+
+fn audible_episodes(
+    podcast: &LibraryItem,
+    order: EpisodeOrder,
+    after: Option<EpisodeCursor>,
+) -> anyhow::Result<Episodes> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _guard = rt.enter();
+    let client = signed_in("Sign in to see this podcast’s episodes")?;
+    let page = rt.block_on(client.episodes(&podcast.asin, order, after))?;
+    let show_title = podcast.title.as_deref().filter(|t| !t.trim().is_empty());
+    let show = show_title.map(|name| audible::models::Contributor {
+        asin: Some(podcast.asin.to_string()),
+        name: name.to_owned(),
+    });
+    let mut items: Vec<_> = page
+        .episodes
+        .into_iter()
+        .map(|product| {
+            let authors = match &show {
+                Some(show) => vec![show.clone()],
+                None => product.authors,
+            };
+            LibraryItem {
+                product: audible::models::Product {
+                    authors,
+                    narrators: Vec::new(),
+                    ..product
+                },
+                purchase_date: None,
+                library_status: None,
+                percent_complete: None,
+                is_finished: None,
+                listening_status: None,
+                status: None,
+                origin_type: None,
+                parent_asin: Some(podcast.asin.to_string()),
+                pdf_url: None,
+            }
+        })
+        .collect();
+    let asins: Vec<_> = items.iter().map(|item| item.asin.clone()).collect();
+    let (places, statuses) = rt.block_on(async {
+        tokio::join!(
+            async {
+                if asins.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    client.last_positions(&asins).await
+                }
+            },
+            client.finished_statuses(),
+        )
+    });
+    let mut listened = std::collections::HashMap::new();
+    if let Ok(places) = places {
+        for place in places {
+            if let Some(ts) = place
+                .last_position_heard
+                .last_updated
+                .as_deref()
+                .and_then(parse_audible_time)
+            {
+                listened.insert(place.asin.to_string(), ts);
+            }
+            if let Some(millis) = place.last_position_heard.position()
+                && let Some(item) = items.iter_mut().find(|item| item.asin == place.asin)
+            {
+                crate::books::apply_position(item, millis, None);
+            }
+        }
+    }
+    if let Ok(statuses) = statuses {
+        let marks: std::collections::HashMap<_, _> = statuses
+            .into_iter()
+            .map(|status| (status.asin, status.is_marked_as_finished))
+            .collect();
+        for item in &mut items {
+            if let Some(finished) = marks.get(&item.asin) {
+                crate::books::set_book_finished(item, *finished);
+            }
+        }
+    }
+    Ok(Episodes {
+        items,
+        total: page.total as usize,
+        next: page.next,
+        listened,
+    })
 }
 
 /// Where the signed-in account's key is kept, so launch can show its saved
@@ -846,7 +1382,8 @@ pub fn cached() -> Option<Library> {
         return crate::abs::is_connected().then(own_files);
     }
     crate::local::merge(&mut library.items);
-    crate::abs::merge(&mut library.items, &mut library.listened);
+    crate::abs::merge(&mut library);
+    add_kept_episodes(&mut library);
     apply_local_positions(&mut library);
     apply_pending_finished(&mut library);
     Some(library)
@@ -1399,10 +1936,9 @@ fn send_pending_positions(
     rt: &tokio::runtime::Runtime,
     client: &Audible,
     key: &str,
-    items: &[LibraryItem],
+    items: impl Iterator<Item = LibraryItem>,
 ) {
     let asins: Vec<_> = items
-        .iter()
         .map(|item| item.asin.clone())
         .filter(|asin| local_position(key, asin).is_some_and(|place| place.pending))
         .collect();
@@ -2282,6 +2818,7 @@ mod tests {
             account_key: String::new(),
             offline: false,
             listened: [("B000000004".into(), 100), ("B000000002".into(), 50)].into(),
+            episodes: Default::default(),
         };
         let order = |library: &Library| {
             library
@@ -2297,6 +2834,83 @@ mod tests {
         );
         library.mark_listened(&audible::Asin::new("B000000005").unwrap());
         assert_eq!(order(&library)[0], "B000000005");
+    }
+
+    #[test]
+    fn kept_episodes_and_listened_timestamps_survive_cold_start() {
+        let key = "e4".repeat(32);
+        let dir = account_directory(&key).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut initial = Library {
+            items: vec![book("B000000001", 40.)],
+            episodes: Default::default(),
+            marketplace: "US".into(),
+            account_key: key.clone(),
+            offline: false,
+            listened: [("B000000001".into(), 100)].into(),
+        };
+        write_json(&dir.join("library.json"), &initial).unwrap();
+
+        let mut episode = book("B000000099", 25.);
+        episode.parent_asin = Some("B000000010".into());
+        keep_episodes(&key, vec![episode], vec![("B000000099".into(), 500)]).unwrap();
+
+        let bytes = std::fs::read(dir.join("library.json")).unwrap();
+        initial = serde_json::from_slice(&bytes).unwrap();
+        add_kept_episodes(&mut initial);
+        let order: Vec<_> = initial
+            .in_progress()
+            .into_iter()
+            .map(|item| item.asin.to_string())
+            .collect();
+        assert_eq!(order, ["B000000099", "B000000001"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_position_backfills_missing_runtime_for_short_episodes() {
+        let mut episode = book("B000000098", 0.);
+        episode.product.runtime_length_min = None;
+        episode.percent_complete = None;
+        episode.listening_status = None;
+        crate::books::apply_position(&mut episode, 45_000, Some(90_000));
+        assert!(crate::books::book_progress(&episode).unwrap_or(0.) > 49.);
+        assert_eq!(episode.product.runtime_length_min, Some(1));
+    }
+
+    #[test]
+    fn in_progress_keeps_only_latest_episode_per_podcast() {
+        let mut ep1 = book("B000000011", 30.);
+        ep1.parent_asin = Some("B000000010".into());
+        let mut ep2 = book("B000000012", 15.);
+        ep2.parent_asin = Some("B000000010".into());
+        let mut other_show_ep = book("B000000021", 50.);
+        other_show_ep.parent_asin = Some("B000000020".into());
+        let library = Library {
+            items: vec![book("B000000001", 40.)],
+            episodes: [
+                (ep1.asin.clone(), ep1),
+                (ep2.asin.clone(), ep2),
+                (other_show_ep.asin.clone(), other_show_ep),
+            ]
+            .into(),
+            marketplace: String::new(),
+            account_key: String::new(),
+            offline: false,
+            listened: [
+                ("B000000012".into(), 300),
+                ("B000000001".into(), 200),
+                ("B000000011".into(), 100),
+                ("B000000021".into(), 50),
+            ]
+            .into(),
+        };
+        let order: Vec<_> = library
+            .in_progress()
+            .into_iter()
+            .map(|item| item.asin.to_string())
+            .collect();
+        assert_eq!(order, ["B000000012", "B000000001", "B000000021"]);
     }
 
     fn refusal(status: u16) -> audible::Error {
@@ -2357,6 +2971,7 @@ mod tests {
             account_key: key.clone(),
             offline: false,
             listened: Default::default(),
+            episodes: Default::default(),
         };
         write_json(&path, &library).unwrap();
         let saved = || {

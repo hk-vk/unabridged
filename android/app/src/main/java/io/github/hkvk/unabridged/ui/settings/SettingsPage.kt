@@ -24,12 +24,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +68,7 @@ import io.github.hkvk.unabridged.ui.pages.PageEdges
 import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.signOut
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -103,7 +106,25 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
         SettingsScreen.WhatsNew -> WhatsNewPage(app.assets, motion::back, { motion.open(SettingsScreen.Feedback) }, inside)
         SettingsScreen.Feedback -> {
             val speed by app.settings.speed.collectAsStateWithLifecycle()
-            FeedbackPage(speed, motion::back, inside)
+            FeedbackPage(speed, app.conversations::send, motion::back, inside)
+        }
+        SettingsScreen.YourFeedback -> {
+            val all by app.conversations.all.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) { app.conversations.check(30.seconds) }
+            YourFeedbackPage(all, motion::back, {
+                motion.open(SettingsScreen.Conversation, it.code)
+            }, inside)
+        }
+        SettingsScreen.Conversation -> {
+            val all by app.conversations.all.collectAsStateWithLifecycle()
+            val code = layer.conversationCode.orEmpty()
+            val one = all.find { it.code == code }
+            // Also as answers arrive while it is being read (never while sliding out).
+            LaunchedEffect(one?.answers, layer.isOpen) {
+                if (layer.isOpen) one?.let { app.conversations.open(it.code) }
+            }
+            if (one == null) LaunchedEffect(code) { if (layer.isOpen) motion.back() }
+            else key(code) { ConversationPage(one, motion::back, { app.conversations.writeBack(one.code, it) }, inside) }
         }
         SettingsScreen.Licences -> Licences(app.assets, motion, inside)
     }
@@ -237,6 +258,7 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item { DiscordSettings(app.discord) { sheet.show(Sheet.Discord) } }
         item {
             val hasNews by app.settings.hasNews.collectAsStateWithLifecycle()
+            val conversations by app.conversations.all.collectAsStateWithLifecycle()
             AboutGroup(
                 BuildConfig.VERSION_NAME,
                 hasNews,
@@ -250,6 +272,9 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 onLicences = { motion.open(SettingsScreen.Licences) },
                 update = update,
                 onUpdate = triggerUpdate,
+                conversations = conversations.size,
+                unread = conversations.count { it.unread },
+                onConversations = { motion.open(SettingsScreen.YourFeedback) },
             )
         }
         item { Colophon(BuildConfig.VERSION_NAME) }
@@ -274,7 +299,8 @@ private fun Colophon(version: String) = Column(
 @Composable
 private fun rememberDownloadedBooks(app: UnabridgedApp): List<DownloadedBook> {
     val shelf by app.shelf.collectAsStateWithLifecycle()
-    return remember(shelf) { downloadedBooks(shelf?.books.orEmpty()) }
+    val episodes by app.episodes.collectAsStateWithLifecycle()
+    return remember(shelf, episodes) { downloadedBooks(shelf?.books.orEmpty() + episodes.values) }
 }
 
 /** Looks again on return, as the phone's settings may have changed. */

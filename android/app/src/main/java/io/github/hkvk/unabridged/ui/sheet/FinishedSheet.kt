@@ -37,6 +37,7 @@ fun FinishedSheet(
     colors: SheetColors,
     onPlay: (Listing) -> Unit,
     onLibrary: () -> Unit,
+    upNextHeading: String = "Up next from your library",
 ) = SheetHost(state, "Finished", colors) {
     val quiet = colors.text.copy(alpha = 0.76f)
     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -51,7 +52,7 @@ fun FinishedSheet(
         ActionRow(R.drawable.ic_headphones, "Listen again", GETTING_READY.takeIf { opening == book.id }, colors) { onPlay(book) }
         ActionRow(R.drawable.ic_library, "Back to library", null, colors, onLibrary)
         if (next.isEmpty()) return@Column
-        Text("Up next from your library", Type.section, Modifier.padding(start = 12.dp, top = 18.dp, bottom = 6.dp).semantics { heading() }, colors.text)
+        Text(upNextHeading, Type.section, Modifier.padding(start = 12.dp, top = 18.dp, bottom = 6.dp).semantics { heading() }, colors.text)
         next.forEach { NextBook(it, speed, opening == it.id, colors) { onPlay(it) } }
     }
 }

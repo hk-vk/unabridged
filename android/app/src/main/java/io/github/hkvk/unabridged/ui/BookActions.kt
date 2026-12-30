@@ -50,12 +50,18 @@ class BookActions(
     /** Asks to show notifications if Android needs that, so a download's progress is seen. */
     private val askToNotify: () -> Unit,
 ) {
-    /** The id of the book Audible is being asked for, which takes a few seconds. */
+    /** The id of the book Audible/ABS is being asked for, which takes a few seconds. */
     var opening by mutableStateOf<String?>(null)
         private set
+    private var playRequestId = 0
 
-    /** Opens the book's own page. */
-    fun open(listing: Listing) = stage.bookPage.open(listing.id)
+    /** Opens the book's own page, or the parent podcast page for an episode. */
+    fun open(listing: Listing) {
+        val parentId = listing.parentId?.takeIf { id ->
+            app.shelf.value?.books?.any { it.id == id && it.hasEpisodes } == true
+        }
+        stage.bookPage.open(parentId ?: listing.id)
+    }
 
     /** Opens the page of a book from the store, which is the listener's own page of it if they have it. */
     fun open(book: BookDetails) = stage.bookPage.open(book)
@@ -76,6 +82,7 @@ class BookActions(
     fun showMore(listing: Listing) = stage.sheet.showAbout(listing.id)
 
     fun playOrPause(listing: Listing) {
+        if (listing.hasEpisodes) return open(listing)
         val now = app.playback.now.value
         if (now?.book?.id == listing.id && now.playing) return app.playback.pause()
         play(listing)
@@ -83,9 +90,20 @@ class BookActions(
 
     /** Plays a book from where it was left, or from [atMs]. [then] gets whether it could. */
     fun play(listing: Listing, atMs: Long? = null, then: (Boolean) -> Unit = {}) {
-        val book = playable(listing) ?: return stream(listing, atMs, then)
-        start(book, atMs)
-        then(true)
+        if (listing.hasEpisodes) {
+            open(listing)
+            then(false)
+            return
+        }
+        val requestId = ++playRequestId
+        val book = playable(listing)
+        if (book != null) {
+            opening = null
+            start(book, atMs)
+            then(true)
+            return
+        }
+        stream(listing, atMs, requestId, then)
     }
 
     private fun start(book: Book, atMs: Long?) {
@@ -95,12 +113,15 @@ class BookActions(
     }
 
     /** Plays a book that isn't on this phone as it arrives. */
-    private fun stream(listing: Listing, atMs: Long?, then: (Boolean) -> Unit) {
+    private fun stream(listing: Listing, atMs: Long?, requestId: Int, then: (Boolean) -> Unit) {
         val wanted = listing.audible
         if (wanted != null) {
-            if (opening != null) return
             opening = listing.id
             app.accountWork.stream(app.accountBooks, wanted, atMs) { book ->
+                if (requestId != playRequestId) {
+                    then(false)
+                    return@stream
+                }
                 opening = null
                 if (book != null) start(book, atMs)
                 then(book != null)
@@ -108,22 +129,30 @@ class BookActions(
             return
         }
         val absWanted = listing.absBook ?: return
-        if (opening != null) return
         opening = listing.id
         app.scope.launch {
-            val book = try {
-                app.absBooks.stream(absWanted)
+            var book: Book? = null
+            try {
+                book = app.absBooks.stream(absWanted)
             } catch (e: AbsException) {
-                app.abs.showNotice(
-                    when (e) {
-                        is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
-                        is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
-                        else -> "Couldn’t start streaming ${absWanted.title}."
-                    },
-                )
-                null
+                if (requestId == playRequestId) {
+                    app.abs.showNotice(
+                        when (e) {
+                            is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
+                            is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
+                            else -> "Couldn’t start streaming ${absWanted.title}."
+                        },
+                    )
+                }
+            } finally {
+                if (requestId == playRequestId) {
+                    opening = null
+                }
             }
-            opening = null
+            if (requestId != playRequestId) {
+                then(false)
+                return@launch
+            }
             if (book != null) start(book, atMs)
             then(book != null)
         }
@@ -162,20 +191,23 @@ class BookActions(
 
     fun download(listing: Listing) {
         askToNotify()
-        listing.audible?.let { app.audible.downloads.start(it) }
-        listing.absBook?.let { app.abs.download(it.itemId) }
+        listing.audible?.let {
+            if (it.parentAsin != null) app.audible.library.keepEpisode(it)
+            app.audible.downloads.start(it)
+        }
+        listing.absBook?.let { app.abs.download(it.itemId, it.episodeId) }
     }
 
     fun pauseDownload(listing: Listing) {
         listing.audible?.let { app.audible.downloads.pause(it.asin) }
-        listing.absBook?.let { app.abs.pauseDownload(it.itemId) }
+        listing.absBook?.let { app.abs.pauseDownload(it.itemId, it.episodeId) }
     }
 
     private fun removeDownload(listing: Listing) {
         // Or the next start would bring it back to the player as a streamed book.
         if (listing.book != null && app.settings.lastBookId == listing.id) app.settings.lastBookId = null
         listing.audible?.let { app.accountWork.removeDownload(it.asin) }
-        listing.absBook?.let { app.abs.removeDownload(it.itemId) }
+        listing.absBook?.let { app.abs.removeDownload(it.itemId, it.episodeId) }
     }
 
     fun isStreamed(book: Book): Boolean = listingOf(book).let { (it?.audible != null || it?.absBook != null) && it.book == null }
@@ -199,7 +231,8 @@ class BookActions(
 
     fun askToRemoveAllDownloads() = stage.sheet.ask(
         removeAllDownloads {
-            app.shelf.value?.books.orEmpty()
+            (app.shelf.value?.books.orEmpty() + app.episodes.value.values)
+                .distinctBy { it.id }
                 .filter { it.download is Download.Done || it.absDownload is AbsDownload.Done }
                 .forEach(::removeDownload)
         },
@@ -207,7 +240,7 @@ class BookActions(
 
     private fun listingOf(book: Book): Listing? = listingOf(book.id)
 
-    private fun listingOf(id: String): Listing? = app.shelf.value?.books?.find { it.id == id }
+    private fun listingOf(id: String): Listing? = app.findListing(id)
 
     fun addBooks() = stage.sheet.show(Sheet.AddBooks)
 

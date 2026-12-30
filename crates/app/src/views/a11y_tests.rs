@@ -382,6 +382,7 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
             ],
             offline: true,
             listened: Default::default(),
+            episodes: Default::default(),
         });
         shell.page = Page::AllBooks;
     });
@@ -395,6 +396,37 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
     assert!(shell.read_with(cx, |s, _| s.whats_new_open));
     press_key(cx, "escape");
     assert!(!shell.read_with(cx, |s, _| s.whats_new_open));
+
+    // Your feedback: the keyboard opens a conversation and starts a reply, and
+    // Escape keeps a reply being written but closes the sheet otherwise.
+    shell.update(cx, |shell, _| {
+        shell
+            .conversations
+            .started("a".into(), "Books missing\nSecond line", 0);
+        // Counts as checked, so nothing goes to the website.
+        shell.conversations.begin_check(std::time::Duration::ZERO);
+    });
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.open_conversations(window, cx));
+        window.draw(cx).clear(cx);
+    });
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| shell.conversations_sheet.is_some())
+    };
+    for key in ["tab", "tab", "enter"] {
+        press_key(cx, key);
+    }
+    assert!(shell.read_with(cx, |shell, _| shell.open_conversation().is_some()));
+    for key in ["tab", "tab", "tab", "enter"] {
+        press_key(cx, key);
+    }
+    cx.simulate_input("Still missing");
+    press_key(cx, "escape");
+    assert!(is_open(cx));
+    shell.update(cx, |shell, cx| shell.show_conversation(None, cx));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    press_key(cx, "escape");
+    assert!(!is_open(cx));
 
     let first_asin = shell.read_with(cx, |s, _| match &s.account {
         Account::Ready(lib) => lib.items[0].asin.as_str().to_string(),
@@ -469,6 +501,7 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
                 items: vec![sample_local_item("LOCALBOOK1", "The Mountain Is You")],
                 offline: true,
                 listened: Default::default(),
+                episodes: Default::default(),
             });
             let job = std::sync::Arc::new(std::sync::Mutex::new(transcript::Job {
                 phase: transcript::Phase::Ready,
@@ -704,6 +737,7 @@ fn open_library(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
             items: vec![sample_local_item("LOCALBOOK1", "Dune")],
             offline: true,
             listened: Default::default(),
+            episodes: Default::default(),
         });
         shell.page = Page::AllBooks;
     });

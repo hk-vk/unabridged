@@ -167,7 +167,6 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
             Modifier.fillMaxSize().silentWhen(stage.bookPage.isOpen)
                 .graphicsLayer { translationY = stage.bookPage.shown * (height - dock.barTop) * this.density },
         ) { Dock(stage.dock, dock, query, backdrop, showExplore = showExplore, onSameTab = pages::scrollToTop) }
-        Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = (dock.player(0f).top - height - 10).dp))
     }
 
     Box(Modifier.silentWhen(stage.covered)) {
@@ -197,13 +196,15 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
                 playing, readAlong, playback, head, stage.player, layout, rememberBookColors(playing.book),
                 docked = { lerp(dock.player(stage.dock.shrunk), lowPlayer, stage.bookPage.shown) },
                 shrunk = { stage.dock.shrunk * (1 - stage.bookPage.shown) },
-                backdrop, stage.sheet,
+                backdrop, stage.sheet, actions,
             )
         }
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }
 
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
     SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet, actions)
+    val noticeOffsetY = if (playerCoversScreen) -(bottom + 24f) else dock.player(0f).top - height - 10f
+    Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = noticeOffsetY.dp))
     val context = LocalContext.current
     LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()

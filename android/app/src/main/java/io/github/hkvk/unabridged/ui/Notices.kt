@@ -37,7 +37,7 @@ fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
     // A page without books already says why it couldn't fetch them.
     val saidOnPage = shelf?.books.isNullOrEmpty() && accountProblem == fetchProblem
     val refused by app.audible.listening.refused.collectAsStateWithLifecycle()
-    val notTaken = refused?.let { asin -> accountBooks?.find { it.asin == asin } }
+    val notTaken = refused?.let { asin -> app.audible.library.find(asin) }
         ?.let { "Audible didn’t take your place in ${it.title}. It’s kept on this phone." }
     val absNotice by app.abs.notice.collectAsStateWithLifecycle()
     val text = importing.inWords() ?: absNotice ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken

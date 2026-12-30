@@ -28,7 +28,7 @@ class DownloadChoices(context: Context, private val audible: Audible) {
         _wifiOnly.value = on
         saved.edit { putBoolean("wifiOnly", on) }
         audible.downloads.wifiOnly = on
-        audible.downloads.reschedule(audible.library.books.value.orEmpty())
+        audible.downloads.reschedule(audible.library.books.value.orEmpty() + audible.library.episodes.value.values)
     }
 
     /** Holds for new downloads. */

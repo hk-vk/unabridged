@@ -19,6 +19,7 @@ mod listening;
 mod measure;
 #[cfg(feature = "mock-server")]
 mod mock_server;
+mod podcast;
 mod runtime;
 mod sign_in;
 mod store;
@@ -38,6 +39,7 @@ pub use explore::{Explore, Genre, Pick, ReleaseOrder};
 pub use listening::{HeardPlace, MarkSent};
 #[cfg(feature = "mock-server")]
 pub use mock_server::{http_status, use_mock_server};
+pub use podcast::{EpisodeCursor, EpisodeOrder, EpisodePage};
 pub use sign_in::SignIn;
 pub use store::{Store, stores};
 pub use stream::{BookStream, StreamCost};

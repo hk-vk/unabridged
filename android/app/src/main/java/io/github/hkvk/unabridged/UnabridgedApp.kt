@@ -17,16 +17,19 @@ import io.github.hkvk.unabridged.audible.bridge.Listening
 import io.github.hkvk.unabridged.audible.storePage
 import io.github.hkvk.unabridged.audiobookshelf.AbsManager
 import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
+import io.github.hkvk.unabridged.audiobookshelf.parseAbsId
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Bookmarks
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
+import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
 import io.github.hkvk.unabridged.discord.listeningTo
 import io.github.hkvk.unabridged.discord.shareListening
+import io.github.hkvk.unabridged.feedback.Conversations
 import io.github.hkvk.unabridged.importing.AudioDocuments
 import io.github.hkvk.unabridged.importing.AudioFileReader
 import io.github.hkvk.unabridged.importing.Importer
@@ -62,8 +65,9 @@ class UnabridgedApp : Application() {
     val accountWork by lazy { AccountWork(audible, scope) }
     private val coversDelegate = lazy {
         Covers(this) { id ->
-            audible.library.books.value?.find { it.id == id }?.let { audible.library.cover(it) }
+            audible.library.findById(id)?.let { audible.library.cover(it) }
                 ?: abs.books.value?.find { it.id == id }?.let { abs.coverFile(it.itemId) }
+                ?: abs.episodes.value[id]?.let { abs.coverFile(it.itemId) }
                 ?: storeBooks.cover(id)
         }
     }
@@ -74,6 +78,7 @@ class UnabridgedApp : Application() {
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
+    val conversations by lazy { Conversations(JsonFile(File(filesDir, "feedback.json"), Conversations.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
     val absBooks by lazy { AbsBooks(abs, covers, places, scope) }
@@ -83,10 +88,23 @@ class UnabridgedApp : Application() {
      * changes every few seconds, so it is only kept up to date while a page is there to show it.
      */
     val shelf: StateFlow<Shelf?> by lazy {
-        combine(library.books, places.all, accountBooks.listings, absBooks.listings) { onPhone, places, account, absList ->
-            onPhone?.let { shelf(it, places, account(places), absList(places)) }
+        combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
+            onPhone?.let {
+                val base = shelf(it, places, account(places), absList(places))
+                base.copy(inProgressEpisodes = eps.values.filter { ep -> ep.inProgress && !ep.finished })
+            }
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
+
+    /** Known podcast episodes across Audible and Audiobookshelf, keyed by `Listing.id`. */
+    val episodes: StateFlow<Map<String, Listing>> by lazy {
+        combine(places.all, accountBooks.episodeListings, absBooks.episodeListings) { places, audibleEps, absEps ->
+            audibleEps(places) + absEps(places)
+        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    }
+
+    /** Finds a book on the shelf or a known podcast episode by ID. */
+    fun findListing(id: String): Listing? = shelf.value?.books?.find { it.id == id } ?: episodes.value[id]
 
     /** Everything that can be played. */
     private val books by lazy {
@@ -96,7 +114,7 @@ class UnabridgedApp : Application() {
     }
     private val accountPlaces by lazy {
         val heardAgain = HeardAgain(
-            isFinished = { asin -> audible.library.books.value?.find { it.asin == asin }?.finished == true },
+            isFinished = { asin -> audible.library.find(asin)?.finished == true },
             onAgain = { audible.library.setFinished(it, false) },
         )
         AccountPlaces(
@@ -109,7 +127,7 @@ class UnabridgedApp : Application() {
             onAbsFollow = { absBooks.follow(it)?.positionMs },
             onAbsSave = absBooks::saveProgress,
         ) { asin ->
-            audible.library.books.value?.find { it.asin == asin }?.let { it.finished to it.markedAt }
+            audible.library.find(asin)?.let { it.finished to it.markedAt }
         }
     }
     val playback by lazy {
@@ -125,8 +143,7 @@ class UnabridgedApp : Application() {
             absRefreshHeader = abs::refreshAuthHeaderFor,
             absAllowCleartext = abs::isAllowedCleartextUrl,
             isAbsDownloaded = { bookId ->
-                io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(bookId)?.second
-                    ?.let { abs.downloadedParts(it) != null } == true
+                parseAbsId(bookId)?.let { abs.downloadedParts(it.itemId, it.episodeId) != null } == true
             },
             onAbsCloseSession = absBooks::closeSession,
         ) { markFinished(it.id, it.durationMs, true) }
@@ -145,7 +162,11 @@ class UnabridgedApp : Application() {
         downloadChoices
         updates
         sleepAlert.start(scope)
-        scope.launch { audible.library.books.filterNotNull().collect { books -> accountPlaces.catchUp(books.map { it.asin }) } }
+        scope.launch {
+            audible.library.books.filterNotNull().collect { books ->
+                accountPlaces.catchUp(books.map { it.asin } + audible.library.episodes.value.keys)
+            }
+        }
         absBooks.mergeBookmarksInto(bookmarks)
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
@@ -168,10 +189,11 @@ class UnabridgedApp : Application() {
 
     /** What Discord shows of [now]. */
     fun listening(now: NowPlaying, speed: Float): Listening {
-        val book = audible.library.books.value?.find { it.id == now.book.id }
+        val book = audible.library.findById(now.book.id)
+        val coverUrl = book?.coverUrl ?: book?.parentAsin?.let { audible.library.find(it)?.coverUrl }
         val store = (audible.account.value as? Account.SignedIn)?.store
         val page = if (book == null || store == null) null else storePage(store, book.asin)
-        return listeningTo(now, playback.positionMs, speed, book?.coverUrl, page)
+        return listeningTo(now, playback.positionMs, speed, coverUrl, page)
     }
 
     /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */

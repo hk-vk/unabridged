@@ -8,22 +8,48 @@ private const val NEXT_BOOKS = 4
 
 /** Every book the pages can show, newest first. */
 @Immutable
-data class Shelf(val books: List<Listing>) {
-    private val inProgress = books.filter { it.inProgress }.sortedByDescending { it.place?.updatedAt }
+data class Shelf(
+    val books: List<Listing>,
+    /** Podcast episodes currently in progress, surfaced on Home without cluttering Library. */
+    val inProgressEpisodes: List<Listing> = emptyList(),
+) {
+    private val inProgress: List<Listing> = run {
+        val bookIds = books.mapTo(HashSet()) { it.id }
+        val activeBooks = books.filter { it.inProgress && !it.hasEpisodes }
+        val activeEpisodes = inProgressEpisodes.filter { it.inProgress && !it.finished && it.id !in bookIds }
+        val seenShows = HashSet<String>()
+        (activeBooks + activeEpisodes)
+            .sortedWith(
+                compareByDescending<Listing> { it.place?.updatedAt ?: 0L }
+                    .thenByDescending { it.publishedAtMs }
+                    .thenByDescending { it.releaseDate.orEmpty() }
+                    .thenBy { it.id },
+            )
+            .filter { item ->
+                val parent = item.parentId
+                parent.isNullOrEmpty() || seenShows.add(parent)
+            }
+    }
 
-    /** Whether there is a book to carry on with. */
+    /** Whether there is a book or podcast episode to carry on with. */
     val started: Boolean = inProgress.isNotEmpty()
 
-    /** The big cards: books in progress, or the newest ones when none is. */
+    /** The big cards: books/episodes in progress, or the newest ones when none is. */
     val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else books.take(NEW_CARDS)
 
     /** Returns a shelf containing only books from [source], or this shelf if null (All books). */
     fun fromSource(source: BookSource?): Shelf =
-        if (source == null) this else Shelf(books.filter { it.source == source })
+        if (source == null) this
+        else Shelf(
+            books.filter { it.source == source },
+            inProgressEpisodes.filter { it.source == source },
+        )
 
     /** What to go on to after the book [doneId]: books in progress, then ones not started. */
     fun upNext(doneId: String): List<Listing> =
-        (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
+        (inProgress + books.filter { !it.inProgress && !it.finished && !it.hasEpisodes })
+            .filter { it.id != doneId && !it.hasEpisodes }
+            .take(NEXT_BOOKS)
 
     /** Books with every word of [query] in the title, author, narrator or series. A series by its whole name comes in its order. */
     fun matching(query: String): List<Listing> {

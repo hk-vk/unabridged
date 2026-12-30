@@ -108,30 +108,36 @@ fun BookCard(
         var textTop by remember { mutableFloatStateOf(0f) }
         Box(Modifier.matchParentSize().titleFade(colors) { textTop })
         Column(Modifier.align(Alignment.BottomStart).padding(20.dp).onPlaced { textTop = it.positionInParent().y }) {
-            Column(Modifier.padding(end = 72.dp)) {
+            Column(Modifier.padding(end = if (book.hasEpisodes) 0.dp else 72.dp)) {
                 Text(book.title, Type.cardTitle, color = colors.text, maxLines = 3)
                 Text(book.author, Type.small, Modifier.padding(top = 6.dp), colors.text.copy(alpha = 0.84f), maxLines = 2)
             }
-            ProgressLine(
-                { book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1) },
-                colors.button, colors.track, Modifier.padding(top = 15.dp, bottom = 9.dp),
-            )
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.text, maxLines = 1)
-                if (!onPhone) listingDownloadNote(book)?.let { Text(it, Type.time, color = colors.text.copy(alpha = 0.84f), maxLines = 1) }
+            if (book.hasEpisodes) {
+                Text("Podcast", Type.time, Modifier.padding(top = 14.dp), colors.text.copy(alpha = 0.84f), maxLines = 1)
+            } else {
+                ProgressLine(
+                    { book.positionMs.toFloat() / book.lengthMs.coerceAtLeast(1) },
+                    colors.button, colors.track, Modifier.padding(top = 15.dp, bottom = 9.dp),
+                )
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                    Text(timeLeft(book.positionMs, book.lengthMs, speed), Type.time, color = colors.text, maxLines = 1)
+                    if (!onPhone) listingDownloadNote(book)?.let { Text(it, Type.time, color = colors.text.copy(alpha = 0.84f), maxLines = 1) }
+                }
             }
         }
-        val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
-        if (actions.opening == book.id) {
-            Box(corner.size(60.dp).background(colors.button, CircleShape).semantics { contentDescription = "Getting ${book.title} ready" }, Alignment.Center) {
-                WorkingArc(colors.onButton, size = 27.dp)
+        if (!book.hasEpisodes) {
+            val corner = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 72.dp)
+            if (actions.opening == book.id) {
+                Box(corner.size(60.dp).background(colors.button, CircleShape).semantics { contentDescription = "Getting ${book.title} ready" }, Alignment.Center) {
+                    WorkingArc(colors.onButton, size = 27.dp)
+                }
+            } else {
+                val label = (if (playing) "Pause " else "Play ") + book.title
+                PlayButton(playing, colors.button, colors.onButton, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
             }
-        } else {
-            val label = (if (playing) "Pause " else "Play ") + book.title
-            PlayButton(playing, colors.button, colors.onButton, { actions.playOrPause(book) }, buttonSize = 60, iconSize = 27, corner, label)
-        }
-        if (!onPhone && (book.audible?.downloadable == true || book.absBook != null)) {
-            DownloadButton(book, actions, Modifier.align(Alignment.TopEnd).padding(12.dp))
+            if (!onPhone && (book.audible?.downloadable == true || book.absBook != null)) {
+                DownloadButton(book, actions, Modifier.align(Alignment.TopEnd).padding(12.dp))
+            }
         }
     }
 }

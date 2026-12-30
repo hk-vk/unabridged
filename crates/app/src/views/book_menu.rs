@@ -88,7 +88,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == asin)?;
+        let item = library.find(&asin)?;
         let colors = cx.theme().colors;
         let ring = window_focus_ring(cx);
         let key = library.account_key.clone();
@@ -100,9 +100,11 @@ impl Shell {
         let started = book_progress(item).unwrap_or(0.) > 0. && !finished;
         let downloaded = backend::downloaded_path(&key, &asin);
 
+        let is_podcast_show = podcasts::has_episodes(item);
+        let is_episode = item.parent_asin.is_some();
         type Action = Box<dyn Fn(&mut Shell, &mut Context<Shell>)>;
         let mut rows: Vec<(&'static str, Icon, Action)> = Vec::new();
-        {
+        if !is_podcast_show {
             let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
             rows.push((
                 if is_playing {
@@ -122,15 +124,25 @@ impl Shell {
                 }),
             ));
         }
-        {
+        let has_owned_parent = item.parent_asin.as_deref().is_some_and(|parent| {
+            library
+                .items
+                .iter()
+                .any(|b| b.asin.as_str() == parent && crate::podcasts::has_episodes(b))
+        });
+        if !is_episode || (self.page != Page::Book && has_owned_parent) {
             let asin = asin.clone();
             rows.push((
-                "Details",
+                if is_podcast_show || has_owned_parent {
+                    "Episodes"
+                } else {
+                    "Details"
+                },
                 Icon::External,
                 Box::new(move |this, cx| this.open_book(asin.clone(), cx)),
             ));
         }
-        {
+        if !is_podcast_show {
             let asin = asin.clone();
             rows.push((
                 if finished {
@@ -142,49 +154,51 @@ impl Shell {
                 Box::new(move |this, cx| this.set_finished(asin.clone(), !finished, cx)),
             ));
         }
-        match downloaded {
-            Some(path) => {
-                rows.push((
-                    crate::file_browser::SHOW_LABEL,
-                    Icon::Folder,
-                    Box::new(move |this, cx| {
-                        if let Err(error) = crate::file_browser::open(&path, true) {
-                            this.download_notice = Some(format!(
-                                "Could not open {}: {error}",
-                                crate::file_browser::NAME
-                            ));
-                            cx.notify();
-                        }
-                    }),
-                ));
-                if !crate::local::is_local(&asin) && !self.in_use(&asin) {
-                    let asin = asin.clone();
+        if !is_podcast_show {
+            match downloaded {
+                Some(path) => {
                     rows.push((
-                        "Remove download",
-                        Icon::Delete,
-                        Box::new(move |this, cx| this.remove_download(asin.clone(), cx)),
+                        crate::file_browser::SHOW_LABEL,
+                        Icon::Folder,
+                        Box::new(move |this, cx| {
+                            if let Err(error) = crate::file_browser::open(&path, true) {
+                                this.download_notice = Some(format!(
+                                    "Could not open {}: {error}",
+                                    crate::file_browser::NAME
+                                ));
+                                cx.notify();
+                            }
+                        }),
+                    ));
+                    if !crate::local::is_local(&asin) && !self.in_use(&asin) {
+                        let asin = asin.clone();
+                        rows.push((
+                            "Remove download",
+                            Icon::Delete,
+                            Box::new(move |this, cx| this.remove_download(asin.clone(), cx)),
+                        ));
+                    }
+                }
+                None if self.download.is_none() && !crate::local::is_local(&asin) => {
+                    let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
+                    rows.push((
+                        "Download to this Mac",
+                        Icon::Download,
+                        Box::new(move |this, cx| {
+                            this.download(key.clone(), asin.clone(), title.clone(), cx)
+                        }),
                     ));
                 }
+                None if crate::local::is_local(&asin) => {
+                    let asin = asin.clone();
+                    rows.push((
+                        "Locate file…",
+                        Icon::Folder,
+                        Box::new(move |this, cx| this.locate_local_book(&asin, cx)),
+                    ));
+                }
+                None => {}
             }
-            None if self.download.is_none() && !crate::local::is_local(&asin) => {
-                let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
-                rows.push((
-                    "Download to this Mac",
-                    Icon::Download,
-                    Box::new(move |this, cx| {
-                        this.download(key.clone(), asin.clone(), title.clone(), cx)
-                    }),
-                ));
-            }
-            None if crate::local::is_local(&asin) => {
-                let asin = asin.clone();
-                rows.push((
-                    "Locate file…",
-                    Icon::Folder,
-                    Box::new(move |this, cx| this.locate_local_book(&asin, cx)),
-                ));
-            }
-            None => {}
         }
         if crate::local::is_local(&asin) {
             let asin = asin.clone();

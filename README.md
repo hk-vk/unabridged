@@ -180,8 +180,9 @@ Unabridged talks to Amazon and Audible, or your own Audiobookshelf server, for
 your books. Apart from that it only checks GitHub for updates, downloads a
 speech model from Hugging Face if read along uses Whisper, and, when you choose
 Send Feedback in Settings, sends your message to the Unabridged website, which
-files it in a private GitHub repository. If an audiobook file you add has no
-cover, its title and author are sent to Open Library and Google Books to find
+files it in a private GitHub repository. After that it checks the website for
+replies, using a random code that came back with your message; what you sent and
+the replies are kept on your device. If an audiobook file you add has no cover, its title and author are sent to Open Library and Google Books to find
 one. If you add a read along font by name or link, it's downloaded once from
 Google Fonts or the address you gave. There are no analytics. Your sign-in
 stays on your device, and read along transcribes on your device too.

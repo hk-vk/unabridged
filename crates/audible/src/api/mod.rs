@@ -11,6 +11,7 @@ pub mod content;
 pub mod finished;
 pub mod home;
 pub mod library;
+pub mod podcast;
 pub mod position;
 pub mod releases;
 pub mod stats;

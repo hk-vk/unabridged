@@ -35,8 +35,24 @@ impl Shell {
                     return;
                 }
                 this.library_fetched = Some(std::time::Instant::now());
+                let old_episodes = match &mut this.account {
+                    Account::Ready(old) => {
+                        Some((old.account_key.clone(), std::mem::take(&mut old.episodes)))
+                    }
+                    _ => None,
+                };
                 this.account = match result {
-                    Ok(Some(library)) => Account::Ready(library),
+                    Ok(Some(mut library)) => {
+                        if let Some((old_key, episodes)) = old_episodes
+                            && old_key == library.account_key
+                        {
+                            for (asin, episode) in episodes {
+                                library.episodes.entry(asin).or_insert(episode);
+                            }
+                        }
+                        this.merge_recently_added(&mut library);
+                        Account::Ready(library)
+                    }
                     Ok(None) => Account::SignedOut,
                     Err(error) => Account::Error(error.to_string()),
                 };
@@ -115,7 +131,7 @@ impl Shell {
             generation,
         });
         let already = matches!(&self.account, Account::Ready(library)
-            if library.items.iter().any(|item| item.asin == asin && crate::books::book_finished(item)));
+            if library.find(&asin).is_some_and(crate::books::book_finished));
         if already {
             if let Some(done) = &mut self.completed {
                 done.synced = Some(true);
@@ -137,7 +153,7 @@ impl Shell {
     ) {
         let key = match &mut self.account {
             Account::Ready(library) => {
-                if let Some(item) = library.items.iter_mut().find(|item| item.asin == asin) {
+                if let Some(item) = library.find_mut(&asin) {
                     crate::books::set_book_finished(item, finished);
                 }
                 library.account_key.clone()
@@ -146,6 +162,7 @@ impl Shell {
             _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
             _ => return,
         };
+        self.keep_episode(&asin, cx);
         cx.notify();
         let asin_for_result = asin.clone();
         cx.spawn(async move |this, cx| {
@@ -215,7 +232,7 @@ impl Shell {
             let library = cx.background_spawn(async { backend::refresh() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
-                if let Ok(Some(library)) = library
+                if let Ok(Some(mut library)) = library
                     && !library.offline
                     && !this.own_files_only()
                     && matches!(this.account, Account::Ready(_))
@@ -224,6 +241,13 @@ impl Shell {
                         .pending_purchase
                         .clone()
                         .filter(|asin| library.items.iter().any(|item| &item.asin == asin));
+                    // Ones listed but never played aren't saved anywhere.
+                    if let Account::Ready(old) = &mut this.account {
+                        for (asin, episode) in old.episodes.drain() {
+                            library.episodes.entry(asin).or_insert(episode);
+                        }
+                    }
+                    this.merge_recently_added(&mut library);
                     this.account = Account::Ready(library);
                     this.index_covers(cx);
                     if let Some(asin) = bought {
@@ -250,10 +274,9 @@ impl Shell {
     pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {
         let abs_to_close = self.player.as_ref().and_then(|active| {
             crate::abs::is_abs(&active.asin).then(|| {
-                (
-                    active.asin.clone(),
-                    (active.player.position().max(0.) * 1000.) as u64,
-                )
+                let trusted_pos = (active.player.is_ready() && !active.player.failed())
+                    .then(|| (active.player.position().max(0.) * 1000.) as u64);
+                (active.asin.clone(), trusted_pos)
             })
         });
         if let Some(active) = &mut self.player {
@@ -274,12 +297,27 @@ impl Shell {
         self.sleep = SleepTimer::Off;
     }
 
+    /// Keeps items added via `Add to library` visible for 2 minutes even if
+    /// Audible's library endpoint hasn't indexed them yet.
+    fn merge_recently_added(&mut self, library: &mut backend::Library) {
+        let ttl = std::time::Duration::from_secs(120);
+        self.recently_added.retain(|(item, added_at)| {
+            added_at.elapsed() < ttl && !library.items.iter().any(|b| b.asin == item.asin)
+        });
+        for (item, _) in self.recently_added.iter().rev() {
+            library.items.insert(0, item.clone());
+        }
+    }
+
     /// Signs out so another Audible store can be chosen. Saves the playing
     /// position first; downloads stay on this Mac.
     pub(crate) fn change_store(&mut self, cx: &mut Context<Self>) {
         self.confirm_sign_out = false;
         self.close_player(cx);
         self.pending_purchase = None;
+        self.adding_to_library = None;
+        self.recently_added.clear();
+        self.podcast = None;
         self.explore_feed = None;
         self.explore_waiting = None;
         self.explore_fetched = None;
@@ -779,6 +817,36 @@ impl Shell {
                 self.cover_urls.insert(item.asin.clone(), url.to_owned());
             }
         }
+        // Index episode covers too, falling back to their parent podcast's cover URL.
+        for episode in library.episodes.values() {
+            if self.covers.contains_key(&episode.asin)
+                || self.covers_pending.contains(&episode.asin)
+            {
+                continue;
+            }
+            let parent = episode
+                .parent_asin
+                .as_deref()
+                .and_then(|id| audible::Asin::new(id).ok());
+            if let Some(parent_asin) = &parent
+                && let Some(path) = self.covers.get(parent_asin).cloned()
+            {
+                self.covers.insert(episode.asin.clone(), path);
+                if let Some(palette) = self.palettes.get(parent_asin).copied() {
+                    self.palettes.insert(episode.asin.clone(), palette);
+                }
+                continue;
+            }
+            let url = episode.cover_url(500).or_else(|| {
+                parent
+                    .as_ref()
+                    .and_then(|p| library.find(p))
+                    .and_then(|show| show.cover_url(500))
+            });
+            if let Some(url) = url {
+                self.cover_urls.insert(episode.asin.clone(), url.to_owned());
+            }
+        }
     }
 
     pub(crate) fn request_cover(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
@@ -803,19 +871,42 @@ impl Shell {
                 cx.notify();
                 let path = result.ok()?;
                 this.covers.insert(key.clone(), path.clone());
+                if let Account::Ready(library) = &this.account {
+                    for ep in library.episodes.values() {
+                        if ep.parent_asin.as_deref() == Some(key.as_str())
+                            && !this.covers.contains_key(&ep.asin)
+                        {
+                            this.covers.insert(ep.asin.clone(), path.clone());
+                        }
+                    }
+                }
                 Some(path)
             });
             let Ok(Some(path)) = published else { return };
             let color = cx.background_spawn(async move { cover_color(&path) }).await;
             if let Some(color) = color {
                 let _ = this.update(cx, |this, cx| {
-                    this.palettes
-                        .insert(key.clone(), ui::theme::BookPalette::from_cover_color(color));
+                    let palette = ui::theme::BookPalette::from_cover_color(color);
+                    this.palettes.insert(key.clone(), palette);
+                    let mut child_active = false;
+                    if let Account::Ready(library) = &this.account {
+                        for ep in library.episodes.values() {
+                            if ep.parent_asin.as_deref() == Some(key.as_str()) {
+                                this.palettes.entry(ep.asin.clone()).or_insert(palette);
+                                if this.player.as_ref().is_some_and(|p| p.asin == ep.asin)
+                                    || this.completed.as_ref().is_some_and(|d| d.asin == ep.asin)
+                                {
+                                    child_active = true;
+                                }
+                            }
+                        }
+                    }
                     let featured = this.explore_pick();
-                    if this
-                        .player
-                        .as_ref()
-                        .is_some_and(|player| player.asin == key)
+                    if child_active
+                        || this
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| player.asin == key)
                         || this.completed.as_ref().is_some_and(|done| done.asin == key)
                         || featured.is_some_and(|pick| pick.product.asin == key)
                     {
@@ -915,6 +1006,7 @@ impl Shell {
         if self.download.is_some() {
             return;
         }
+        self.keep_episode(&asin, cx);
         let event = std::sync::Arc::new(std::sync::Mutex::new(audible::DownloadEvent::Licensing));
         self.download = Some(ActiveDownload {
             asin: asin.clone(),
@@ -948,7 +1040,9 @@ impl Shell {
         let asins = library
             .items
             .iter()
-            .map(|item| item.asin.clone())
+            .map(|item| &item.asin)
+            .chain(library.episodes.keys())
+            .cloned()
             .collect::<Vec<_>>();
         self.bookmarks_loading = true;
         cx.spawn(async move |this, cx| {

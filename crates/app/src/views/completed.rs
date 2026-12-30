@@ -45,7 +45,10 @@ impl Shell {
             .filter(|item| &item.asin != done)
             .collect();
         books.extend(library.items.iter().filter(|item| {
-            &item.asin != done && book_progress(item).unwrap_or(0.) == 0. && !book_finished(item)
+            &item.asin != done
+                && !podcasts::has_episodes(item)
+                && book_progress(item).unwrap_or(0.) == 0.
+                && !book_finished(item)
         }));
         books.truncate(4);
         books
@@ -60,7 +63,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == done.asin)?;
+        let item = library.find(&done.asin)?;
         let key = library.account_key.clone();
         let palette = cx
             .theme()
@@ -389,7 +392,7 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        let item = library.items.iter().find(|item| item.asin == done.asin)?;
+        let item = library.find(&done.asin)?;
         let palette = cx
             .theme()
             .book_palette(self.palettes.get(&done.asin).copied());

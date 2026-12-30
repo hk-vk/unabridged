@@ -12,6 +12,7 @@ use crate::book::LibraryBook;
 use crate::chapters::Contents;
 use crate::download::{self, DownloadProgress, SoundQuality};
 use crate::error::BridgeError;
+use crate::podcast::{EpisodeCursor, EpisodeOrder, EpisodePage};
 use crate::runtime::run;
 use crate::store::{self, Store};
 use crate::stream::{self, BookStream};
@@ -91,6 +92,7 @@ impl Account {
                 // 400/403/404 means this account isn't eligible for Plus on this title,
                 // not that the session expired — let the UI fall back to Audible's page.
                 Err(error @ Error::Unauthorized { status: 403, .. })
+                | Err(error @ Error::NotFound { .. })
                 | Err(
                     error @ Error::Api {
                         status: 400..=407 | 409..=499,
@@ -101,12 +103,86 @@ impl Account {
                 }
                 Err(error) => return Err(error.into()),
             }
-            let item = client
-                .library_item(&asin)
-                .await
-                .ok()
-                .map(|item| LibraryBook::new(item, &std::collections::HashMap::new()));
+            let item = match client.library_item(&asin).await {
+                Ok(item) => Some(LibraryBook::new(item, &std::collections::HashMap::new())),
+                Err(_) => {
+                    // Audible's library index can lag briefly after PUT /1.0/library/item;
+                    // retry once, then fall back to the catalog entry so the UI updates at once.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    match client.library_item(&asin).await {
+                        Ok(item) => Some(LibraryBook::new(item, &std::collections::HashMap::new())),
+                        Err(_) => client
+                            .catalog_product(&asin)
+                            .await
+                            .ok()
+                            .map(LibraryBook::from_catalog_added),
+                    }
+                }
+            };
             Ok(item)
+        })
+        .await
+    }
+
+    /// A page of a podcast's episodes in `order`, starting after `after`.
+    /// Set `include_finished` to `false` when doing background discovery to skip
+    /// re-fetching the account-wide finished list on every show.
+    pub async fn episodes(
+        &self,
+        podcast_asin: String,
+        podcast_title: String,
+        order: EpisodeOrder,
+        after: Option<EpisodeCursor>,
+        include_finished: bool,
+    ) -> Result<EpisodePage, BridgeError> {
+        let client = self.client.clone();
+        run(async move {
+            let asin = Asin::new(podcast_asin.clone())?;
+            let page = client
+                .episodes(&asin, order.into(), after.map(Into::into))
+                .await?;
+            let asins: Vec<Asin> = page.episodes.iter().map(|p| p.asin.clone()).collect();
+            let (positions, marks) = tokio::join!(
+                async {
+                    if asins.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        client
+                            .last_positions(&asins)
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|p| Some((p.asin, p.last_position_heard.position()?)))
+                            .collect()
+                    }
+                },
+                async {
+                    if !include_finished {
+                        std::collections::HashMap::new()
+                    } else {
+                        client
+                            .finished_statuses()
+                            .await
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|s| (s.asin.clone(), s))
+                            .collect::<std::collections::HashMap<_, _>>()
+                    }
+                }
+            );
+            let episodes = page
+                .episodes
+                .into_iter()
+                .map(|product| {
+                    let pos = positions.get(&product.asin).copied();
+                    LibraryBook::from_episode(product, &podcast_asin, &podcast_title, pos, &marks)
+                })
+                .collect();
+            Ok(EpisodePage {
+                episodes,
+                total: page.total,
+                next: page.next.map(Into::into),
+            })
         })
         .await
     }
@@ -347,5 +423,79 @@ mod tests {
             .await;
         let ineligible = account.add_to_library(asin.into()).await;
         assert!(matches!(ineligible, Err(BridgeError::NotAvailable(_))));
+    }
+
+    #[tokio::test]
+    async fn lists_podcast_episodes_with_progress_and_finished_marks() {
+        let server = MockServer::start().await;
+        let account = sign_in(&server, Arc::new(MemoryVault::default())).await;
+        let show = "B0SHOW0001";
+        Mock::given(method("GET"))
+            .and(path("/1.0/catalog/products"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "total_results": 2,
+                "products": [
+                    {
+                        "asin": "B0EP000001",
+                        "title": "Episode 1",
+                        "release_date": "2024-01-01",
+                        "runtime_length_min": 60,
+                        "content_delivery_type": "PodcastEpisode",
+                    },
+                    {
+                        "asin": "B0EP000002",
+                        "title": "Episode 2",
+                        "release_date": "2024-01-08",
+                        "runtime_length_min": 30,
+                        "content_delivery_type": "PodcastEpisode",
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/1.0/annotations/lastpositions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "asin_last_position_heard_annots": [
+                    {
+                        "asin": "B0EP000002",
+                        "last_position_heard": { "position_ms": 900_000, "status": "Exists" }
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/1.0/stats/status/finished"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "mark_as_finished_status_list": [
+                    {
+                        "asin": "B0EP000001",
+                        "is_marked_as_finished": true,
+                        "event_timestamp": "2024-01-02T00:00:00Z"
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let page = account
+            .episodes(
+                show.into(),
+                "My Show".into(),
+                EpisodeOrder::NewestFirst,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total, 2);
+        assert!(page.next.is_none());
+        assert_eq!(page.episodes.len(), 2);
+        assert_eq!(page.episodes[0].asin, "B0EP000002");
+        assert_eq!(page.episodes[0].authors, ["My Show"]);
+        assert_eq!(page.episodes[0].parent_asin.as_deref(), Some(show));
+        assert!(!page.episodes[0].has_episodes);
+        assert!((page.episodes[0].percent - 50.0).abs() < 0.1);
+        assert_eq!(page.episodes[1].asin, "B0EP000001");
+        assert!(page.episodes[1].finished);
     }
 }

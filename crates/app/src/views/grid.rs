@@ -355,20 +355,21 @@ impl Shell {
         cx.notify();
     }
 
-    /// Library books as covers.
+    /// Library books (and in-progress podcast episodes) as covers.
     pub(super) fn book_grid(
         &self,
         id: &'static str,
-        library: &backend::Library,
+        _library: &backend::Library,
         items: &[&audible::models::LibraryItem],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let (columns, side) = self.grid_columns(window);
         let handles = nav_handles((id, self.page as usize), items.len(), window, cx);
-        let places = super::long_list::places(library, items);
+        let asins: std::rc::Rc<[audible::Asin]> =
+            items.iter().map(|item| item.asin.clone()).collect();
         let rows = super::long_list::Rows {
-            count: places.len().div_ceil(columns),
+            count: asins.len().div_ceil(columns),
             height: card_height(side, window),
             gap: window.pixel_snap(px(ROW_GAP)),
         };
@@ -380,10 +381,10 @@ impl Shell {
             cx,
             move |shell, library, row, cx| {
                 let first = row * columns;
-                let end = (first + columns).min(places.len());
+                let end = (first + columns).min(asins.len());
                 card_grid()
                     .children((first..end).filter_map(|index| {
-                        let item = library.items.get(places[index])?;
+                        let item = library.find(&asins[index])?;
                         let nav = CardNav {
                             handles: &handles,
                             index,

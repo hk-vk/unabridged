@@ -45,15 +45,21 @@ pub struct BookDetails {
     pub audiobook: bool,
     /// A podcast or an episode of one.
     pub podcast: bool,
-    /// Part of the Audible Plus catalog (included without spending a credit).
+    /// A podcast show whose episodes are listed and played one by one.
+    pub has_episodes: bool,
+    /// Part of the Audible Plus catalog or offered free (included without spending a credit).
     pub included: bool,
+    /// Offered free on Audible (e.g. Free Tier podcasts) rather than requiring Plus.
+    pub free: bool,
 }
 
 impl From<Product> for BookDetails {
     fn from(product: Product) -> Self {
         let audiobook = is_audiobook(&product);
         let podcast = is_podcast(&product);
+        let has_episodes = product.has_episodes();
         let included = product.is_included();
+        let free = product.is_free();
         let summary = product
             .merchandising_summary
             .as_deref()
@@ -77,7 +83,9 @@ impl From<Product> for BookDetails {
             has_pdf: false,
             audiobook,
             podcast,
+            has_episodes,
             included,
+            free,
         }
     }
 }
@@ -315,6 +323,18 @@ mod tests {
             ]
         }));
         assert!(future_plus.audiobook && !future_plus.included);
+
+        let free_podcast = parse(serde_json::json!({
+            "asin": "B015",
+            "title": "Today, Explained",
+            "content_type": "Podcast",
+            "content_delivery_type": "PodcastParent",
+            "plans": [
+                {"plan_name": "Free Tier", "start_date": "2023-07-26T22:15:44Z", "end_date": "2099-12-31T05:00:00Z"}
+            ]
+        }));
+        assert!(!free_podcast.audiobook && free_podcast.podcast && free_podcast.has_episodes);
+        assert!(free_podcast.included && free_podcast.free);
     }
 
     #[tokio::test]

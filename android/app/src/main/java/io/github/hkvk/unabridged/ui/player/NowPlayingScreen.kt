@@ -38,6 +38,7 @@ import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.bookGlass
 import io.github.hkvk.unabridged.ui.kit.part
 import io.github.hkvk.unabridged.ui.sheet.SheetState
@@ -68,6 +69,7 @@ fun NowPlayingScreen(
     shrunk: () -> Float,
     behind: Backdrop,
     sheet: SheetState,
+    actions: BookActions,
 ) {
     val haptics = LocalHapticFeedback.current
     val drag = rememberDraggableState(motion::drag)
@@ -121,7 +123,7 @@ fun NowPlayingScreen(
             if (showsMini) MiniPlayer(now, playback, small, docked, shrunk, motion)
             if (showsFull || fullIsBuilt) {
                 Box(Modifier.placedWhile { showsFull }) {
-                    FullPlayer(now, readAlong, playback, head, motion, layout, full, docked, sheet)
+                    FullPlayer(now, readAlong, playback, head, motion, layout, full, docked, sheet, actions)
                 }
             }
         }

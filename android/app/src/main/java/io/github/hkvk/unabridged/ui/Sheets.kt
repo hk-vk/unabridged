@@ -21,6 +21,7 @@ import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
 import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
+import io.github.hkvk.unabridged.ui.sheet.EpisodesSheet
 import io.github.hkvk.unabridged.ui.sheet.LiveUpdatesOffSheet
 import io.github.hkvk.unabridged.ui.sheet.MoreSheet
 import io.github.hkvk.unabridged.ui.sheet.PlaceSheet
@@ -105,7 +106,19 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
     when (state.sheet) {
         Sheet.Chapters -> {
             val speed by app.settings.speed.collectAsStateWithLifecycle()
-            ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
+            val episodes by app.episodes.collectAsStateWithLifecycle()
+            val currentEp = episodes[playing.book.id]
+            val siblings = remember(currentEp?.parentId, episodes) {
+                val parent = currentEp?.parentId ?: return@remember emptyList()
+                episodes.values
+                    .filter { it.parentId == parent }
+                    .sortedWith(compareBy({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }))
+            }
+            if (currentEp != null && playing.book.chapters.size <= 1 && siblings.size > 1) {
+                EpisodesSheet(state, playing, siblings, colors) { actions.play(it) }
+            } else {
+                ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
+            }
         }
         Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
@@ -115,7 +128,9 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         Sheet.LiveUpdatesOff -> LiveUpdatesOffSheet(state, colors, app.liveUpdates::openSettings)
         Sheet.Bookmarks -> Bookmarks(app, stage, playing.book.id, colors, actions)
         Sheet.More -> {
-            val listing = remember(playing.book.id) { app.shelf.value?.books?.find { it.id == playing.book.id } }
+            val shelf by app.shelf.collectAsStateWithLifecycle()
+            val episodes by app.episodes.collectAsStateWithLifecycle()
+            val listing = shelf?.books?.find { it.id == playing.book.id } ?: episodes[playing.book.id]
             MoreSheet(
                 state, playing.book, colors, actions.isDownload(playing.book),
                 onReadAlong = if (stage.player.last < READING) null else ({
@@ -125,14 +140,17 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 onAddBookmark = {
                     val posMs = playback.positionMs
                     app.bookmarks.add(playing.book, posMs)
-                    io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId(playing.book.id)?.second?.let { itemId ->
-                        val chapter = playing.book.chapters[playing.book.chapterIndexAt(posMs)].title
-                        app.abs.createBookmark(itemId, posMs, chapter)
-                    }
+                    io.github.hkvk.unabridged.audiobookshelf.parseAbsId(playing.book.id)
+                        ?.takeIf { it.episodeId == null }
+                        ?.itemId
+                        ?.let { itemId ->
+                            val chapter = playing.book.chapters[playing.book.chapterIndexAt(posMs)].title
+                            app.abs.createBookmark(itemId, posMs, chapter)
+                        }
                     state.show(Sheet.Bookmarks)
                 },
                 onPdf = listing?.takeIf { hasPdf(app, it) }?.let { book -> { state.hide(); actions.openPdf(book) } },
-                isFinished = remember(playing.book.id) { actions.isFinished(playing.book) },
+                isFinished = listing?.finished == true,
                 onFinished = { finished ->
                     actions.markFinished(playing.book.id, finished)
                 },

@@ -6,6 +6,7 @@ mod books;
 mod browser_tab;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod chrome;
+mod conversations;
 mod discord;
 mod feedback;
 mod file_browser;
@@ -20,6 +21,7 @@ mod pdf;
 mod phrases;
 mod playback;
 mod player;
+mod podcasts;
 mod region;
 mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -377,6 +379,9 @@ struct Shell {
     transcript_search_scroll: gpui_kit::ScrollHandle,
     transcript_match_cursor: Option<usize>,
     browse_name: Option<String>,
+    /// The podcast page's episodes.
+    podcast: Option<podcasts::PodcastPage>,
+    episode_search: Entity<InputState>,
     _subscriptions: Vec<gpui_kit::Subscription>,
     search_results: Vec<audible::models::Product>,
     showing_search: bool,
@@ -427,6 +432,10 @@ struct Shell {
     refreshing: bool,
     /// A catalog book sent to Audible to buy; refreshes look for it.
     pending_purchase: Option<audible::Asin>,
+    /// An Included/Free catalog title currently being added directly to the library.
+    adding_to_library: Option<audible::Asin>,
+    /// Recently added items held across eventual-consistency library refreshes (120 s TTL).
+    recently_added: Vec<(audible::models::LibraryItem, std::time::Instant)>,
     /// The Account card is asking to confirm a store change.
     confirm_sign_out: bool,
     /// The Account card is asking to confirm signing out of Audiobookshelf.
@@ -524,6 +533,12 @@ struct Shell {
     /// The email last sent with feedback, offered again until the app quits.
     /// Never written to disk.
     feedback_email: String,
+    /// Feedback sent from this computer and the developer's answers.
+    conversations: conversations::Conversations,
+    /// The Your feedback sheet, when open.
+    conversations_sheet: Option<views::conversations::ConversationsSheet>,
+    /// Focus to restore when the Your feedback sheet closes.
+    conversations_return_focus: Option<gpui_kit::FocusHandle>,
 }
 
 #[cfg(debug_assertions)]
