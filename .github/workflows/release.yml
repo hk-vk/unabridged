@@ -22,6 +22,10 @@ on:
   push:
     tags: ['v*']
     branches: [main]
+    # Only what no build reads. CHANGELOG.md and docs/media/icon-light.png are
+    # compiled into the app, so they still count.
+    # Tags ignore this filter, so a release always runs.
+    paths-ignore: ['README.md', 'docs/*.md', 'docs/media/*.jpg', 'docs/media/*.webp']
   workflow_dispatch:
     inputs:
       tag:

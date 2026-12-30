@@ -7,6 +7,9 @@ name: CI
 on:
   push:
     branches: [main]
+    # Only what no build reads. CHANGELOG.md and docs/media/icon-light.png are
+    # compiled into the app, so they still count.
+    paths-ignore: ['README.md', 'docs/*.md', 'docs/media/*.jpg', 'docs/media/*.webp']
   pull_request:
 
 permissions:
