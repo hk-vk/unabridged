@@ -86,8 +86,11 @@ class UnabridgedApp : Application() {
      * changes every few seconds, so it is only kept up to date while a page is there to show it.
      */
     val shelf: StateFlow<Shelf?> by lazy {
-        combine(library.books, places.all, accountBooks.listings, absBooks.listings) { onPhone, places, account, absList ->
-            onPhone?.let { shelf(it, places, account(places), absList(places)) }
+        combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
+            onPhone?.let {
+                val base = shelf(it, places, account(places), absList(places))
+                base.copy(inProgressEpisodes = eps.values.filter { ep -> ep.inProgress && !ep.finished })
+            }
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 

@@ -116,7 +116,26 @@ class AudibleLibrary internal constructor(
             val books = (missingRecent + fetched).keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
-            listening.check(books.filter { it.progress > 0 && !it.finished }.map { it.asin })
+            val startedAsins = books.filter { it.progress > 0 && !it.finished }.map { it.asin } +
+                _episodes.value.values.filter { !it.finished && it.asin in keptEpisodes }.map { it.asin }
+            listening.check(startedAsins.distinct())
+            // Check newest episodes of owned podcast shows in the background so episodes
+            // started on another device show up in Continue Listening automatically.
+            val shows = books.filter { it.hasEpisodes }.take(10)
+            if (shows.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    for (show in shows) {
+                        if (this@AudibleLibrary.shelf !== shelf) break
+                        try {
+                            val page = episodes(show, oldestFirst = false, after = null)
+                            page.episodes
+                                .filter { it.progress > 0f && !it.finished }
+                                .forEach(::keepEpisode)
+                        } catch (_: AudibleException) {
+                        }
+                    }
+                }
+            }
         } finally {
             _refreshing.value = false
         }

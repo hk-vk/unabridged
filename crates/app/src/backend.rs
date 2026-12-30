@@ -242,15 +242,19 @@ impl Library {
         self.account_key == OWN_FILES_KEY
     }
 
-    /// Books in progress, most recently listened to first; books with no
-    /// known time keep the library's order after them.
+    /// Books and podcast episodes in progress, most recently listened to first;
+    /// items with no known time keep their order after them.
     pub fn in_progress(&self) -> Vec<&LibraryItem> {
+        let mut seen = std::collections::HashSet::new();
         let mut items: Vec<_> = self
             .items
             .iter()
+            .chain(self.episodes.values())
             .filter(|item| {
-                crate::books::book_progress(item).unwrap_or(0.) > 0.
+                !crate::podcasts::has_episodes(item)
+                    && crate::books::book_progress(item).unwrap_or(0.) > 0.
                     && !crate::books::book_finished(item)
+                    && seen.insert(item.asin.as_str())
             })
             .collect();
         self.sort_by_listened(&mut items);
@@ -458,6 +462,13 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             }
             remember_account(&library.account_key);
             let mut kept = kept_episodes(&library.account_key);
+            discover_in_progress_audible_episodes(
+                rt,
+                client,
+                &library.items,
+                &mut kept,
+                &mut library.listened,
+            );
             if !kept.is_empty() {
                 apply_audible_finished(rt, client, &mut kept);
                 let _ep_file = EPISODES_FILE.lock();
@@ -860,6 +871,119 @@ fn audible_listened(
             Some((title.asin.to_string(), time))
         })
         .collect()
+}
+
+/// Checks already-kept episodes and the latest page of owned Audible podcast
+/// shows for episodes started on other devices so Continue Listening stays in sync.
+fn discover_in_progress_audible_episodes(
+    rt: &tokio::runtime::Runtime,
+    client: &Audible,
+    items: &[LibraryItem],
+    kept: &mut Vec<LibraryItem>,
+    listened: &mut std::collections::HashMap<String, i64>,
+) {
+    // Refresh positions on already-kept episodes first.
+    let kept_asins: Vec<_> = kept.iter().map(|e| e.asin.clone()).collect();
+    if !kept_asins.is_empty()
+        && let Ok(places) = rt.block_on(client.last_positions(&kept_asins))
+    {
+        for place in places {
+            if let Some(ts) = place
+                .last_position_heard
+                .last_updated
+                .as_deref()
+                .and_then(parse_audible_time)
+            {
+                let entry = listened.entry(place.asin.to_string()).or_default();
+                *entry = (*entry).max(ts);
+            }
+            if let Some(millis) = place.last_position_heard.position()
+                && let Some(item) = kept.iter_mut().find(|item| item.asin == place.asin)
+            {
+                crate::books::apply_position(item, millis, None);
+            }
+        }
+    }
+    // Check the newest page of up to 10 podcast shows for episodes started elsewhere.
+    let shows: Vec<_> = items
+        .iter()
+        .filter(|item| crate::podcasts::has_episodes(item))
+        .take(10)
+        .collect();
+    if shows.is_empty() {
+        return;
+    }
+    let pages: Vec<_> = rt.block_on(async {
+        let mut out = Vec::with_capacity(shows.len());
+        for show in &shows {
+            if let Ok(page) = client
+                .episodes(&show.asin, EpisodeOrder::NewestFirst, None)
+                .await
+            {
+                out.push((*show, page.episodes));
+            }
+        }
+        out
+    });
+    let mut candidates: Vec<LibraryItem> = Vec::new();
+    for (show, products) in pages {
+        let show_title = show.title.as_deref().filter(|t| !t.trim().is_empty());
+        let contributor = show_title.map(|name| audible::models::Contributor {
+            asin: Some(show.asin.to_string()),
+            name: name.to_owned(),
+        });
+        for product in products {
+            if kept.iter().any(|k| k.asin == product.asin) {
+                continue;
+            }
+            let authors = match &contributor {
+                Some(c) => vec![c.clone()],
+                None => product.authors,
+            };
+            candidates.push(LibraryItem {
+                product: audible::models::Product {
+                    authors,
+                    narrators: Vec::new(),
+                    ..product
+                },
+                purchase_date: None,
+                library_status: None,
+                percent_complete: None,
+                is_finished: None,
+                listening_status: None,
+                status: None,
+                origin_type: None,
+                parent_asin: Some(show.asin.to_string()),
+                pdf_url: None,
+            });
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let asins: Vec<_> = candidates.iter().map(|c| c.asin.clone()).collect();
+    let Ok(places) = rt.block_on(client.last_positions(&asins)) else {
+        return;
+    };
+    for place in places {
+        let Some(millis) = place.last_position_heard.position().filter(|&ms| ms > 0) else {
+            continue;
+        };
+        if let Some(pos) = candidates.iter().position(|c| c.asin == place.asin) {
+            let mut ep = candidates.swap_remove(pos);
+            crate::books::apply_position(&mut ep, millis, None);
+            if let Some(ts) = place
+                .last_position_heard
+                .last_updated
+                .as_deref()
+                .and_then(parse_audible_time)
+            {
+                let entry = listened.entry(ep.asin.to_string()).or_default();
+                *entry = (*entry).max(ts);
+            }
+            kept.push(ep);
+        }
+    }
 }
 
 /// Audible's `last_updated`: RFC 3339, or `2024-01-01 12:34:56.789` in UTC.

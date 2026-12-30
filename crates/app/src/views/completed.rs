@@ -45,7 +45,10 @@ impl Shell {
             .filter(|item| &item.asin != done)
             .collect();
         books.extend(library.items.iter().filter(|item| {
-            &item.asin != done && book_progress(item).unwrap_or(0.) == 0. && !book_finished(item)
+            &item.asin != done
+                && !podcasts::has_episodes(item)
+                && book_progress(item).unwrap_or(0.) == 0.
+                && !book_finished(item)
         }));
         books.truncate(4);
         books

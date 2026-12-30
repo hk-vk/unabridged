@@ -246,11 +246,31 @@ class AbsManager(
             }
             _books.value = allItems
             saveBooksCache(allItems)
-            if (episodeProgressByKey.isNotEmpty() && _episodes.value.isNotEmpty()) {
+            // Hydrate any podcast that has active server-side episode progress so
+            // episodes started on another device show up in Continue Listening right away.
+            val activePodcastIds = episodeProgress
+                .filter { it.positionMs > 0uL && !it.finished }
+                .mapTo(HashSet()) { it.itemId }
+            val hydrated = if (activePodcastIds.isNotEmpty()) {
+                val showsById = allItems.filter { it.podcast && it.itemId in activePodcastIds }.associateBy { it.itemId }
+                coroutineScope {
+                    showsById.values.map { show ->
+                        async {
+                            runCatching { active.item(show.itemId) }.getOrNull()?.episodes.orEmpty().mapNotNull { ep ->
+                                val p = episodeProgressByKey[show.itemId to ep.id]
+                                if (p != null && p.positionMs > 0uL && !p.finished) {
+                                    ep.toAbsBook(show, serverUrl, p)
+                                } else null
+                            }
+                        }
+                    }.awaitAll().flatten()
+                }
+            } else emptyList()
+            if (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty()) {
                 val updatedEpisodes = _episodes.updateAndGet { existing ->
-                    existing.mapValues { (_, ep) ->
+                    val refreshed = existing.mapValues { (_, ep) ->
                         val p = ep.episodeId?.let { episodeProgressByKey[ep.itemId to it] }
-                        if (p != null) {
+                        if (p != null && p.updatedAtMs >= ep.progressUpdatedAt) {
                             ep.copy(
                                 positionMs = p.positionMs.toLong(),
                                 finished = p.finished,
@@ -258,8 +278,12 @@ class AbsManager(
                             )
                         } else ep
                     }
+                    refreshed + hydrated.associateBy { it.id }.filter { (id, fresh) ->
+                        val prev = refreshed[id]
+                        prev == null || fresh.progressUpdatedAt >= prev.progressUpdatedAt
+                    }
                 }
-                saveEpisodesCache(updatedEpisodes.values.toList())
+                if (updatedEpisodes.isNotEmpty()) saveEpisodesCache(updatedEpisodes.values.toList())
             }
             _account.update { acc ->
                 if (acc is AbsAccount.Connected) acc.copy(offline = false) else acc

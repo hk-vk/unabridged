@@ -750,26 +750,63 @@ pub fn refresh() -> anyhow::Result<()> {
             records.push(merged);
         }
 
-        Ok::<_, audiobookshelf::AbsError>((server_url, records, episode_progress, user.bookmarks))
+        // Hydrate any podcast that has active server-side episode progress so
+        // episodes started on another device show up in Continue Listening right away.
+        let active_podcast_ids: HashSet<String> = episode_progress
+            .iter()
+            .filter(|p| p.position_ms > 0 && !p.finished)
+            .map(|p| p.item_id.clone())
+            .collect();
+        let mut hydrated_episodes: Vec<AbsBookRecord> = Vec::new();
+        for show_id in active_podcast_ids {
+            if let Some(show) = records.iter().find(|r| r.item_id == show_id && r.podcast)
+                && let Ok(full) = client.clone().item(show_id).await
+            {
+                for ep in full.episodes {
+                    let mut rec = record_from_episode(show, ep);
+                    apply_episode_progress(&mut rec, &episode_progress);
+                    if rec.position_ms > 0 && !rec.finished {
+                        hydrated_episodes.push(rec);
+                    }
+                }
+            }
+        }
+
+        Ok::<_, audiobookshelf::AbsError>((
+            server_url,
+            records,
+            episode_progress,
+            hydrated_episodes,
+            user.bookmarks,
+        ))
     })?;
 
     match fetched {
-        Ok((server_url, records, episode_progress, bookmarks)) => {
+        Ok((server_url, records, episode_progress, hydrated_episodes, bookmarks)) => {
             save_records(books_cache_path(), &records);
             merge_server_bookmarks(&server_url, &bookmarks);
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
             let book_ids: HashSet<String> = records.iter().map(|b| b.item_id.clone()).collect();
             guard.books = records;
             guard.offline = false;
-            if !guard.episodes.is_empty() {
-                guard.episodes.retain(|ep| {
-                    book_ids.contains(&ep.item_id)
-                        || audible::Asin::new(&ep.asin)
-                            .is_ok_and(|asin| downloaded_path(&asin).is_some())
-                });
-                for episode in &mut guard.episodes {
-                    apply_episode_progress(episode, &episode_progress);
+            guard.episodes.retain(|ep| {
+                book_ids.contains(&ep.item_id)
+                    || audible::Asin::new(&ep.asin)
+                        .is_ok_and(|asin| downloaded_path(&asin).is_some())
+            });
+            for episode in &mut guard.episodes {
+                apply_episode_progress(episode, &episode_progress);
+            }
+            for fresh in hydrated_episodes {
+                if let Some(existing) = guard.episodes.iter_mut().find(|e| e.asin == fresh.asin) {
+                    if fresh.progress_updated_at_ms >= existing.progress_updated_at_ms {
+                        *existing = fresh;
+                    }
+                } else {
+                    guard.episodes.push(fresh);
                 }
+            }
+            if !guard.episodes.is_empty() {
                 let episodes = guard.episodes.clone();
                 drop(guard);
                 save_records(episodes_cache_path(), &episodes);
