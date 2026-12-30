@@ -100,6 +100,9 @@ fun Pages(
     }
     val absOfflineHost = (absAccount as? AbsAccount.Connected)?.takeIf { it.offline }?.host
         ?.takeIf { sourceFilter == null || sourceFilter == BookSource.Audiobookshelf }
+    val showSourceBadges = remember(fullShelf, sourceFilter) {
+        sourceFilter == null && fullShelf.books.mapTo(HashSet()) { it.source }.size > 1
+    }
     val absBooks by app.abs.books.collectAsStateWithLifecycle()
     val whyEmpty = whyEmpty(shelved, account, accountBooks, fetchProblem, refreshing, absAccount, absBooks, sourceFilter)
     val showsRefresh = rememberTakingLong(refreshing && fullShelf.books.isNotEmpty())
@@ -130,12 +133,12 @@ fun Pages(
         val dock = stage.dock
         val at = if (dock.searching) Tab.entries.size else dock.tab.ordinal
         Showing(0, at) {
-            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh, sourceLabel)
+            HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh, sourceLabel, showSourceBadges)
         }
         Showing(1, at) {
-            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh, sourceLabel, absOfflineHost)
+            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh, sourceLabel, absOfflineHost, showSourceBadges)
         }
         Showing(2, at) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
-        Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh, sourceLabel) }
+        Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh, sourceLabel, showSourceBadges) }
     }
 }

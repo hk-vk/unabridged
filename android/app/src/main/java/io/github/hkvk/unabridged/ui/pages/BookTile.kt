@@ -31,12 +31,17 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToLong
 
 @Composable
-fun BookTile(book: Listing, note: String, actions: BookActions, modifier: Modifier = Modifier) =
-    CoverTile(
-        book.id, book.title, note, { actions.open(book) }, modifier,
-        onLongClick = { actions.showMore(book) },
-        source = book.source,
-    )
+fun BookTile(
+    book: Listing,
+    note: String,
+    actions: BookActions,
+    modifier: Modifier = Modifier,
+    showSourceBadge: Boolean = false,
+) = CoverTile(
+    book.id, book.title, note, { actions.open(book) }, modifier,
+    onLongClick = { actions.showMore(book) },
+    source = if (showSourceBadge) book.source else null,
+)
 
 @Composable
 fun CoverTile(
@@ -50,7 +55,7 @@ fun CoverTile(
 ) = Column(modifier.pressable(onLongClick = onLongClick, onClick = onClick)) {
     Box(Modifier.fillMaxWidth()) {
         BookCover(id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f))
-        if (source == BookSource.Audiobookshelf || source == BookSource.Local) {
+        if (source != null) {
             SourceBadge(
                 source,
                 Modifier.align(Alignment.TopEnd).padding(8.dp),
@@ -77,8 +82,14 @@ private fun SourceBadge(source: BookSource, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun BookRow(book: Listing, actions: BookActions, modifier: Modifier = Modifier, note: String? = null) {
-    val label = sourceShortLabel(book)
+fun BookRow(
+    book: Listing,
+    actions: BookActions,
+    modifier: Modifier = Modifier,
+    note: String? = null,
+    showSource: Boolean = false,
+) {
+    val label = if (showSource) sourceShortLabel(book) else null
     val fullNote = listOfNotNull(note, label).joinToString(" · ").ifBlank { null }
     CoverRow(book.id, book.title, book.author, { actions.open(book) }, modifier, fullNote) { actions.showMore(book) }
 }

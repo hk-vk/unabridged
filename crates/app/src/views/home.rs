@@ -319,6 +319,13 @@ impl Shell {
                                         .child("Audiobookshelf"),
                                 )
                             })
+                            .when(self.says_audible(&item.asin), |credits| {
+                                credits.child(
+                                    div()
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child("Audible"),
+                                )
+                            })
                             .when(self.says_your_file(&item.asin), |credits| {
                                 credits.child(
                                     div()
@@ -558,6 +565,9 @@ impl Shell {
                                 )
                                 .when(self.says_audiobookshelf(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child("Audiobookshelf"))
+                                })
+                                .when(self.says_audible(&item.asin), |credits| {
+                                    credits.child(div().text_color(color).child("Audible"))
                                 })
                                 .when(self.says_your_file(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child(super::YOUR_FILE))

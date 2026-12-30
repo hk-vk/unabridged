@@ -54,7 +54,7 @@ fun whyEmpty(
     if (shelf == null || account == Account.Loading) return Emptiness.Loading
     when (sourceFilter) {
         BookSource.Audiobookshelf -> return when {
-            absAccount is AbsAccount.Connected && absBooks == null -> Emptiness.Loading
+            absAccount is AbsAccount.Connected && !absAccount.offline && absBooks == null -> Emptiness.Loading
             else -> Emptiness.NothingInSource(BookSource.Audiobookshelf)
         }
         BookSource.Local -> return Emptiness.NothingInSource(BookSource.Local)
@@ -67,7 +67,7 @@ fun whyEmpty(
     }
     return when {
         account == Account.SignedOut && absAccount is AbsAccount.Connected -> when {
-            absBooks == null -> Emptiness.Loading
+            !absAccount.offline && absBooks == null -> Emptiness.Loading
             else -> Emptiness.NothingInAccount
         }
         account == Account.SignedOut -> Emptiness.Welcoming

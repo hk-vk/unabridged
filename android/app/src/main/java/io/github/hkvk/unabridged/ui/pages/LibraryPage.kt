@@ -46,6 +46,7 @@ fun LibraryPage(
     refreshing: Boolean,
     sourceLabel: String? = null,
     absOfflineHost: String? = null,
+    showSourceBadges: Boolean = false,
 ) {
     val books = remember(shelf, view) { view.of(shelf.books) }
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
@@ -101,11 +102,11 @@ fun LibraryPage(
         }
         if (view.asList) {
             items(books, key = { it.id }, span = { wide() }) { book ->
-                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed))
+                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed), showSource = showSourceBadges)
             }
         } else {
             items(books, key = { it.id }) { book ->
-                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem())
+                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
             }
         }
     }

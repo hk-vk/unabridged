@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -40,6 +41,8 @@ import kotlinx.serialization.json.Json
 
 private const val SECRET_FILENAME = "audiobookshelf.secret"
 private const val QUEUE_FILENAME = "abs_offline_sessions.json"
+private const val BOOKS_CACHE_FILENAME = "abs_books_cache.json"
+private const val BOOKMARKS_CACHE_FILENAME = "abs_bookmarks_cache.json"
 private const val DOWNLOAD_DIR = "abs_downloads"
 private const val MAX_OFFLINE_QUEUE = 100
 
@@ -55,7 +58,10 @@ class AbsManager(
     private val json = Json { ignoreUnknownKeys = true }
     private val secretFile = AbsSecretFile(File(context.noBackupFilesDir, SECRET_FILENAME))
     private val queueFile = File(context.filesDir, QUEUE_FILENAME)
+    private val booksCacheFile = File(context.filesDir, BOOKS_CACHE_FILENAME)
+    private val bookmarksCacheFile = File(context.filesDir, BOOKMARKS_CACHE_FILENAME)
     private val queueLock = Any()
+    private val cacheLock = Any()
     private val downloadsRoot = File(context.filesDir, DOWNLOAD_DIR)
 
     @Volatile
@@ -109,6 +115,8 @@ class AbsManager(
             username = restored.username(),
             isHttp = restored.isHttp(),
         )
+        loadBooksCache(url)?.let { cached -> _books.value = cached }
+        loadBookmarksCache()?.let { cached -> _bookmarks.value = cached }
         scanExistingDownloads()
         refresh()
     }
@@ -177,7 +185,9 @@ class AbsManager(
                 libsDeferred.await() to stateDeferred.await()
             }
             val progressById = state.progress.associateBy { it.itemId }
-            _bookmarks.value = state.bookmarks.groupBy { it.itemId }
+            val bookmarksByItem = state.bookmarks.groupBy { it.itemId }
+            _bookmarks.value = bookmarksByItem
+            saveBookmarksCache(bookmarksByItem)
 
             val rawItems = coroutineScope {
                 libs.map { lib -> async { active.items(lib.id) } }.awaitAll().flatten()
@@ -224,6 +234,7 @@ class AbsManager(
                 }
             }
             _books.value = allItems
+            saveBooksCache(allItems)
             _account.update { acc ->
                 if (acc is AbsAccount.Connected) acc.copy(offline = false) else acc
             }
@@ -403,13 +414,14 @@ class AbsManager(
     /** Updates progress directly via `PATCH /api/me/progress/:id` (used when user chooses "Stay here"). */
     fun setProgress(itemId: String, positionMs: Long, durationMs: Long) {
         val active = client ?: return
-        _books.update { list ->
+        val updatedBooks = _books.updateAndGet { list ->
             list?.map {
                 if (it.itemId == itemId) it.copy(positionMs = positionMs, progressUpdatedAt = System.currentTimeMillis())
                 else it
             }
         }
         scope.launch(Dispatchers.IO) {
+            updatedBooks?.let(::saveBooksCache)
             try {
                 active.setProgress(itemId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), false)
             } catch (_: AbsException) {
@@ -420,7 +432,7 @@ class AbsManager(
     /** Marks a book finished or not on the server. */
     fun setFinished(itemId: String, positionMs: Long, durationMs: Long, finished: Boolean) {
         val active = client ?: return
-        _books.update { list ->
+        val updatedBooks = _books.updateAndGet { list ->
             list?.map {
                 if (it.itemId == itemId) {
                     it.copy(
@@ -432,6 +444,7 @@ class AbsManager(
             }
         }
         scope.launch(Dispatchers.IO) {
+            updatedBooks?.let(::saveBooksCache)
             try {
                 active.setProgress(itemId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
             } catch (_: AbsException) {
@@ -582,6 +595,7 @@ class AbsManager(
         downloadJobs.values.forEach { it.cancel() }
         downloadJobs.clear()
         synchronized(queueLock) { saveQueueLocked(emptyList()) }
+        clearCaches()
         _account.value = AbsAccount.SignedOut
         _books.value = null
         _bookmarks.value = emptyMap()
@@ -625,6 +639,52 @@ class AbsManager(
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun loadBooksCache(expectedServerUrl: String): List<AbsBook>? = synchronized(cacheLock) {
+        try {
+            if (!booksCacheFile.isFile) return null
+            val decoded = json.decodeFromString<List<CachedAbsBook>>(booksCacheFile.readText())
+            decoded.map { it.toAbsBook() }.filter { it.serverUrl == expectedServerUrl }.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveBooksCache(books: List<AbsBook>) = synchronized(cacheLock) {
+        runCatching {
+            val tmp = File("${booksCacheFile.path}.tmp.${UUID.randomUUID()}")
+            tmp.writeText(json.encodeToString(books.map { it.toCached() }))
+            if (!tmp.renameTo(booksCacheFile)) tmp.delete()
+        }
+    }
+
+    private fun loadBookmarksCache(): Map<String, List<AbsBookmark>>? = synchronized(cacheLock) {
+        try {
+            if (!bookmarksCacheFile.isFile) return null
+            val decoded = json.decodeFromString<List<CachedAbsBookmark>>(bookmarksCacheFile.readText())
+            decoded.map { it.toBridge() }.groupBy { it.itemId }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveBookmarksCache(bookmarksByItem: Map<String, List<AbsBookmark>>) = synchronized(cacheLock) {
+        runCatching {
+            val flat = bookmarksByItem.values.flatten().map { it.toCached() }
+            if (flat.isEmpty()) {
+                bookmarksCacheFile.delete()
+                return@runCatching
+            }
+            val tmp = File("${bookmarksCacheFile.path}.tmp.${UUID.randomUUID()}")
+            tmp.writeText(json.encodeToString(flat))
+            if (!tmp.renameTo(bookmarksCacheFile)) tmp.delete()
+        }
+    }
+
+    private fun clearCaches() = synchronized(cacheLock) {
+        booksCacheFile.delete()
+        bookmarksCacheFile.delete()
     }
 
     private fun loadQueueLocked(): List<QueuedLocalSession> = try {

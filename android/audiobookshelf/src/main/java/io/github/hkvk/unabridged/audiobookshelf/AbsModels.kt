@@ -1,5 +1,6 @@
 package io.github.hkvk.unabridged.audiobookshelf
 
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSeries
 import java.net.URI
@@ -119,4 +120,160 @@ data class QueuedLocalSession(
     val startTimeMs: Long,
     val startedAtMs: Long,
     val updatedAtMs: Long,
+)
+
+@Serializable
+internal data class CachedAbsSeries(
+    val name: String,
+    val sequence: String? = null,
+)
+
+@Serializable
+internal data class CachedAbsChapter(
+    val title: String,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+@Serializable
+internal data class CachedAbsBook(
+    val serverUrl: String,
+    val itemId: String,
+    val libraryId: String,
+    val title: String,
+    val subtitle: String? = null,
+    val author: String,
+    val narrator: String,
+    val series: List<CachedAbsSeries> = emptyList(),
+    val description: String? = null,
+    val descriptionPlain: String? = null,
+    val publishedYear: String? = null,
+    val publishedDate: String? = null,
+    val publisher: String? = null,
+    val language: String? = null,
+    val isbn: String? = null,
+    val catalogAsin: String? = null,
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val abridged: Boolean? = null,
+    val explicit: Boolean? = null,
+    val durationMs: Long = 0L,
+    val addedAt: Long = 0L,
+    val updatedAt: Long = 0L,
+    val sizeBytes: Long = 0L,
+    val hasCover: Boolean = false,
+    val podcast: Boolean = false,
+    val hasEbook: Boolean = false,
+    val ebookFormat: String? = null,
+    val audioCodec: String? = null,
+    val audioBitRate: Int? = null,
+    val audioFormat: String? = null,
+    val numAudioFiles: Int? = null,
+    val chaptersChecked: Boolean = false,
+    val chapters: List<CachedAbsChapter> = emptyList(),
+    val positionMs: Long = 0L,
+    val finished: Boolean = false,
+    val progressUpdatedAt: Long = 0L,
+) {
+    fun toAbsBook(): AbsBook = AbsBook(
+        serverUrl = serverUrl,
+        itemId = itemId,
+        libraryId = libraryId,
+        title = title,
+        subtitle = subtitle,
+        author = author,
+        narrator = narrator,
+        series = series.map { AbsSeries(it.name, it.sequence) },
+        description = description,
+        descriptionPlain = descriptionPlain,
+        publishedYear = publishedYear,
+        publishedDate = publishedDate,
+        publisher = publisher,
+        language = language,
+        isbn = isbn,
+        catalogAsin = catalogAsin,
+        genres = genres,
+        tags = tags,
+        abridged = abridged,
+        explicit = explicit,
+        durationMs = durationMs,
+        addedAt = addedAt,
+        updatedAt = updatedAt,
+        sizeBytes = sizeBytes,
+        hasCover = hasCover,
+        podcast = podcast,
+        hasEbook = hasEbook,
+        ebookFormat = ebookFormat,
+        audioCodec = audioCodec,
+        audioBitRate = audioBitRate,
+        audioFormat = audioFormat,
+        numAudioFiles = numAudioFiles,
+        chaptersChecked = chaptersChecked,
+        chapters = chapters.map { AbsChapter(it.title, it.startMs.coerceAtLeast(0L).toULong(), it.endMs.coerceAtLeast(0L).toULong()) },
+        positionMs = positionMs,
+        finished = finished,
+        progressUpdatedAt = progressUpdatedAt,
+    )
+}
+
+internal fun AbsBook.toCached(): CachedAbsBook = CachedAbsBook(
+    serverUrl = serverUrl,
+    itemId = itemId,
+    libraryId = libraryId,
+    title = title,
+    subtitle = subtitle,
+    author = author,
+    narrator = narrator,
+    series = series.map { CachedAbsSeries(it.name, it.sequence) },
+    description = description,
+    descriptionPlain = descriptionPlain,
+    publishedYear = publishedYear,
+    publishedDate = publishedDate,
+    publisher = publisher,
+    language = language,
+    isbn = isbn,
+    catalogAsin = catalogAsin,
+    genres = genres,
+    tags = tags,
+    abridged = abridged,
+    explicit = explicit,
+    durationMs = durationMs,
+    addedAt = addedAt,
+    updatedAt = updatedAt,
+    sizeBytes = sizeBytes,
+    hasCover = hasCover,
+    podcast = podcast,
+    hasEbook = hasEbook,
+    ebookFormat = ebookFormat,
+    audioCodec = audioCodec,
+    audioBitRate = audioBitRate,
+    audioFormat = audioFormat,
+    numAudioFiles = numAudioFiles,
+    chaptersChecked = chaptersChecked,
+    chapters = chapters.map { CachedAbsChapter(it.title, it.startMs.toLong(), it.endMs.toLong()) },
+    positionMs = positionMs,
+    finished = finished,
+    progressUpdatedAt = progressUpdatedAt,
+)
+
+@Serializable
+internal data class CachedAbsBookmark(
+    val itemId: String,
+    val timeMs: Long,
+    val title: String,
+    val createdAtMs: Long,
+) {
+    fun toBridge(): AbsBookmark = AbsBookmark(
+        itemId = itemId,
+        timeMs = timeMs.coerceAtLeast(0L).toULong(),
+        title = title,
+        createdAtMs = createdAtMs,
+    )
+}
+
+internal fun AbsBookmark.toCached(): CachedAbsBookmark = CachedAbsBookmark(
+    itemId = itemId,
+    timeMs = timeMs.toLong(),
+    title = title,
+    createdAtMs = createdAtMs,
 )

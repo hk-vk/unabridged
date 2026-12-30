@@ -464,6 +464,7 @@ impl Shell {
         };
         let is_your_file = self.says_your_file(&asin);
         let is_abs_badge = self.says_audiobookshelf(&asin);
+        let is_audible_badge = self.says_audible(&asin);
         let mut a11y_parts = vec![name.clone()];
         if !detail_text.is_empty() {
             a11y_parts.push(detail_text);
@@ -511,11 +512,14 @@ impl Shell {
                     this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
                 }))
         });
-        // Source badge (Audiobookshelf or Your file) on the cover corner.
+        // Source badge (Audible, Audiobookshelf, or Your file) on the cover corner
+        // when viewing All books across multiple sources; hidden in single-source views.
         let source_badge = if is_abs_badge {
             Some((Icon::Audiobookshelf, "Audiobookshelf"))
         } else if is_your_file {
             Some((Icon::Folder, super::YOUR_FILE))
+        } else if is_audible_badge {
+            Some((Icon::Headphones, "Audible"))
         } else {
             None
         };

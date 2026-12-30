@@ -103,6 +103,7 @@ fun SearchPage(
     actions: BookActions,
     refreshing: Boolean,
     sourceLabel: String? = null,
+    showSourceBadges: Boolean = false,
 ) {
     var filter by remember { mutableStateOf(SearchFilter.Audiobooks) }
     var language by remember(query) { mutableStateOf<String?>(null) }
@@ -137,7 +138,7 @@ fun SearchPage(
             }
         }
         if (hasStore && mine.isNotEmpty()) item(key = "mine") { Head("Your books") }
-        items(mine, key = { it.id }) { book -> BookRow(book, actions) }
+        items(mine, key = { it.id }) { book -> BookRow(book, actions, showSource = showSourceBadges) }
         when (store) {
             StoreSearch.Off -> if (shelf.books.isEmpty()) {
                 if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { SearchSkeleton() } }

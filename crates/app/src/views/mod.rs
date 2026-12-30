@@ -270,6 +270,14 @@ impl Shell {
             && crate::abs::is_abs(asin)
     }
 
+    /// Whether a list should show an Audible badge on this book (mixed All books view only).
+    pub(crate) fn says_audible(&self, asin: &audible::Asin) -> bool {
+        self.prefs.source_filter == library_view::SourceFilter::All
+            && self.has_multiple_sources()
+            && !crate::abs::is_abs(asin)
+            && !crate::local::is_local(asin)
+    }
+
     /// The line under a title in lists: its authors, and where it comes from.
     pub(crate) fn list_credit(&self, item: &audible::models::LibraryItem) -> String {
         let authors = item.author_names();
@@ -277,6 +285,8 @@ impl Shell {
             Some("Audiobookshelf")
         } else if self.says_your_file(&item.asin) {
             Some(YOUR_FILE)
+        } else if self.says_audible(&item.asin) {
+            Some("Audible")
         } else {
             None
         };

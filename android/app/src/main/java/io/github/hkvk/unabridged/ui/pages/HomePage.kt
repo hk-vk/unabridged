@@ -42,6 +42,7 @@ fun HomePage(
     actions: BookActions,
     refreshing: Boolean,
     sourceLabel: String? = null,
+    showSourceBadges: Boolean = false,
 ) = LazyColumn(
     Modifier.fillMaxSize(),
     list,
@@ -82,7 +83,7 @@ fun HomePage(
                 SectionName("Added recently")
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(shelf.books.take(RECENT), key = { it.id }) { book ->
-                        BookTile(book, book.author, actions, Modifier.width(132.dp))
+                        BookTile(book, book.author, actions, Modifier.width(132.dp), showSourceBadge = showSourceBadges)
                     }
                 }
             }
