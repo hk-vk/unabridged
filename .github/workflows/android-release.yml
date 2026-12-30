@@ -26,6 +26,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # rust-cache puts CARGO_* settings in its key, so this has to match ci.yml's.
+  CARGO_TERM_COLOR: always
   INPUT_TAG: ${{ inputs.tag }}
   PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
@@ -62,7 +64,7 @@ jobs:
         if: env.PUBLISH != 'true'
         run: git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git tag "$TAG"
 
-      - name: Check release notes exist
+      - name: Check the release notes
         run: tools/android-release-notes.sh "$TAG" > /dev/null
 
       - name: Set up JDK 17
@@ -94,16 +96,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: audible-android-release-v1
+          # CI's cache from main. A tag can't use what an earlier tag saved, so
+          # a cache of its own would be empty for every release.
+          shared-key: audible-android-ci-v2
           workspaces: ". -> target/audible-android"
+          save-if: false
 
-      - name: Cache readalong native CMake build
-        uses: actions/cache@v4
+      - name: Restore CI's readalong native CMake build
+        uses: actions/cache/restore@v4
         with:
           path: |
             android/readalong/.cxx
             android/readalong/build/intermediates/cxx
-          key: readalong-cxx-v1-all-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
+          key: readalong-cxx-v2-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
 
       - uses: gradle/actions/setup-gradle@v4
 

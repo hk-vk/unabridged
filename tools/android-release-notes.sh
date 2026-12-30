@@ -23,6 +23,14 @@ if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
     echo "error: android/app/src/main/assets/whats_new.md has no section for $version" >&2
     exit 1
 fi
+# The app shows a bold title and plain text for each change, and its tests insist
+# on it. Checked here too, so a release stops in seconds instead of minutes.
+bad=$(printf '%s\n' "$notes" | grep '^- ' | grep -vE '^- \*\*[^*]+\*\* +[^* ]' || true)
+bad="$bad$(printf '%s\n' "$notes" | grep -E '^- \*\*[^*]+\*\*.*\*\*' || true)"
+if [ -n "$bad" ]; then
+    printf 'error: each change needs one bold title, then text without bold:\n%s\n' "$bad" >&2
+    exit 1
+fi
 previous=$(git describe --tags --abbrev=0 --match 'android-v*' "$tag^" 2>/dev/null || true)
 
 printf '%s\n\n' "$(printf '%s\n' "$notes" | sed -e '/./,$!d')"
