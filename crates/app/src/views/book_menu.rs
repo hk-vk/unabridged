@@ -124,10 +124,10 @@ impl Shell {
                 }),
             ));
         }
-        if !is_episode {
+        if !is_episode || self.page != Page::Book {
             let asin = asin.clone();
             rows.push((
-                if is_podcast_show {
+                if is_podcast_show || is_episode {
                     "Episodes"
                 } else {
                     "Details"

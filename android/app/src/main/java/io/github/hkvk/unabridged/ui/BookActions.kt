@@ -55,8 +55,11 @@ class BookActions(
         private set
     private var playRequestId = 0
 
-    /** Opens the book's own page. */
-    fun open(listing: Listing) = stage.bookPage.open(listing.id)
+    /** Opens the book's own page, or the parent podcast page for an episode. */
+    fun open(listing: Listing) {
+        val parentId = listing.parentId?.takeIf { id -> app.shelf.value?.books?.any { it.id == id } == true }
+        stage.bookPage.open(parentId ?: listing.id)
+    }
 
     /** Opens the page of a book from the store, which is the listener's own page of it if they have it. */
     fun open(book: BookDetails) = stage.bookPage.open(book)

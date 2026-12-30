@@ -243,13 +243,22 @@ impl Library {
     }
 
     /// Books and podcast episodes in progress, most recently listened to first;
-    /// items with no known time keep their order after them.
+    /// items with no known time keep their order after them. At most one
+    /// (the most recently listened) episode is shown per podcast show.
     pub fn in_progress(&self) -> Vec<&LibraryItem> {
         let mut seen = std::collections::HashSet::new();
+        let mut episodes: Vec<_> = self.episodes.values().collect();
+        // Give episodes (stored in a HashMap) a deterministic order before stable listen-time sort.
+        episodes.sort_by(|a, b| {
+            b.product
+                .release_date
+                .cmp(&a.product.release_date)
+                .then_with(|| a.asin.as_str().cmp(b.asin.as_str()))
+        });
         let mut items: Vec<_> = self
             .items
             .iter()
-            .chain(self.episodes.values())
+            .chain(episodes)
             .filter(|item| {
                 !crate::podcasts::has_episodes(item)
                     && crate::books::book_progress(item).unwrap_or(0.) > 0.
@@ -258,6 +267,11 @@ impl Library {
             })
             .collect();
         self.sort_by_listened(&mut items);
+        let mut seen_shows = std::collections::HashSet::new();
+        items.retain(|item| match item.parent_asin.as_deref() {
+            Some(parent) => seen_shows.insert(parent),
+            None => true,
+        });
         items
     }
 
@@ -2842,6 +2856,41 @@ mod tests {
         crate::books::apply_position(&mut episode, 45_000, Some(90_000));
         assert!(crate::books::book_progress(&episode).unwrap_or(0.) > 49.);
         assert_eq!(episode.product.runtime_length_min, Some(1));
+    }
+
+    #[test]
+    fn in_progress_keeps_only_latest_episode_per_podcast() {
+        let mut ep1 = book("B000000011", 30.);
+        ep1.parent_asin = Some("B000000010".into());
+        let mut ep2 = book("B000000012", 15.);
+        ep2.parent_asin = Some("B000000010".into());
+        let mut other_show_ep = book("B000000021", 50.);
+        other_show_ep.parent_asin = Some("B000000020".into());
+        let library = Library {
+            items: vec![book("B000000001", 40.)],
+            episodes: [
+                (ep1.asin.clone(), ep1),
+                (ep2.asin.clone(), ep2),
+                (other_show_ep.asin.clone(), other_show_ep),
+            ]
+            .into(),
+            marketplace: String::new(),
+            account_key: String::new(),
+            offline: false,
+            listened: [
+                ("B000000012".into(), 300),
+                ("B000000001".into(), 200),
+                ("B000000011".into(), 100),
+                ("B000000021".into(), 50),
+            ]
+            .into(),
+        };
+        let order: Vec<_> = library
+            .in_progress()
+            .into_iter()
+            .map(|item| item.asin.to_string())
+            .collect();
+        assert_eq!(order, ["B000000012", "B000000001", "B000000021"]);
     }
 
     fn refusal(status: u16) -> audible::Error {

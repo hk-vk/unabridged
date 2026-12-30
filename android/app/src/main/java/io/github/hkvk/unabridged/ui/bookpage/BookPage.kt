@@ -34,10 +34,14 @@ import io.github.hkvk.unabridged.ui.pages.PageEdges
 @Composable
 fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdges, actions: BookActions) {
     val motion = stage.bookPage
-    val id = motion.bookId ?: return
+    val rawId = motion.bookId ?: return
     if (motion.shown == 0f && !motion.isOpen) return
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val episodes by app.episodes.collectAsStateWithLifecycle()
+    val rawListing = shelf?.books?.find { it.id == rawId } ?: episodes[rawId]
+    val parentListing = rawListing?.parentId?.let { parentId -> shelf?.books?.find { it.id == parentId } }
+    val listing = parentListing ?: rawListing
+    val id = listing?.id ?: rawId
     val speed by app.settings.speed.collectAsStateWithLifecycle()
     val online = rememberOnline()
     val context = LocalContext.current
@@ -55,7 +59,6 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     var tries by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
 
-    val listing = shelf?.books?.find { it.id == id } ?: episodes[id]
     val open = now?.takeIf { it.book.id == id }
     val storeDetails = details.value ?: motion.fromStore
     val known = pageBook(id, listing, storeDetails, (listing?.book ?: open?.book)?.chapters ?: listing?.chapters.orEmpty())

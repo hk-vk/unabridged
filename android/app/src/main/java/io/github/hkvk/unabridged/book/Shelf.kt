@@ -17,7 +17,18 @@ data class Shelf(
         val bookIds = books.mapTo(HashSet()) { it.id }
         val activeBooks = books.filter { it.inProgress && !it.hasEpisodes }
         val activeEpisodes = inProgressEpisodes.filter { it.inProgress && !it.finished && it.id !in bookIds }
-        (activeBooks + activeEpisodes).sortedByDescending { it.place?.updatedAt ?: 0L }
+        val seenShows = HashSet<String>()
+        (activeBooks + activeEpisodes)
+            .sortedWith(
+                compareByDescending<Listing> { it.place?.updatedAt ?: 0L }
+                    .thenByDescending { it.publishedAtMs }
+                    .thenByDescending { it.releaseDate.orEmpty() }
+                    .thenBy { it.id },
+            )
+            .filter { item ->
+                val parent = item.parentId
+                parent == null || seenShows.add(parent)
+            }
     }
 
     /** Whether there is a book or podcast episode to carry on with. */
