@@ -165,13 +165,17 @@ jobs:
             ndk;27.3.13750724
             cmake;3.22.1
 
-      - name: Install Rust
+      - name: Cache cargo-ndk binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-linux-x64-v1
+
+      - name: Install Rust & cargo-ndk
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android
-
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 
       - uses: Swatinem/rust-cache@v2
         with:
