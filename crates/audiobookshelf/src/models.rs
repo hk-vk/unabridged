@@ -379,6 +379,14 @@ pub(crate) struct WireMedia {
     pub(crate) episodes: Vec<WireEpisode>,
 }
 
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WireEpisode {
@@ -390,7 +398,7 @@ pub(crate) struct WireEpisode {
     pub(crate) episode: Option<String>,
     pub(crate) published_at: Option<i64>,
     pub(crate) added_at: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub(crate) chapters: Vec<WireChapter>,
     pub(crate) audio_file: Option<WireAudioFile>,
 }

@@ -538,8 +538,40 @@ impl Shell {
             .find(|market| market.display_name() == library.marketplace)
             .map(|market| format!("https://www.audible.{}/pd/{}", market.domain(), item.asin));
         let asin = item.asin.clone();
+        let included = item.is_included();
+        let free = item.is_free();
+        let adding = self.adding_to_library.as_ref() == Some(&item.asin);
         let waiting = self.pending_purchase.as_ref() == Some(&item.asin);
         let muted = cx.theme().colors.ink_secondary;
+        let primary = if included {
+            let fallback_url = url.clone();
+            let add_asin = asin.clone();
+            Some(
+                Button::new("add-to-library")
+                    .label(if adding {
+                        "Adding…"
+                    } else {
+                        "Add to library"
+                    })
+                    .icon(Icon::Plus)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.add_to_library(add_asin.clone(), fallback_url.clone(), cx);
+                    })),
+            )
+        } else {
+            url.map(|url| {
+                Button::new("buy-on-audible")
+                    .label("Buy on Audible")
+                    .icon(Icon::External)
+                    .variant(ButtonVariant::Primary)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.open_url(&url);
+                        this.pending_purchase = Some(asin.clone());
+                        cx.notify();
+                    }))
+            })
+        };
         let actions = div()
             .flex()
             .flex_col()
@@ -549,21 +581,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .children(url.map(|url| {
-                        Button::new("buy-on-audible")
-                            .label("Buy on Audible")
-                            .icon(Icon::External)
-                            .variant(ButtonVariant::Primary)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.open_url(&url);
-                                this.pending_purchase = Some(asin.clone());
-                                cx.notify();
-                            }))
-                    }))
+                    .children(primary)
                     .children(waiting.then(|| {
                         Button::new("check-purchase")
                             .label(if self.refreshing {
                                 "Checking…"
+                            } else if included {
+                                "I added it"
                             } else {
                                 "I bought it"
                             })
@@ -574,9 +598,23 @@ impl Shell {
                             }))
                     })),
             )
+            .children(included.then(|| {
+                div()
+                    .type_style(ui::text::CAPTION)
+                    .text_color(muted)
+                    .child(if free {
+                        "Free on Audible"
+                    } else {
+                        "Included with membership"
+                    })
+            }))
             .children(waiting.then(|| {
                 div().type_style(ui::text::CAPTION).text_color(muted).child(
-                    "Once you buy it, come back here. The book moves to your library on its own.",
+                    if included {
+                        "Once you add it on Audible, come back here and it will appear in your library."
+                    } else {
+                        "Once you buy it, come back here. The book moves to your library on its own."
+                    },
                 )
             }));
         self.book_detail(

@@ -40,14 +40,24 @@ import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 
 @Composable
-fun PlayerControls(playing: Boolean, loading: Boolean, playback: Playback, colors: BookColors, modifier: Modifier = Modifier) {
+fun PlayerControls(
+    playing: Boolean,
+    loading: Boolean,
+    playback: Playback,
+    colors: BookColors,
+    modifier: Modifier = Modifier,
+    previousLabel: String = "Previous chapter",
+    nextLabel: String = "Next chapter",
+    onPrevious: () -> Unit = playback::previousChapter,
+    onNext: () -> Unit = playback::nextChapter,
+) {
     val quiet = colors.onField.copy(alpha = 0.72f)
     Row(modifier.height(84.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        IconButton(R.drawable.ic_previous, "Previous chapter", quiet, playback::previousChapter, size = 56.dp, iconSize = 21.dp)
+        IconButton(R.drawable.ic_previous, previousLabel, quiet, onPrevious, size = 56.dp, iconSize = 21.dp)
         SkipButton(R.drawable.ic_back_30, "Back 30 seconds", colors.onField, turn = -22f) { playback.skip(-SKIP_MS) }
         PlayButton(playing, colors.light, colors.onLight, playback::toggle, buttonSize = 78, iconSize = 36, loading = loading)
         SkipButton(R.drawable.ic_forward_30, "Forward 30 seconds", colors.onField, turn = 22f) { playback.skip(SKIP_MS) }
-        IconButton(R.drawable.ic_next, "Next chapter", quiet, playback::nextChapter, size = 56.dp, iconSize = 21.dp)
+        IconButton(R.drawable.ic_next, nextLabel, quiet, onNext, size = 56.dp, iconSize = 21.dp)
     }
 }
 
@@ -92,12 +102,13 @@ fun PlayerTools(
     /** Null where there is no room for the words. */
     onReadAlong: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    chaptersLabel: String = "Chapters",
 ) = Row(modifier.fillMaxWidth().height(48.dp)) {
     val tint = color.copy(alpha = 0.86f)
     Tool("Speed, $speed", onSpeed) { Text(speed, Type.button, Modifier.clearAndSetSemantics {}, color = tint, maxLines = 1) }
     if (sleep == "Sleep") Tool("Sleep timer", onSleep) { Icon(R.drawable.ic_moon, tint, 23.dp) }
     else Tool("Sleep timer, $sleep", onSleep) { Text(sleep, Type.button, Modifier.clearAndSetSemantics {}, color = color, maxLines = 1) }
-    Tool("Chapters", onChapters) { Icon(R.drawable.ic_chapters, tint, 23.dp) }
+    Tool(chaptersLabel, onChapters) { Icon(R.drawable.ic_chapters, tint, 23.dp) }
     if (onReadAlong != null) Tool("Read along", onReadAlong) { Icon(R.drawable.ic_read_along, tint, 23.dp) }
 }
 

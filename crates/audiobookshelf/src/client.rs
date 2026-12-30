@@ -27,7 +27,7 @@ use crate::vault::{AbsVault, SavedSession, VaultStore};
 
 /// `path` for a book, or with the episode's id after it for a podcast episode.
 fn with_episode(path: String, episode_id: Option<&str>) -> String {
-    match episode_id {
+    match episode_id.filter(|id| !id.is_empty()) {
         Some(id) => format!("{path}/{id}"),
         None => path,
     }

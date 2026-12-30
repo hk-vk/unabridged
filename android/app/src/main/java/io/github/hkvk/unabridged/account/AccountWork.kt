@@ -4,6 +4,7 @@ import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleBook
 import io.github.hkvk.unabridged.audible.AudibleException
+import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.book.Book
 import java.io.File
@@ -40,13 +41,13 @@ class AccountWork(private val audible: Audible, private val scope: CoroutineScop
         _buying.value = asin
     }
 
-    /** Adds an Included book directly to the Audible library, falling back to [onFallback] if ineligible. */
-    fun addToLibrary(asin: String, onFallback: () -> Unit) {
+    /** Adds an Included/Free title directly to the Audible library, falling back to [onFallback] if ineligible. */
+    fun addToLibrary(asin: String, fallback: BookDetails? = null, onFallback: () -> Unit) {
         if (_adding.value != null) return
         scope.launch {
             _adding.value = asin
             try {
-                audible.library.add(asin)
+                audible.library.add(asin, fallback)
                 if (_buying.value == asin) _buying.value = null
             } catch (error: AudibleException) {
                 if (error.problem == Problem.NotAvailable) {

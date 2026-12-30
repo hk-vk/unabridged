@@ -122,15 +122,21 @@ impl Shell {
                 }),
             ));
         }
-        {
+        let is_podcast_show = podcasts::has_episodes(item);
+        let is_episode = item.parent_asin.is_some();
+        if !is_episode {
             let asin = asin.clone();
             rows.push((
-                "Details",
+                if is_podcast_show {
+                    "Episodes"
+                } else {
+                    "Details"
+                },
                 Icon::External,
                 Box::new(move |this, cx| this.open_book(asin.clone(), cx)),
             ));
         }
-        {
+        if !is_podcast_show {
             let asin = asin.clone();
             rows.push((
                 if finished {
@@ -142,49 +148,51 @@ impl Shell {
                 Box::new(move |this, cx| this.set_finished(asin.clone(), !finished, cx)),
             ));
         }
-        match downloaded {
-            Some(path) => {
-                rows.push((
-                    crate::file_browser::SHOW_LABEL,
-                    Icon::Folder,
-                    Box::new(move |this, cx| {
-                        if let Err(error) = crate::file_browser::open(&path, true) {
-                            this.download_notice = Some(format!(
-                                "Could not open {}: {error}",
-                                crate::file_browser::NAME
-                            ));
-                            cx.notify();
-                        }
-                    }),
-                ));
-                if !crate::local::is_local(&asin) && !self.in_use(&asin) {
-                    let asin = asin.clone();
+        if !is_podcast_show {
+            match downloaded {
+                Some(path) => {
                     rows.push((
-                        "Remove download",
-                        Icon::Delete,
-                        Box::new(move |this, cx| this.remove_download(asin.clone(), cx)),
+                        crate::file_browser::SHOW_LABEL,
+                        Icon::Folder,
+                        Box::new(move |this, cx| {
+                            if let Err(error) = crate::file_browser::open(&path, true) {
+                                this.download_notice = Some(format!(
+                                    "Could not open {}: {error}",
+                                    crate::file_browser::NAME
+                                ));
+                                cx.notify();
+                            }
+                        }),
+                    ));
+                    if !crate::local::is_local(&asin) && !self.in_use(&asin) {
+                        let asin = asin.clone();
+                        rows.push((
+                            "Remove download",
+                            Icon::Delete,
+                            Box::new(move |this, cx| this.remove_download(asin.clone(), cx)),
+                        ));
+                    }
+                }
+                None if self.download.is_none() && !crate::local::is_local(&asin) => {
+                    let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
+                    rows.push((
+                        "Download to this Mac",
+                        Icon::Download,
+                        Box::new(move |this, cx| {
+                            this.download(key.clone(), asin.clone(), title.clone(), cx)
+                        }),
                     ));
                 }
+                None if crate::local::is_local(&asin) => {
+                    let asin = asin.clone();
+                    rows.push((
+                        "Locate file…",
+                        Icon::Folder,
+                        Box::new(move |this, cx| this.locate_local_book(&asin, cx)),
+                    ));
+                }
+                None => {}
             }
-            None if self.download.is_none() && !crate::local::is_local(&asin) => {
-                let (key, asin, title) = (key.clone(), asin.clone(), title.clone());
-                rows.push((
-                    "Download to this Mac",
-                    Icon::Download,
-                    Box::new(move |this, cx| {
-                        this.download(key.clone(), asin.clone(), title.clone(), cx)
-                    }),
-                ));
-            }
-            None if crate::local::is_local(&asin) => {
-                let asin = asin.clone();
-                rows.push((
-                    "Locate file…",
-                    Icon::Folder,
-                    Box::new(move |this, cx| this.locate_local_book(&asin, cx)),
-                ));
-            }
-            None => {}
         }
         if crate::local::is_local(&asin) {
             let asin = asin.clone();

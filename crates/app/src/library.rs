@@ -35,8 +35,23 @@ impl Shell {
                     return;
                 }
                 this.library_fetched = Some(std::time::Instant::now());
+                let old_episodes = match &mut this.account {
+                    Account::Ready(old) => {
+                        Some((old.account_key.clone(), std::mem::take(&mut old.episodes)))
+                    }
+                    _ => None,
+                };
                 this.account = match result {
-                    Ok(Some(library)) => Account::Ready(library),
+                    Ok(Some(mut library)) => {
+                        if let Some((old_key, episodes)) = old_episodes
+                            && old_key == library.account_key
+                        {
+                            for (asin, episode) in episodes {
+                                library.episodes.entry(asin).or_insert(episode);
+                            }
+                        }
+                        Account::Ready(library)
+                    }
                     Ok(None) => Account::SignedOut,
                     Err(error) => Account::Error(error.to_string()),
                 };
@@ -287,6 +302,8 @@ impl Shell {
         self.confirm_sign_out = false;
         self.close_player(cx);
         self.pending_purchase = None;
+        self.adding_to_library = None;
+        self.podcast = None;
         self.explore_feed = None;
         self.explore_waiting = None;
         self.explore_fetched = None;
@@ -786,6 +803,36 @@ impl Shell {
                 self.cover_urls.insert(item.asin.clone(), url.to_owned());
             }
         }
+        // Index episode covers too, falling back to their parent podcast's cover URL.
+        for episode in library.episodes.values() {
+            if self.covers.contains_key(&episode.asin)
+                || self.covers_pending.contains(&episode.asin)
+            {
+                continue;
+            }
+            let parent = episode
+                .parent_asin
+                .as_deref()
+                .and_then(|id| audible::Asin::new(id).ok());
+            if let Some(parent_asin) = &parent
+                && let Some(path) = self.covers.get(parent_asin).cloned()
+            {
+                self.covers.insert(episode.asin.clone(), path);
+                if let Some(palette) = self.palettes.get(parent_asin).copied() {
+                    self.palettes.insert(episode.asin.clone(), palette);
+                }
+                continue;
+            }
+            let url = episode.cover_url(500).or_else(|| {
+                parent
+                    .as_ref()
+                    .and_then(|p| library.find(p))
+                    .and_then(|show| show.cover_url(500))
+            });
+            if let Some(url) = url {
+                self.cover_urls.insert(episode.asin.clone(), url.to_owned());
+            }
+        }
     }
 
     pub(crate) fn request_cover(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
@@ -810,19 +857,42 @@ impl Shell {
                 cx.notify();
                 let path = result.ok()?;
                 this.covers.insert(key.clone(), path.clone());
+                if let Account::Ready(library) = &this.account {
+                    for ep in library.episodes.values() {
+                        if ep.parent_asin.as_deref() == Some(key.as_str())
+                            && !this.covers.contains_key(&ep.asin)
+                        {
+                            this.covers.insert(ep.asin.clone(), path.clone());
+                        }
+                    }
+                }
                 Some(path)
             });
             let Ok(Some(path)) = published else { return };
             let color = cx.background_spawn(async move { cover_color(&path) }).await;
             if let Some(color) = color {
                 let _ = this.update(cx, |this, cx| {
-                    this.palettes
-                        .insert(key.clone(), ui::theme::BookPalette::from_cover_color(color));
+                    let palette = ui::theme::BookPalette::from_cover_color(color);
+                    this.palettes.insert(key.clone(), palette);
+                    let mut child_active = false;
+                    if let Account::Ready(library) = &this.account {
+                        for ep in library.episodes.values() {
+                            if ep.parent_asin.as_deref() == Some(key.as_str()) {
+                                this.palettes.entry(ep.asin.clone()).or_insert(palette);
+                                if this.player.as_ref().is_some_and(|p| p.asin == ep.asin)
+                                    || this.completed.as_ref().is_some_and(|d| d.asin == ep.asin)
+                                {
+                                    child_active = true;
+                                }
+                            }
+                        }
+                    }
                     let featured = this.explore_pick();
-                    if this
-                        .player
-                        .as_ref()
-                        .is_some_and(|player| player.asin == key)
+                    if child_active
+                        || this
+                            .player
+                            .as_ref()
+                            .is_some_and(|player| player.asin == key)
                         || this.completed.as_ref().is_some_and(|done| done.asin == key)
                         || featured.is_some_and(|pick| pick.product.asin == key)
                     {

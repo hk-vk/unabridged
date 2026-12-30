@@ -570,6 +570,14 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .podcast
+            .as_mut()
+            .is_some_and(|page| std::mem::take(&mut page.clear_search))
+        {
+            self.episode_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         if let Some(active) = &self.player {
             self.request_cover(&active.asin.clone(), cx);
         }

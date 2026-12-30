@@ -84,6 +84,11 @@ class BookActions(
 
     /** Plays a book from where it was left, or from [atMs]. [then] gets whether it could. */
     fun play(listing: Listing, atMs: Long? = null, then: (Boolean) -> Unit = {}) {
+        if (listing.hasEpisodes) {
+            open(listing)
+            then(false)
+            return
+        }
         val book = playable(listing) ?: return stream(listing, atMs, then)
         start(book, atMs)
         then(true)
@@ -204,6 +209,7 @@ class BookActions(
     fun askToRemoveAllDownloads() = stage.sheet.ask(
         removeAllDownloads {
             (app.shelf.value?.books.orEmpty() + app.episodes.value.values)
+                .distinctBy { it.id }
                 .filter { it.download is Download.Done || it.absDownload is AbsDownload.Done }
                 .forEach(::removeDownload)
         },

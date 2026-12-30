@@ -118,7 +118,10 @@ fun BookPageContent(book: PageBook, moment: BookMoment, missing: Missing?, edges
             }
         }
         item(key = "head") { Head(book, does.search) }
-        item(key = "listen") { if (listing == null) NotYours(moment.buying, book.details?.included == true, does) else Listen(listing, moment, does) }
+        item(key = "listen") {
+            if (listing == null) NotYours(moment.buying, book.details?.included == true, book.details?.free == true, does)
+            else Listen(listing, moment, does)
+        }
         if (summary.isNotEmpty() || missing != null) {
             item(key = "summary") { Part { Summary(summary, missing, does.tryAgain) } }
         }

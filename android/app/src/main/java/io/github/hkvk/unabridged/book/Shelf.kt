@@ -23,7 +23,9 @@ data class Shelf(val books: List<Listing>) {
 
     /** What to go on to after the book [doneId]: books in progress, then ones not started. */
     fun upNext(doneId: String): List<Listing> =
-        (inProgress + books.filter { !it.inProgress && !it.finished }).filter { it.id != doneId }.take(NEXT_BOOKS)
+        (inProgress + books.filter { !it.inProgress && !it.finished && !it.hasEpisodes })
+            .filter { it.id != doneId && !it.hasEpisodes }
+            .take(NEXT_BOOKS)
 
     /** Books with every word of [query] in the title, author, narrator or series. A series by its whole name comes in its order. */
     fun matching(query: String): List<Listing> {

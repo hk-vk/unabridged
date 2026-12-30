@@ -95,7 +95,7 @@ class UnabridgedApp : Application() {
     val episodes: StateFlow<Map<String, Listing>> by lazy {
         combine(places.all, accountBooks.episodeListings, absBooks.episodeListings) { places, audibleEps, absEps ->
             audibleEps(places) + absEps(places)
-        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), emptyMap())
+        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, emptyMap())
     }
 
     /** Finds a book on the shelf or a known podcast episode by ID. */
@@ -185,9 +185,10 @@ class UnabridgedApp : Application() {
     /** What Discord shows of [now]. */
     fun listening(now: NowPlaying, speed: Float): Listening {
         val book = audible.library.findById(now.book.id)
+        val coverUrl = book?.coverUrl ?: book?.parentAsin?.let { audible.library.find(it)?.coverUrl }
         val store = (audible.account.value as? Account.SignedIn)?.store
         val page = if (book == null || store == null) null else storePage(store, book.asin)
-        return listeningTo(now, playback.positionMs, speed, book?.coverUrl, page)
+        return listeningTo(now, playback.positionMs, speed, coverUrl, page)
     }
 
     /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */

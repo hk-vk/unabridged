@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.book.Chapter
+import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.clockTime
 import io.github.hkvk.unabridged.book.percent
 import io.github.hkvk.unabridged.book.timeLeft
@@ -66,6 +67,48 @@ fun ChaptersSheet(state: SheetState, now: NowPlaying, head: PlayHead, speed: Flo
                 ChapterRow(chapter, index.compareTo(now.chapterIndex), now.playing, colors) {
                     if (index != now.chapterIndex) onChoose(chapter)
                     state.hide()
+                }
+            }
+        }
+    }
+}
+
+/** Podcast episodes sheet opened from the player when playing a chapterless episode. */
+@Composable
+fun EpisodesSheet(
+    state: SheetState,
+    now: NowPlaying,
+    episodes: List<Listing>,
+    colors: SheetColors,
+    onChoose: (Listing) -> Unit,
+) {
+    val currentIndex = episodes.indexOfFirst { it.id == now.book.id }.coerceAtLeast(0)
+    val list = rememberLazyListState((currentIndex - 1).coerceAtLeast(0))
+    SheetHost(state, "Episodes", colors) {
+        LazyColumn(state = list) {
+            itemsIndexed(episodes, key = { _, ep -> ep.id }) { index, episode ->
+                val current = episode.id == now.book.id
+                val color = if (current) colors.onChosen else colors.text.copy(alpha = if (episode.finished) 0.56f else 1f)
+                Row(
+                    Modifier.fillMaxWidth().pressable(pressedScale = 0.98f) {
+                        if (!current) onChoose(episode)
+                        state.hide()
+                    }.semantics { selected = current }
+                        .background(if (current) colors.chosen else Color.Transparent, RoundedCornerShape(20.dp))
+                        .heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                    Arrangement.spacedBy(12.dp),
+                    Alignment.CenterVertically,
+                ) {
+                    val weight = if (current) FontWeight.SemiBold else FontWeight.Normal
+                    Text(episode.title, Type.row.copy(fontWeight = weight), Modifier.weight(1f), color, maxLines = 2)
+                    if (current) Equalizer(now.playing, color)
+                    if (episode.lengthMs > 0L) {
+                        Text(
+                            clockTime(episode.lengthMs),
+                            Type.small.copy(fontWeight = weight, fontFeatureSettings = "tnum"),
+                            color = color.copy(alpha = color.alpha * 0.72f),
+                        )
+                    }
                 }
             }
         }

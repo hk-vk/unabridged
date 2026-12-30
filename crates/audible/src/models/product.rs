@@ -138,6 +138,33 @@ pub struct ProductPlan {
 }
 
 impl ProductPlan {
+    fn is_active_at(&self, now: DateTime<Utc>) -> bool {
+        if let Some(start) = self.start_date.as_deref().and_then(parse_utc)
+            && now < start
+        {
+            return false;
+        }
+        if let Some(end) = self.end_date.as_deref().and_then(parse_utc)
+            && now >= end
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Whether this entry represents an active Free Tier plan (e.g. free podcasts) at `now`.
+    pub fn is_active_free_at(&self, now: DateTime<Utc>) -> bool {
+        let Some(name) = self.plan_name.as_deref() else {
+            return false;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("music") {
+            return false;
+        }
+        let is_free = lower == "free" || lower.contains("free tier") || lower.contains("free-tier");
+        is_free && self.is_active_at(now)
+    }
+
     /// Whether this entry represents an active Audible Plus ("Included") plan at `now`.
     pub fn is_active_plus_at(&self, now: DateTime<Utc>) -> bool {
         let Some(name) = self.plan_name.as_deref() else {
@@ -153,20 +180,7 @@ impl ProductPlan {
             || lower.contains("minerva")
             || lower.contains("rodizio")
             || lower.contains("plus");
-        if !is_plus {
-            return false;
-        }
-        if let Some(start) = self.start_date.as_deref().and_then(parse_utc)
-            && now < start
-        {
-            return false;
-        }
-        if let Some(end) = self.end_date.as_deref().and_then(parse_utc)
-            && now >= end
-        {
-            return false;
-        }
-        true
+        is_plus && self.is_active_at(now)
     }
 }
 
@@ -277,14 +291,31 @@ impl Product {
         join_names(&self.narrators)
     }
 
-    /// Whether this title is currently included in the Audible Plus catalog.
+    /// Whether this title is a podcast show whose episodes are listed and played individually.
+    pub fn has_episodes(&self) -> bool {
+        self.content_delivery_type.as_deref() == Some("PodcastParent")
+    }
+
+    /// Whether this title is currently offered free on Audible (e.g. Free Tier podcasts).
+    pub fn is_free(&self) -> bool {
+        self.is_free_at(Utc::now())
+    }
+
+    /// Whether this title is offered free on Audible at `now`.
+    pub fn is_free_at(&self, now: DateTime<Utc>) -> bool {
+        self.plans.iter().any(|plan| plan.is_active_free_at(now))
+    }
+
+    /// Whether this title is currently included without spending a credit (Plus or Free Tier).
     pub fn is_included(&self) -> bool {
         self.is_included_at(Utc::now())
     }
 
-    /// Whether this title is included in the Audible Plus catalog at `now`.
+    /// Whether this title is included without spending a credit (Plus or Free Tier) at `now`.
     pub fn is_included_at(&self, now: DateTime<Utc>) -> bool {
-        self.is_ayce == Some(true) || self.plans.iter().any(|plan| plan.is_active_plus_at(now))
+        self.is_ayce == Some(true)
+            || self.is_free_at(now)
+            || self.plans.iter().any(|plan| plan.is_active_plus_at(now))
     }
 
     /// Whether Audible allows downloading this title for offline playback.

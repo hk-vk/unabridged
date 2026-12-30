@@ -52,10 +52,11 @@ class AudibleLibrary internal constructor(
         recentlyAdded.clear()
         keptEpisodes.clear()
         val waiting = listening.waitingMarks
-        _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
+        // Load kept episodes BEFORE publishing _books so reopenLast() and catchUp() see them.
         val savedEpisodes = shelf.episodes.read().orEmpty().applyingWaitingMarks(waiting)
         keptEpisodes.addAll(savedEpisodes.map { it.asin })
         _episodes.value = savedEpisodes.associateBy { it.asin }
+        _books.value = shelf.library.read()?.applyingWaitingMarks(waiting)
         scope.launch {
             try {
                 refresh()
@@ -121,10 +122,30 @@ class AudibleLibrary internal constructor(
         }
     }
 
-    /** Adds an Included (Plus Catalog) book directly to the library and updates the shelf immediately. */
-    suspend fun add(asin: String) {
+    /** Adds an Included/Free title directly to the library and updates the shelf immediately. */
+    suspend fun add(asin: String, fallback: BookDetails? = null) {
         val shelf = shelf ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
         val added = bridged { shelf.account.addToLibrary(asin) }?.toAudibleBook()
+            ?: fallback?.let { details ->
+                AudibleBook(
+                    asin = details.asin,
+                    title = details.title,
+                    subtitle = details.subtitle,
+                    authors = details.authors,
+                    narrators = details.narrators,
+                    series = details.series,
+                    lengthMs = details.lengthMs ?: 0L,
+                    coverUrl = details.coverUrl,
+                    progress = 0f,
+                    finished = false,
+                    addedAt = System.currentTimeMillis(),
+                    downloadable = true,
+                    largeCoverUrl = details.largeCoverUrl,
+                    podcast = details.podcast,
+                    hasEpisodes = details.hasEpisodes,
+                    releaseDate = details.releaseDate,
+                )
+            }
         if (added != null && this.shelf === shelf) {
             recentlyAdded[asin] = added to System.currentTimeMillis()
             _books.update { all ->
@@ -150,23 +171,34 @@ class AudibleLibrary internal constructor(
         after: AudibleEpisodeCursor? = null,
     ): AudibleEpisodePage {
         val shelf = shelf ?: throw AudibleException(Problem.SignedOut, "nobody is signed in")
+        val recentBefore = recentMarks.toMap()
         val page = bridged {
             shelf.account.episodes(podcast.asin, podcast.title, episodeOrder(oldestFirst), after?.bridge)
         }
+        if (this.shelf !== shelf) throw AudibleException(Problem.SignedOut, "nobody is signed in")
         val waiting = listening.waitingMarks
-        val marks = waiting.keys + recentMarks.keys
-        val existing = _episodes.value
-        val items = page.episodes
-            .map { raw ->
-                val ep = raw.toAudibleBook()
-                ep.copy(
-                    coverUrl = ep.coverUrl ?: podcast.coverUrl,
-                    largeCoverUrl = ep.largeCoverUrl ?: podcast.largeCoverUrl,
-                )
+        val fetched = page.episodes.map { it.toAudibleBook() }
+        val wallNow = System.currentTimeMillis()
+        val fetchedByAsin = fetched.associateBy { it.asin }
+        val heldRecent = buildSet {
+            for ((asin, mark) in (recentBefore + recentMarks)) {
+                val remote = fetchedByAsin[asin] ?: continue
+                val (finished, at) = mark
+                val remoteCaughtUp = remote.finished == finished
+                val remoteIsNewer = remote.markedAt != null && remote.markedAt > at
+                if (remoteCaughtUp || remoteIsNewer || wallNow - at >= RECENT_MARK_HOLD_MS) {
+                    recentMarks.remove(asin, mark)
+                } else {
+                    add(asin)
+                }
             }
-            .keepingMarks(marks, existing.values.toList())
+        }
+        val existing = _episodes.value
+        val items = fetched
+            .keepingMarks(waiting.keys + heldRecent, existing.values.toList())
             .applyingWaitingMarks(waiting)
         _episodes.update { current -> current + items.associateBy { it.asin } }
+        if (items.any { it.asin in keptEpisodes }) saveKeptEpisodes(shelf)
         val started = items.filter { it.progress > 0 && !it.finished }.map { it.asin }
         if (started.isNotEmpty()) listening.check(started)
         return AudibleEpisodePage(

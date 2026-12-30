@@ -30,8 +30,12 @@ data class BookDetails(
     val audiobook: Boolean = true,
     /** A podcast or an episode of one. */
     val podcast: Boolean = false,
-    /** Included with Audible Plus (no credit needed). */
+    /** A podcast show whose episodes are listed and played one by one. */
+    val hasEpisodes: Boolean = false,
+    /** Included with Audible Plus or offered free (no credit needed). */
     val included: Boolean = false,
+    /** Offered free on Audible (e.g. Free Tier podcasts). */
+    val free: Boolean = false,
 )
 
 /** Audible's front page for this listener. No book is in it twice. */
@@ -79,6 +83,7 @@ internal fun AudibleBook.details() =
         lengthMs.takeIf { it > 0 }, coverUrl, largeCoverUrl,
         audiobook = !podcast,
         podcast = podcast,
+        hasEpisodes = hasEpisodes,
     )
 
 internal fun BridgeDetails.toDetails() = BookDetails(
@@ -98,7 +103,9 @@ internal fun BridgeDetails.toDetails() = BookDetails(
     hasPdf = hasPdf,
     audiobook = audiobook,
     podcast = podcast,
+    hasEpisodes = hasEpisodes,
     included = included,
+    free = free,
 )
 
 internal fun BridgeExplore.toExplore() = Explore(

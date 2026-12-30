@@ -308,6 +308,7 @@ impl Shell {
             library_fetched: None,
             refreshing: false,
             pending_purchase: None,
+            adding_to_library: None,
             confirm_sign_out: false,
             confirm_abs_sign_out: false,
             abs_dialog_focus: cx.focus_handle(),
@@ -1190,6 +1191,68 @@ impl Shell {
         .detach();
     }
 
+    /// Adds a Free Tier or Plus catalog item straight to the Audible library,
+    /// transitioning directly to its Book/Podcast page once added (falling back
+    /// to opening the Audible web page when ineligible).
+    pub(crate) fn add_to_library(
+        &mut self,
+        asin: audible::Asin,
+        fallback_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.adding_to_library.is_some() {
+            return;
+        }
+        self.adding_to_library = Some(asin.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn({
+                    let asin = asin.clone();
+                    async move { backend::add_to_library(&asin) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.adding_to_library.as_ref() == Some(&asin) {
+                    this.adding_to_library = None;
+                }
+                match result {
+                    Ok(backend::AddToLibrary::Added(item)) => {
+                        if let Account::Ready(library) = &mut this.account
+                            && !library.items.iter().any(|b| b.asin == item.asin)
+                        {
+                            library.items.insert(0, *item);
+                        }
+                        this.pending_purchase = None;
+                        this.index_covers(cx);
+                        if this.page == Page::CatalogBook
+                            && this
+                                .selected_catalog_book
+                                .as_ref()
+                                .is_some_and(|b| b.asin == asin)
+                        {
+                            this.selected_catalog_book = None;
+                            this.open_book(asin, cx);
+                        }
+                        this.library_fetched = None;
+                        this.refresh_library(cx);
+                    }
+                    Ok(backend::AddToLibrary::Ineligible) => {
+                        if let Some(url) = fallback_url {
+                            cx.open_url(&url);
+                            this.pending_purchase = Some(asin);
+                        }
+                    }
+                    Err(error) => {
+                        this.download_notice = Some(format!("Could not add to library: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn abs_sign_out(&mut self, cx: &mut Context<Self>) {
         self.confirm_abs_sign_out = false;
         if self
@@ -1205,6 +1268,13 @@ impl Shell {
             .is_some_and(|done| crate::abs::is_abs(&done.asin))
         {
             self.completed = None;
+        }
+        if self
+            .podcast
+            .as_ref()
+            .is_some_and(|page| crate::abs::is_abs(&page.podcast))
+        {
+            self.podcast = None;
         }
         if self.selected_book.as_ref().is_some_and(crate::abs::is_abs) {
             self.selected_book = None;

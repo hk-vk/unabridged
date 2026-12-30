@@ -121,14 +121,6 @@ fun PodcastPageContent(
     var loadGen by remember(podcast.id) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    fun fallbackKnown(oldest: Boolean): List<String> {
-        val known = app.episodes.value.values.filter { it.parentId == podcast.id }
-        val sorted = known.sortedWith(
-            compareBy<Listing>({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }),
-        )
-        return (if (oldest) sorted else sorted.reversed()).map { it.id }
-    }
-
     fun fetch(after: AudibleEpisodeCursor?, oldest: Boolean, gen: Int) {
         loading = true
         error = null
@@ -157,7 +149,6 @@ fun PodcastPageContent(
             } catch (e: AudibleException) {
                 if (gen != loadGen) return@launch
                 error = e.problem.inWords()
-                if (episodeIds.isEmpty()) episodeIds = fallbackKnown(oldest)
             } catch (e: AbsException) {
                 if (gen != loadGen) return@launch
                 error = when (e) {
@@ -165,7 +156,6 @@ fun PodcastPageContent(
                     is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
                     else -> e.message ?: "Couldn’t load episodes."
                 }
-                if (episodeIds.isEmpty()) episodeIds = fallbackKnown(oldest)
             } finally {
                 if (gen == loadGen) loading = false
             }
@@ -190,18 +180,30 @@ fun PodcastPageContent(
         }
     }
 
-    val listed = remember(episodeIds, allEpisodes) { episodeIds.mapNotNull(allEpisodes::get) }
+    val listed = remember(episodeIds, allEpisodes, error, oldestFirst, podcast.id) {
+        if (episodeIds.isNotEmpty()) {
+            episodeIds.mapNotNull(allEpisodes::get)
+        } else if (error != null) {
+            val known = allEpisodes.values.filter { it.parentId == podcast.id }
+            val sorted = known.sortedWith(
+                compareBy<Listing>({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }),
+            )
+            if (oldestFirst) sorted else sorted.reversed()
+        } else {
+            emptyList()
+        }
+    }
     val summary = remember(book) { summaryParagraphsOf(book) }
     val list = key(podcast.id) { rememberLazyListState() }
 
-    val nearEnd by remember {
+    val nearEnd by remember(list) {
         derivedStateOf {
             val totalItems = list.layoutInfo.totalItemsCount
             val lastVisible = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             totalItems > 0 && lastVisible >= totalItems - 8
         }
     }
-    LaunchedEffect(nearEnd, nextCursor, loading, error) {
+    LaunchedEffect(podcast.id, nearEnd, nextCursor, loading, error) {
         val cursor = nextCursor
         if (nearEnd && cursor != null && !loading && error == null) {
             fetch(after = cursor, oldest = oldestFirst, gen = loadGen)

@@ -758,9 +758,15 @@ pub fn refresh() -> anyhow::Result<()> {
             save_records(books_cache_path(), &records);
             merge_server_bookmarks(&server_url, &bookmarks);
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            let book_ids: HashSet<String> = records.iter().map(|b| b.item_id.clone()).collect();
             guard.books = records;
             guard.offline = false;
             if !guard.episodes.is_empty() {
+                guard.episodes.retain(|ep| {
+                    book_ids.contains(&ep.item_id)
+                        || audible::Asin::new(&ep.asin)
+                            .is_ok_and(|asin| downloaded_path(&asin).is_some())
+                });
                 for episode in &mut guard.episodes {
                     apply_episode_progress(episode, &episode_progress);
                 }
@@ -790,9 +796,12 @@ fn apply_episode_progress(episode: &mut AbsBookRecord, progress: &[AbsMediaProgr
     episode.progress_updated_at_ms = place.map_or(0, |p| p.updated_at_ms);
 }
 
-/// A podcast's episodes from the server, newest first. When it can't be
-/// reached, the ones known from before; the error if there are none.
-pub fn episodes(podcast: &audible::Asin) -> anyhow::Result<Vec<audible::models::LibraryItem>> {
+/// A podcast's episodes from the server, newest first, along with when each
+/// was last listened to (Unix seconds). When the server can't be reached,
+/// returns the ones known from before; the error if there are none.
+pub fn episodes(
+    podcast: &audible::Asin,
+) -> anyhow::Result<(Vec<audible::models::LibraryItem>, HashMap<String, i64>)> {
     let show = find_record(podcast).ok_or_else(|| anyhow::anyhow!("Podcast not found"))?;
     match fetch_episodes(&show) {
         Err(error) if known_episodes(&show).is_empty() => return Err(error),
@@ -801,7 +810,15 @@ pub fn episodes(podcast: &audible::Asin) -> anyhow::Result<Vec<audible::models::
     let mut episodes = known_episodes(&show);
     // A steady order for episodes released together: as the server has them.
     episodes.sort_by_key(|episode| std::cmp::Reverse(episode.added_at_ms));
-    Ok(episodes.into_iter().filter_map(library_item).collect())
+    let listened: HashMap<String, i64> = episodes
+        .iter()
+        .filter(|ep| ep.progress_updated_at_ms > 0)
+        .map(|ep| (ep.asin.clone(), ep.progress_updated_at_ms / 1000))
+        .collect();
+    Ok((
+        episodes.into_iter().filter_map(library_item).collect(),
+        listened,
+    ))
 }
 
 fn known_episodes(show: &AbsBookRecord) -> Vec<AbsBookRecord> {
@@ -813,6 +830,7 @@ fn known_episodes(show: &AbsBookRecord) -> Vec<AbsBookRecord> {
 
 fn fetch_episodes(show: &AbsBookRecord) -> anyhow::Result<()> {
     let client = active_client()?;
+    flush_offline_sessions(&client);
     let (item, user) = block_on(async {
         tokio::try_join!(
             client.clone().item(show.item_id.clone()),
@@ -828,6 +846,26 @@ fn fetch_episodes(show: &AbsBookRecord) -> anyhow::Result<()> {
         apply_episode_progress(episode, &user.progress);
     }
     let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    let prev_by_asin: HashMap<String, (u64, bool, i64)> = guard
+        .episodes
+        .iter()
+        .filter(|old| old.item_id == show.item_id)
+        .map(|old| {
+            (
+                old.asin.clone(),
+                (old.position_ms, old.finished, old.progress_updated_at_ms),
+            )
+        })
+        .collect();
+    for ep in &mut fresh {
+        if let Some(&(pos, fin, updated)) = prev_by_asin.get(&ep.asin)
+            && updated > ep.progress_updated_at_ms
+        {
+            ep.position_ms = pos;
+            ep.finished = fin;
+            ep.progress_updated_at_ms = updated;
+        }
+    }
     // One removed from the server still plays from its download.
     guard.episodes.retain(|old| {
         old.item_id != show.item_id
@@ -851,7 +889,7 @@ fn record_from_episode(show: &AbsBookRecord, episode: AbsEpisode) -> AbsBookReco
         asin: episode_asin(&show.server_url, &show.item_id, &episode.id),
         episode_id: Some(episode.id),
         title: episode.title,
-        subtitle: None,
+        subtitle: episode.subtitle,
         author: show.title.clone(),
         authors: vec![show.title.clone()],
         // Show notes would make the saved list many times larger.

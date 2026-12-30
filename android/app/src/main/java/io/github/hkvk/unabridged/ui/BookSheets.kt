@@ -102,7 +102,26 @@ fun Finished(app: UnabridgedApp, stage: Stage, actions: BookActions) {
     val doneId = stage.sheet.about ?: return
     val done = shelf?.books?.find { it.id == doneId } ?: episodes[doneId] ?: return
     // What comes next stays put while the sheet is up, even when one of them starts.
-    val next = remember(done.id) { shelf?.upNext(done.id).orEmpty() }
+    // For a finished podcast episode, show the next unfinished episodes of that show first.
+    val (next, heading) = remember(done.id) {
+        val parent = done.parentId
+        val nextEpisodes = if (parent != null) {
+            val ordered = episodes.values
+                .filter { it.parentId == parent }
+                .sortedWith(compareBy({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }))
+            val idx = ordered.indexOfFirst { it.id == done.id }
+            val after = if (idx >= 0) ordered.drop(idx + 1) else ordered
+            val before = if (idx > 0) ordered.take(idx).asReversed() else emptyList()
+            (after + before).filter { it.id != done.id && !it.finished }.take(4)
+        } else {
+            emptyList()
+        }
+        if (nextEpisodes.isNotEmpty()) {
+            nextEpisodes to (if (done.author.isNotBlank()) "Up next in ${done.author}" else "Up next")
+        } else {
+            shelf?.upNext(done.id).orEmpty() to "Up next from your library"
+        }
+    }
     FinishedSheet(
         stage.sheet, done, next, speed, actions.opening, rememberPlayerColors(done).forSheet(),
         onPlay = { book -> actions.play(book) { plays -> if (plays) stage.showPlayer() else stage.sheet.hide() } },
@@ -112,6 +131,7 @@ fun Finished(app: UnabridgedApp, stage: Stage, actions: BookActions) {
             stage.bookPage.close()
             stage.dock.choose(Tab.Library)
         },
+        upNextHeading = heading,
     )
 }
 

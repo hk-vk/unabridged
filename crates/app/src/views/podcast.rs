@@ -122,7 +122,17 @@ impl Shell {
             .values()
             .filter(of_this)
             .filter(|item| book_progress(item).unwrap_or(0.) > 0. && !book_finished(item))
-            .max_by_key(|item| library.listened.get(item.asin.as_str()).copied());
+            .max_by_key(|item| {
+                (
+                    library
+                        .listened
+                        .get(item.asin.as_str())
+                        .copied()
+                        .unwrap_or(0),
+                    item.release_date.as_deref().unwrap_or(""),
+                    item.asin.as_str(),
+                )
+            });
         let first = || {
             let mut listed = page.episodes.iter().filter_map(|asin| library.find(asin));
             listed.find(|item| !book_finished(item))

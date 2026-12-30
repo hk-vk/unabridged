@@ -37,6 +37,7 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     val id = motion.bookId ?: return
     if (motion.shown == 0f && !motion.isOpen) return
     val shelf by app.shelf.collectAsStateWithLifecycle()
+    val episodes by app.episodes.collectAsStateWithLifecycle()
     val speed by app.settings.speed.collectAsStateWithLifecycle()
     val online = rememberOnline()
     val context = LocalContext.current
@@ -54,15 +55,16 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
     var tries by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(id, online, tries) { asinOf(id)?.let { details.fetch(app.audible.catalogue.details(it)) } }
 
-    val listing = shelf?.books?.find { it.id == id }
+    val listing = shelf?.books?.find { it.id == id } ?: episodes[id]
     val open = now?.takeIf { it.book.id == id }
-    val known = pageBook(id, listing, details.value ?: motion.fromStore, (listing?.book ?: open?.book)?.chapters ?: listing?.chapters.orEmpty())
+    val storeDetails = details.value ?: motion.fromStore
+    val known = pageBook(id, listing, storeDetails, (listing?.book ?: open?.book)?.chapters ?: listing?.chapters.orEmpty())
     var last by remember(id) { mutableStateOf(known) }
     // A book that was taken off the shelf stays in sight while its page leaves.
     LaunchedEffect(known) { if (known != null) last = known else motion.close() }
     val book = known ?: last ?: return
 
-    val does = remember(id, listing, actions) {
+    val does = remember(id, listing, storeDetails, actions) {
         val openOnAudible = {
             val store = (app.audible.account.value as? Account.SignedIn)?.store
             val bookAsin = asinOf(id)
@@ -79,7 +81,7 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
             buy = openOnAudible,
             addToLibrary = {
                 val bookAsin = asinOf(id)
-                if (bookAsin != null) app.accountWork.addToLibrary(bookAsin, onFallback = openOnAudible)
+                if (bookAsin != null) app.accountWork.addToLibrary(bookAsin, fallback = storeDetails, onFallback = openOnAudible)
                 else openOnAudible()
             },
             checkBought = { app.accountWork.refresh() },

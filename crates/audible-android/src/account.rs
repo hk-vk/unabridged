@@ -102,11 +102,22 @@ impl Account {
                 }
                 Err(error) => return Err(error.into()),
             }
-            let item = client
-                .library_item(&asin)
-                .await
-                .ok()
-                .map(|item| LibraryBook::new(item, &std::collections::HashMap::new()));
+            let item = match client.library_item(&asin).await {
+                Ok(item) => Some(LibraryBook::new(item, &std::collections::HashMap::new())),
+                Err(_) => {
+                    // Audible's library index can lag briefly after PUT /1.0/library/item;
+                    // retry once, then fall back to the catalog entry so the UI updates at once.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    match client.library_item(&asin).await {
+                        Ok(item) => Some(LibraryBook::new(item, &std::collections::HashMap::new())),
+                        Err(_) => client
+                            .catalog_product(&asin)
+                            .await
+                            .ok()
+                            .map(LibraryBook::from_catalog_added),
+                    }
+                }
+            };
             Ok(item)
         })
         .await

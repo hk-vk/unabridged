@@ -197,7 +197,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
                 playing, readAlong, playback, head, stage.player, layout, rememberBookColors(playing.book),
                 docked = { lerp(dock.player(stage.dock.shrunk), lowPlayer, stage.bookPage.shown) },
                 shrunk = { stage.dock.shrunk * (1 - stage.bookPage.shown) },
-                backdrop, stage.sheet,
+                backdrop, stage.sheet, actions,
             )
         }
     } ?: LaunchedEffect(Unit) { stage.player.go(DOCKED) }

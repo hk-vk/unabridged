@@ -51,6 +51,7 @@ import io.github.hkvk.unabridged.playback.speedName
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.lerp
@@ -71,8 +72,22 @@ fun FullPlayer(
     colors: BookColors,
     docked: () -> Rect,
     sheet: SheetState,
+    actions: BookActions,
 ) {
-    val speed by LocalContext.current.app.settings.speed.collectAsStateWithLifecycle()
+    val app = LocalContext.current.app
+    val speed by app.settings.speed.collectAsStateWithLifecycle()
+    val episodes by app.episodes.collectAsStateWithLifecycle()
+    val currentEpisode = episodes[now.book.id]
+    val episodeSiblings = remember(currentEpisode?.parentId, episodes) {
+        val parent = currentEpisode?.parentId ?: return@remember emptyList()
+        episodes.values
+            .filter { it.parentId == parent }
+            .sortedWith(compareBy({ it.publishedAtMs }, { it.releaseDate.orEmpty() }, { it.id }))
+    }
+    val stepEpisodes = currentEpisode != null && now.book.chapters.size <= 1 && episodeSiblings.size > 1
+    val episodeIndex = remember(now.book.id, episodeSiblings) {
+        episodeSiblings.indexOfFirst { it.id == now.book.id }
+    }
     val undoFrom by playback.undo.from.collectAsStateWithLifecycle()
     val isShown by remember(motion) { derivedStateOf { motion.open > 0f } }
     val sleep = sleepLabel(playback, isShown)
@@ -101,13 +116,38 @@ fun FullPlayer(
                 .graphicsLayer { if (!layout.sideBySide) hop(motion.reading, layout.readingScrubShift) },
         )
         PlayerControls(
-            now.playing, now.loading, playback, colors,
+            now.playing,
+            now.loading,
+            playback,
+            colors,
             Modifier.offset((layout.left - 12).dp, layout.controlsTop.dp).width((layout.width + 24).dp).graphicsLayer {
                 if (layout.sideBySide) return@graphicsLayer
                 hop(motion.reading, layout.readingControlsShift)
                 val size = 1 - motion.reading * 0.12f
                 scaleX = size
                 scaleY = size
+            },
+            previousLabel = if (stepEpisodes) "Previous episode" else "Previous chapter",
+            nextLabel = if (stepEpisodes) "Next episode" else "Next chapter",
+            onPrevious = if (stepEpisodes) {
+                {
+                    if (playback.positionMs > 5_000L || episodeIndex <= 0) {
+                        playback.jumpTo(0L)
+                    } else {
+                        actions.play(episodeSiblings[episodeIndex - 1])
+                    }
+                }
+            } else {
+                playback::previousChapter
+            },
+            onNext = if (stepEpisodes) {
+                {
+                    if (episodeIndex in 0 until episodeSiblings.lastIndex) {
+                        actions.play(episodeSiblings[episodeIndex + 1])
+                    }
+                }
+            } else {
+                playback::nextChapter
             },
         )
         if (layout.sideBySide || motion.stage != READING || motion.moving) {
@@ -117,8 +157,9 @@ fun FullPlayer(
                 onSleep = { sheet.show(Sheet.Sleep) },
                 onChapters = { sheet.show(Sheet.Chapters) },
                 onReadAlong = if (layout.canRead) ({ motion.go(if (motion.stage == READING) PLAYER else READING) }) else null,
-                Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
+                modifier = Modifier.offset(layout.left.dp, layout.toolsTop.dp).width(layout.width.dp)
                     .graphicsLayer { if (!layout.sideBySide) alpha = (1 - motion.reading * 4).coerceAtLeast(0f) },
+                chaptersLabel = if (stepEpisodes) "Episodes" else "Chapters",
             )
         }
     }

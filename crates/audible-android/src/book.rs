@@ -101,6 +101,32 @@ impl LibraryBook {
         }
     }
 
+    /// Synthesizes a `LibraryBook` from a catalog `Product` right after `PUT /1.0/library/item`
+    /// succeeds, before Audible's library endpoint finishes indexing the newly added title.
+    pub(crate) fn from_catalog_added(product: Product) -> Self {
+        let now = chrono::Utc::now().to_rfc3339();
+        Self {
+            finished: false,
+            marked_at_ms: None,
+            percent: 0.,
+            cover_url: product.cover_url(COVER_PX).map(str::to_owned),
+            large_cover_url: product.cover_url(LARGE_COVER_PX).map(str::to_owned),
+            downloadable: product.is_downloadable(),
+            podcast: is_podcast(&product),
+            has_episodes: product.has_episodes(),
+            asin: product.asin.to_string(),
+            parent_asin: None,
+            release_date: product.release_date,
+            added: Some(now),
+            title: product.title.unwrap_or_default(),
+            subtitle: product.subtitle,
+            authors: names(product.authors),
+            narrators: names(product.narrators),
+            series: product.series.into_iter().filter_map(series).collect(),
+            length_min: product.runtime_length_min.unwrap_or(0),
+        }
+    }
+
     /// Converts a catalog podcast episode into a playable `LibraryBook`.
     pub(crate) fn from_episode(
         product: Product,

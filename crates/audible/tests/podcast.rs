@@ -86,3 +86,45 @@ async fn short_and_empty_shows() {
     let empty = show(0, false).await;
     assert!(listed(&empty, EpisodeOrder::NewestFirst).await.0.is_empty());
 }
+
+#[tokio::test]
+async fn ignores_seasons_and_undated_items_when_detecting_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/catalog/products"))
+        .and(query_param("parent_asin", "B0SHOW0001"))
+        .and(query_param("page", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "total_results": 4,
+            "products": [
+                {
+                    "asin": "B0EP000001",
+                    "title": "Episode 1",
+                    "release_date": "2024-01-01",
+                    "content_delivery_type": "PodcastEpisode",
+                },
+                {
+                    "asin": "B0EP000002",
+                    "title": "Episode 2",
+                    "release_date": "2024-01-08",
+                    "content_delivery_type": "PodcastEpisode",
+                },
+                {
+                    "asin": "B0SEASON01",
+                    "title": "Season 1",
+                    "content_delivery_type": "PodcastSeason",
+                },
+                {
+                    "asin": "B0EP000003",
+                    "title": "Bonus (no date)",
+                    "content_delivery_type": "PodcastEpisode",
+                },
+            ]
+        })))
+        .mount(&server)
+        .await;
+    let (newest, _) = listed(&server, EpisodeOrder::NewestFirst).await;
+    assert_eq!(newest, ["Bonus (no date)", "Episode 2", "Episode 1"]);
+    let (oldest, _) = listed(&server, EpisodeOrder::OldestFirst).await;
+    assert_eq!(oldest, ["Episode 1", "Episode 2", "Bonus (no date)"]);
+}

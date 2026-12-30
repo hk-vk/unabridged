@@ -65,19 +65,35 @@ async fn page(http: &HttpClient, podcast: &Asin, page: u32) -> Result<CatalogPag
     .await
 }
 
+fn is_playable(product: &Product) -> bool {
+    product.content_delivery_type.as_deref() != Some("PodcastSeason")
+}
+
 /// Whether Audible lists these newest first. A show released all at once
 /// runs from its first episode.
 fn runs_newest_first(first: &[Product], last: &[Product]) -> bool {
-    let date = |product: Option<&Product>| product.and_then(|p| p.release_date.clone());
-    date(first.first()) > date(last.last())
+    let first_date = first
+        .iter()
+        .filter(|p| is_playable(p))
+        .find_map(|p| p.release_date.as_deref());
+    let last_date = last
+        .iter()
+        .rev()
+        .filter(|p| is_playable(p))
+        .find_map(|p| p.release_date.as_deref())
+        .or_else(|| {
+            first
+                .iter()
+                .rev()
+                .filter(|p| is_playable(p))
+                .find_map(|p| p.release_date.as_deref())
+        });
+    matches!((first_date, last_date), (Some(a), Some(b)) if a > b)
 }
 
 /// Seasons are listed among the episodes of some shows; they can't be played.
 fn playable(products: Vec<Product>, reversed: bool) -> Vec<Product> {
-    let mut episodes: Vec<_> = products
-        .into_iter()
-        .filter(|p| p.content_delivery_type.as_deref() != Some("PodcastSeason"))
-        .collect();
+    let mut episodes: Vec<_> = products.into_iter().filter(is_playable).collect();
     if reversed {
         episodes.reverse();
     }
@@ -111,10 +127,15 @@ pub async fn episodes(
     if let Some(at) = after {
         let listed = page(http, podcast, at.page).await?;
         let total = count(&listed);
+        let empty_raw = listed.products.is_empty();
         return Ok(EpisodePage {
             episodes: playable(listed.products, at.backwards),
             total,
-            next: following(at, total),
+            next: if !at.backwards && empty_raw {
+                None
+            } else {
+                following(at, total)
+            },
         });
     }
 

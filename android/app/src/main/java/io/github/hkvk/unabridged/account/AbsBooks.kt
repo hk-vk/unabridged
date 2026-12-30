@@ -97,7 +97,14 @@ class AbsBooks(
                     val done = downloads[book.downloadKey] as? AbsDownload.Done ?: return@mapNotNull null
                     book to done.parts
                 }
-            }.distinctUntilChanged().collectLatest(::prepareDownloaded)
+            }.distinctUntilChanged { old, new ->
+                old.size == new.size && old.zip(new).all { (a, b) ->
+                    a.first.id == b.first.id &&
+                        a.first.title == b.first.title &&
+                        a.first.chapters == b.first.chapters &&
+                        a.second == b.second
+                }
+            }.collectLatest(::prepareDownloaded)
         }
     }
 

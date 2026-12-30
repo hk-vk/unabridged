@@ -108,7 +108,10 @@ class PodcastPageTest {
         assertTrue(absEp.isEpisode)
         assertEquals(absShow.id, absEp.parentId)
 
-        val downloads = downloadedBooks(listOf(audibleShow, audibleEp, absShow, absEp))
+        val downloads = downloadedBooks(listOf(audibleShow, audibleEp, audibleEp, absShow, absEp))
         assertEquals(listOf(audibleEp.id, absEp.id), downloads.map { it.id })
+
+        val shelf = io.github.hkvk.unabridged.book.Shelf(listOf(audibleShow, absShow, audibleEp))
+        assertEquals(listOf(audibleEp.id), shelf.upNext("other").map { it.id })
     }
 }

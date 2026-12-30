@@ -283,15 +283,33 @@ class AbsManager(
             val stateDeferred = async { runCatching { active.userState() }.getOrNull() }
             itemDeferred.await() to stateDeferred.await()
         }
+        if (client !== active) throw AbsException.Unauthorized("signed out")
         val progressByEp = state?.progress.orEmpty()
             .filter { it.itemId == podcast.itemId && it.episodeId != null }
             .associateBy { it.episodeId!! }
         val serverUrl = active.serverUrl()
+        val prevById = _episodes.value
         val mapped = full.episodes
-            .map { ep -> ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id]) }
+            .map { ep ->
+                val fresh = ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id])
+                val prev = prevById[fresh.id]
+                when {
+                    prev == null -> fresh
+                    state == null || prev.progressUpdatedAt > fresh.progressUpdatedAt -> fresh.copy(
+                        positionMs = prev.positionMs,
+                        finished = prev.finished,
+                        progressUpdatedAt = prev.progressUpdatedAt,
+                    )
+                    else -> fresh
+                }
+            }
             .sortedByDescending { it.publishedAtMs }
+        val freshIds = mapped.mapTo(HashSet()) { it.id }
+        val downloads = _downloads.value
         val updated = _episodes.updateAndGet { existing ->
-            existing + mapped.associateBy { it.id }
+            existing.filterValues { ep ->
+                ep.itemId != podcast.itemId || ep.id in freshIds || ep.downloadKey in downloads
+            } + mapped.associateBy { it.id }
         }
         saveEpisodesCache(updated.values.toList())
         mapped
@@ -589,16 +607,35 @@ class AbsManager(
         val job = scope.launch(Dispatchers.IO) {
             _downloads.update { it + (key to AbsDownload.Waiting) }
             try {
-                val full = active.item(itemId)
-                val files = if (episodeId != null) {
-                    val ep = full.episodes.find { it.id == episodeId }
-                    if (ep == null) {
-                        _downloads.update { it + (key to AbsDownload.Failed("Episode not found on server.")) }
-                        return@launch
-                    }
-                    listOf(ep.audioFile)
+                val cachedEp = episodeId?.let { find(itemId, it) }
+                val (full, files) = if (episodeId != null && cachedEp?.audioIno != null) {
+                    null to listOf(
+                        io.github.hkvk.unabridged.audiobookshelf.bridge.AbsAudioFile(
+                            ino = cachedEp.audioIno,
+                            index = 0u,
+                            filename = cachedEp.audioFilename.orEmpty(),
+                            sizeBytes = cachedEp.sizeBytes.coerceAtLeast(0L).toULong(),
+                            durationMs = cachedEp.durationMs.coerceAtLeast(0L).toULong(),
+                            mimeType = "audio/mpeg",
+                            codec = cachedEp.audioCodec,
+                            bitRate = cachedEp.audioBitRate?.toUInt(),
+                            channels = null,
+                            format = cachedEp.audioFormat,
+                        ),
+                    )
                 } else {
-                    full.audioFiles.sortedBy { it.index }
+                    val fetched = active.item(itemId)
+                    val list = if (episodeId != null) {
+                        val ep = fetched.episodes.find { it.id == episodeId }
+                        if (ep == null) {
+                            _downloads.update { it + (key to AbsDownload.Failed("Episode not found on server.")) }
+                            return@launch
+                        }
+                        listOf(ep.audioFile)
+                    } else {
+                        fetched.audioFiles.sortedBy { it.index }
+                    }
+                    fetched to list
                 }
                 if (files.isEmpty()) {
                     _downloads.update { it + (key to AbsDownload.Failed("Server returned no audio files.")) }
@@ -638,7 +675,7 @@ class AbsManager(
                 val tmp = File(dir, "parts.json.tmp")
                 tmp.writeText(json.encodeToString(savedParts))
                 tmp.renameTo(manifest)
-                if (episodeId == null && full.chapters.isNotEmpty()) {
+                if (episodeId == null && full != null && full.chapters.isNotEmpty()) {
                     _books.update { list ->
                         list?.map { b ->
                             if (b.itemId == itemId) b.copy(chapters = full.chapters, chaptersChecked = true) else b
@@ -804,7 +841,8 @@ class AbsManager(
                 return@runCatching
             }
             val tmp = File("${episodesCacheFile.path}.tmp.${UUID.randomUUID()}")
-            tmp.writeText(json.encodeToString(episodes.map { it.toCached() }))
+            // Omit show-note HTML descriptions from the episode cache to keep writes compact.
+            tmp.writeText(json.encodeToString(episodes.map { it.copy(description = null, descriptionPlain = null).toCached() }))
             if (!tmp.renameTo(episodesCacheFile)) tmp.delete()
         }
     }

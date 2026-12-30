@@ -431,6 +431,8 @@ struct Shell {
     refreshing: bool,
     /// A catalog book sent to Audible to buy; refreshes look for it.
     pending_purchase: Option<audible::Asin>,
+    /// An Included/Free catalog title currently being added directly to the library.
+    adding_to_library: Option<audible::Asin>,
     /// The Account card is asking to confirm a store change.
     confirm_sign_out: bool,
     /// The Account card is asking to confirm signing out of Audiobookshelf.

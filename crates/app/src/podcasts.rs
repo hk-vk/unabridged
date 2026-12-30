@@ -17,6 +17,8 @@ pub(crate) struct PodcastPage {
     pub(crate) error: Option<String>,
     /// Counts reloads, so an answer to an earlier one is dropped.
     load: u64,
+    /// Set when opening a different podcast so the episode search box clears on next render.
+    pub(crate) clear_search: bool,
 }
 
 impl PodcastPage {
@@ -45,6 +47,7 @@ impl Shell {
                 loading: false,
                 error: None,
                 load: 0,
+                clear_search: true,
             });
         }
         self.reload_episodes(cx);
@@ -80,7 +83,16 @@ impl Shell {
 
     /// Tries again after an error, from where it stopped.
     pub(crate) fn retry_episodes(&mut self, cx: &mut Context<Self>) {
-        let next = self.podcast.as_ref().and_then(|page| page.next);
+        let Some(page) = &mut self.podcast else {
+            return;
+        };
+        if page.loading {
+            return;
+        }
+        let next = page.next;
+        if next.is_none() {
+            page.load += 1;
+        }
         self.fetch_episodes(next, cx);
     }
 
@@ -124,6 +136,10 @@ impl Shell {
                         }
                         page.total = Some(found.total);
                         page.next = found.next;
+                        for (asin, ts) in found.listened {
+                            let entry = library.listened.entry(asin).or_default();
+                            *entry = (*entry).max(ts);
+                        }
                         for item in found.items {
                             // One released meanwhile moves the pages along.
                             if !page.episodes.contains(&item.asin) {
@@ -135,6 +151,7 @@ impl Shell {
                                 library.episodes.insert(item.asin.clone(), item);
                             }
                         }
+                        this.index_covers(cx);
                     }
                     Err(error) => {
                         page.error = Some(error.to_string());
@@ -165,10 +182,15 @@ impl Shell {
         .detach();
     }
 
-    /// Whether something is typed in the episode search. Audible can't search
-    /// one podcast, so every episode is loaded to look through.
+    /// Whether something is typed in the episode search on the currently open
+    /// podcast page. Audible can't search one podcast, so every episode is
+    /// loaded to look through.
     pub(crate) fn searching_episodes(&self, cx: &gpui_kit::App) -> bool {
-        self.page == Page::Book && !self.episode_search.read(cx).value().trim().is_empty()
+        self.page == Page::Book
+            && self.podcast.as_ref().is_some_and(|page| {
+                !page.clear_search && self.selected_book.as_ref() == Some(&page.podcast)
+            })
+            && !self.episode_search.read(cx).value().trim().is_empty()
     }
 
     /// Remembers an episode about to be played, downloaded or marked, and

@@ -124,9 +124,9 @@ private fun DownloadCircle(book: Listing, does: BookPageActions) {
     }
 }
 
-/** The way to a book of the store. Included books add straight to the library; others open on Audible. */
+/** The way to a book of the store. Included/free titles add straight to the library; others open on Audible. */
 @Composable
-fun NotYours(buying: Buying, included: Boolean, does: BookPageActions) = Column(
+fun NotYours(buying: Buying, included: Boolean, free: Boolean = false, does: BookPageActions) = Column(
     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 22.dp),
     Arrangement.spacedBy(10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -147,7 +147,12 @@ fun NotYours(buying: Buying, included: Boolean, does: BookPageActions) = Column(
         SolidButton("Buy on Audible", Modifier.fillMaxWidth(), onClick = does.buy)
     }
     if (included) {
-        Text("Included with membership", Type.tool.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth(), colors.soft)
+        Text(
+            if (free) "Free on Audible" else "Included with membership",
+            Type.tool.copy(textAlign = TextAlign.Center),
+            Modifier.fillMaxWidth(),
+            colors.soft,
+        )
     }
     when (buying) {
         Buying.No, Buying.Adding -> Unit
