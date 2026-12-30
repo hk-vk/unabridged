@@ -173,15 +173,15 @@ in-app after that.
 
 ## Privacy
 
-Unabridged talks to Amazon and Audible for your books. Apart from that it only
-checks GitHub for updates, downloads a speech model from Hugging Face if read
-along uses Whisper, and, when you choose Send Feedback in Settings, sends your
-message to the Unabridged website, which files it in a private GitHub
-repository. If an audiobook file you add has no cover, its title and author are
-sent to Open Library and Google Books to find one. If you add a read along font
-by name or link, it's downloaded once from Google Fonts or the address you gave.
-There are no analytics. Your sign-in stays on your computer, and read along
-transcribes on your computer too.
+Unabridged talks to Amazon and Audible, or your own Audiobookshelf server, for
+your books. Apart from that it only checks GitHub for updates, downloads a
+speech model from Hugging Face if read along uses Whisper, and, when you choose
+Send Feedback in Settings, sends your message to the Unabridged website, which
+files it in a private GitHub repository. If an audiobook file you add has no
+cover, its title and author are sent to Open Library and Google Books to find
+one. If you add a read along font by name or link, it's downloaded once from
+Google Fonts or the address you gave. There are no analytics. Your sign-in
+stays on your device, and read along transcribes on your device too.
 
 Discord sharing is off until you turn it on in Settings. While it's on, Discord
 gets the title, author, cover, chapter and progress of the book you're playing,
@@ -214,5 +214,5 @@ Releases: [docs/releasing.md](docs/releasing.md).
 MIT or Apache-2.0, at your option. Bundled fonts, icons and libraries keep
 their own licenses; see [THIRD-PARTY.md](THIRD-PARTY.md).
 
-<sub>Not made, endorsed or supported by Audible or Amazon. "Audible" is a
-trademark of Audible, Inc. Books shown are made up.</sub>
+<sub>Not made, endorsed or supported by Audible, Amazon or Audiobookshelf.
+"Audible" is a trademark of Audible, Inc. Books shown are made up.</sub>

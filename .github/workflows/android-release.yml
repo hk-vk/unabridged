@@ -80,22 +80,35 @@ jobs:
             ndk;27.3.13750724
             cmake;3.22.1
 
-      - name: Install Rust & cargo-ndk
+      - name: Install Rust
         run: |
           rustup show active-toolchain || rustup toolchain install
           rustup target add aarch64-linux-android armv7-linux-androideabi
-          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
 
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: audible-android-release-v1
           workspaces: ". -> target/audible-android"
 
+      - name: Cache readalong native CMake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/readalong/.cxx
+            android/readalong/build/intermediates/cxx
+          key: readalong-cxx-v1-all-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Run Android unit tests
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest
+        run: >
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :audiobookshelf:testDebugUnitTest
 
       - name: Decode release keystore
         env:
@@ -131,15 +144,16 @@ jobs:
             ARCH="${PAIR##*:}"
             if [ "$HAS_KEYSTORE" = "true" ]; then
               rm -rf app/build/outputs/apk/release app/build/intermediates/incremental/packageRelease
-              ./gradlew :app:assembleRelease -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+              ./gradlew -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" :app:assembleRelease -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
               APK="app/build/outputs/apk/release/app-release.apk"
             else
               rm -rf app/build/outputs/apk/preview app/build/intermediates/incremental/packagePreview
-              ./gradlew :app:assemblePreview -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
+              ./gradlew -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" :app:assemblePreview -Pabi="$ABI" -PversionName="$VERSION" -PversionCode="$VERSION_CODE"
               APK="app/build/outputs/apk/preview/app-preview.apk"
             fi
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
             unzip -l "$APK" | grep -q "lib/$ABI/libaudible_android.so"
+            unzip -l "$APK" | grep -q "lib/$ABI/libaudiobookshelf.so"
             unzip -l "$APK" | grep -q "lib/$ABI/libreadalong.so"
             if [ "$ABI" = "arm64-v8a" ]; then
               unzip -l "$APK" | grep -q "lib/$ABI/libreadalong-dotprod.so"

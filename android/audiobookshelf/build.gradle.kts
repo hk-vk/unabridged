@@ -67,7 +67,10 @@ abstract class BuildAbsBridge @Inject constructor(private val exec: ExecOperatio
         val installed = File(System.getProperty("user.home"), ".cargo/bin/cargo")
         exec.exec {
             workingDir = repository.get().asFile
-            environment("CARGO_TARGET_DIR", workingDir.resolve("target/audiobookshelf-android"))
+            // Share target/audible-android with the audible bridge so common Rust
+            // crates (tokio, reqwest, rustls, uniffi, serde) compile once and are
+            // cached together in CI. Cargo's build-dir file lock serializes safely.
+            environment("CARGO_TARGET_DIR", workingDir.resolve("target/audible-android"))
             environment("ANDROID_NDK_HOME", ndk.get().asFile.path)
             commandLine(listOf(if (installed.exists()) installed.path else "cargo") + arguments)
         }
