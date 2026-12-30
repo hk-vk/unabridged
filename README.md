@@ -32,7 +32,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/library.jpg" alt="The Unabridged library: Long Winter Light to continue at 62%, with the books you're still listening to below" width="760">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/hero-dark.webp">
+    <img src="docs/media/hero-light.webp" alt="Unabridged on a computer, reading along with Treasure Island, and on an Android phone, showing the same book on Home" width="860">
+  </picture>
 </p>
 
 Unabridged plays the Audible books you own, the books on your Audiobookshelf
