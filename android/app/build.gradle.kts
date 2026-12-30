@@ -31,6 +31,13 @@ val appVersionCode: Int =
 val defaultUpdateFeed = "https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100"
 val localUpdateFeed = providers.gradleProperty("updateFeed").orNull?.takeIf { it.isNotBlank() } ?: defaultUpdateFeed
 
+// The app's public id at hardcover.app, from https://hardcover.app/account/developer-apps. No secret. Without one the app
+// doesn't offer Hardcover.
+val hardcoverClientId: String =
+    providers.gradleProperty("hardcoverClientId").orNull?.takeIf { it.isNotBlank() }
+        ?: providers.environmentVariable("UNABRIDGED_HARDCOVER_CLIENT_ID").orNull?.takeIf { it.isNotBlank() }
+        ?: ""
+
 fun String.asBuildConfigString() = "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
@@ -49,6 +56,9 @@ android {
         ndk { abiFilters += phoneAbi }
         buildConfigField("String", "UPDATE_FEED", defaultUpdateFeed.asBuildConfigString())
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
+        buildConfigField("String", "HARDCOVER_CLIENT_ID", hardcoverClientId.asBuildConfigString())
+        // Off until literal.club agrees to people signing in to it here with their password.
+        buildConfigField("boolean", "OFFER_LITERAL", "false")
     }
 
     signingConfigs {

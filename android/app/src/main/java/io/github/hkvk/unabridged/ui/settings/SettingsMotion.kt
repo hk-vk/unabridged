@@ -6,14 +6,17 @@ import androidx.compose.runtime.saveable.Saver
 import io.github.hkvk.unabridged.ui.kit.Slide
 import kotlinx.coroutines.CoroutineScope
 
-enum class SettingsScreen { Main, SignIn, AbsSignIn, Downloads, WhatsNew, Feedback, YourFeedback, Conversation, Licences }
+enum class SettingsScreen { Main, SignIn, AbsSignIn, Downloads, WhatsNew, Feedback, YourFeedback, Conversation, Licences, ReadingLog, Tracker, WhichBook }
 
 /** One screen of the settings, over the one it was opened from. */
 @Stable
 class SettingsLayer(
     val screen: SettingsScreen,
     internal val slide: Slide,
-    /** Conversation code when [screen] is [SettingsScreen.Conversation]. */
+    /**
+     * Conversation code when [screen] is [SettingsScreen.Conversation]. The name of the tracker for [SettingsScreen.Tracker],
+     * and with a space and the book's ID after it for [SettingsScreen.WhichBook].
+     */
     val conversationCode: String? = null,
 ) {
     /** 0 when away, 1 when it fills the screen. */

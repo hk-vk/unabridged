@@ -235,7 +235,7 @@ private fun AbsException.userMessage(fallback: String): String = when (this) {
 }.ifBlank { fallback }
 
 @Composable
-private fun InputField(
+internal fun InputField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,

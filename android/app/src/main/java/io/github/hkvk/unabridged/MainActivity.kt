@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun follow(intent: Intent) {
+        val address = intent.dataString
+        if (address != null && app.readingLog.comesFromTracker(address)) return app.readingLog.comeBack(address)
         if (intent.action != OPEN_PLAYER && intent.action != CONTINUE) return
         playerRequests.value++
         if (intent.action == CONTINUE) app.scope.launch {

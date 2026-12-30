@@ -715,6 +715,7 @@ dependencies = [
  "chrono",
  "discord-presence",
  "hex",
+ "reading-log",
  "reqwest",
  "serde",
  "serde_json",
@@ -6671,6 +6672,24 @@ dependencies = [
  "bytemuck",
  "font-types 0.12.7",
  "once_cell",
+]
+
+[[package]]
+name = "reading-log"
+version = "0.6.1"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.3.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
