@@ -39,6 +39,24 @@ class Listening internal constructor(private val scope: CoroutineScope) {
     val elsewhere: StateFlow<Map<String, Elsewhere>> =
         places.flatMapLatest { it?.elsewhere ?: flowOf(emptyMap()) }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
+    /** When sync was last turned on. A stretch of listening that began before isn't counted. */
+    @Volatile
+    private var syncingSince = 0L
+
+    /**
+     * Whether places, finished marks and listening time are shared with the listener's other devices. While they
+     * aren't, nothing is sent and what other devices do is ignored. Places and marks made meanwhile go out once it is
+     * on again. Listening time doesn't, as it isn't recorded.
+     */
+    @Volatile
+    var syncing = true
+        set(on) {
+            if (field == on) return
+            field = on
+            if (on) syncingSince = System.currentTimeMillis()
+            if (on) sendWaiting() else places.value?.forgetElsewhere()
+        }
+
     private val _refused = MutableStateFlow<String?>(null)
 
     /** Books whose place was said to be turned down. Once each is enough, as it is sent again and again. */
@@ -57,14 +75,15 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         close()
         val account = shelf.account
         withContext(disk) {
-            marks = MarkSync(shelf.marks, scope, disk) { asin, finished -> bridged { account.setFinished(asin, finished) } }
-            stats = StatsSync(shelf.stats, scope, disk) { spans -> bridged { account.recordListening(spans) } }
+            marks = MarkSync(shelf.marks, scope, disk, { syncing }) { asin, finished -> bridged { account.setFinished(asin, finished) } }
+            stats = StatsSync(shelf.stats, scope, disk, { syncing }) { spans -> bridged { account.recordListening(spans) } }
             places.value = PlaceSync(
                 shelf.places, shelf.elsewhere, scope, disk,
                 look = { asins -> bridged { account.places(asins) } },
                 send = { asin, positionMs -> bridged { account.setPlace(asin, positionMs.toULong()) } },
                 refused = { asin -> if (synchronized(said) { said.add(asin) }) _refused.value = asin },
                 clock = SystemClock::elapsedRealtime,
+                syncing = { syncing },
             )
         }
         sendWaiting()
@@ -101,6 +120,7 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         online: Boolean,
         speed: Float,
     ) {
+        if (startAtMs < syncingSince) return
         stats?.record(
             PendingListening(
                 asin = asin,

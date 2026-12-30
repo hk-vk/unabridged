@@ -27,6 +27,7 @@ class PlaceSyncTest {
     private var sendProblem: Problem? = null
     private var answerLost = false
     private var time = 0L
+    private var syncing = true
 
     /** The app as it starts, with what an earlier start left on the phone. */
     private fun start(): PlaceSync {
@@ -50,6 +51,7 @@ class PlaceSyncTest {
             },
             refused = { refused += it },
             clock = { time },
+            syncing = { syncing },
         )
     }
 
@@ -63,6 +65,52 @@ class PlaceSyncTest {
     fun `a place goes to Audible`() {
         start().listenTo(5 * MINUTE)
         assertEquals(listOf(5 * MINUTE), sent)
+    }
+
+    @Test
+    fun `without sync a place stays here, and goes out once sync is on`() {
+        syncing = false
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        places.flush(BOOK)
+        places.listenTo(9 * MINUTE)
+        assertTrue(sent.isEmpty())
+        assertNull(there)
+        // Still so after the app was closed.
+        val later = start()
+        later.wake()
+        assertTrue(sent.isEmpty())
+        syncing = true
+        later.wake()
+        assertEquals(listOf(9 * MINUTE), sent)
+    }
+
+    @Test
+    fun `without sync another device's place is neither followed nor asked about`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        there = 50 * MINUTE
+        places.check(listOf(BOOK))
+        assertEquals(50 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        syncing = false
+        places.forgetElsewhere()
+        places.check(listOf(BOOK))
+        assertTrue(places.elsewhere.value.isEmpty())
+        assertNull(places.follow(BOOK))
+        assertTrue(start().elsewhere.value.isEmpty())
+    }
+
+    @Test
+    fun `turned on again, a place moved on both sides is asked about and not replaced`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        syncing = false
+        places.listenTo(20 * MINUTE)
+        there = 50 * MINUTE
+        syncing = true
+        places.wake()
+        assertEquals(listOf(5 * MINUTE), sent)
+        assertEquals(true, places.elsewhere.value[BOOK]?.bothMoved)
     }
 
     @Test

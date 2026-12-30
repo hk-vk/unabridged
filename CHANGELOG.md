@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Choose what syncs, on desktop and Android.** A new Sync section in Settings has a switch each for Audible and Audiobookshelf. Turn one off and your place, finished marks, bookmarks and listening time stay on this device, so people sharing an account don’t move each other’s books. Everything still syncs unless you turn it off.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.

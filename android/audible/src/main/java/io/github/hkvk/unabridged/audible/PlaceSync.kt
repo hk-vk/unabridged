@@ -31,9 +31,11 @@ internal class PlaceSync(
     /** Told when Audible turns a place down. It is still kept here. */
     private val refused: (asin: String) -> Unit,
     private val clock: () -> Long,
+    /** While this is false, places are only kept here, and other devices' are left alone. */
+    private val syncing: () -> Boolean = { true },
 ) {
     private val kept = MutableStateFlow(keptFile.read().orEmpty())
-    private val _elsewhere = MutableStateFlow(elsewhereFile.read().orEmpty())
+    private val _elsewhere = MutableStateFlow(if (syncing()) elsewhereFile.read().orEmpty() else emptyMap())
     private val asked = MutableStateFlow<Set<String>>(emptySet())
     /** Books explicitly reset to 0:00 (e.g. marked unfinished) whose stale remote end position should be overwritten, not prompted. */
     private val resetting = MutableStateFlow<Set<String>>(emptySet())
@@ -49,8 +51,12 @@ internal class PlaceSync(
 
     fun stop() = worker.stop()
 
+    /** Sync was turned off: there is no other device to follow or ask about. */
+    fun forgetElsewhere() = changeElsewhere { emptyMap() }
+
     /** Looks where other devices have got to in these books. */
     fun check(asins: Collection<String>) {
+        if (!syncing()) return
         asked.update { it + asins }
         wake()
     }
@@ -134,6 +140,7 @@ internal class PlaceSync(
     }
 
     private suspend fun round(asked: Set<String>, onlyAsked: Boolean) = oneRound.withLock {
+        if (!syncing()) return@withLock
         val asins = if (onlyAsked) asked else kept.value.filterValues { it.unsent }.keys + asked
         if (asins.isEmpty()) return@withLock
         try {
@@ -146,6 +153,8 @@ internal class PlaceSync(
     }
 
     private suspend fun settle(asin: String, there: HeardPlace?) {
+        // Turned off while Audible was answering.
+        if (!syncing()) return
         val here = kept.value[asin]
         val placeMs = there?.positionMs?.toLong()
         val isResetting = asin in resetting.value

@@ -402,7 +402,7 @@ impl Shell {
     /// Saves the exact place in the listener's own file before quitting,
     /// which the regular save can be 30 seconds behind. An Audible book's
     /// place needs the network, and one kept only here could later win over
-    /// newer listening on a phone.
+    /// newer listening on a phone, unless its sync is off.
     pub(crate) fn keep_own_place(&mut self) {
         self.finish_listening_span(None);
         if let Some(active) = &self.player
@@ -410,7 +410,10 @@ impl Shell {
             && !active.player.failed()
         {
             let millis = (active.player.position().max(0.) * 1000.) as u64;
-            if crate::local::is_local(&active.asin) {
+            let only_here = crate::local::is_local(&active.asin)
+                || (!crate::abs::is_abs(&active.asin)
+                    && !crate::sync::is_on(crate::sync::Connection::Audible));
+            if only_here {
                 let version = backend::register_save(&active.asin);
                 let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
             } else if crate::abs::is_abs(&active.asin) {

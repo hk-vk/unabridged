@@ -79,7 +79,9 @@ impl Shell {
             "Audible"
         };
         let note = match done.synced {
-            _ if crate::local::is_local(&done.asin) => "Marked as finished".to_string(),
+            _ if !crate::sync::Connection::of(&done.asin).is_some_and(crate::sync::is_on) => {
+                "Marked as finished".to_string()
+            }
             None => format!("Marking it finished on {server_name}…"),
             Some(true) => format!("Marked as finished on {server_name}"),
             Some(false) => {

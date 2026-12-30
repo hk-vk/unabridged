@@ -323,3 +323,16 @@ internal fun AbsBookmark.toCached(): CachedAbsBookmark = CachedAbsBookmark(
     title = title,
     createdAtMs = createdAtMs,
 )
+
+/** With the places and marks [ours] have, for when they aren't synced. A book new here hasn't been started. */
+internal fun List<AbsBook>.keepingProgress(ours: List<AbsBook>): List<AbsBook> {
+    val here = ours.associateBy { it.id }
+    return map { book ->
+        val own = here[book.id]
+        book.copy(
+            positionMs = own?.positionMs ?: 0L,
+            finished = own?.finished ?: false,
+            progressUpdatedAt = own?.progressUpdatedAt ?: 0L,
+        )
+    }
+}

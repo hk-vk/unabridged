@@ -86,6 +86,15 @@ internal fun List<AudibleBook>.keepingMarks(marks: Set<String>, ours: List<Audib
     return map { book -> made[book.asin]?.let { book.copy(finished = it.finished, markedAt = it.markedAt) } ?: book }
 }
 
+/** With the progress and marks [ours] have, for when they aren't synced. A book new here hasn't been started. */
+internal fun List<AudibleBook>.keepingProgress(ours: Collection<AudibleBook>): List<AudibleBook> {
+    val here = ours.associateBy { it.asin }
+    return map { book ->
+        val own = here[book.asin]
+        book.copy(progress = own?.progress ?: 0f, finished = own?.finished ?: false, markedAt = own?.markedAt)
+    }
+}
+
 /** Overlays pending offline marks onto a cached library list on cold start. */
 internal fun List<AudibleBook>.applyingWaitingMarks(waiting: Map<String, Boolean>): List<AudibleBook> {
     if (waiting.isEmpty()) return this

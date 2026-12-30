@@ -17,11 +17,12 @@ class MarkSyncTest {
 
     private val sent = mutableListOf<Pair<String, Boolean>>()
     private var answer: () -> MarkSent = { MarkSent.SAVED }
+    private var syncing = true
 
     private fun start(): MarkSync {
         val dispatcher = UnconfinedTestDispatcher()
         val file = SavedJson(folder.root.resolve("marks.json"), Shelf.marksSerializer)
-        return MarkSync(file, CoroutineScope(dispatcher), dispatcher) { asin, finished ->
+        return MarkSync(file, CoroutineScope(dispatcher), dispatcher, { syncing }) { asin, finished ->
             sent += asin to finished
             answer()
         }
@@ -39,6 +40,19 @@ class MarkSyncTest {
         marks.wake()
         assertTrue(marks.waiting.isEmpty())
         assertTrue(start().waiting.isEmpty())
+    }
+
+    @Test
+    fun `without sync a mark waits, and goes out once sync is on`() {
+        syncing = false
+        start().set("A", true)
+        val marks = start()
+        marks.wake()
+        assertTrue(sent.isEmpty())
+        assertEquals(mapOf("A" to true), marks.waiting)
+        syncing = true
+        marks.wake()
+        assertEquals(listOf("A" to true), sent)
     }
 
     @Test

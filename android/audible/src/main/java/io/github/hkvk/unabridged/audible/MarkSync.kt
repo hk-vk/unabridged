@@ -13,6 +13,8 @@ internal class MarkSync(
     private val file: SavedJson<Map<String, Boolean>>,
     private val scope: CoroutineScope,
     private val disk: CoroutineDispatcher,
+    /** While this is false, marks wait here. */
+    private val syncing: () -> Boolean = { true },
     private val send: suspend (asin: String, finished: Boolean) -> MarkSent,
 ) {
     private val _waiting = MutableStateFlow(file.read().orEmpty())
@@ -36,6 +38,7 @@ internal class MarkSync(
 
     private suspend fun round() {
         for (asin in waiting.keys - unsaved) {
+            if (!syncing()) return
             val finished = waiting[asin] ?: continue
             val sent = try {
                 send(asin, finished)

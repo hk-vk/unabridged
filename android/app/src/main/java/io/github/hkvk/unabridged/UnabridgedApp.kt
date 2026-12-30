@@ -59,8 +59,8 @@ private const val KEEP_SHELF_MS = 5_000L
 class UnabridgedApp : Application() {
     val scope = MainScope()
     val settings by lazy { Settings(this) }
-    val audible by lazy { Audible.get(this) }
-    val abs by lazy { AbsManager(this, scope) { downloadChoices.wifiOnly.value } }
+    val audible by lazy { Audible.get(this).also { it.listening.syncing = settings.audibleSync.value } }
+    val abs by lazy { AbsManager(this, scope, syncing = { settings.absSync.value }) { downloadChoices.wifiOnly.value } }
     val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
     private val coversDelegate = lazy {
@@ -194,6 +194,20 @@ class UnabridgedApp : Application() {
         val store = (audible.account.value as? Account.SignedIn)?.store
         val page = if (book == null || store == null) null else storePage(store, book.asin)
         return listeningTo(now, playback.positionMs, speed, coverUrl, page)
+    }
+
+    /** Shares Audible listening with other devices or not. On again, it catches up at once. */
+    fun setAudibleSync(on: Boolean) {
+        settings.setAudibleSync(on)
+        audible.listening.syncing = on
+        if (on) accountWork.refresh(asked = true)
+    }
+
+    /** The same for Audiobookshelf. */
+    fun setAbsSync(on: Boolean) {
+        if (on) absBooks.restartListeningTime()
+        settings.setAbsSync(on)
+        if (on) abs.refresh() else absBooks.forgetElsewhere()
     }
 
     /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */

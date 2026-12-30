@@ -5,6 +5,7 @@
 //! digits from SHA-256 of server URL + item id) so the library, shelves,
 //! search, bookmarks, player, and read along treat it like any other book.
 
+use crate::sync::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -505,6 +506,12 @@ pub fn book_meta(asin: &audible::Asin) -> Option<AbsBookMeta> {
     })
 }
 
+/// Whether listening is shared with the server. A streaming session left open
+/// on it is closed only when it is: closing one saves a place.
+fn is_synced() -> bool {
+    crate::sync::is_on(Connection::Audiobookshelf)
+}
+
 fn active_client() -> anyhow::Result<Arc<AbsClient>> {
     ensure_loaded();
     state()
@@ -583,8 +590,9 @@ pub fn sign_out() -> anyhow::Result<()> {
         let _ = vault.delete();
     }
     if let Some(client) = client {
+        let synced = is_synced();
         abs_spawn(async move {
-            for (sid, pos, dur) in sessions {
+            for (sid, pos, dur) in sessions.into_iter().filter(|_| synced) {
                 let _ = client.clone().close_session(sid, pos, 0, dur).await;
             }
             let _ = client.sign_out().await;
@@ -612,6 +620,9 @@ pub fn close_session(asin: &audible::Asin, position_ms: Option<u64>) -> bool {
             book.position_ms = pos;
             book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
         });
+    }
+    if !is_synced() {
+        return false;
     }
     let pos = position_ms.unwrap_or(record.position_ms);
     let elapsed_secs = active.last_sync_at.elapsed().as_secs().min(3600);
@@ -643,7 +654,7 @@ pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
             .collect();
         (guard.client.clone(), list)
     };
-    if let Some(client) = client {
+    if let Some(client) = client.filter(|_| is_synced()) {
         for (sid, pos, elapsed, dur) in remaining {
             let _ = block_on(client.clone().close_session(sid, pos, elapsed, dur));
         }
@@ -659,6 +670,7 @@ pub fn refresh() -> anyhow::Result<()> {
     };
     flush_offline_sessions(&client);
 
+    let synced = is_synced();
     // Snapshot previous cached books so unchanged items skip N+1 expanded fetches.
     let previous: HashMap<String, AbsBookRecord> = {
         let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
@@ -675,6 +687,7 @@ pub fn refresh() -> anyhow::Result<()> {
         let (episode_progress, progress): (Vec<_>, Vec<_>) = user
             .progress
             .into_iter()
+            .filter(|_| synced)
             .partition(|p| p.episode_id.is_some());
         let progress_by_id: HashMap<String, AbsMediaProgress> = progress
             .into_iter()
@@ -813,10 +826,15 @@ pub fn refresh() -> anyhow::Result<()> {
     })?;
 
     match fetched {
-        Ok((server_url, records, episode_progress, hydrated_episodes, bookmarks)) => {
-            save_records(books_cache_path(), &records);
-            merge_server_bookmarks(&server_url, &bookmarks);
+        Ok((server_url, mut records, episode_progress, hydrated_episodes, bookmarks)) => {
+            if synced {
+                merge_server_bookmarks(&server_url, &bookmarks);
+            }
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            if !synced {
+                keep_own_progress(&mut records, &guard.books);
+            }
+            save_records(books_cache_path(), &records);
             let book_ids: HashSet<String> = records.iter().map(|b| b.item_id.clone()).collect();
             guard.books = records;
             guard.offline = false;
@@ -856,6 +874,17 @@ pub fn refresh() -> anyhow::Result<()> {
             Err(anyhow::anyhow!("Offline: {reason}"))
         }
         Err(other) => Err(other.into()),
+    }
+}
+
+/// Gives freshly fetched books the places and finished marks they have here.
+fn keep_own_progress(fetched: &mut [AbsBookRecord], ours: &[AbsBookRecord]) {
+    let ours: HashMap<&str, &AbsBookRecord> = ours.iter().map(|b| (b.asin.as_str(), b)).collect();
+    for book in fetched {
+        let own = ours.get(book.asin.as_str());
+        book.position_ms = own.map_or(0, |own| own.position_ms);
+        book.finished = own.is_some_and(|own| own.finished);
+        book.progress_updated_at_ms = own.map_or(0, |own| own.progress_updated_at_ms);
     }
 }
 
@@ -916,8 +945,10 @@ fn fetch_episodes(show: &AbsBookRecord) -> anyhow::Result<()> {
         .into_iter()
         .map(|episode| record_from_episode(show, episode))
         .collect();
-    for episode in &mut fresh {
-        apply_episode_progress(episode, &user.progress);
+    if is_synced() {
+        for episode in &mut fresh {
+            apply_episode_progress(episode, &user.progress);
+        }
     }
     let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
     let prev_by_asin: HashMap<String, (u64, bool, i64)> = guard
@@ -1008,6 +1039,9 @@ fn merge_server_bookmarks(server_url: &str, bookmarks: &[audiobookshelf::AbsBook
 
 /// Mirrors a bookmark addition or deletion to the Audiobookshelf server (best-effort).
 pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
+    if !is_synced() {
+        return;
+    }
     let Some(record) = find_record(asin) else {
         return;
     };
@@ -1736,7 +1770,7 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         .unwrap_or_else(PoisonError::into_inner)
         .active_sessions
         .remove(&record.asin);
-    if let Some(prev) = prior {
+    if let Some(prev) = prior.filter(|_| is_synced()) {
         let elapsed = prev.last_sync_at.elapsed().as_secs().min(3600);
         let close_client = client.clone();
         let pos = record.position_ms;
@@ -2643,6 +2677,51 @@ pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
         .map(|p| p.position_ms))
 }
 
+/// The place the library shows for a book, without asking the server.
+pub fn listed_position(asin: &audible::Asin) -> Option<u64> {
+    find_record(asin)
+        .filter(|record| !record.finished)
+        .map(|record| record.position_ms)
+        .filter(|millis| *millis > 0)
+}
+
+/// Keeps a place here while the server isn't synced. It waits with the offline
+/// listening, without its time, for when sync is turned on.
+pub fn keep_position(asin: &audible::Asin, millis: u64) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let Some(record) = update_record(asin, |book| {
+        book.position_ms = millis;
+        book.progress_updated_at_ms = now_ms;
+    }) else {
+        return;
+    };
+    enqueue_offline_session(place_only(record, millis, now_ms));
+}
+
+/// Counts listening from now in the open sessions, as what was heard while sync
+/// was off isn't the server's to count.
+pub fn restart_listening_time() {
+    let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    for active in guard.active_sessions.values_mut() {
+        active.last_sync_at = std::time::Instant::now();
+    }
+}
+
+/// A queued place with no listening time.
+fn place_only(record: AbsBookRecord, millis: u64, now_ms: i64) -> QueuedOfflineSession {
+    QueuedOfflineSession {
+        id: format!("desktop-{}-{now_ms}", record.item_id),
+        item_id: record.item_id,
+        episode_id: record.episode_id,
+        duration_ms: record.duration_ms,
+        current_time_ms: millis,
+        time_listened_secs: 0,
+        start_time_ms: millis,
+        started_at_ms: now_ms,
+        updated_at_ms: now_ms,
+    }
+}
+
 /// Sends an updated playback position to Audiobookshelf (using active session
 /// sync with real wall-clock elapsed time when streaming, or direct progress
 /// otherwise). Queues an offline session if the server cannot be reached.
@@ -2733,6 +2812,12 @@ pub fn set_finished(asin: &audible::Asin, finished: bool) -> anyhow::Result<()> 
         book.position_ms = if finished { 0 } else { book.position_ms };
         book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
     });
+    if !is_synced() {
+        // The server takes a book heard to its end as finished.
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        enqueue_offline_session(place_only(record, pos, now_ms));
+        return Ok(());
+    }
     let client = active_client()?;
     block_on(client.set_progress(
         record.item_id,
@@ -2800,6 +2885,9 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
 }
 
 fn flush_offline_sessions(client: &Arc<AbsClient>) {
+    if !is_synced() {
+        return;
+    }
     let snapshot = {
         let _guard = OFFLINE_QUEUE_LOCK
             .lock()

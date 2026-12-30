@@ -488,6 +488,47 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn each_connection_has_its_own_sync_switch(cx: &mut TestAppContext) {
+    use crate::sync::Connection;
+    init_test_ui(cx);
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = Shell::new(window, cx);
+        // Without a connection there is nothing to sync.
+        shell.account = Account::Ready(backend::own_files());
+        shell
+    });
+    let sync_shows = |shell: &Shell| {
+        shell
+            .available_settings_tabs()
+            .contains(&views::settings::SettingsTab::Sync)
+    };
+    assert!(!shell.read_with(cx, |s, _| sync_shows(s)));
+
+    shell.update(cx, |shell, _| {
+        let mut library = backend::own_files();
+        library.account_key = "e".repeat(64);
+        shell.account = Account::Ready(library);
+        shell.place_elsewhere = Some((audible::Asin::new("B000000001").unwrap(), 60_000));
+    });
+    assert!(shell.read_with(cx, |s, _| sync_shows(s)));
+
+    crate::sync::with_choice(Default::default(), || {
+        shell.update(cx, |shell, cx| {
+            shell.set_sync(Connection::Audiobookshelf, false, cx);
+            // The question about an Audible book still stands.
+            assert!(shell.place_elsewhere.is_some());
+            assert!(shell.prefs.sync.audible && !shell.prefs.sync.audiobookshelf);
+            assert!(crate::sync::is_on(Connection::Audible));
+            assert!(!crate::sync::is_on(Connection::Audiobookshelf));
+
+            shell.set_sync(Connection::Audible, false, cx);
+            assert!(shell.place_elsewhere.is_none());
+            assert!(!crate::sync::is_on(Connection::Audible));
+        });
+    });
+}
+
+#[gpui::test]
 fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     cx: &mut TestAppContext,
 ) {
