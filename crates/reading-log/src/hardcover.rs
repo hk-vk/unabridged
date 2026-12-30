@@ -314,8 +314,8 @@ impl Hardcover {
                 let mut change = json!({
                     "status_id": READ, "user_date": want.finished_day, "action_at": want.when()?,
                 });
-                if entry.is_none() {
-                    change["user_start_date"] = want.started_day.into();
+                if let (None, Some(day)) = (&entry, want.started_day) {
+                    change["user_start_date"] = day.into();
                 }
                 self.set(token, entry.as_ref(), want.book, change).await?;
                 return Ok(Outcome::Finished);

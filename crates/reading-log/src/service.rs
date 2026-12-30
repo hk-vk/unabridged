@@ -66,7 +66,8 @@ impl Look {
 /// What a tracker should say of a book.
 pub(crate) struct Want<'a> {
     pub(crate) book: &'a Found,
-    pub(crate) started_day: &'a str,
+    /// None when they only marked it as finished, so nobody knows.
+    pub(crate) started_day: Option<&'a str>,
     /// Set when the book is finished.
     pub(crate) finished_day: Option<&'a str>,
     /// How far, from 0 to 1.
@@ -217,7 +218,7 @@ mod tests {
         };
         let want = |fraction, first, finished: Option<&'static str>, status| Want {
             book: &book,
-            started_day: "2026-12-31",
+            started_day: Some("2026-12-31"),
             finished_day: finished,
             fraction,
             at_ms: 0,

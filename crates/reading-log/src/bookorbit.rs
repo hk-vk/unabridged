@@ -102,8 +102,8 @@ impl BookOrbit {
             Step::LeaveAlone => return Ok(Outcome::LeftAlone),
             Step::Finish => {
                 let mut change = json!({ "status": "read", "finishedAt": want.finished_day });
-                if shelf != Shelf::Reading {
-                    change["startedAt"] = want.started_day.into();
+                if let (Shelf::Other, Some(day)) = (shelf, want.started_day) {
+                    change["startedAt"] = day.into();
                 }
                 self.set_status(session, id, &change).await?;
                 return Ok(Outcome::Finished);

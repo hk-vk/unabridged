@@ -314,6 +314,18 @@ async fn a_book_goes_from_started_to_finished_on_hardcover() {
 }
 
 #[tokio::test]
+async fn a_book_only_marked_as_finished_has_no_start() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.finish_book().await;
+    let told = world.told();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["status_id"], 3);
+    assert_eq!(told[0]["user_date"], "2026-12-31");
+    assert_eq!(told[0].get("user_start_date"), None);
+}
+
+#[tokio::test]
 async fn opening_a_book_for_a_moment_logs_nothing() {
     let world = World::new(hardcover(FOUND)).await;
     assert!(!world.hear(HOUR, false, true), "nobody is connected");
@@ -632,7 +644,10 @@ fn neodb() -> Answers {
         let path = request.url.path();
         match path {
             "/api/v1/apps" => {
-                assert_eq!(body["redirect_uris"], "unabridged://neodb/callback");
+                let form = url::form_urlencoded::parse(&request.body);
+                let app: HashMap<_, _> = form.into_owned().collect();
+                assert_eq!(app["redirect_uris"], "unabridged://neodb/callback");
+                assert_eq!(app["scopes"], "read write");
                 return ok(json!({ "client_id": "id", "client_secret": "secret" }));
             }
             "/oauth/token" => return ok(json!({ "access_token": "t", "token_type": "Bearer" })),

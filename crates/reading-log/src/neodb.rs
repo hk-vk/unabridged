@@ -33,15 +33,12 @@ impl NeoDb {
     /// The server's page to sign in on, and what to keep until the listener is back.
     pub(crate) async fn sign_in(&self, typed: &str) -> Result<(String, Pending), LogError> {
         let server = server(typed)?;
-        let app = self
-            .http
-            .post(format!("{server}/api/v1/apps"))
-            .json(&json!({
-                "client_name": "Unabridged",
-                "redirect_uris": REDIRECT,
-                "scopes": SCOPE,
-                "website": "https://unabridged.cc",
-            }));
+        let app = self.http.post(format!("{server}/api/v1/apps")).form(&[
+            ("client_name", "Unabridged"),
+            ("redirect_uris", REDIRECT),
+            ("scopes", SCOPE),
+            ("website", "https://unabridged.cc"),
+        ]);
         let app = body(app).await?;
         let known = |name: &str| {
             let value = app[name].as_str().filter(|value| !value.is_empty());

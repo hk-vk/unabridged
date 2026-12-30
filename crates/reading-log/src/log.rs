@@ -504,7 +504,7 @@ impl ReadingLog {
         };
         let want = Want {
             book: &found,
-            started_day: &entry.first_day,
+            started_day: entry.started().then_some(entry.first_day.as_str()),
             finished_day: entry.finished_day.as_deref(),
             fraction: entry.fraction(),
             at_ms: entry.heard_ms,
