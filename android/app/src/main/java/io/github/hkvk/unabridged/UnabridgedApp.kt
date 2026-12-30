@@ -81,7 +81,7 @@ class UnabridgedApp : Application() {
     val conversations by lazy { Conversations(JsonFile(File(filesDir, "feedback.json"), Conversations.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
-    val absBooks by lazy { AbsBooks(abs, covers, places, scope) }
+    val absBooks by lazy { AbsBooks(abs, covers, places, settings, scope) }
 
     /**
      * Everything the pages show. Null for the blink it takes to read the library. The place in the book being played

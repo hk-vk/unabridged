@@ -463,10 +463,6 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
             // Before they are sent below: a mark Audible takes is no longer
             // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
-            {
-                let _file = LIBRARY_FILE.lock();
-                let _ = write_json(&cache, &library);
-            }
             remember_account(&library.account_key);
             let mut kept = kept_episodes(&library.account_key);
             discover_in_progress_audible_episodes(
@@ -478,6 +474,12 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 &mut library.listened,
             );
             apply_finished_marks(&mut kept, &finished_marks);
+            // Write library.json after podcast discovery so episode `listened`
+            // timestamps are persisted for instant cold-start ordering.
+            {
+                let _file = LIBRARY_FILE.lock();
+                let _ = write_json(&cache, &library);
+            }
             if !kept.is_empty() {
                 let _ep_file = EPISODES_FILE.lock();
                 // Merge with any concurrent keep_episode/keep_finished writes made during refresh.
@@ -1126,17 +1128,50 @@ fn add_kept_episodes(library: &mut Library) {
         .extend(kept.into_iter().map(|item| (item.asin.clone(), item)));
 }
 
-/// Remembers an episode for the next launch. Audiobookshelf's are saved with
-/// the server's books.
-pub fn keep_episode(key: &str, episode: LibraryItem) -> anyhow::Result<()> {
-    if crate::abs::is_abs(&episode.asin) {
-        return Ok(());
+/// Remembers Audible episodes and any known `listened` timestamps for the next
+/// cold launch so recently listened podcasts appear immediately before refresh.
+/// Audiobookshelf's episodes are saved with the server's books.
+pub fn keep_episodes(
+    key: &str,
+    episodes: Vec<LibraryItem>,
+    listened: Vec<(String, i64)>,
+) -> anyhow::Result<()> {
+    let episodes: Vec<_> = episodes
+        .into_iter()
+        .filter(|ep| !crate::abs::is_abs(&ep.asin))
+        .collect();
+    if !episodes.is_empty() {
+        let _file = EPISODES_FILE.lock();
+        let mut kept = kept_episodes(key);
+        for episode in episodes {
+            kept.retain(|item| item.asin != episode.asin);
+            kept.push(episode);
+        }
+        write_json(&episodes_path(key)?, &kept)?;
     }
-    let _file = EPISODES_FILE.lock();
-    let mut kept = kept_episodes(key);
-    kept.retain(|item| item.asin != episode.asin);
-    kept.push(episode);
-    write_json(&episodes_path(key)?, &kept)
+    if !listened.is_empty() {
+        let _file = LIBRARY_FILE.lock();
+        let path = account_directory(key)?.join("library.json");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(mut library) = serde_json::from_slice::<Library>(&bytes)
+        {
+            let mut changed = false;
+            for (asin, ts) in listened {
+                if ts <= 0 {
+                    continue;
+                }
+                let entry = library.listened.entry(asin).or_default();
+                if ts > *entry {
+                    *entry = ts;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = write_json(&path, &library);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Some of a podcast's episodes, with how far the listener is in each.
@@ -2765,6 +2800,48 @@ mod tests {
         );
         library.mark_listened(&audible::Asin::new("B000000005").unwrap());
         assert_eq!(order(&library)[0], "B000000005");
+    }
+
+    #[test]
+    fn kept_episodes_and_listened_timestamps_survive_cold_start() {
+        let key = "e4".repeat(32);
+        let dir = account_directory(&key).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut initial = Library {
+            items: vec![book("B000000001", 40.)],
+            episodes: Default::default(),
+            marketplace: "US".into(),
+            account_key: key.clone(),
+            offline: false,
+            listened: [("B000000001".into(), 100)].into(),
+        };
+        write_json(&dir.join("library.json"), &initial).unwrap();
+
+        let mut episode = book("B000000099", 25.);
+        episode.parent_asin = Some("B000000010".into());
+        keep_episodes(&key, vec![episode], vec![("B000000099".into(), 500)]).unwrap();
+
+        let bytes = std::fs::read(dir.join("library.json")).unwrap();
+        initial = serde_json::from_slice(&bytes).unwrap();
+        add_kept_episodes(&mut initial);
+        let order: Vec<_> = initial
+            .in_progress()
+            .into_iter()
+            .map(|item| item.asin.to_string())
+            .collect();
+        assert_eq!(order, ["B000000099", "B000000001"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_position_backfills_missing_runtime_for_short_episodes() {
+        let mut episode = book("B000000098", 0.);
+        episode.product.runtime_length_min = None;
+        episode.percent_complete = None;
+        episode.listening_status = None;
+        crate::books::apply_position(&mut episode, 45_000, Some(90_000));
+        assert!(crate::books::book_progress(&episode).unwrap_or(0.) > 49.);
+        assert_eq!(episode.product.runtime_length_min, Some(1));
     }
 
     fn refusal(status: u16) -> audible::Error {

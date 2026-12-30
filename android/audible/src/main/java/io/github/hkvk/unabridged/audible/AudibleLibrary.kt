@@ -30,6 +30,7 @@ class AudibleLibrary internal constructor(
     private val _episodes = MutableStateFlow<Map<String, AudibleBook>>(emptyMap())
     private val _refreshing = MutableStateFlow(false)
     private val oneRefresh = Mutex()
+    private val episodesWriteLock = Mutex()
     private val recentMarks = ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private val recentlyAdded = ConcurrentHashMap<String, Pair<AudibleBook, Long>>()
     private val keptEpisodes = ConcurrentHashMap.newKeySet<String>()
@@ -238,7 +239,13 @@ class AudibleLibrary internal constructor(
             .keepingMarks(waiting.keys + heldRecent, existing.values.toList())
             .applyingWaitingMarks(waiting)
         _episodes.update { current -> current + items.associateBy { it.asin } }
-        if (items.any { it.asin in keptEpisodes }) saveKeptEpisodes(shelf)
+        var addedKept = false
+        for (ep in items) {
+            if (ep.progress > 0f && !ep.finished && keptEpisodes.add(ep.asin)) {
+                addedKept = true
+            }
+        }
+        if (addedKept || items.any { it.asin in keptEpisodes }) saveKeptEpisodes(shelf)
         val started = items.filter { it.progress > 0 && !it.finished }.map { it.asin }
         if (started.isNotEmpty()) listening.check(started)
         return AudibleEpisodePage(
@@ -288,7 +295,7 @@ class AudibleLibrary internal constructor(
 
     private fun saveKeptEpisodes(shelf: Shelf) {
         scope.launch {
-            oneRefresh.withLock {
+            episodesWriteLock.withLock {
                 if (this@AudibleLibrary.shelf !== shelf) return@withLock
                 val kept = _episodes.value.filterKeys { it in keptEpisodes }.values.toList()
                 withContext(Dispatchers.IO) { shelf.episodes.write(kept) }

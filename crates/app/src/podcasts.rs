@@ -136,20 +136,39 @@ impl Shell {
                         }
                         page.total = Some(found.total);
                         page.next = found.next;
-                        for (asin, ts) in found.listened {
-                            let entry = library.listened.entry(asin).or_default();
-                            *entry = (*entry).max(ts);
+                        for (asin, ts) in &found.listened {
+                            let entry = library.listened.entry(asin.clone()).or_default();
+                            *entry = (*entry).max(*ts);
                         }
+                        let mut active_episodes = Vec::new();
+                        let mut active_listened = Vec::new();
                         for item in found.items {
                             // One released meanwhile moves the pages along.
                             if !page.episodes.contains(&item.asin) {
                                 page.episodes.push(item.asin.clone());
+                            }
+                            if !crate::abs::is_abs(&item.asin)
+                                && book_progress(&item).unwrap_or(0.) > 0.
+                                && !book_finished(&item)
+                            {
+                                if let Some(&ts) = found.listened.get(item.asin.as_str()) {
+                                    active_listened.push((item.asin.to_string(), ts));
+                                }
+                                active_episodes.push(item.clone());
                             }
                             // The one in the player knows its place best.
                             let playing = this.player.as_ref().is_some_and(|p| p.asin == item.asin);
                             if !(playing && library.episodes.contains_key(&item.asin)) {
                                 library.episodes.insert(item.asin.clone(), item);
                             }
+                        }
+                        if !active_episodes.is_empty() {
+                            let key = library.account_key.clone();
+                            cx.background_spawn(async move {
+                                let _ =
+                                    backend::keep_episodes(&key, active_episodes, active_listened);
+                            })
+                            .detach();
                         }
                         this.index_covers(cx);
                     }
@@ -215,8 +234,14 @@ impl Shell {
             }
         }
         let key = library.account_key.clone();
+        let listened = library
+            .listened
+            .get(asin.as_str())
+            .copied()
+            .map(|ts| vec![(asin.to_string(), ts)])
+            .unwrap_or_default();
         cx.background_spawn(async move {
-            if let Err(error) = backend::keep_episode(&key, episode) {
+            if let Err(error) = backend::keep_episodes(&key, vec![episode], listened) {
                 eprintln!("Could not remember the episode: {error}");
             }
         })

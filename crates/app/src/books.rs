@@ -159,6 +159,12 @@ pub(crate) fn apply_position(
     else {
         return;
     };
+    if let Some(known) = length_ms
+        && known > 0
+        && item.product.runtime_length_min.unwrap_or(0) == 0
+    {
+        item.product.runtime_length_min = Some((known / 60_000).max(1) as u32);
+    }
     let position = millis.min(length);
     let percent = position as f64 / length as f64 * 100.;
     item.percent_complete = Some(percent);

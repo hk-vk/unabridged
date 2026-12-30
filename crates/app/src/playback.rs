@@ -220,11 +220,21 @@ impl Shell {
             (active.player.duration() > 0.).then(|| (active.player.duration() * 1000.) as u64);
         let version = backend::register_save(&asin);
         // Progress everywhere follows this place straight away.
+        let mut persist_episode = false;
         if let Account::Ready(library) = &mut self.account {
+            let is_episode = library.episodes.contains_key(&asin);
             if let Some(item) = library.find_mut(&asin) {
+                let had_progress = crate::books::book_progress(item).unwrap_or(0.) > 0.;
+                let had_runtime = item.product.runtime_length_min.unwrap_or(0) > 0;
                 crate::books::apply_position(item, millis, length);
+                if is_episode && (!had_progress || !had_runtime) {
+                    persist_episode = true;
+                }
             }
             library.mark_listened(&asin);
+        }
+        if persist_episode {
+            self.keep_episode(&asin, cx);
         }
         cx.spawn(async move |this, cx| {
             let result = cx

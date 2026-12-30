@@ -599,6 +599,10 @@ pub fn close_session(asin: &audible::Asin, position_ms: u64) -> bool {
     let Some(record) = find_record(asin) else {
         return false;
     };
+    update_record(asin, |book| {
+        book.position_ms = position_ms;
+        book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
+    });
     let (client, session) = {
         let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
         let session = guard.active_sessions.remove(&record.asin);
@@ -1257,15 +1261,25 @@ pub fn merge(library: &mut crate::backend::Library) {
 pub fn cover(asin: &audible::Asin) -> anyhow::Result<PathBuf> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
     let dir = crate::paths::cache()?.join("Covers");
+    let is_fresh = |p: &Path| {
+        p.is_file()
+            && !std::fs::metadata(p)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| {
+                    record.updated_at_ms > (d.as_millis() as i64).saturating_add(5_000)
+                })
+    };
     let path = dir.join(format!("{asin}.image"));
-    if path.is_file() {
-        let stale = std::fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .is_some_and(|d| record.updated_at_ms > (d.as_millis() as i64).saturating_add(5_000));
-        if !stale {
-            return Ok(path);
+    if is_fresh(&path) {
+        return Ok(path);
+    }
+    if record.episode_id.is_some() {
+        let parent_asin = make_asin(&record.server_url, &record.item_id);
+        let parent_path = dir.join(format!("{parent_asin}.image"));
+        if is_fresh(&parent_path) {
+            return Ok(parent_path);
         }
     }
     anyhow::ensure!(record.has_cover, "No cover");

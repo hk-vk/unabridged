@@ -122,9 +122,13 @@ class AbsManager(
             username = restored.username(),
             isHttp = restored.isHttp(),
         )
-        loadBooksCache(url)?.let { cached -> _books.value = cached }
-        loadEpisodesCache(url)?.let { cached -> _episodes.value = cached }
-        loadBookmarksCache()?.let { cached -> _bookmarks.value = cached }
+        val cachedBooks = loadBooksCache(url)
+        val cachedEpisodes = loadEpisodesCache(url)
+        val cachedBookmarks = loadBookmarksCache()
+        // Publish episodes before books so reopenLast() and cover lookup see both consistently.
+        cachedEpisodes?.let { _episodes.value = it }
+        cachedBooks?.let { _books.value = it }
+        cachedBookmarks?.let { _bookmarks.value = it }
         scanExistingDownloads()
         refresh()
     }
@@ -415,7 +419,11 @@ class AbsManager(
         onSessionExpired: () -> Unit = {},
     ) {
         val active = client ?: return
+        val now = System.currentTimeMillis()
+        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, currentTimeMs, now)
         scope.launch(Dispatchers.IO) {
+            updatedBooks?.let(::saveBooksCache)
+            updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
             try {
                 active.syncSession(
                     sessionId,
@@ -470,9 +478,19 @@ class AbsManager(
     }
 
     /** Closes an active streaming session with final position and elapsed time. */
-    fun closeSession(sessionId: String, currentTimeMs: Long, timeListenedSecs: Long, durationMs: Long) {
+    fun closeSession(
+        sessionId: String,
+        currentTimeMs: Long,
+        timeListenedSecs: Long,
+        durationMs: Long,
+        itemId: String? = null,
+        episodeId: String? = null,
+    ) {
         val active = client ?: return
+        val cached = itemId?.let { cacheLocalProgress(it, episodeId, currentTimeMs, System.currentTimeMillis()) }
         scope.launch(Dispatchers.IO) {
+            cached?.first?.let(::saveBooksCache)
+            cached?.second?.let { saveEpisodesCache(it.values.toList()) }
             try {
                 active.closeSession(
                     sessionId,
@@ -495,6 +513,8 @@ class AbsManager(
         timeListenedSecs: Long,
         startedAtMs: Long,
     ) {
+        val now = System.currentTimeMillis()
+        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, currentTimeMs, now)
         val entry = QueuedLocalSession(
             id = UUID.randomUUID().toString(),
             itemId = itemId,
@@ -504,9 +524,11 @@ class AbsManager(
             timeListenedSecs = timeListenedSecs,
             startTimeMs = startTimeMs,
             startedAtMs = startedAtMs,
-            updatedAtMs = System.currentTimeMillis(),
+            updatedAtMs = now,
         )
         scope.launch(Dispatchers.IO) {
+            updatedBooks?.let(::saveBooksCache)
+            updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
             val active = client
             if (active != null) {
                 try {
@@ -519,10 +541,12 @@ class AbsManager(
         }
     }
 
-    /** Updates progress directly via `PATCH /api/me/progress/:id/:episodeId?` (used when user chooses "Stay here"). */
-    fun setProgress(itemId: String, episodeId: String? = null, positionMs: Long, durationMs: Long) {
-        val active = client ?: return
-        val now = System.currentTimeMillis()
+    private fun cacheLocalProgress(
+        itemId: String,
+        episodeId: String?,
+        positionMs: Long,
+        now: Long,
+    ): Pair<List<AbsBook>?, Map<String, AbsBook>?> {
         val updatedBooks = if (episodeId == null) {
             _books.updateAndGet { list ->
                 list?.map {
@@ -534,11 +558,20 @@ class AbsManager(
         val updatedEpisodes = if (episodeId != null) {
             _episodes.updateAndGet { map ->
                 map.mapValues { (_, ep) ->
-                    if (ep.itemId == itemId && ep.episodeId == episodeId) ep.copy(positionMs = positionMs, progressUpdatedAt = now)
-                    else ep
+                    if (ep.itemId == itemId && ep.episodeId == episodeId) {
+                        ep.copy(positionMs = positionMs, progressUpdatedAt = now)
+                    } else ep
                 }
             }
         } else null
+        return updatedBooks to updatedEpisodes
+    }
+
+    /** Updates progress directly via `PATCH /api/me/progress/:id/:episodeId?` (used when user chooses "Stay here"). */
+    fun setProgress(itemId: String, episodeId: String? = null, positionMs: Long, durationMs: Long) {
+        val active = client ?: return
+        val now = System.currentTimeMillis()
+        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, positionMs, now)
         scope.launch(Dispatchers.IO) {
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
