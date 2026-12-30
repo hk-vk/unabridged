@@ -5,7 +5,7 @@ import androidx.compose.ui.platform.LocalContext
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.ui.settings.openInBrowser
 
-private const val COFFEE_URL = "https://buymeacoffee.com/hkvk"
+const val COFFEE_URL = "https://buymeacoffee.com/hkvk"
 private const val SPONSOR_URL = "https://github.com/sponsors/hk-vk"
 
 @Composable
