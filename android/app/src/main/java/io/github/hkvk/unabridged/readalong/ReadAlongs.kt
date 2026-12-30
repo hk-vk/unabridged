@@ -7,6 +7,11 @@ import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDataSourceFactory
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+import io.github.hkvk.unabridged.audiobookshelf.AbsManager
+import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
+import io.github.hkvk.unabridged.audiobookshelf.parseAbsBookId
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.audible.languageLabel
 import io.github.hkvk.unabridged.book.Book
@@ -75,31 +80,78 @@ private const val ASK_FOR_MS = 3_000L
 
 /** Keeps the text of the book in the player ahead of the listener. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ReadAlongs(context: Context, private val audible: Audible, private val playback: Playback, private val scope: CoroutineScope) {
+class ReadAlongs(
+    context: Context,
+    private val audible: Audible,
+    private val abs: AbsManager,
+    private val playback: Playback,
+    private val scope: CoroutineScope,
+) {
     val choices = ReadingChoices(context)
 
-    // Opens files as the player does, so the times agree.
-    private val engine = ReadAlongEngine(context, scope, audioExtractors(), audible.quietDataSources(DefaultDataSource.Factory(context)))
+    // Opens files as the player does (including Audiobookshelf auth headers & cleartext guard), so times and streams agree.
+    private val engine = ReadAlongEngine(
+        context,
+        scope,
+        audioExtractors(),
+        AbsDataSourceFactory(
+            audible.quietDataSources(DefaultDataSource.Factory(context)),
+            abs::authHeaderFor,
+            abs::refreshAuthHeaderFor,
+            abs::isAllowedCleartextUrl,
+        ),
+    )
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
 
-    /** Without a [language] it isn't known yet. */
-    private data class Wanted(val book: Book, val streamed: Boolean, val language: SpokenLanguage?, val tries: Int)
+    /** Without a [language] it isn't known yet; [unsupportedLanguage] holds a non-blank language not supported by Whisper. */
+    private data class Wanted(
+        val book: Book,
+        val streamed: Boolean,
+        val language: SpokenLanguage?,
+        val tries: Int,
+        val unsupportedLanguage: String? = null,
+    )
 
     /**
      * Collect this only while the listener looks at the text. Nobody collecting stops all the work and frees the speech
      * model. What was written stays on the phone.
      */
     val state: StateFlow<ReadAlongState> = combine(
-        playback.now.map { it?.book }.distinctUntilChanged(), audible.downloads.all, choices.languages, tries,
-    ) { book, downloads, languages, tries ->
+        playback.now.map { it?.book }.distinctUntilChanged(),
+        audible.downloads.all,
+        combine(abs.downloads, abs.books) { d, b -> d to b },
+        choices.languages,
+        tries,
+    ) { book, downloads, (absDownloads, absBooks), languages, tries ->
         if (book == null) return@combine null
-        val streamed = book.id.startsWith(AUDIBLE) && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done
-        Wanted(book, streamed, languages[book.id] ?: SpokenLanguage.English.takeIf { !book.id.startsWith(AUDIBLE) }, tries)
+        val isAudible = book.id.startsWith(AUDIBLE)
+        val isAbs = isAbsBookId(book.id)
+        val absItemId = if (isAbs) parseAbsBookId(book.id)?.second else null
+        val streamed = (isAudible && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done) ||
+            (isAbs && absDownloads[absItemId] !is AbsDownload.Done)
+        val chosen = languages[book.id]
+        if (chosen != null) {
+            return@combine Wanted(book, streamed, chosen, tries)
+        }
+        if (isAbs) {
+            val rawLang = absItemId?.let { id -> absBooks?.find { it.itemId == id }?.language }?.trim().orEmpty()
+            if (rawLang.isEmpty()) {
+                return@combine Wanted(book, streamed, SpokenLanguage.English, tries)
+            }
+            val matched = matchSpokenLanguage(rawLang)
+            return@combine if (matched != null) {
+                Wanted(book, streamed, matched, tries)
+            } else {
+                Wanted(book, streamed, null, tries, unsupportedLanguage = languageLabel(rawLang))
+            }
+        }
+        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
             wanted == null -> flowOf(GettingReady)
+            wanted.unsupportedLanguage != null -> flowOf(ReadAlongState.NotInLanguage(wanted.unsupportedLanguage))
             wanted.language == null -> inItsLanguage(wanted)
             else -> readOnceReady(wanted, wanted.language)
         }
@@ -144,6 +196,10 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
 
     fun downloadBook() {
         val id = playback.now.value?.book?.id ?: return
+        if (isAbsBookId(id)) {
+            parseAbsBookId(id)?.second?.let(abs::download)
+            return
+        }
         audible.library.books.value?.find { it.id == id }?.let(audible.downloads::start)
     }
 
@@ -176,6 +232,35 @@ class ReadAlongs(context: Context, private val audible: Audible, private val pla
                 ReadAlongState.Reading(now.text, note, now.problem != null, timesWords = language == SpokenLanguage.English)
             }
         }.distinctUntilChanged()
+    }
+}
+
+/** Matches a language name, ISO 639-1/639-2 code, or BCP-47 tag (e.g. `"en"`, `"en-GB"`, `"deu"`, `"German"`) to [SpokenLanguage]. */
+private fun matchSpokenLanguage(raw: String): SpokenLanguage? {
+    val normalized = raw.trim().lowercase().replace('_', '-')
+    if (normalized.isEmpty()) return null
+    val primary = normalized.substringBefore('-')
+    val iso2 = when (primary) {
+        "eng" -> "en"
+        "cat" -> "ca"
+        "zho", "chi", "cmn" -> "zh"
+        "nld", "dut" -> "nl"
+        "fra", "fre" -> "fr"
+        "deu", "ger" -> "de"
+        "ita" -> "it"
+        "jpn" -> "ja"
+        "kor" -> "ko"
+        "pol" -> "pl"
+        "por" -> "pt"
+        "rus" -> "ru"
+        "spa" -> "es"
+        "swe" -> "sv"
+        "tur" -> "tr"
+        "ukr" -> "uk"
+        else -> primary
+    }
+    return SpokenLanguage.entries.find {
+        it.code.equals(iso2, ignoreCase = true) || normalized.contains(it.name, ignoreCase = true)
     }
 }
 

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
@@ -49,7 +50,9 @@ fun Listen(book: Listing, moment: BookMoment, does: BookPageActions) = Column(
     val audible = book.audible
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         MainButton(book, moment, does, Modifier.weight(1f))
-        if (audible != null && (book.book != null || audible.downloadable)) DownloadCircle(book, does)
+        if ((audible != null && (book.book != null || audible.downloadable)) || book.absBook != null) {
+            DownloadCircle(book, does)
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (book.inProgress) {
@@ -88,19 +91,26 @@ private fun MainButton(book: Listing, moment: BookMoment, does: BookPageActions,
 private fun DownloadCircle(book: Listing, does: BookPageActions) {
     val colors = LocalPageColors.current
     val download = book.download.takeIf { book.book == null }
-    val coming = download is Download.Waiting || download is Download.Running
-    val here = book.book != null || download is Download.Preparing || download is Download.Done
+    val absDownload = book.absDownload.takeIf { book.book == null }
+    val coming = download is Download.Waiting || download is Download.Running ||
+        absDownload is AbsDownload.Waiting || absDownload is AbsDownload.Running
+    val here = book.book != null || download is Download.Preparing || download is Download.Done || absDownload is AbsDownload.Done
+    val paused = download is Download.Paused || absDownload is AbsDownload.Paused
     val press = when {
         here -> Modifier.semantics { contentDescription = "Downloaded" }
         coming -> Modifier.pressable("Pause download", onClick = does.pauseDownload)
-        download is Download.Paused -> Modifier.pressable("Carry on downloading", onClick = does.download)
+        paused -> Modifier.pressable("Carry on downloading", onClick = does.download)
         else -> Modifier.pressable("Download", onClick = does.download)
     }
     Box(press.size(BUTTON_HEIGHT).background(colors.fill, CircleShape), Alignment.Center) {
-        val fraction = when (download) {
-            is Download.Waiting -> download.fraction
-            is Download.Running -> download.fraction
-            is Download.Paused -> download.fraction
+        val fraction = when {
+            download is Download.Waiting -> download.fraction
+            download is Download.Running -> download.fraction
+            download is Download.Paused -> download.fraction
+            absDownload is AbsDownload.Waiting -> 0f
+            absDownload is AbsDownload.Running ->
+                if (absDownload.totalBytes > 0L) (absDownload.downloadedBytes.toFloat() / absDownload.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+            absDownload is AbsDownload.Paused -> absDownload.fraction
             else -> null
         }
         if (fraction != null) {

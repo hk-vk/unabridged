@@ -728,6 +728,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiobookshelf"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "url",
+ "wiremock",
+ "zeroize",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -830,6 +847,7 @@ version = "0.5.3"
 dependencies = [
  "anyhow",
  "audible",
+ "audiobookshelf",
  "base64 0.22.1",
  "cc",
  "chrono",

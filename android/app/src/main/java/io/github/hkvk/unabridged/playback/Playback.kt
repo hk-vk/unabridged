@@ -12,6 +12,8 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -24,6 +26,8 @@ import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audiobookshelf.AbsDataSourceFactory
+import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.chapterIndexAt
@@ -74,6 +78,16 @@ class Playback(
     private val places: AccountPlaces,
     private val settings: Settings,
     private val scope: CoroutineScope,
+    /** Supplies `Authorization` headers for Audiobookshelf stream URLs. */
+    private val absAuthHeader: (String) -> Pair<String, String>? = { null },
+    /** Refreshes the Audiobookshelf access token if streaming hits HTTP 401. */
+    private val absRefreshHeader: (String, String) -> Pair<String, String>? = { _, _ -> null },
+    /** Allows plain `http://` only for the configured Audiobookshelf server origin. */
+    private val absAllowCleartext: (String) -> Boolean = { false },
+    /** Returns true when an Audiobookshelf book is downloaded locally on this phone. */
+    private val isAbsDownloaded: (String) -> Boolean = { false },
+    /** Closes an active Audiobookshelf streaming session when switching, closing, or finishing. */
+    private val onAbsCloseSession: (bookId: String, positionMs: Long, durationMs: Long) -> Unit = { _, _, _ -> },
     /** Keeps the finished mark of a book that ended or was marked here. */
     private val onFinished: (Book) -> Unit,
 ) {
@@ -81,13 +95,30 @@ class Playback(
     val sleep = SleepTimer(SystemClock::elapsedRealtime)
     val undo = JumpUndo(scope)
 
-    private val exo = ExoPlayer.Builder(context, renderers(context, levels), audioSources(context, audible.dataSources(DefaultDataSource.Factory(context))).setLoadErrorHandlingPolicy(Reconnect()))
+    private val httpFactory = DefaultHttpDataSource.Factory()
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(15_000)
+        .setAllowCrossProtocolRedirects(false)
+
+    private val exo = ExoPlayer.Builder(
+        context,
+        renderers(context, levels),
+        audioSources(
+            context,
+            AbsDataSourceFactory(
+                audible.dataSources(DefaultDataSource.Factory(context, httpFactory)),
+                absAuthHeader,
+                absRefreshHeader,
+                absAllowCleartext,
+            ),
+        ).setLoadErrorHandlingPolicy(Reconnect()),
+    )
         .setLoadControl(
             // Audiobooks are low-bitrate speech, so a 4 MB pool holds minutes of audio (even for lossless local files) without ExoPlayer's 13 MB default.
             // A stream fills it in one go and then leaves the network alone, as small top-ups never let the radio rest.
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 16 * 1024))
-                .setBufferDurationsMs(60_000, 180_000, 1_500, 3_000)
+                .setBufferDurationsMs(60_000, 180_000, 500, 1_000)
                 .setTargetBufferBytes(4 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build(),
@@ -151,8 +182,13 @@ class Playback(
     /** Loads a book at its saved place. A different book carries on playing if one already was. */
     fun open(book: Book) {
         if (_now.value?.book == book) return
+        val prev = _now.value?.book
+        val prevPos = positionMs
         finishSpan()
         savePlace()
+        if (prev != null && prev.id != book.id && isAbsBookId(prev.id)) {
+            onAbsCloseSession(prev.id, prevPos, prev.durationMs)
+        }
         load(book)
     }
 
@@ -250,8 +286,12 @@ class Playback(
     }
 
     private fun close() {
-        if (_now.value == null) return
+        val current = _now.value ?: return
+        val pos = positionMs
         finishSpan()
+        if (isAbsBookId(current.book.id)) {
+            onAbsCloseSession(current.book.id, pos, current.book.durationMs)
+        }
         _now.value = null
         exo.pause()
         exo.clearMediaItems()
@@ -294,7 +334,8 @@ class Playback(
         spanStartedAtMs = System.currentTimeMillis()
         spanStartPosMs = atMs.coerceIn(0L, book.durationMs)
         spanSpeed = settings.speed.value
-        spanStreaming = asinOf(book.id)?.let { audible.downloads.all.value[it] !is Download.Done } == true
+        spanStreaming = asinOf(book.id)?.let { audible.downloads.all.value[it] !is Download.Done } == true ||
+            (isAbsBookId(book.id) && !isAbsDownloaded(book.id))
     }
 
     private fun finishSpan(endPosMs: Long = positionMs) {
@@ -386,6 +427,9 @@ class Playback(
                 sleep.turnOff()
                 if (heardToTheEnd) _now.value?.let {
                     finishSpan(it.book.durationMs)
+                    if (isAbsBookId(it.book.id)) {
+                        onAbsCloseSession(it.book.id, it.book.durationMs, it.book.durationMs)
+                    }
                     _ended.value = it.book
                     onFinished(it.book)
                 }
@@ -400,10 +444,12 @@ class Playback(
     }
 }
 
-private fun describe(error: PlaybackException): String = audibleProblem(error)?.inWords() ?: when (error.errorCode) {
-    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
-    PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+private fun describe(error: PlaybackException): String = audibleProblem(error)?.inWords() ?: when {
+    generateSequence<Throwable>(error) { it.cause }.any { it is HttpDataSource.HttpDataSourceException } ->
+        "Couldn’t stream this book. Check your connection to the server."
+    error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_NO_PERMISSION ||
+        error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
     -> "Can't open this book's file. If it was moved, add it again."
     else -> "This phone can't play this file."
 }

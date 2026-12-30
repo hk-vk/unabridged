@@ -150,6 +150,49 @@ pub(crate) fn is_podcast(item: &LibraryItem) -> bool {
         .any(|kind| kind.starts_with("Podcast") || kind == "Episode")
 }
 
+/// Which book source is shown across Home and Library. Saved between launches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SourceFilter {
+    #[default]
+    All,
+    Audible,
+    Audiobookshelf,
+    Local,
+}
+
+impl SourceFilter {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            SourceFilter::All => "All books",
+            SourceFilter::Audible => "Audible",
+            SourceFilter::Audiobookshelf => "Audiobookshelf",
+            SourceFilter::Local => "Your files",
+        }
+    }
+
+    pub(crate) fn keeps(self, item: &LibraryItem) -> bool {
+        match self {
+            SourceFilter::All => true,
+            SourceFilter::Audible => {
+                !crate::local::is_local(&item.asin) && !crate::abs::is_abs(&item.asin)
+            }
+            SourceFilter::Audiobookshelf => crate::abs::is_abs(&item.asin),
+            SourceFilter::Local => crate::local::is_local(&item.asin),
+        }
+    }
+}
+
+/// Clean human label for where a book comes from.
+pub(crate) fn book_source_label(asin: &audible::Asin) -> &'static str {
+    if crate::abs::is_abs(asin) {
+        "Audiobookshelf"
+    } else if crate::local::is_local(asin) {
+        "Your files"
+    } else {
+        "Audible"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,28 +24,47 @@ impl Shell {
         if self.bookmarks_loading {
             return loading_placeholders("Loading bookmarks…", super::LoadingLayout::Bookmarks, cx);
         }
-        if self.bookmarks.is_empty() {
-            return base().child(heading("No bookmarks yet")).child(copy(device_copy("Save a moment from the player and find it here. Bookmarks are stored on this Mac."))).into_any_element();
-        }
+        let source_filter = self.prefs.source_filter;
         let entries: Vec<_> = self
             .bookmarks
             .iter()
             .filter_map(|(asin, position)| {
                 let item = library.items.iter().find(|item| &item.asin == asin)?;
+                if !source_filter.keeps(item) {
+                    return None;
+                }
                 Some((asin, *position, item))
             })
             .collect();
+        if entries.is_empty() {
+            let empty_copy = if self.abs_connection.is_some() {
+                device_copy(
+                    "Save a moment from the player and find it here. Audiobookshelf bookmarks sync with your server.",
+                )
+            } else {
+                device_copy(
+                    "Save a moment from the player and find it here. Bookmarks are stored on this Mac.",
+                )
+            };
+            return base()
+                .child(heading("No bookmarks yet"))
+                .child(copy(empty_copy))
+                .into_any_element();
+        }
         let handles = nav_handles("bookmarks-nav", entries.len(), window, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(
-                div()
-                    .type_style(ui::text::BODY)
-                    .text_color(color)
-                    .child(device_copy("Saved on this Mac")),
-            )
+            .child(div().type_style(ui::text::BODY).text_color(color).child(
+                if self.abs_connection.is_some() {
+                    device_copy(
+                        "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
+                    )
+                } else {
+                    device_copy("Saved on this Mac")
+                },
+            ))
             .children(
                 entries
                     .into_iter()
@@ -157,7 +176,11 @@ impl Shell {
         let base = page_base;
         let authors = self.page == Page::Authors;
         let mut groups = std::collections::BTreeMap::<String, usize>::new();
-        for item in &library.items {
+        for item in library
+            .items
+            .iter()
+            .filter(|item| self.prefs.source_filter.keeps(item))
+        {
             if authors {
                 for author in &item.authors {
                     if !author.name.is_empty() {
@@ -254,9 +277,11 @@ impl Shell {
                 .child(copy("Search the books in your library.".into()))
                 .into_any_element();
         }
+        let source_filter = self.prefs.source_filter;
         let mut items: Vec<_> = library
             .items
             .iter()
+            .filter(|item| source_filter.keeps(item))
             .filter(|item| match self.page {
                 Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
                 Page::OnThisMac => {
@@ -312,7 +337,14 @@ impl Shell {
                     .gap(px(24.))
                     .child(area)
                     .child(copy(
-                        "Books you download from your Audible library show here too.".into(),
+                        if self.own_files_only() && self.abs_connection.is_some() {
+                            "Books you download from Audiobookshelf show here too.".into()
+                        } else if self.abs_connection.is_some() {
+                            "Books you download from Audible or Audiobookshelf show here too."
+                                .into()
+                        } else {
+                            "Books you download from your Audible library show here too.".into()
+                        },
                     ))
                     .into_any_element();
             }
@@ -354,15 +386,27 @@ impl Shell {
                     device_copy("Download a title from your library to listen on this Mac.")
                 } else if self.page == Page::Search {
                     "Try a different title, author or narrator.".into()
-                } else if library.is_own_files() {
+                } else if library.is_own_files()
+                    || self.prefs.source_filter != library_view::SourceFilter::All
+                {
                     match self.page {
                         Page::Progress => "Books you start listening to show here.",
                         Page::Finished => "Books you finish show here.",
+                        _ if self.prefs.source_filter
+                            == library_view::SourceFilter::Audiobookshelf =>
+                        {
+                            "Books from your connected Audiobookshelf server show here."
+                        }
+                        _ if self.abs_connection.is_some() => {
+                            "Books from your Audiobookshelf server or your own files show here."
+                        }
                         _ => "Add your own audiobooks in Library.",
                     }
                     .into()
                 } else if library.offline {
                     device_copy("Showing the library saved on this Mac.")
+                } else if self.abs_connection.is_some() {
+                    "Your library has synced.".into()
                 } else {
                     "Your Audible library has synced.".into()
                 }))

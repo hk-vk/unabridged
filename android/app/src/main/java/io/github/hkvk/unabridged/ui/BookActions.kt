@@ -14,11 +14,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.bookId
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.BookDetails
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsAccount
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsException
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
@@ -92,10 +96,33 @@ class BookActions(
 
     /** Plays a book that isn't on this phone as it arrives. */
     private fun stream(listing: Listing, atMs: Long?, then: (Boolean) -> Unit) {
-        val wanted = listing.audible ?: return
+        val wanted = listing.audible
+        if (wanted != null) {
+            if (opening != null) return
+            opening = listing.id
+            app.accountWork.stream(app.accountBooks, wanted, atMs) { book ->
+                opening = null
+                if (book != null) start(book, atMs)
+                then(book != null)
+            }
+            return
+        }
+        val absWanted = listing.absBook ?: return
         if (opening != null) return
         opening = listing.id
-        app.accountWork.stream(app.accountBooks, wanted, atMs) { book ->
+        app.scope.launch {
+            val book = try {
+                app.absBooks.stream(absWanted)
+            } catch (e: AbsException) {
+                app.abs.showNotice(
+                    when (e) {
+                        is AbsException.Offline -> "Couldn’t reach Audiobookshelf. Check your connection."
+                        is AbsException.Unauthorized -> "Your Audiobookshelf session expired. Sign in again in Settings."
+                        else -> "Couldn’t start streaming ${absWanted.title}."
+                    },
+                )
+                null
+            }
             opening = null
             if (book != null) start(book, atMs)
             then(book != null)
@@ -136,38 +163,46 @@ class BookActions(
     fun download(listing: Listing) {
         askToNotify()
         listing.audible?.let { app.audible.downloads.start(it) }
+        listing.absBook?.let { app.abs.download(it.itemId) }
     }
 
     fun pauseDownload(listing: Listing) {
         listing.audible?.let { app.audible.downloads.pause(it.asin) }
+        listing.absBook?.let { app.abs.pauseDownload(it.itemId) }
     }
 
     private fun removeDownload(listing: Listing) {
         // Or the next start would bring it back to the player as a streamed book.
         if (listing.book != null && app.settings.lastBookId == listing.id) app.settings.lastBookId = null
         listing.audible?.let { app.accountWork.removeDownload(it.asin) }
+        listing.absBook?.let { app.abs.removeDownload(it.itemId) }
     }
 
-    fun isStreamed(book: Book): Boolean = listingOf(book).let { it?.audible != null && it.book == null }
+    fun isStreamed(book: Book): Boolean = listingOf(book).let { (it?.audible != null || it?.absBook != null) && it.book == null }
 
-    /** Whether the book came from the account, where it stays. */
-    fun isDownload(book: Book): Boolean = listingOf(book)?.audible != null
+    /** Whether the book came from an account, where it stays. */
+    fun isDownload(book: Book): Boolean = listingOf(book).let { it?.audible != null || it?.absBook != null }
 
     /** Asks, and then takes the book off the phone, or off the shelf when the listener added it. */
     fun askToRemove(id: String) {
         val listing = listingOf(id) ?: return
+        val remote = listing.audible != null || listing.absBook != null
         val away = {
             if (isOpen(id)) stage.player.go(DOCKED)
-            if (listing.audible != null) removeDownload(listing) else listing.book?.let { app.remove(it.id) }
+            if (remote) removeDownload(listing) else listing.book?.let { app.remove(it.id) }
         }
         stage.sheet.ask(
-            if (listing.audible != null) removeDownload(listing.title, arrived = listing.book != null) { away() }
+            if (remote) removeDownload(listing.title, arrived = listing.book != null, fromAbs = listing.absBook != null) { away() }
             else removeFromLibrary(listing.title) { away() },
         )
     }
 
     fun askToRemoveAllDownloads() = stage.sheet.ask(
-        removeAllDownloads { app.shelf.value?.books.orEmpty().filter { it.download is Download.Done }.forEach(::removeDownload) },
+        removeAllDownloads {
+            app.shelf.value?.books.orEmpty()
+                .filter { it.download is Download.Done || it.absDownload is AbsDownload.Done }
+                .forEach(::removeDownload)
+        },
     )
 
     private fun listingOf(book: Book): Listing? = listingOf(book.id)
@@ -182,11 +217,19 @@ class BookActions(
 
     fun openSettings() = stage.settings.open()
 
-    fun fetchAgain() = app.accountWork.refresh()
+    fun openSourceSwitcher() = stage.sheet.show(Sheet.Source)
+
+    fun connectAbs() = stage.settings.open(SettingsScreen.AbsSignIn)
+
+    fun fetchAgain() {
+        app.accountWork.refresh()
+        app.abs.refresh()
+    }
 
     /** Looks for new books because the listener pulled the page down. */
     fun lookForBooks() {
         if (app.audible.account.value is Account.SignedIn) app.accountWork.refresh(asked = true)
+        if (app.abs.account.value is AbsAccount.Connected) app.abs.refresh()
     }
 
     /** Shows the books with [words] in them, the listener's own and Audible's. */

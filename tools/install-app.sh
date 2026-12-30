@@ -52,6 +52,7 @@ if [ -f "$root/target/debug/ba-transcribe" ]; then
     cp "$root/target/debug/ba-transcribe" "$app/Contents/MacOS/ba-transcribe"
 fi
 
+xattr -cr "$app" 2>/dev/null || true
 if security find-certificate -c "$identity" >/dev/null 2>&1; then
     codesign --force --deep --sign "$identity" "$app"
 else

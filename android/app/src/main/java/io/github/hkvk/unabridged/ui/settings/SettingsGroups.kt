@@ -169,12 +169,16 @@ fun DownloadsGroup(
     quality: SoundQuality,
     onQuality: () -> Unit,
     kept: String?,
+    showQuality: Boolean = true,
     onKept: () -> Unit,
-) = SettingsGroup("Downloads", listOf(
-    { SwitchRow(R.drawable.ic_wifi, "Only on Wi-Fi", wifiOnly) { onWifiOnly(!wifiOnly) } },
-    { SettingsRow(R.drawable.ic_headphones, "Sound quality", quality.name, onClick = onQuality) },
-    { SettingsRow(R.drawable.ic_download, "Downloaded books", kept ?: "None", onClick = onKept) },
-))
+) = SettingsGroup(
+    "Downloads",
+    buildList {
+        add { SwitchRow(R.drawable.ic_wifi, "Only on Wi-Fi", wifiOnly) { onWifiOnly(!wifiOnly) } }
+        if (showQuality) add { SettingsRow(R.drawable.ic_headphones, "Sound quality", quality.name, onClick = onQuality) }
+        add { SettingsRow(R.drawable.ic_download, "Downloaded books", kept ?: "None", onClick = onKept) }
+    },
+)
 
 /** The phone itself holds the switch for the sleep timer, so that row leads there. */
 @Composable

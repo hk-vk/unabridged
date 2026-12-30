@@ -67,6 +67,7 @@ fun Welcome(
     /** The mark then starts where the splash screen left it, and the covers rise into place. */
     fromSplash: Boolean,
     onAddFiles: () -> Unit,
+    onConnectAbs: () -> Unit = {},
     onSettings: () -> Unit,
     /** The listener's books, once Audible has sent them. */
     own: List<String> = emptyList(),
@@ -104,7 +105,7 @@ fun Welcome(
         label = "welcome",
     ) { shown ->
         when (shown) {
-            WelcomePage.FirstChoice -> FirstChoice(importing, settle, edges, { wall = it }, { connecting = true }, onAddFiles, onSettings)
+            WelcomePage.FirstChoice -> FirstChoice(importing, settle, edges, { wall = it }, { connecting = true }, onConnectAbs, onAddFiles, onSettings)
             WelcomePage.Steps -> Column(Modifier.fillMaxSize().padding(top = (edges.top + 8).dp, bottom = (edges.bottom + 24).dp).widthIn(max = 560.dp)) {
                 SettingsTitle("Sign in to Audible") { connecting = false }
                 SignInSteps(progress, signIn, Modifier.weight(1f).padding(horizontal = 20.dp))
@@ -132,6 +133,7 @@ private fun FirstChoice(
     /** Told how much height is left above the words. */
     onRoom: (Float) -> Unit,
     onSignIn: () -> Unit,
+    onConnectAbs: () -> Unit,
     onAddFiles: () -> Unit,
     onSettings: () -> Unit,
 ) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
@@ -147,12 +149,13 @@ private fun FirstChoice(
         ) {
             Mark(settle)
             Text("Your audiobooks, all together", Type.page, arriving.semantics { heading() })
-            Text("Bring the books you own on Audible, or add ones that are on this phone.", Type.body, arriving, colors.soft)
+            Text("Bring your books from Audible or your Audiobookshelf server, or add ones that are on this phone.", Type.body, arriving, colors.soft)
             Column(arriving.padding(top = 12.dp), Arrangement.spacedBy(10.dp)) {
                 if (importing != null) {
                     Text(importing, Type.body, Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
                 }
                 SolidButton("Sign in to Audible", onClick = onSignIn)
+                QuietButton("Connect Audiobookshelf", onClick = onConnectAbs)
                 QuietButton("Add books from this phone", onClick = onAddFiles)
             }
         }

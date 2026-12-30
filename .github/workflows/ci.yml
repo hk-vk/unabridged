@@ -165,6 +165,12 @@ jobs:
             ndk;27.3.13750724
             cmake;3.22.1
 
+      - name: Cache cargo-ndk binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-linux-x64-v1
+
       - name: Install Rust & cargo-ndk
         run: |
           rustup show active-toolchain || rustup toolchain install
@@ -176,8 +182,19 @@ jobs:
           shared-key: audible-android-ci-v1
           workspaces: ". -> target/audible-android"
 
+      - name: Cache readalong native CMake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/readalong/.cxx
+            android/readalong/build/intermediates/cxx
+          key: readalong-cxx-v1-arm64-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
+
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Unit tests and preview APK build
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :app:assemblePreview
+        run: >
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :audiobookshelf:testDebugUnitTest :app:assemblePreview

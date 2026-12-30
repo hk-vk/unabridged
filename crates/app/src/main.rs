@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Better Audible's native application shell.
+mod abs;
 mod backend;
 mod books;
 mod browser_tab;
@@ -198,8 +199,15 @@ struct ActivePlayer {
     chapters_loading: bool,
     /// Set when the book plays from Audible instead of a download.
     stream: Option<std::sync::Arc<streaming::Stream>>,
-    /// Plays from Audible rather than a download (`stream` is set once it
-    /// connects).
+    /// Set when the book streams from an Audiobookshelf server.
+    abs_stream: Option<std::sync::Arc<abs::AbsStream>>,
+    /// Set when a multi-file Audiobookshelf book is streaming track-by-track.
+    abs_multi: Option<std::sync::Arc<abs::AbsMultiStream>>,
+    /// Currently loaded track index inside `abs_multi`.
+    abs_track_index: usize,
+    /// True while a background track swap is in flight for `abs_multi`.
+    abs_switching_track: bool,
+    /// Plays from Audible or Audiobookshelf rather than a download.
     streaming: bool,
     /// When the stream stalled on a failed read, and how many times it has
     /// been reopened since.
@@ -348,6 +356,17 @@ struct Shell {
     sign_in_manual: bool,
     /// The library is loading right after a sign-in, not a relaunch.
     connecting_after_sign_in: bool,
+    /// Audiobookshelf connection form is open (from Welcome, Switcher, or Settings).
+    abs_connecting: bool,
+    abs_address: Entity<InputState>,
+    abs_username: Entity<InputState>,
+    abs_password: Entity<InputState>,
+    abs_probed: Option<audiobookshelf::AbsServerStatus>,
+    abs_working: bool,
+    abs_error: Option<String>,
+    abs_connection: Option<abs::AbsConnection>,
+    /// The sidebar source-switcher popover is open.
+    source_menu_open: bool,
     search: Entity<InputState>,
     library_search: Entity<InputState>,
     settings_search: Entity<InputState>,
@@ -410,6 +429,10 @@ struct Shell {
     pending_purchase: Option<audible::Asin>,
     /// The Account card is asking to confirm a store change.
     confirm_sign_out: bool,
+    /// The Account card is asking to confirm signing out of Audiobookshelf.
+    confirm_abs_sign_out: bool,
+    /// Focus handle for the Audiobookshelf connect modal so Escape works immediately.
+    abs_dialog_focus: gpui_kit::FocusHandle,
     /// The Storage card is asking to confirm removing every download.
     confirm_clear_downloads: bool,
     /// A Whisper model picked in Settings that isn't downloaded yet, waiting
@@ -527,6 +550,10 @@ fn smoke_open_mini(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App)
                 chapters_loading: false,
                 streaming: false,
                 stream: None,
+                abs_stream: None,
+                abs_multi: None,
+                abs_track_index: 0,
+                abs_switching_track: false,
                 stall: None,
             });
             shell.open_player(cx);

@@ -290,7 +290,7 @@ impl Shell {
                 gpui_kit::Anchor::TopRight,
                 |shell| {
                     let podcasts = matches!(&shell.account, Account::Ready(library)
-                        if library.items.iter().any(library_view::is_podcast));
+                        if library.items.iter().any(|item| shell.prefs.source_filter.keeps(item) && library_view::is_podcast(item)));
                     Filter::ALL
                         .into_iter()
                         .filter(|filter| *filter != Filter::Podcasts || podcasts)
@@ -463,6 +463,8 @@ impl Shell {
             None => div().child(author),
         };
         let is_your_file = self.says_your_file(&asin);
+        let is_abs_badge = self.says_audiobookshelf(&asin);
+        let is_audible_badge = self.says_audible(&asin);
         let mut a11y_parts = vec![name.clone()];
         if !detail_text.is_empty() {
             a11y_parts.push(detail_text);
@@ -510,14 +512,22 @@ impl Shell {
                     this.resume_book(key.clone(), asin.clone(), title.clone(), cx);
                 }))
         });
-        // Your own file, marked where a line of text would be cut
-        // off. Sibling of the book button so VoiceOver reads the
-        // folder badge directly as "Your file".
-        let your_file = is_your_file.then(|| {
+        // Source badge (Audible, Audiobookshelf, or Your file) on the cover corner
+        // when viewing All books across multiple sources; hidden in single-source views.
+        let source_badge = if is_abs_badge {
+            Some((Icon::Audiobookshelf, "Audiobookshelf"))
+        } else if is_your_file {
+            Some((Icon::Folder, super::YOUR_FILE))
+        } else if is_audible_badge {
+            Some((Icon::Headphones, "Audible"))
+        } else {
+            None
+        };
+        let your_file = source_badge.map(|(badge_icon, badge_label)| {
             div()
                 .id(format!("{id}-your-file-{asin}"))
                 .role(Role::Label)
-                .aria_label(super::YOUR_FILE)
+                .aria_label(badge_label)
                 .absolute()
                 .left(px(8.))
                 .top(px(side - if in_progress { 20. } else { 8. } - 24.))
@@ -528,12 +538,12 @@ impl Shell {
                 .items_center()
                 .justify_center()
                 .child(
-                    ui::icon(Icon::Folder)
+                    ui::icon(badge_icon)
                         .size(px(13.))
                         .text_color(gpui_kit::white()),
                 )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(super::YOUR_FILE).build(window, cx)
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(badge_label).build(window, cx)
                 })
         });
         let card = div()

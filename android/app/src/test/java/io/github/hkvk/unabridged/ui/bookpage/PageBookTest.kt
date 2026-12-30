@@ -70,7 +70,7 @@ class PageBookTest {
             listOf("Length" to "50 min", "Series" to "Tides, book 2", "Released" to "4 November 2025", "Publisher" to "House"),
             factsOf(store),
         )
-        assertEquals(listOf("Length" to "50 min"), factsOf(pageBook("x", here.copy(audible = null), null, emptyList())!!))
+        assertEquals(listOf("Length" to "50 min", "From" to "Your files"), factsOf(pageBook("x", here.copy(audible = null), null, emptyList())!!))
         assertNull(pageBook("x", null, null, emptyList()))
     }
 }

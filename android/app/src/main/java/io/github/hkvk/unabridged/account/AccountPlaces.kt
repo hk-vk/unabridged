@@ -1,20 +1,36 @@
 package io.github.hkvk.unabridged.account
 
 import io.github.hkvk.unabridged.audible.Listening
+import io.github.hkvk.unabridged.audiobookshelf.isAbsBookId
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
 
-/** Where the player starts and leaves each book. Audible's books share their places with the listener's other devices. */
+/** Where the player starts and leaves each book. Audible and Audiobookshelf books share their places with other devices. */
 class AccountPlaces(
     private val places: Places,
     private val listening: Listening,
     private val heardAgain: HeardAgain,
+    /** Optional hook for Audiobookshelf listening sync. */
+    private val onAbsListening: (bookId: String, startAtMs: Long, endAtMs: Long, startPosMs: Long, endPosMs: Long, lengthMs: Long, speed: Float) -> Unit = { _, _, _, _, _, _, _ -> },
+    /** Optional hook to seed local place from known Audiobookshelf server progress on first open. */
+    private val onAbsSeedPlace: (Book) -> Long? = { null },
+    /** Optional hook to check Audiobookshelf remote progress for two-device sync. */
+    private val onAbsCheckRemote: (bookId: String) -> Unit = {},
+    /** Optional hook to follow an already-detected Audiobookshelf remote place on resume. */
+    private val onAbsFollow: (bookId: String) -> Long? = { null },
+    /** Optional hook to sync periodic (30s) or paused-seek position saves to Audiobookshelf. */
+    private val onAbsSave: (bookId: String, positionMs: Long, durationMs: Long) -> Unit = { _, _, _ -> },
     /** Returns `(finished, markedAt)` for an Audible ASIN, if known. */
     private val finishedState: (asin: String) -> Pair<Boolean, Long?>? = { null },
 ) {
     /** Where to start playing. Follows another device when only it moved, or starts at 0:00 if finished remotely. */
     fun startOf(book: Book): Long {
+        if (isAbsBookId(book.id)) {
+            val seeded = onAbsSeedPlace(book)
+            onAbsCheckRemote(book.id)
+            return seeded ?: places.startOf(book)
+        }
         val asin = asinOf(book.id) ?: return places.startOf(book)
         val here = places.all.value[book.id]
         if (isFinishedRemotely(asin, here)) {
@@ -34,6 +50,12 @@ class AccountPlaces(
 
     /** Follows another device's newer place before resuming an already-loaded book (e.g. from lock screen or Bluetooth). */
     fun followIfMoved(book: Book): Long? {
+        if (isAbsBookId(book.id)) {
+            onAbsCheckRemote(book.id)
+            val there = onAbsFollow(book.id) ?: return null
+            places.save(book, there)
+            return there.coerceIn(0, book.durationMs)
+        }
         val asin = asinOf(book.id) ?: return null
         val here = places.all.value[book.id]
         if (isFinishedRemotely(asin, here)) return null
@@ -66,6 +88,10 @@ class AccountPlaces(
             return
         }
         places.save(book, positionMs)
+        if (isAbsBookId(book.id)) {
+            onAbsSave(book.id, positionMs, book.durationMs)
+            return
+        }
         val asin = asinOf(book.id) ?: return
         listening.heard(asin, positionMs, now)
         if (!now) heardAgain.heard(asin)
@@ -82,19 +108,23 @@ class AccountPlaces(
         online: Boolean,
         speed: Float,
     ) {
-        val asin = asinOf(book.id) ?: return
-        listening.recordListening(
-            asin = asin,
-            startAtMs = startAtMs,
-            endAtMs = endAtMs,
-            startPositionMs = startPositionMs,
-            endPositionMs = endPositionMs,
-            lengthMs = book.durationMs,
-            timezone = java.util.TimeZone.getDefault().id,
-            streaming = streaming,
-            online = online,
-            speed = speed,
-        )
+        val asin = asinOf(book.id)
+        if (asin != null) {
+            listening.recordListening(
+                asin = asin,
+                startAtMs = startAtMs,
+                endAtMs = endAtMs,
+                startPositionMs = startPositionMs,
+                endPositionMs = endPositionMs,
+                lengthMs = book.durationMs,
+                timezone = java.util.TimeZone.getDefault().id,
+                streaming = streaming,
+                online = online,
+                speed = speed,
+            )
+            return
+        }
+        onAbsListening(book.id, startAtMs, endAtMs, startPositionMs, endPositionMs, book.durationMs, speed)
     }
 }
 

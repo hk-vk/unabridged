@@ -28,15 +28,20 @@ fun QuestionSheet(state: SheetState, question: Question, colors: SheetColors) = 
     ActionRow(R.drawable.ic_cancel, question.no, null, colors) { state.hide() }
 }
 
-fun removeDownload(title: String, arrived: Boolean, onYes: () -> Unit) = Question(
+fun removeDownload(title: String, arrived: Boolean, fromAbs: Boolean = false, onYes: () -> Unit) = Question(
     "Remove this download?", "Remove download",
-    if (arrived) "$title stays in your Audible library, with your place and bookmarks"
-    else "What has arrived so far is deleted. $title stays in your Audible library.",
+    if (fromAbs) {
+        if (arrived) "$title stays on your Audiobookshelf server, with your place and bookmarks"
+        else "What has arrived so far is deleted. $title stays on your Audiobookshelf server."
+    } else {
+        if (arrived) "$title stays in your Audible library, with your place and bookmarks"
+        else "What has arrived so far is deleted. $title stays in your Audible library."
+    },
     onYes = onYes,
 )
 
 fun removeAllDownloads(onYes: () -> Unit) = Question(
-    "Remove all downloads?", "Remove all", "The books stay in your Audible library, with your places and bookmarks", "Keep them", onYes = onYes,
+    "Remove all downloads?", "Remove all", "The books stay in your library, with your places and bookmarks", "Keep them", onYes = onYes,
 )
 
 fun removeFromLibrary(title: String, onYes: () -> Unit) = Question(
@@ -53,8 +58,15 @@ fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
     "Delete $name?", "Delete", "Frees $megabytes MB. The text it wrote stays, and you can download it again.", onYes = onYes,
 )
 
-fun signOut(onYes: () -> Unit) = Question(
-    "Sign out of Audible?", "Sign out", "Your Audible books leave this app. Books you added yourself stay.", "Stay signed in", R.drawable.ic_account, onYes,
+fun signOut(hasAbs: Boolean = false, onYes: () -> Unit) = Question(
+    "Sign out of Audible?", "Sign out",
+    if (hasAbs) "Your Audible books leave this app. Audiobookshelf books and files you added yourself stay."
+    else "Your Audible books leave this app. Books you added yourself stay.",
+    "Stay signed in", R.drawable.ic_account, onYes,
+)
+
+fun signOutAbs(host: String, onYes: () -> Unit) = Question(
+    "Sign out of Audiobookshelf?", "Sign out", "Books from $host leave this app. Your Audible books and local files stay.", "Stay signed in", R.drawable.ic_audiobookshelf, onYes,
 )
 
 fun oneBook(folder: String, count: Int, onYes: () -> Unit) = Question(

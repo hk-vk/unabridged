@@ -6,8 +6,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -40,6 +43,7 @@ import io.github.hkvk.unabridged.app
 import io.github.hkvk.unabridged.hasUpdateBadge
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.IconButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.glassBar
@@ -62,13 +66,20 @@ fun PageHeader(
     filtered: Boolean = false,
     /** Shows that newer books are being looked for while the known ones stay. */
     refreshing: Boolean = false,
+    /** Shown under the title when a single library source is selected. */
+    subtitle: String? = null,
 ) = Row(
     Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 12.dp).heightIn(min = 46.dp),
     Arrangement.spacedBy(8.dp),
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
-    Text(title, Type.page, Modifier.weight(1f).semantics { heading() }, maxLines = 1)
+    Column(Modifier.weight(1f)) {
+        Text(title, Type.page, Modifier.semantics { heading() }, maxLines = 1)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, Type.caption, color = colors.soft, maxLines = 1)
+        }
+    }
     AnimatedVisibility(refreshing, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
         WorkingArc(colors.soft, Modifier.padding(end = 6.dp).semantics { contentDescription = "Looking for new books" })
     }
@@ -88,14 +99,22 @@ fun PageHeader(
     }
     val hasUpdate by hasUpdateFlow.collectAsStateWithLifecycle(initialValue = false)
     Box {
-        IconButton(
-            R.drawable.ic_account,
-            if (hasUpdate) "Settings, an update is ready" else "Settings",
-            colors.ink,
-            onAccount,
-            Modifier.glassBar(glassBehind, colors),
-            size = 44.dp, iconSize = 21.dp,
-        )
+        Row(
+            Modifier
+                .glassBar(glassBehind, colors)
+                .clip(CircleShape)
+                .clickable(onClick = onAccount)
+                .semantics {
+                    contentDescription = if (hasUpdate) "Switch library or open settings, an update is ready" else "Switch library or open settings"
+                }
+                .heightIn(min = 44.dp)
+                .padding(start = 12.dp, end = 8.dp),
+            Arrangement.spacedBy(2.dp),
+            Alignment.CenterVertically,
+        ) {
+            Icon(R.drawable.ic_account, colors.ink, 20.dp)
+            Icon(R.drawable.ic_switch_vertical, colors.soft, 14.dp)
+        }
         if (hasUpdate) {
             Box(
                 Modifier.align(Alignment.TopEnd).padding(1.dp).size(11.dp)

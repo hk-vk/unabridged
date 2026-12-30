@@ -28,6 +28,13 @@ impl Shell {
         });
         let sign_in_address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Paste the address here"));
+        let abs_address = cx.new(|cx| InputState::new(window, cx).placeholder("books.example.com"));
+        let abs_username = cx.new(|cx| InputState::new(window, cx).placeholder("Username"));
+        let abs_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Password")
+                .masked(true)
+        });
         let transcript_search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search this chapter and chapter names")
@@ -135,6 +142,32 @@ impl Shell {
                 },
             ),
             cx.subscribe(
+                &abs_address,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_probe_submit(cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &abs_username,
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_sign_in_submit(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &abs_password,
+                window,
+                |this: &mut Self, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.abs_sign_in_submit(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe(
                 &font_system_search,
                 |_: &mut Self, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
@@ -207,6 +240,15 @@ impl Shell {
             sign_in_address,
             sign_in_manual: false,
             connecting_after_sign_in: false,
+            abs_connecting: false,
+            abs_address,
+            abs_username,
+            abs_password,
+            abs_probed: None,
+            abs_working: false,
+            abs_error: None,
+            abs_connection: crate::abs::connection(),
+            source_menu_open: false,
             search,
             library_search,
             settings_search,
@@ -249,6 +291,8 @@ impl Shell {
             refreshing: false,
             pending_purchase: None,
             confirm_sign_out: false,
+            confirm_abs_sign_out: false,
+            abs_dialog_focus: cx.focus_handle(),
             confirm_clear_downloads: false,
             confirm_speech_model: None,
             read_along_menu_open: None,
@@ -348,10 +392,21 @@ impl Shell {
                             this.download_notice = Some("Sleep timer stopped playback.".into());
                             cx.notify();
                         }
-                        let ended = this
-                            .player
-                            .as_ref()
-                            .is_some_and(|p| p.was_playing && !p.player.is_playing());
+                        // Advance multi-file ABS tracks and recover stalled streams BEFORE
+                        // checking `ended`, so mid-book track ends don't clear `was_playing`.
+                        this.recover_stream(cx);
+                        let ended = this.player.as_ref().is_some_and(|p| {
+                            if p.abs_switching_track {
+                                return false;
+                            }
+                            if let Some(multi) = &p.abs_multi
+                                && p.abs_track_index + 1 < multi.track_count()
+                                && p.player.error().is_none()
+                            {
+                                return false;
+                            }
+                            p.was_playing && !p.player.is_playing()
+                        });
                         if ended {
                             // Playback ran out at the end of the book (the last
                             // chapter's end): mark it finished, as Audible does.
@@ -390,7 +445,6 @@ impl Shell {
                             this.follow_read_along(cx);
                             cx.notify();
                         }
-                        this.recover_stream(cx);
                         let buffering = this.player.as_ref().is_some_and(|p| p.player.is_buffering());
                         if buffering != shown_buffering {
                             shown_buffering = buffering;
@@ -936,5 +990,215 @@ impl Shell {
             self.previous_page
         };
         page_name(destination)
+    }
+
+    /// True when Audible Explore should be shown in the sidebar.
+    pub(crate) fn shows_explore(&self) -> bool {
+        !self.own_files_only()
+            && matches!(
+                self.prefs.source_filter,
+                library_view::SourceFilter::All | library_view::SourceFilter::Audible
+            )
+    }
+
+    /// Switches which book source is shown across Home and Library, saving the
+    /// preference between launches.
+    pub(crate) fn set_source_filter(
+        &mut self,
+        filter: library_view::SourceFilter,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.source_filter = filter;
+        self.source_menu_open = false;
+        self.save_prefs(cx);
+        if !self.shows_explore()
+            && matches!(
+                self.page,
+                Page::Explore | Page::NewReleases | Page::CatalogBook
+            )
+        {
+            self.page = Page::Library;
+        }
+        cx.notify();
+    }
+
+    /// Opens the Audiobookshelf connect flow (from Welcome, Switcher, or Settings).
+    pub(crate) fn open_abs_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.abs_connecting = true;
+        self.abs_probed = None;
+        self.abs_error = None;
+        self.abs_working = false;
+        self.source_menu_open = false;
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.abs_address
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_abs_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.abs_connecting = false;
+        self.abs_probed = None;
+        self.abs_error = None;
+        self.abs_working = false;
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn abs_probe_submit(&mut self, cx: &mut Context<Self>) {
+        if self.abs_working {
+            return;
+        }
+        let address = self.abs_address.read(cx).value().trim().to_string();
+        if address.is_empty() {
+            self.abs_error = Some("Enter your server address.".into());
+            cx.notify();
+            return;
+        }
+        self.abs_working = true;
+        self.abs_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::abs::probe(address) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.abs_working = false;
+                match result {
+                    Ok(status) => {
+                        this.abs_probed = Some(status);
+                        this.abs_error = None;
+                    }
+                    Err(err) => {
+                        this.abs_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn abs_sign_in_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.abs_working {
+            return;
+        }
+        let Some(status) = self.abs_probed.clone() else {
+            return;
+        };
+        let username = self.abs_username.read(cx).value().trim().to_string();
+        let password = self.abs_password.read(cx).value().to_string();
+        if username.is_empty() {
+            self.abs_error = Some("Enter your username.".into());
+            cx.notify();
+            return;
+        }
+        // Clear plaintext password from the UI input immediately after reading it.
+        self.abs_password
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.abs_working = true;
+        self.abs_error = None;
+        cx.notify();
+        let server_url = status.server_url;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { crate::abs::sign_in(server_url, username, password) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.abs_working = false;
+                match result {
+                    Ok(conn) => {
+                        this.abs_connection = Some(conn);
+                        this.abs_connecting = false;
+                        this.abs_probed = None;
+                        this.abs_error = None;
+                        match &mut this.account {
+                            Account::Ready(library) => {
+                                crate::abs::merge(&mut library.items, &mut library.listened);
+                                this.index_covers(cx);
+                            }
+                            _ => {
+                                this.account = Account::Ready(backend::own_files());
+                                this.index_covers(cx);
+                                this.page = Page::Library;
+                            }
+                        }
+                        this.download_notice = Some("Connected to Audiobookshelf.".into());
+                    }
+                    Err(err) => {
+                        this.abs_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn abs_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async {
+                    let res = crate::abs::refresh();
+                    (res, crate::abs::connection())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.refreshing = false;
+                this.abs_connection = result.1;
+                if let Account::Ready(library) = &mut this.account {
+                    crate::abs::merge(&mut library.items, &mut library.listened);
+                    this.index_covers(cx);
+                }
+                if let Err(err) = result.0 {
+                    this.download_notice = Some(format!("Audiobookshelf refresh failed: {err}"));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn abs_sign_out(&mut self, cx: &mut Context<Self>) {
+        self.confirm_abs_sign_out = false;
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|active| crate::abs::is_abs(&active.asin))
+        {
+            self.close_player(cx);
+        }
+        if self
+            .completed
+            .as_ref()
+            .is_some_and(|done| crate::abs::is_abs(&done.asin))
+        {
+            self.completed = None;
+        }
+        if self.selected_book.as_ref().is_some_and(crate::abs::is_abs) {
+            self.selected_book = None;
+            if self.page == Page::Book {
+                self.page = Page::Library;
+            }
+        }
+        self.bookmarks.retain(|(asin, _)| !crate::abs::is_abs(asin));
+        let _ = crate::abs::sign_out();
+        self.abs_connection = None;
+        if self.prefs.source_filter == library_view::SourceFilter::Audiobookshelf {
+            self.prefs.source_filter = library_view::SourceFilter::All;
+            self.save_prefs(cx);
+        }
+        if let Account::Ready(library) = &mut self.account {
+            library.items.retain(|item| !crate::abs::is_abs(&item.asin));
+        }
+        cx.notify();
     }
 }

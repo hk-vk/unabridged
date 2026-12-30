@@ -17,4 +17,5 @@ dependencyResolutionManagement {
 rootProject.name = "Unabridged"
 include(":app")
 include(":audible")
+include(":audiobookshelf")
 include(":readalong")

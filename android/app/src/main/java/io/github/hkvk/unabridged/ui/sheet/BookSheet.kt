@@ -15,13 +15,15 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.Text
-import io.github.hkvk.unabridged.ui.pages.downloadNote
+import io.github.hkvk.unabridged.ui.pages.listingDownloadNote
+import io.github.hkvk.unabridged.ui.pages.sourceShortLabel
 
 /**
  * What can be done with a book. [onItsPage] leaves out what the page behind the
@@ -37,7 +39,7 @@ fun BookSheet(
     /** Whether Discord never shows it, or null when nothing is shared there. */
     hiddenOnDiscord: Boolean?,
     actions: BookActions,
-) = SheetHost(state, if (onItsPage) "More" else book.download?.takeIf { book.book == null }?.let(::downloadNote) ?: "Book", colors) {
+) = SheetHost(state, if (onItsPage) "More" else listingDownloadNote(book) ?: "Book", colors) {
     Column(Modifier.verticalScroll(rememberScrollState())) {
         if (!onItsPage) {
             About(book, colors)
@@ -75,7 +77,7 @@ private fun About(book: Listing, colors: SheetColors) {
         Column {
             Text(book.title, Type.rowTitle, color = colors.text, maxLines = 3)
             Text(book.author, Type.small, Modifier.padding(top = 4.dp), quiet, maxLines = 2)
-            Text(spokenTime(book.lengthMs), Type.small, color = quiet)
+            Text("${spokenTime(book.lengthMs)} · ${sourceShortLabel(book)}", Type.small, color = quiet)
         }
     }
     val about = aboutDownload(book)
@@ -85,8 +87,9 @@ private fun About(book: Listing, colors: SheetColors) {
 @Composable
 private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actions: BookActions) {
     val download = book.download.takeIf { book.book == null }
+    val absDownload = book.absDownload.takeIf { book.book == null }
     if (actions.opening == book.id) return ActionRow(R.drawable.ic_headphones, "Getting ready to play", null, colors) {}
-    if (download is Download.Preparing || download is Download.Done) return
+    if (download is Download.Preparing || download is Download.Done || absDownload is AbsDownload.Done) return
     ActionRow(R.drawable.ic_headphones, "Play now", null, colors) {
         actions.play(book) { plays ->
             state.hide()
@@ -97,7 +100,18 @@ private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actio
 
 @Composable
 private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions) {
-    if (book.book != null || book.audible?.downloadable != true) return
+    if (book.book != null) return
+    if (book.absBook != null) {
+        when (book.absDownload) {
+            null, is AbsDownload.Failed -> ActionRow(R.drawable.ic_download, "Download", null, colors) { actions.download(book) }
+            is AbsDownload.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", null, colors) { actions.download(book) }
+            is AbsDownload.Waiting, is AbsDownload.Running ->
+                ActionRow(R.drawable.ic_pause, "Pause", null, colors) { actions.pauseDownload(book) }
+            is AbsDownload.Done -> Unit
+        }
+        return
+    }
+    if (book.audible?.downloadable != true) return
     when (book.download) {
         null -> ActionRow(R.drawable.ic_download, "Download", null, colors) { actions.download(book) }
         is Download.Paused -> ActionRow(R.drawable.ic_download, "Carry on downloading", null, colors) { actions.download(book) }
@@ -110,6 +124,9 @@ private fun DownloadRow(book: Listing, colors: SheetColors, actions: BookActions
 @Composable
 private fun RemoveRow(book: Listing, colors: SheetColors, actions: BookActions) {
     val (remove, note) = when {
+        book.absBook != null && (book.book != null || book.absDownload != null) ->
+            "Remove download" to "The book stays on your Audiobookshelf server"
+        book.absBook != null -> return
         book.audible == null -> "Remove from library" to "Its files stay on your phone"
         book.book != null || book.download != null -> "Remove download" to "The book stays in your Audible library"
         else -> return
@@ -119,9 +136,11 @@ private fun RemoveRow(book: Listing, colors: SheetColors, actions: BookActions) 
 
 private fun aboutDownload(book: Listing): String? {
     val stopped = (book.download as? Download.Paused)?.problem
+    val absFailed = (book.absDownload as? AbsDownload.Failed)?.message
     return when {
         book.audible?.downloadable == false -> "Audible doesn’t let this one be downloaded."
         stopped != null -> stopped.inWords()
+        absFailed != null && book.book == null -> absFailed
         else -> null
     }
 }

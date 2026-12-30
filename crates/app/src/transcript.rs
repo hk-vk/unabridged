@@ -270,55 +270,79 @@ pub fn locale_for(language: Option<&str>, marketplace: &str) -> Result<&'static 
     let language = language
         .map(|l| l.trim().to_ascii_lowercase().replace([' ', '-'], "_"))
         .filter(|l| !l.is_empty());
-    let locale = match language.as_deref().unwrap_or("english") {
-        "english" => match marketplace {
+    let key = language.as_deref().unwrap_or("english");
+    if let Some(locale) = match_locale(key, marketplace) {
+        return Ok(locale);
+    }
+    // Fall back unlisted BCP-47 regional subtags (e.g. `en_nz`, `de_at`, `es_ar`, `fr_ch`)
+    // to their primary language subtag.
+    if let Some((primary, _)) = key.split_once('_')
+        && let Some(locale) = match_locale(primary, marketplace)
+    {
+        return Ok(locale);
+    }
+    Err(format!(
+        "Read along isn’t available for books in {} yet.",
+        language_name(key)
+    ))
+}
+
+fn match_locale(key: &str, marketplace: &str) -> Option<&'static str> {
+    let locale = match key {
+        "english" | "en" | "eng" => match marketplace {
             "United Kingdom" => "en-GB",
             "Australia" => "en-AU",
             "Canada" => "en-CA",
             "India" => "en-IN",
             _ => "en-US",
         },
-        "french" => match marketplace {
+        "en_us" => "en-US",
+        "en_gb" | "en_uk" => "en-GB",
+        "en_au" => "en-AU",
+        "en_ca" => "en-CA",
+        "en_in" => "en-IN",
+        "french" | "fr" | "fra" | "fre" => match marketplace {
             "Canada" => "fr-CA",
             _ => "fr-FR",
         },
-        "spanish" => match marketplace {
+        "fr_fr" => "fr-FR",
+        "fr_ca" => "fr-CA",
+        "spanish" | "es" | "spa" => match marketplace {
             "Spain" => "es-ES",
             "United States" => "es-US",
             _ => "es-MX",
         },
+        "es_es" => "es-ES",
+        "es_us" => "es-US",
+        "es_mx" => "es-MX",
         // Audible's Portuguese catalogue is mostly Brazilian.
-        "portuguese" | "brazilian_portuguese" => "pt-BR",
-        "european_portuguese" => "pt-PT",
-        "german" => "de-DE",
-        "italian" => "it-IT",
-        "japanese" => "ja-JP",
-        "korean" => "ko-KR",
-        "chinese" | "mandarin_chinese" | "simplified_chinese" => "zh-CN",
-        "traditional_chinese" => "zh-TW",
-        "cantonese" => "yue-CN",
-        "hindi" => "hi-IN",
-        "bengali" | "bangla" => "bn-IN",
-        "gujarati" => "gu-IN",
-        "kannada" => "kn-IN",
-        "kashmiri" => "ks-IN",
-        "maithili" => "mai-IN",
-        "malayalam" => "ml-IN",
-        "marathi" => "mr-IN",
-        "nepali" => "ne-IN",
-        "odia" | "oriya" => "or-IN",
-        "punjabi" => "pa-IN",
-        "tamil" => "ta-IN",
-        "telugu" => "te-IN",
-        "urdu" => "ur-IN",
-        other => {
-            return Err(format!(
-                "Read along isn’t available for books in {} yet.",
-                language_name(other)
-            ));
-        }
+        "portuguese" | "brazilian_portuguese" | "pt" | "por" | "pt_br" => "pt-BR",
+        "european_portuguese" | "pt_pt" => "pt-PT",
+        "german" | "de" | "deu" | "ger" | "de_de" => "de-DE",
+        "italian" | "it" | "ita" | "it_it" => "it-IT",
+        "japanese" | "ja" | "jpn" | "ja_jp" => "ja-JP",
+        "korean" | "ko" | "kor" | "ko_kr" => "ko-KR",
+        "chinese" | "mandarin_chinese" | "simplified_chinese" | "zh" | "zho" | "chi" | "zh_cn"
+        | "zh_hans" => "zh-CN",
+        "traditional_chinese" | "zh_tw" | "zh_hant" => "zh-TW",
+        "cantonese" | "yue" | "yue_cn" | "zh_hk" => "yue-CN",
+        "hindi" | "hi" | "hin" | "hi_in" => "hi-IN",
+        "bengali" | "bangla" | "bn" | "ben" | "bn_in" => "bn-IN",
+        "gujarati" | "gu" | "guj" | "gu_in" => "gu-IN",
+        "kannada" | "kn" | "kan" | "kn_in" => "kn-IN",
+        "kashmiri" | "ks" | "kas" | "ks_in" => "ks-IN",
+        "maithili" | "mai" | "mai_in" => "mai-IN",
+        "malayalam" | "ml" | "mal" | "ml_in" => "ml-IN",
+        "marathi" | "mr" | "mar" | "mr_in" => "mr-IN",
+        "nepali" | "ne" | "nep" | "ne_in" => "ne-IN",
+        "odia" | "oriya" | "or" | "ori" | "or_in" => "or-IN",
+        "punjabi" | "pa" | "pan" | "pa_in" => "pa-IN",
+        "tamil" | "ta" | "tam" | "ta_in" => "ta-IN",
+        "telugu" | "te" | "tel" | "te_in" => "te-IN",
+        "urdu" | "ur" | "urd" | "ur_in" => "ur-IN",
+        _ => return None,
     };
-    Ok(locale)
+    Some(locale)
 }
 
 /// The name of a speech language from [`locale_for`], as shown when macOS
@@ -490,6 +514,17 @@ fn set_phase(job: &SharedJob, phase: Phase) {
     }
 }
 
+/// Where a streamed chapter's audio is prefetched from before transcription.
+#[derive(Clone)]
+pub enum StreamAudio {
+    /// Audible single-file encrypted range stream.
+    Audible(Arc<crate::streaming::Stream>),
+    /// Audiobookshelf single-file range stream with sparse disk cache.
+    AbsSingle(Arc<crate::abs::AbsStream>),
+    /// Audiobookshelf multi-file stream (one cached file per track).
+    AbsMulti(Arc<crate::abs::AbsMultiStream>),
+}
+
 /// A span of audio to transcribe, in seconds.
 #[derive(Clone)]
 pub struct Span {
@@ -501,7 +536,7 @@ pub struct Span {
     pub locale: &'static str,
     /// For a streamed book, where to fetch `audio` from: it's the stream
     /// cache, which only holds what has been fetched.
-    pub stream: Option<Arc<crate::streaming::Stream>>,
+    pub stream: Option<StreamAudio>,
 }
 
 impl Span {
@@ -537,9 +572,36 @@ fn fetch(
             }
         };
         progress(0.);
-        stream
-            .prefetch(from, to, &progress)
-            .map_err(|error| format!("Couldn’t get this chapter from Audible: {error}"))?;
+        match stream {
+            StreamAudio::Audible(audible) => {
+                audible
+                    .prefetch(from, to, &progress)
+                    .map_err(|error| format!("Couldn’t get this chapter from Audible: {error}"))?;
+            }
+            StreamAudio::AbsSingle(abs) => {
+                abs.prefetch_time(from, to, &progress).map_err(|error| {
+                    format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                })?;
+            }
+            StreamAudio::AbsMulti(multi) => {
+                let tracks = multi.tracks_overlapping(from, to);
+                let tcount = tracks.len().max(1) as f32;
+                for (ti, (track_idx, local_from, local_to)) in tracks.into_iter().enumerate() {
+                    if stop() {
+                        return Err(STOPPED.into());
+                    }
+                    let track = multi.open_track(track_idx).map_err(|error| {
+                        format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                    })?;
+                    let sub_progress = |f: f32| progress((ti as f32 + f) / tcount);
+                    track
+                        .prefetch_time(local_from, local_to, &sub_progress)
+                        .map_err(|error| {
+                            format!("Couldn’t get this chapter from Audiobookshelf: {error}")
+                        })?;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -567,8 +629,92 @@ fn transcribe(
     background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
-    if let Ok(asin) = audible::Asin::new(span.asin.clone()) {
-        let parts = crate::local::parts(&asin);
+    if let Some(StreamAudio::AbsSingle(abs)) = &span.stream
+        && let Some((slice_path, slice_offset)) = abs.extract_mp3_slice(from, to)
+    {
+        let mut segment = span.clone();
+        segment.audio = slice_path.clone();
+        let local_from = (from - slice_offset).max(0.);
+        let local_to = (to - slice_offset).max(local_from + 0.1);
+        let mut lines = Vec::new();
+        let res = transcribe_file(
+            &segment,
+            local_from,
+            local_to,
+            stop,
+            background,
+            |mut line| {
+                line.start += slice_offset;
+                line.end += slice_offset;
+                for (start, end) in &mut line.words {
+                    *start += slice_offset;
+                    *end += slice_offset;
+                }
+                lines.push(line.clone());
+                on_line(line);
+            },
+        );
+        let _ = std::fs::remove_file(slice_path);
+        return res.map(|_| lines);
+    }
+    if let Some(StreamAudio::AbsMulti(multi)) = &span.stream {
+        let mut lines = Vec::new();
+        for (track_idx, local_from, local_to) in multi.tracks_overlapping(from, to) {
+            let offset = multi.track_start_secs(track_idx);
+            let track = multi
+                .open_track(track_idx)
+                .map_err(|error| format!("Couldn’t open track from Audiobookshelf: {error}"))?;
+            if let Some((slice_path, slice_offset)) = track.extract_mp3_slice(local_from, local_to)
+            {
+                let mut segment = span.clone();
+                segment.audio = slice_path.clone();
+                let sf = (local_from - slice_offset).max(0.);
+                let st = (local_to - slice_offset).max(sf + 0.1);
+                let total_offset = offset + slice_offset;
+                let res = transcribe_file(&segment, sf, st, stop, background, |mut line| {
+                    line.start += total_offset;
+                    line.end += total_offset;
+                    for (start, end) in &mut line.words {
+                        *start += total_offset;
+                        *end += total_offset;
+                    }
+                    lines.push(line.clone());
+                    on_line(line);
+                });
+                let _ = std::fs::remove_file(slice_path);
+                res?;
+                continue;
+            }
+            let mut segment = span.clone();
+            segment.audio = track.cache_path().to_path_buf();
+            transcribe_file(
+                &segment,
+                local_from,
+                local_to,
+                stop,
+                background,
+                |mut line| {
+                    line.start += offset;
+                    line.end += offset;
+                    for (start, end) in &mut line.words {
+                        *start += offset;
+                        *end += offset;
+                    }
+                    lines.push(line.clone());
+                    on_line(line);
+                },
+            )?;
+        }
+        return Ok(lines);
+    }
+    if span.stream.is_none()
+        && let Ok(asin) = audible::Asin::new(span.asin.clone())
+    {
+        let parts = if crate::abs::is_abs(&asin) {
+            crate::abs::joined(&asin)
+        } else {
+            crate::local::parts(&asin)
+        };
         if !parts.is_empty() {
             let mut lines = Vec::new();
             for part in parts {

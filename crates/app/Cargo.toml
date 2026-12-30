@@ -15,6 +15,7 @@ path = "src/main.rs"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow.workspace = true
 audible = { path = "../audible" }
+audiobookshelf = { path = "../audiobookshelf" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }

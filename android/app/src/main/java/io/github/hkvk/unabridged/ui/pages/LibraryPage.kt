@@ -1,11 +1,15 @@
 package io.github.hkvk.unabridged.ui.pages
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
@@ -40,6 +44,9 @@ fun LibraryPage(
     glassBehind: Backdrop,
     actions: BookActions,
     refreshing: Boolean,
+    sourceLabel: String? = null,
+    absOfflineHost: String? = null,
+    showSourceBadges: Boolean = false,
 ) {
     val books = remember(shelf, view) { view.of(shelf.books) }
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
@@ -55,12 +62,29 @@ fun LibraryPage(
         item(key = "header", span = wide) {
             Box(Modifier.acrossPadding(20)) {
                 PageHeader(
-                    "Library", glassBehind, actions::openSettings,
+                    "Library", glassBehind, actions::openSourceSwitcher,
                     if (hasBooks) actions::addBooks else null,
                     if (hasBooks) actions::chooseView else null,
                     filtered = view.filter != Filter.All,
                     refreshing = refreshing,
+                    subtitle = sourceLabel,
                 )
+            }
+        }
+        if (absOfflineHost != null) {
+            item(key = "abs-offline", span = wide) {
+                val colors = LocalPageColors.current
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(colors.fill, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text("Can’t reach $absOfflineHost", Type.body, color = colors.ink)
+                    Text("Books you downloaded still play. The rest come back when the server does.", Type.caption, color = colors.soft)
+                    TextButton("Try again", onClick = actions::lookForBooks)
+                }
             }
         }
         if (!hasBooks) {
@@ -78,11 +102,11 @@ fun LibraryPage(
         }
         if (view.asList) {
             items(books, key = { it.id }, span = { wide() }) { book ->
-                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed))
+                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed), showSource = showSourceBadges)
             }
         } else {
             items(books, key = { it.id }) { book ->
-                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem())
+                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
             }
         }
     }

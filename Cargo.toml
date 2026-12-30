@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/audible-android", "crates/discord", "crates/model", "crates/ui"]
+members = ["crates/app", "crates/audible-android", "crates/audiobookshelf", "crates/discord", "crates/model", "crates/ui"]
 # The Audible backend is developed as a standalone crate for now; it joins the
 # workspace once the app starts depending on it.
 exclude = ["crates/audible"]

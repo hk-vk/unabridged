@@ -44,7 +44,9 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.UnabridgedApp
+import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.SignIn
+import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.readalong.GettingReady
 import io.github.hkvk.unabridged.readalong.LineStyle
 import io.github.hkvk.unabridged.readalong.ReadAlongState
@@ -154,16 +156,22 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
             }
             BookPage(app, stage, now, PageEdges(top, height - lowPlayer.top + 24), actions)
         }
+        val audibleAccount by app.audible.account.collectAsStateWithLifecycle()
+        val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
+        val showExplore = audibleAccount is Account.SignedIn && (sourceFilter == null || sourceFilter == BookSource.Audible)
+        LaunchedEffect(showExplore) {
+            if (!showExplore && stage.dock.tab == Tab.Explore) stage.dock.choose(Tab.Home)
+        }
         // The book page has no tabs, so the dock leaves and the player takes its place.
         Box(
             Modifier.fillMaxSize().silentWhen(stage.bookPage.isOpen)
                 .graphicsLayer { translationY = stage.bookPage.shown * (height - dock.barTop) * this.density },
-        ) { Dock(stage.dock, dock, query, backdrop, pages::scrollToTop) }
+        ) { Dock(stage.dock, dock, query, backdrop, showExplore = showExplore, onSameTab = pages::scrollToTop) }
         Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = (dock.player(0f).top - height - 10).dp))
     }
 
     Box(Modifier.silentWhen(stage.covered)) {
-        WelcomeLayer(app, welcome, PageEdges(top, bottom), actions::addBooks, actions::openSettings)
+        WelcomeLayer(app, welcome, PageEdges(top, bottom), actions::addBooks, actions::connectAbs, actions::openSettings)
     }
 
     now?.let { playing ->
@@ -199,6 +207,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     val context = LocalContext.current
     LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()
+        app.abs.refresh()
         app.updates.resumeInstallIfPermitted(context)
         onPauseOrDispose {}
     }

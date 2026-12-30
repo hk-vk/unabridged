@@ -75,6 +75,8 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
             buildConfigField("String", "UPDATE_FEED", localUpdateFeed.asBuildConfigString())
             buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "true")
         }
@@ -114,6 +116,7 @@ kotlin {
 
 dependencies {
     implementation(project(":audible"))
+    implementation(project(":audiobookshelf"))
     implementation(project(":readalong"))
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.foundation)

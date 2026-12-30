@@ -597,6 +597,9 @@ mod platform {
             let mime = match content_type {
                 "com.apple.m4a-audio" | "public.m4a-audio" | "public.m4b-audio" => "audio/mp4",
                 "public.mp3" => "audio/mpeg",
+                "org.xiph.flac" => "audio/flac",
+                "com.microsoft.waveform-audio" => "audio/wav",
+                "org.xiph.ogg-vorbis" => "audio/ogg",
                 s if s.contains('/') => s,
                 _ => "audio/mp4",
             };

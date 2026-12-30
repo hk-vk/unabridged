@@ -61,10 +61,10 @@ enum class SearchFilter(val label: String) {
     Podcasts("Podcasts");
 
     fun keepsOwned(book: Listing): Boolean = when (this) {
-        Audiobooks -> book.audible?.podcast != true
+        Audiobooks -> book.audible?.podcast != true && book.absBook?.podcast != true
         All -> true
         Included -> false
-        Podcasts -> book.audible?.podcast == true
+        Podcasts -> book.audible?.podcast == true || book.absBook?.podcast == true
     }
 
     fun keepsStore(book: BookDetails): Boolean = when (this) {
@@ -102,6 +102,8 @@ fun SearchPage(
     glassBehind: Backdrop,
     actions: BookActions,
     refreshing: Boolean,
+    sourceLabel: String? = null,
+    showSourceBadges: Boolean = false,
 ) {
     var filter by remember { mutableStateOf(SearchFilter.Audiobooks) }
     var language by remember(query) { mutableStateOf<String?>(null) }
@@ -121,12 +123,12 @@ fun SearchPage(
     val activeLanguage = language?.takeIf { it in languages }
     val others = remember(rawOthers, activeFilter, activeLanguage) { filterStoreResults(rawOthers, activeFilter, activeLanguage) }
     // Keep chips visible whenever a non-default filter is active so the user can never get trapped.
-    val showChips = activeFilter != SearchFilter.Audiobooks || rawOthers.isNotEmpty() || rawMine.any { it.audible?.podcast == true }
+    val showChips = activeFilter != SearchFilter.Audiobooks || rawOthers.isNotEmpty() || rawMine.any { it.audible?.podcast == true || it.absBook?.podcast == true }
     var choosesLanguage by remember(query) { mutableStateOf(false) }
     val list = rememberLazyListState()
     LaunchedEffect(query) { list.scrollToItem(0) }
     LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = (edges.top + 14).dp, bottom = edges.bottom.dp)) {
-        item { PageHeader("Search", glassBehind, actions::openSettings, refreshing = refreshing) }
+        item { PageHeader("Search", glassBehind, actions::openSourceSwitcher, refreshing = refreshing, subtitle = sourceLabel) }
         if (showChips) {
             item(key = "filters") {
                 SmallChoices(filters, activeFilter, SearchFilter::label) {
@@ -136,7 +138,7 @@ fun SearchPage(
             }
         }
         if (hasStore && mine.isNotEmpty()) item(key = "mine") { Head("Your books") }
-        items(mine, key = { it.id }) { book -> BookRow(book, actions) }
+        items(mine, key = { it.id }) { book -> BookRow(book, actions, showSource = showSourceBadges) }
         when (store) {
             StoreSearch.Off -> if (shelf.books.isEmpty()) {
                 if (whyEmpty == Emptiness.Loading) item(key = "loading") { Box(Modifier.animateItem()) { SearchSkeleton() } }

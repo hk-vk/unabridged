@@ -210,6 +210,10 @@ pub(crate) fn start(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App
                 chapters_loading: false,
                 streaming: false,
                 stream: None,
+                abs_stream: None,
+                abs_multi: None,
+                abs_track_index: 0,
+                abs_switching_track: false,
                 stall: None,
             });
             shell.open_player(cx);

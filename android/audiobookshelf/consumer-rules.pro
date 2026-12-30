@@ -1,0 +1,3 @@
+-keep class io.github.hkvk.unabridged.audiobookshelf.bridge.** { *; }
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.Structure { *; }

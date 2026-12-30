@@ -78,7 +78,7 @@ impl Shell {
         let chapter_duration = timeline.length();
         let book_duration = active.player.duration().max(chapter_duration);
         let book_elapsed = active.player.position().clamp(0.0, book_duration);
-        let is_local = crate::local::is_local(&active.asin);
+        let is_local = crate::local::is_local(&active.asin) || crate::abs::is_abs(&active.asin);
         let cover_url = library_cover
             .or_else(|| {
                 self.search_results

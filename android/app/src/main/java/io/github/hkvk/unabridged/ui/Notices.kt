@@ -39,9 +39,15 @@ fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
     val refused by app.audible.listening.refused.collectAsStateWithLifecycle()
     val notTaken = refused?.let { asin -> accountBooks?.find { it.asin == asin } }
         ?.let { "Audible didn’t take your place in ${it.title}. It’s kept on this phone." }
-    val text = importing.inWords() ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
+    val absNotice by app.abs.notice.collectAsStateWithLifecycle()
+    val text = importing.inWords() ?: absNotice ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
         ?: if (firstFetch) "Getting your Audible books. The first time can take a minute." else null
     Notice(text, modifier)
+    LaunchedEffect(absNotice) {
+        if (absNotice == null) return@LaunchedEffect
+        delay(SHOWN_MS)
+        app.abs.clearNotice()
+    }
     LaunchedEffect(refused) {
         if (refused == null) return@LaunchedEffect
         delay(SHOWN_MS)

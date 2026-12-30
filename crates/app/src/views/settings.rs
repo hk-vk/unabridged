@@ -321,7 +321,7 @@ impl Shell {
 
     fn available_settings_tabs(&self) -> Vec<SettingsTab> {
         let has_account = matches!(self.account, Account::Ready(_));
-        let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files());
+        let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files() || self.abs_connection.is_some());
         SettingsTab::ALL
             .into_iter()
             .filter(|tab| match tab {
@@ -372,6 +372,9 @@ impl Shell {
                 &[
                     "account",
                     "audible",
+                    "audiobookshelf",
+                    "abs",
+                    "server",
                     "amazon",
                     "store",
                     "marketplace",
@@ -1882,77 +1885,153 @@ impl Shell {
             return None;
         };
         let theme = cx.theme().clone();
-        if library.is_own_files() {
-            let row = setting_row(
+        let audible_row = if library.is_own_files() {
+            setting_row(
                 "Audible".into(),
-                "Not connected. Connect to add your Audible library; your own books stay.".into(),
+                "Not connected. Connect to add your Audible library; your other books stay.".into(),
                 Button::new("settings-connect-audible")
                     .label("Connect Audible…")
                     .on_click(cx.listener(|this, _, _, cx| this.connect_audible(cx))),
                 &theme,
-            );
-            return Some(settings_section(Icon::UserCircle, "Account", row, cx));
-        }
-        let status = if library.offline {
-            &device_copy("Offline. Showing the library saved on this Mac.")
-        } else {
-            "Connected. Progress syncs with your other devices."
-        };
-        let marketplace = library.marketplace.clone();
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .when(!self.confirm_sign_out, |row| {
-                row.child(
-                    Button::new("settings-refresh")
-                        .label(if self.refreshing {
-                            "Refreshing…"
-                        } else {
-                            "Refresh library"
-                        })
-                        .icon(Icon::Refresh)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.library_fetched = None;
-                            this.refresh_library(cx);
-                        })),
-                )
-                .child(
-                    Button::new("settings-change-store")
-                        .label("Sign out")
-                        .icon(Icon::Logout)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_sign_out = true;
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(self.confirm_sign_out, |row| {
-                row.child(
-                    Button::new("settings-cancel-sign-out")
-                        .label("Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_sign_out = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("settings-confirm-sign-out")
-                        .label("Sign out")
-                        .variant(ButtonVariant::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.change_store(cx))),
-                )
-            });
-        let caption = if self.confirm_sign_out {
-            format!(
-                "Sign out of Audible {marketplace}? You can sign in again with any store. {}",
-                device_copy("Downloads stay on this Mac.")
             )
+            .into_any_element()
         } else {
-            status.to_string()
+            let status = if library.offline {
+                device_copy("Offline. Showing the library saved on this Mac.")
+            } else {
+                "Connected. Progress syncs with your other devices.".into()
+            };
+            let marketplace = library.marketplace.clone();
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(!self.confirm_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-refresh")
+                            .label(if self.refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh library"
+                            })
+                            .icon(Icon::Refresh)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.library_fetched = None;
+                                this.refresh_library(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-change-store")
+                            .label("Sign out")
+                            .icon(Icon::Logout)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_sign_out = true;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(self.confirm_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-cancel-sign-out")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_sign_out = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-confirm-sign-out")
+                            .label("Sign out")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.change_store(cx))),
+                    )
+                });
+            let caption = if self.confirm_sign_out {
+                format!(
+                    "Sign out of Audible {marketplace}? You can sign in again with any store. {}",
+                    device_copy("Downloads stay on this Mac.")
+                )
+            } else {
+                status
+            };
+            setting_row(format!("Audible {marketplace}"), caption, actions, &theme)
+                .into_any_element()
         };
-        let row = setting_row(format!("Audible {marketplace}"), caption, actions, &theme);
-        Some(settings_section(Icon::UserCircle, "Account", row, cx))
+
+        let abs_row = if let Some(conn) = &self.abs_connection {
+            let caption = if self.confirm_abs_sign_out {
+                format!(
+                    "Sign out of {}? Your Audiobookshelf books leave this app. Audible and local books stay.",
+                    conn.host
+                )
+            } else if conn.offline {
+                format!("Offline · Signed in as {} on {}", conn.username, conn.host)
+            } else {
+                format!(
+                    "Connected · Signed in as {} on {}",
+                    conn.username, conn.host
+                )
+            };
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(!self.confirm_abs_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-abs-refresh")
+                            .label(if self.refreshing {
+                                "Refreshing…"
+                            } else {
+                                "Refresh"
+                            })
+                            .icon(Icon::Refresh)
+                            .on_click(cx.listener(|this, _, _, cx| this.abs_refresh(cx))),
+                    )
+                    .child(
+                        Button::new("settings-abs-sign-out")
+                            .label("Sign out")
+                            .icon(Icon::Logout)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_abs_sign_out = true;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(self.confirm_abs_sign_out, |row| {
+                    row.child(
+                        Button::new("settings-abs-cancel-sign-out")
+                            .label("Stay signed in")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_abs_sign_out = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("settings-abs-confirm-sign-out")
+                            .label("Sign out")
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.abs_sign_out(cx))),
+                    )
+                });
+            setting_row("Audiobookshelf".into(), caption, actions, &theme).into_any_element()
+        } else {
+            setting_row(
+                "Audiobookshelf".into(),
+                "Stream and download books from your own Audiobookshelf server.".into(),
+                Button::new("settings-connect-abs")
+                    .label("Connect Audiobookshelf…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_abs_connect(window, cx))),
+                &theme,
+            )
+            .into_any_element()
+        };
+
+        Some(settings_section(
+            Icon::UserCircle,
+            "Account",
+            stack_rows(vec![audible_row, abs_row], theme.colors.hairline),
+            cx,
+        ))
     }
 
     /// The version, and "Check for Updates…" in release builds.
@@ -2177,21 +2256,26 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return None;
         };
-        // Everything here is about Audible downloads.
-        if library.is_own_files() {
+        if library.is_own_files() && self.abs_connection.is_none() {
             return None;
         }
         let theme = cx.theme().clone();
-        let directory = backend::books_directory(&library.account_key)?;
+        let directory = if library.is_own_files() {
+            crate::abs::downloads_root().ok()?
+        } else {
+            backend::books_directory(&library.account_key)?
+        };
         let mut sections: Vec<gpui_kit::AnyElement> = Vec::new();
 
-        if query_matches(
-            query,
-            &[
-                "storage", "download", "quality", "high", "standard", "audio", "bitrate", "size",
-                "offline",
-            ],
-        ) {
+        if !library.is_own_files()
+            && query_matches(
+                query,
+                &[
+                    "storage", "download", "quality", "high", "standard", "audio", "bitrate",
+                    "size", "offline",
+                ],
+            )
+        {
             let current = self.prefs.download_quality;
             let qualities =
                 backend::DownloadQuality::ALL

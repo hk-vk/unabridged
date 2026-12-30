@@ -56,7 +56,7 @@ fun BookPage(app: UnabridgedApp, stage: Stage, now: NowPlaying?, edges: PageEdge
 
     val listing = shelf?.books?.find { it.id == id }
     val open = now?.takeIf { it.book.id == id }
-    val known = pageBook(id, listing, details.value ?: motion.fromStore, (listing?.book ?: open?.book)?.chapters.orEmpty())
+    val known = pageBook(id, listing, details.value ?: motion.fromStore, (listing?.book ?: open?.book)?.chapters ?: listing?.chapters.orEmpty())
     var last by remember(id) { mutableStateOf(known) }
     // A book that was taken off the shelf stays in sight while its page leaves.
     LaunchedEffect(known) { if (known != null) last = known else motion.close() }

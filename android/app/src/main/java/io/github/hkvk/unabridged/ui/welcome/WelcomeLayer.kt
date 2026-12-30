@@ -46,15 +46,16 @@ class WelcomeState {
  * dissolves into the library once it fills.
  */
 @Composable
-fun WelcomeLayer(app: UnabridgedApp, state: WelcomeState, edges: PageEdges, onAddFiles: () -> Unit, onSettings: () -> Unit) {
+fun WelcomeLayer(app: UnabridgedApp, state: WelcomeState, edges: PageEdges, onAddFiles: () -> Unit, onConnectAbs: () -> Unit, onSettings: () -> Unit) {
     val activity = LocalActivity.current ?: return
     val shelf by app.shelf.collectAsStateWithLifecycle()
     val account by app.audible.account.collectAsStateWithLifecycle()
+    val absAccount by app.abs.account.collectAsStateWithLifecycle()
     val signIn by app.audible.signIn.collectAsStateWithLifecycle()
     val importing by app.importer.state.collectAsStateWithLifecycle()
 
     val books = shelf?.books
-    val nobody = books?.isEmpty() == true && account == Account.SignedOut
+    val nobody = books?.isEmpty() == true && account == Account.SignedOut && absAccount is io.github.hkvk.unabridged.audiobookshelf.AbsAccount.SignedOut
     // Stays for the last step after a sign-in, until the books are there or take too long.
     var holding by remember { mutableStateOf(false) }
     val signedIn = account is Account.SignedIn
@@ -92,6 +93,7 @@ fun WelcomeLayer(app: UnabridgedApp, state: WelcomeState, edges: PageEdges, onAd
             edges,
             fromSplash,
             onAddFiles,
+            onConnectAbs,
             onSettings,
             own = if (signedIn) books.orEmpty().take(WALL_BOOKS).map { it.id } else emptyList(),
         )

@@ -312,6 +312,20 @@ impl Shell {
                                 theme.colors.ink_secondary,
                                 theme.colors.ink,
                             )
+                            .when(self.says_audiobookshelf(&item.asin), |credits| {
+                                credits.child(
+                                    div()
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child("Audiobookshelf"),
+                                )
+                            })
+                            .when(self.says_audible(&item.asin), |credits| {
+                                credits.child(
+                                    div()
+                                        .text_color(theme.colors.ink_secondary)
+                                        .child("Audible"),
+                                )
+                            })
                             .when(self.says_your_file(&item.asin), |credits| {
                                 credits.child(
                                     div()
@@ -373,11 +387,45 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
-        let listening = library.in_progress();
+        let source_filter = self.prefs.source_filter;
+        let listening: Vec<_> = library
+            .in_progress()
+            .into_iter()
+            .filter(|item| source_filter.keeps(item))
+            .collect();
         // About this many books, in whole rows when they're covers.
         let columns = self.shows_grid().then(|| self.grid_columns(window).0);
         let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
-        let recent: Vec<_> = library.items.iter().take(shelf_len(8)).collect();
+        let recent: Vec<_> = library
+            .items
+            .iter()
+            .filter(|item| source_filter.keeps(item))
+            .take(shelf_len(8))
+            .collect();
+        if listening.is_empty() && recent.is_empty() {
+            let (title, message) = match source_filter {
+                library_view::SourceFilter::Audiobookshelf => (
+                    "No Audiobookshelf books yet",
+                    "Books from your connected Audiobookshelf server show here.",
+                ),
+                library_view::SourceFilter::Local => (
+                    "No files of your own yet",
+                    "Add MP3, M4B, or M4A audiobooks from On this Mac.",
+                ),
+                library_view::SourceFilter::Audible => (
+                    "No Audible books yet",
+                    "Books in your Audible library show here.",
+                ),
+                library_view::SourceFilter::All => (
+                    "Your library is empty",
+                    "Connect a library or add your own audiobooks to get started.",
+                ),
+            };
+            return super::page_base()
+                .child(super::heading(title))
+                .child(super::copy(device_copy(message), color))
+                .into_any_element();
+        }
         let mut view = div().flex().flex_col().gap(px(40.));
         if let Some(item) = listening.first() {
             let details_asin = item.asin.clone();
@@ -515,6 +563,12 @@ impl Shell {
                                     color,
                                     cx.theme().colors.ink,
                                 )
+                                .when(self.says_audiobookshelf(&item.asin), |credits| {
+                                    credits.child(div().text_color(color).child("Audiobookshelf"))
+                                })
+                                .when(self.says_audible(&item.asin), |credits| {
+                                    credits.child(div().text_color(color).child("Audible"))
+                                })
                                 .when(self.says_your_file(&item.asin), |credits| {
                                     credits.child(div().text_color(color).child(super::YOUR_FILE))
                                 })
@@ -626,10 +680,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let hairline = cx.theme().colors.hairline;
+        let source_filter = self.prefs.source_filter;
         let items: Vec<_> = library
             .items
             .iter()
-            .filter(|item| book_progress(item).unwrap_or(0.) > 0. && !book_finished(item))
+            .filter(|item| {
+                source_filter.keeps(item)
+                    && book_progress(item).unwrap_or(0.) > 0.
+                    && !book_finished(item)
+            })
             .collect();
         if !items.is_empty() {
             let remaining: u64 = items

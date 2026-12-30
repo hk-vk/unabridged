@@ -59,9 +59,11 @@ impl Shell {
     }
 
     /// Whether the listener signed out, or moved on from it, while the
-    /// account was still loading.
+    /// account was still loading. Note: do NOT check `own_files_only()` on
+    /// `Account::Ready` here, because ABS-only users load cached `own_files()`
+    /// first and still want `restore()`'s refreshed ABS library applied.
     fn left_account(&self) -> bool {
-        self.own_files_only() || matches!(self.account, Account::SignedOut | Account::SigningIn(_))
+        self.prefs.own_files || matches!(self.account, Account::SignedOut | Account::SigningIn(_))
     }
 
     fn load_own_files(&mut self, cx: &mut Context<Self>) {
@@ -72,6 +74,9 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.account = Account::Ready(library);
                 this.index_covers(cx);
+                if this.abs_connection.is_some() {
+                    this.abs_refresh(cx);
+                }
                 cx.notify();
             });
         })
@@ -137,8 +142,8 @@ impl Shell {
                 }
                 library.account_key.clone()
             }
-            // An own file can play on while an account is being connected.
-            _ if crate::local::is_local(&asin) => String::new(),
+            // An own file or Audiobookshelf book can play on while an account is being connected.
+            _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
             _ => return,
         };
         cx.notify();
@@ -155,6 +160,8 @@ impl Shell {
                 } else if let Err(error) = &result {
                     this.download_notice = Some(if crate::local::is_local(&asin_for_result) {
                         format!("Could not save that: {error}")
+                    } else if crate::abs::is_abs(&asin_for_result) {
+                        format!("Could not update Audiobookshelf yet: {error}")
                     } else if error
                         .downcast_ref::<audible::Error>()
                         .is_some_and(backend::mark_refused)
@@ -181,12 +188,18 @@ impl Shell {
             60
         });
         if self.refreshing
-            || self.own_files_only()
             || !matches!(self.account, Account::Ready(_))
             || self
                 .library_fetched
                 .is_some_and(|at| at.elapsed() < min_interval)
         {
+            return;
+        }
+        if self.own_files_only() {
+            if self.abs_connection.is_some() {
+                self.library_fetched = Some(std::time::Instant::now());
+                self.abs_refresh(cx);
+            }
             return;
         }
         self.refreshing = true;
@@ -234,12 +247,26 @@ impl Shell {
     }
 
     /// Stops the book in the player and closes it, saving its place.
-    fn close_player(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {
+        let abs_to_close = self.player.as_ref().and_then(|active| {
+            crate::abs::is_abs(&active.asin).then(|| {
+                (
+                    active.asin.clone(),
+                    (active.player.position().max(0.) * 1000.) as u64,
+                )
+            })
+        });
         if let Some(active) = &mut self.player {
             active.player.pause();
             active.was_playing = false;
         }
         self.sync_position(cx);
+        if let Some((asin, pos_ms)) = abs_to_close {
+            cx.background_spawn(async move {
+                crate::abs::close_session(&asin, pos_ms);
+            })
+            .detach();
+        }
         self.close_mini_player(cx);
         self.player = None;
         self.read_along = None;
@@ -952,6 +979,7 @@ impl Shell {
         let key = match &self.account {
             Account::Ready(library) => library.account_key.clone(),
             _ if crate::local::is_local(&asin) => String::new(),
+            _ if crate::abs::is_abs(&asin) => crate::abs::ABS_ACCOUNT_KEY.to_string(),
             _ => return,
         };
         cx.spawn(async move |this, cx| {

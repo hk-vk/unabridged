@@ -469,15 +469,17 @@ impl Shell {
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let theme = cx.theme().clone();
         let radii = gpui_kit::component::window_corner_radii(window, cx);
-        // Explore and downloads need Audible, and Library already lists the files.
+        // Explore needs Audible and hides when switched to Audiobookshelf / Your files.
         let own_files = self.own_files_only();
+        let show_explore = self.shows_explore();
+        let show_on_this_mac = !own_files || self.abs_connection.is_some();
         let whats_new = self.whats_new_row(cx);
         let update = self.update_row(cx);
         // Count the visible rows up front so every item gets a stable focus
         // handle for Up/Down/Home/End navigation across the whole sidebar.
-        let count = usize::from(!own_files) // Explore
+        let count = usize::from(show_explore) // Explore
             + 3 // Library, In progress, Bookmarks
-            + usize::from(!own_files) // On this Mac
+            + usize::from(show_on_this_mac) // On this Mac
             + 3 // Authors, Series, Finished
             + usize::from(whats_new.is_some())
             + usize::from(update.is_some())
@@ -490,10 +492,10 @@ impl Shell {
             item.nav(handles.clone(), i)
         };
         let explore_item =
-            (!own_files).then(|| next_nav(self.nav("Explore", Icon::Compass, Page::Explore, cx)));
+            show_explore.then(|| next_nav(self.nav("Explore", Icon::Compass, Page::Explore, cx)));
         let library_item = next_nav(self.nav("Library", Icon::Library, Page::Library, cx));
         let progress_item = next_nav(self.nav("In progress", Icon::Clock, Page::Progress, cx));
-        let local_item = (!own_files)
+        let local_item = show_on_this_mac
             .then(|| next_nav(self.nav(LOCAL_BOOKS_LABEL, Icon::HardDrive, Page::OnThisMac, cx)));
         let bookmarks_item = next_nav(self.nav("Bookmarks", Icon::Bookmark, Page::Bookmarks, cx));
         let authors_item = next_nav(self.nav("Authors", Icon::User, Page::Authors, cx));
@@ -503,6 +505,7 @@ impl Shell {
         let whats_new = whats_new.map(&mut next_nav);
         let update = update.map(&mut next_nav);
         let settings_item = next_nav(self.nav("Settings", Icon::Settings, Page::Settings, cx));
+        let switcher = self.sidebar_source_switcher(cx);
 
         div()
             .id("sidebar")
@@ -534,22 +537,31 @@ impl Shell {
             .border_r_1()
             .border_color(theme.colors.hairline)
             .bg(theme.colors.sidebar)
-            .when_some(explore_item, |sidebar, item| {
-                sidebar.child(item).child(div().h(px(24.)))
-            })
-            .child(SidebarHeader::new("Your library"))
-            .child(library_item)
-            .child(progress_item)
-            .children(local_item)
-            .child(bookmarks_item)
-            .child(div().h(px(20.)))
-            .child(SidebarHeader::new("Browse"))
-            .child(authors_item)
-            .child(series_item)
-            .child(finished_item)
-            .child(div().flex_1())
+            .child(
+                div()
+                    .id("sidebar-nav-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .when_some(explore_item, |sidebar, item| {
+                        sidebar.child(item).child(div().h(px(24.)))
+                    })
+                    .child(SidebarHeader::new("Your library"))
+                    .child(library_item)
+                    .child(progress_item)
+                    .children(local_item)
+                    .child(bookmarks_item)
+                    .child(div().h(px(20.)))
+                    .child(SidebarHeader::new("Browse"))
+                    .child(authors_item)
+                    .child(series_item)
+                    .child(finished_item),
+            )
             .children(whats_new)
             .children(update)
+            .children(switcher)
             .child(settings_item)
             .child(div().h(px(18.)))
             .into_any_element()
@@ -765,8 +777,401 @@ impl Shell {
             .children(self.whats_new_sheet(window, cx))
             .children(self.feedback_sheet(window, cx))
             .children(self.discord_sheet(window, cx))
+            .children(self.abs_connect_sheet(window, cx))
             .children(self.read_along_context_menu_view(window, cx))
             .children(self.font_picker_sheet(window, cx))
             .into_any_element()
+    }
+
+    /// Sidebar library source switcher matching native macOS sidebar chrome:
+    /// hairline separator, clean row alignment with Settings, crisp source icon,
+    /// up/down switcher chevrons, and an elevated upward menu.
+    fn sidebar_source_switcher(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let Account::Ready(library) = &self.account else {
+            return None;
+        };
+        let theme = cx.theme().clone();
+        let has_audible = !library.is_own_files();
+        let has_abs = self.abs_connection.is_some();
+        let has_local = library
+            .items
+            .iter()
+            .any(|i| crate::local::is_local(&i.asin));
+        let current = self.prefs.source_filter;
+        let icon_for = |opt: library_view::SourceFilter| match opt {
+            library_view::SourceFilter::All => Icon::Layers,
+            library_view::SourceFilter::Audible => Icon::Headphones,
+            library_view::SourceFilter::Audiobookshelf => Icon::Audiobookshelf,
+            library_view::SourceFilter::Local => Icon::Folder,
+        };
+        let count_for = |opt: library_view::SourceFilter| {
+            library.items.iter().filter(|item| opt.keeps(item)).count()
+        };
+        let mut options: Vec<library_view::SourceFilter> = vec![library_view::SourceFilter::All];
+        if has_audible {
+            options.push(library_view::SourceFilter::Audible);
+        }
+        if has_abs {
+            options.push(library_view::SourceFilter::Audiobookshelf);
+        }
+        if has_local || current == library_view::SourceFilter::Local {
+            options.push(library_view::SourceFilter::Local);
+        }
+
+        let is_open = self.source_menu_open;
+        let button = div()
+            .id("source-switcher")
+            .cursor_pointer()
+            .h(px(ui::metrics::size::SIDEBAR_ROW))
+            .px(px(10.))
+            .rounded(px(ui::metrics::radius::ROW))
+            .when(is_open, |el| el.bg(theme.colors.fill))
+            .hover(|s| s.bg(theme.colors.fill))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                ui::icon(icon_for(current))
+                    .flex_none()
+                    .size(px(16.))
+                    .text_color(if current == library_view::SourceFilter::All {
+                        theme.colors.ink_secondary
+                    } else {
+                        theme.accent.text
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .type_style(ui::text::BODY_MEDIUM)
+                    .text_color(theme.colors.ink)
+                    .child(current.label()),
+            )
+            .child(
+                ui::icon(Icon::SwitchVertical)
+                    .flex_none()
+                    .size(px(14.))
+                    .text_color(theme.colors.ink_secondary),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.source_menu_open = !this.source_menu_open;
+                cx.notify();
+            }));
+
+        let menu = is_open.then(|| {
+            let mut list = div()
+                .p(px(5.))
+                .rounded(px(10.))
+                .bg(theme.colors.surface_raised)
+                .border_1()
+                .border_color(theme.colors.hairline)
+                .shadow_md()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            for option in options {
+                let selected = option == current;
+                let count = count_for(option);
+                list = list.child(
+                    div()
+                        .id(("source-opt", option as usize))
+                        .cursor_pointer()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .when(selected, |row| row.bg(theme.colors.fill))
+                        .hover(|s| s.bg(theme.colors.fill))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            ui::icon(icon_for(option))
+                                .flex_none()
+                                .size(px(14.))
+                                .text_color(if selected {
+                                    theme.accent.text
+                                } else {
+                                    theme.colors.ink_secondary
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .type_style(if selected {
+                                    ui::text::CAPTION_MEDIUM
+                                } else {
+                                    ui::text::CAPTION
+                                })
+                                .text_color(theme.colors.ink)
+                                .child(option.label()),
+                        )
+                        .child(
+                            div()
+                                .type_style(ui::text::FOOTNOTE.tabular())
+                                .text_color(theme.colors.ink_secondary)
+                                .child(count.to_string()),
+                        )
+                        .when(selected, |row| {
+                            row.child(
+                                ui::icon(Icon::Tick)
+                                    .flex_none()
+                                    .size(px(13.))
+                                    .text_color(theme.accent.text),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_source_filter(option, cx);
+                        })),
+                );
+            }
+            if !has_abs {
+                list =
+                    list.child(div().h(px(1.)).my(px(4.)).bg(theme.colors.hairline))
+                        .child(
+                            div()
+                                .id("source-connect-abs")
+                                .cursor_pointer()
+                                .px(px(8.))
+                                .py(px(6.))
+                                .rounded(px(6.))
+                                .hover(|s| s.bg(theme.colors.fill))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    ui::icon(Icon::Plus)
+                                        .flex_none()
+                                        .size(px(14.))
+                                        .text_color(theme.accent.text),
+                                )
+                                .child(
+                                    div()
+                                        .type_style(ui::text::CAPTION)
+                                        .text_color(theme.colors.ink)
+                                        .child("Connect Audiobookshelf"),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_abs_connect(window, cx)
+                                })),
+                        );
+            }
+            list
+        });
+
+        Some(
+            div()
+                .pt(px(8.))
+                .pb(px(8.))
+                .mt(px(4.))
+                .border_t_1()
+                .border_color(theme.colors.hairline)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(menu)
+                .child(button)
+                .into_any_element(),
+        )
+    }
+
+    /// Two-step Audiobookshelf connection modal (Server address -> Sign in).
+    fn abs_connect_sheet(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if !self.abs_connecting {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let muted = theme.colors.ink_secondary;
+        let probed = self.abs_probed.clone();
+        let working = self.abs_working;
+
+        let body = if let Some(status) = probed {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .type_style(ui::text::BODY_MEDIUM)
+                        .text_color(theme.colors.ink)
+                        .child(format!("Audiobookshelf server {}", status.version)),
+                )
+                .when(status.is_http, |col| {
+                    col.child(
+                        div()
+                            .p(px(12.))
+                            .rounded(px(8.))
+                            .bg(theme.colors.fill)
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION_MEDIUM)
+                                    .text_color(theme.accent.text)
+                                    .child("Unencrypted connection (http)"),
+                            )
+                            .child(
+                                div()
+                                    .type_style(ui::text::CAPTION)
+                                    .text_color(muted)
+                                    .child("Your password will be sent without HTTPS. Only continue on a private network you trust (like Tailscale or home Wi-Fi)."),
+                            ),
+                    )
+                })
+                .child(TextField::new(&self.abs_username).aria_label("Username"))
+                .child(TextField::new(&self.abs_password).aria_label("Password"))
+                .child(
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(muted)
+                        .child("Your password goes only to this server. Unabridged doesn’t keep it."),
+                )
+                .children(self.abs_error.clone().map(|err| {
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(theme.accent.text)
+                        .child(err)
+                }))
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("abs-back")
+                                .label("Back")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.abs_probed = None;
+                                    this.abs_error = None;
+                                    this.abs_password
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    this.abs_address
+                                        .update(cx, |input, cx| input.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("abs-sign-in")
+                                .label(if working { "Signing in…" } else { "Sign in" })
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.abs_sign_in_submit(window, cx);
+                                })),
+                        ),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(muted)
+                        .child("Enter the address you open Audiobookshelf with in your browser."),
+                )
+                .child(TextField::new(&self.abs_address).aria_label("Server address"))
+                .children(self.abs_error.clone().map(|err| {
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(theme.accent.text)
+                        .child(err)
+                }))
+                .child(
+                    div()
+                        .mt(px(4.))
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("abs-cancel")
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_abs_connect(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("abs-continue")
+                                .label(if working { "Checking…" } else { "Continue" })
+                                .variant(ButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.abs_probe_submit(cx);
+                                })),
+                        ),
+                )
+        };
+
+        let title = if self.abs_probed.is_some() {
+            "Sign in to Audiobookshelf"
+        } else {
+            "Connect Audiobookshelf"
+        };
+
+        Some(
+            div()
+                .id("abs-connect-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(gpui_kit::black().opacity(0.45))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, window, cx| this.close_abs_connect(window, cx)))
+                .on_key_down(
+                    cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_abs_connect(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("abs-connect-dialog")
+                        .track_focus(&self.abs_dialog_focus)
+                        .key_context("ModalSheet")
+                        .w(px(420.))
+                        .p(px(24.))
+                        .rounded(px(16.))
+                        .bg(theme.colors.surface_raised)
+                        .elevation(Elevation::FloatingPlayer, &theme, window)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .type_style(ui::text::LEAD)
+                                        .text_color(theme.colors.ink)
+                                        .child(title),
+                                )
+                                .child(
+                                    IconButton::new("abs-close", Icon::Cancel, 14.)
+                                        .hit_area(24.)
+                                        .hover_fill(theme.colors.fill)
+                                        .tooltip("Close")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.close_abs_connect(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(body),
+                )
+                .into_any_element(),
+        )
     }
 }

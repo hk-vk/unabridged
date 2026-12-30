@@ -241,20 +241,62 @@ pub(crate) fn loading_placeholders(
 }
 
 impl Shell {
-    /// Whether a list should say this book is the listener's own file.
-    pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
-        self.page != Page::OnThisMac && !self.own_files_only() && crate::local::is_local(asin)
+    /// True when the loaded library contains books from more than one source.
+    fn has_multiple_sources(&self) -> bool {
+        let Account::Ready(library) = &self.account else {
+            return false;
+        };
+        let has_audible = library
+            .items
+            .iter()
+            .any(|i| !crate::local::is_local(&i.asin) && !crate::abs::is_abs(&i.asin));
+        let has_abs = library.items.iter().any(|i| crate::abs::is_abs(&i.asin));
+        let has_local = library
+            .items
+            .iter()
+            .any(|i| crate::local::is_local(&i.asin));
+        (has_audible as u8 + has_abs as u8 + has_local as u8) > 1
     }
 
-    /// The line under a title in lists: its authors, and whose file it is.
+    /// Whether a list should say this book is the listener's own file.
+    pub(crate) fn says_your_file(&self, asin: &audible::Asin) -> bool {
+        self.page != Page::OnThisMac
+            && self.prefs.source_filter == library_view::SourceFilter::All
+            && self.has_multiple_sources()
+            && crate::local::is_local(asin)
+    }
+
+    /// Whether a list should show an Audiobookshelf badge on this book.
+    pub(crate) fn says_audiobookshelf(&self, asin: &audible::Asin) -> bool {
+        self.prefs.source_filter == library_view::SourceFilter::All
+            && self.has_multiple_sources()
+            && crate::abs::is_abs(asin)
+    }
+
+    /// Whether a list should show an Audible badge on this book (mixed All books view only).
+    pub(crate) fn says_audible(&self, asin: &audible::Asin) -> bool {
+        self.prefs.source_filter == library_view::SourceFilter::All
+            && self.has_multiple_sources()
+            && !crate::abs::is_abs(asin)
+            && !crate::local::is_local(asin)
+    }
+
+    /// The line under a title in lists: its authors, and where it comes from.
     pub(crate) fn list_credit(&self, item: &audible::models::LibraryItem) -> String {
         let authors = item.author_names();
-        if !self.says_your_file(&item.asin) {
-            authors
-        } else if authors.is_empty() {
-            YOUR_FILE.into()
+        let tag = if self.says_audiobookshelf(&item.asin) {
+            Some("Audiobookshelf")
+        } else if self.says_your_file(&item.asin) {
+            Some(YOUR_FILE)
+        } else if self.says_audible(&item.asin) {
+            Some("Audible")
         } else {
-            format!("{authors} · {YOUR_FILE}")
+            None
+        };
+        match tag {
+            None => authors,
+            Some(label) if authors.is_empty() => label.into(),
+            Some(label) => format!("{authors} · {label}"),
         }
     }
 
@@ -312,7 +354,9 @@ impl Shell {
         };
         match self.page {
             Page::Bookmarks => self.bookmarks_view(library, window, cx),
-            Page::Library if library.is_own_files() => self.own_library_view(library, window, cx),
+            Page::Library if library.is_own_files() && self.abs_connection.is_none() => {
+                self.own_library_view(library, window, cx)
+            }
             Page::Library if !library.items.is_empty() => self.home_view(library, window, cx),
             Page::Progress => self.progress_view(library, window, cx),
             Page::CatalogBook => self.catalog_book_view(library, cx),
@@ -352,7 +396,7 @@ impl Shell {
                 .child(intro("Connecting to Audible", if cfg!(target_os = "macos") { "You’re signed in. Registering this Mac and loading your library; you can leave this window open." } else { "You’re signed in. Registering this PC and loading your library; you can leave this window open." }))
                 .child(status("Loading your library…"))
                 .into_any_element(),
-            Account::Loading if self.own_files_only() =>
+            Account::Loading if self.own_files_only() || self.abs_connection.is_some() =>
                 loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx),
             Account::Loading => base().child(heading("Connecting to Audible"))
                 .child(loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx)).into_any_element(),
@@ -378,7 +422,27 @@ impl Shell {
                         .child(div().flex().flex_col().gap(px(4.))
                             .child(div().type_style(ui::text::BODY_MEDIUM).child("No Audible account?"))
                             .child(copy("Listen to audiobooks you already have: MP3, M4B, Libby downloads and more.".into())))
-                        .child(Button::new("use-own-files").label("Use my own files").on_click(cx.listener(|this, _, _, cx| this.use_own_files(cx))))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(
+                                    Button::new("connect-abs-welcome")
+                                        .label("Connect Audiobookshelf")
+                                        .icon(Icon::Audiobookshelf)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_abs_connect(window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("use-own-files")
+                                        .label("Use my own files")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.use_own_files(cx)
+                                        })),
+                                ),
+                        )
                 )
                 .into_any_element(),
             Account::SigningIn(_) => {

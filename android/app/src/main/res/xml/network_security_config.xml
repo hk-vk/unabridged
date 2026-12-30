@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
+    <!-- Plain http is allowed here so listeners can connect local/Tailscale
+         Audiobookshelf servers. The Rust audiobookshelf client refuses plain
+         http for every host except the configured server origin. -->
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
