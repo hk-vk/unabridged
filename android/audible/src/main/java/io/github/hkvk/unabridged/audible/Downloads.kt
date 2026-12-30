@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.audible
 
+import android.content.Context
+import android.os.storage.StorageManager
 import io.github.hkvk.unabridged.audible.bridge.DownloadProgress
 import io.github.hkvk.unabridged.audible.bridge.DownloadStep
 import io.github.hkvk.unabridged.audible.bridge.removeDownload
@@ -17,12 +19,52 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private const val AT_ONCE = 2
+private val NEEDED_BYTES = Regex("""(\d+)\s+bytes needed""")
+
+internal interface StorageRoom {
+    fun usableBytes(directory: File): Long
+    fun reclaim(directory: File, neededBytes: Long?)
+}
+
+internal class AndroidStorageRoom(private val context: Context) : StorageRoom {
+    override fun usableBytes(directory: File): Long {
+        directory.mkdirs()
+        return directory.usableSpace.coerceAtLeast(0L)
+    }
+
+    override fun reclaim(directory: File, neededBytes: Long?) {
+        runCatching {
+            directory.mkdirs()
+            val storage = context.getSystemService(StorageManager::class.java) ?: return
+            val uuid = storage.getUuidForPath(directory)
+            val allocatable = storage.getAllocatableBytes(uuid)
+            val target = neededBytes ?: return
+            if (target in 1..allocatable) {
+                storage.allocateBytes(uuid, target)
+            }
+        }
+    }
+}
+
+internal fun parseNeededBytes(message: String?): Long? =
+    message?.let { NEEDED_BYTES.find(it)?.groupValues?.get(1)?.toLongOrNull() }
 
 /**
  * Books on the phone and on their way to it. Android runs the downloads as
  * jobs, so they go on when the app is closed.
  */
-class Downloads internal constructor(private val jobs: DownloadJobs, private val scope: CoroutineScope) {
+class Downloads internal constructor(
+    private val jobs: DownloadJobs,
+    private val scope: CoroutineScope,
+    private val storage: StorageRoom = object : StorageRoom {
+        override fun usableBytes(directory: File): Long {
+            directory.mkdirs()
+            return directory.usableSpace.coerceAtLeast(0L)
+        }
+
+        override fun reclaim(directory: File, neededBytes: Long?) = Unit
+    },
+) {
     private val _all = MutableStateFlow<Map<String, Download>>(emptyMap())
     private val wanted = MutableStateFlow<Map<String, Wanted>>(emptyMap())
     private val running = MutableStateFlow<Set<String>>(emptySet())
@@ -127,11 +169,20 @@ class Downloads internal constructor(private val jobs: DownloadJobs, private val
     private suspend fun download(shelf: Shelf, asin: String, quality: SoundQuality): Boolean {
         set(asin, Download.Running(fractionOf(_all.value[asin])))
         try {
-            val room = withContext(Dispatchers.IO) {
-                shelf.books.mkdirs()
-                shelf.books.usableSpace.toULong()
+            val room = withContext(Dispatchers.IO) { storage.usableBytes(shelf.books).toULong() }
+            val contents = try {
+                bridged { shelf.account.download(asin, quality.bridge, shelf.books.path, room, Progress(asin)) }
+            } catch (error: AudibleException) {
+                if (error.problem != Problem.NoSpace) throw error
+                // Free idle stream caches and ask Android to purge clearable caches before giving up.
+                shelf.streams.evictIdle()
+                val reclaimed = withContext(Dispatchers.IO) {
+                    storage.reclaim(shelf.books, parseNeededBytes(error.message))
+                    storage.usableBytes(shelf.books).toULong()
+                }
+                if (reclaimed <= room) throw error
+                bridged { shelf.account.download(asin, quality.bridge, shelf.books.path, reclaimed, Progress(asin)) }
             }
-            val contents = bridged { shelf.account.download(asin, quality.bridge, shelf.books.path, room, Progress(asin)) }
             withContext(Dispatchers.IO) { shelf.keep(asin, contents) }
         } catch (error: AudibleException) {
             // The book can be whole even so, when only its chapters didn't come.

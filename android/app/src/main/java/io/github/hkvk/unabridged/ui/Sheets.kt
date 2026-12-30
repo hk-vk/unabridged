@@ -68,8 +68,19 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
         }
         Sheet.View -> {
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
-            // Few libraries have podcasts, so the others aren't asked about them.
-            val filters = remember { Filter.entries.filter { it != Filter.Podcasts || it == view.filter || app.shelf.value?.books.orEmpty().any(it::keeps) } }
+            val allBooks = app.shelf.value?.books.orEmpty()
+            val hasRemote = allBooks.any { it.source != BookSource.Local }
+            val hasLocal = allBooks.any { it.source == BookSource.Local }
+            val filters = remember(allBooks, view.filter) {
+                Filter.entries.filter { filter ->
+                    when (filter) {
+                        Filter.Podcasts -> filter == view.filter || allBooks.any(filter::keeps)
+                        Filter.Downloaded -> filter == view.filter || hasRemote
+                        Filter.OnThisPhone -> filter == view.filter || (hasLocal && hasRemote)
+                        else -> true
+                    }
+                }
+            }
             return ViewSheet(state, view, filters, pageColors, app.settings::setLibraryView) { state.show(Sheet.AllBookmarks) }
         }
         Sheet.Finished -> return Finished(app, stage, actions)

@@ -29,6 +29,25 @@ pub trait Decrypter: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeDecrypter;
 
+impl NativeDecrypter {
+    /// Decrypt `input` into `output` in place, consuming `input` without
+    /// duplicating the file on disk.
+    pub async fn decrypt_in_place(
+        &self,
+        input: &Path,
+        output: &Path,
+        key: &DecryptionKey,
+        progress: Option<ProgressCallback>,
+    ) -> Result<()> {
+        let (input, output, key) = (input.to_owned(), output.to_owned(), key.clone());
+        tokio::task::spawn_blocking(move || {
+            convert::decrypt_file_in_place(&input, &output, &key, progress.as_ref()).map(|_| ())
+        })
+        .await
+        .map_err(|e| Error::InvalidMedia(format!("decrypt task failed: {e}")))?
+    }
+}
+
 #[async_trait]
 impl Decrypter for NativeDecrypter {
     async fn decrypt(

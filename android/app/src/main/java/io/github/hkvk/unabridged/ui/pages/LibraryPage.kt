@@ -21,11 +21,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.LibraryView
+import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.book.STANDALONE_SECTION
 import io.github.hkvk.unabridged.book.Shelf
+import io.github.hkvk.unabridged.book.primarySeries
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
@@ -48,7 +53,8 @@ fun LibraryPage(
     absOfflineHost: String? = null,
     showSourceBadges: Boolean = false,
 ) {
-    val books = remember(shelf, view) { view.of(shelf.books) }
+    val sections = remember(shelf, view) { view.sections(shelf.books) }
+    val totalCount = remember(sections) { sections.sumOf { it.books.size } }
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val hasBooks = shelf.books.isNotEmpty()
     LazyVerticalGrid(
@@ -95,21 +101,52 @@ fun LibraryPage(
                     Box(Modifier.animateItem().acrossPadding(20)) { EmptyShelf(whyEmpty, actions) }
                 }
             }
-        } else if (books.isEmpty()) {
+        } else if (totalCount == 0) {
             item(key = "none", span = wide) { Box(Modifier.animateItem().acrossPadding(20)) { NothingKept(view.filter, actions) } }
         } else if (view.filter != Filter.All) {
-            item(key = "filter", span = wide) { FilterNote(view.filter, books.size, actions::showAllBooks) }
+            item(key = "filter", span = wide) { FilterNote(view.filter, totalCount, actions::showAllBooks) }
         }
-        if (view.asList) {
-            items(books, key = { it.id }, span = { wide() }) { book ->
-                BookRow(book, actions, Modifier.animateItem().acrossPadding(20), progressNote(book, speed), showSource = showSourceBadges)
+        sections.forEachIndexed { index, section ->
+            val heading = section.title
+            if (heading != null) {
+                item(key = "section:$heading", span = wide) {
+                    SeriesSectionHeader(heading, section.books.size, first = index == 0, asList = view.asList)
+                }
             }
-        } else {
-            items(books, key = { it.id }) { book ->
-                BookTile(book, progressNote(book, speed), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
+            val inNamedSeries = heading != null && heading != STANDALONE_SECTION
+            if (view.asList) {
+                items(section.books, key = { it.id }, span = { wide() }) { book ->
+                    BookRow(book, actions, Modifier.animateItem().acrossPadding(20), libraryNote(book, speed, inNamedSeries), showSource = showSourceBadges)
+                }
+            } else {
+                items(section.books, key = { it.id }) { book ->
+                    BookTile(book, libraryNote(book, speed, inNamedSeries), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
+                }
             }
         }
     }
+}
+
+private fun libraryNote(book: Listing, speed: Float, showSeriesNumber: Boolean): String {
+    val base = progressNote(book, speed)
+    if (!showSeriesNumber) return base
+    val num = primarySeries(book)?.number?.trim()?.takeIf(String::isNotEmpty) ?: return base
+    val label = if (num.startsWith("book ", ignoreCase = true)) num else "Book $num"
+    return "$label · $base"
+}
+
+@Composable
+private fun SeriesSectionHeader(title: String, count: Int, first: Boolean, asList: Boolean) = Row(
+    Modifier
+        .fillMaxWidth()
+        .padding(top = if (first) 4.dp else 14.dp, bottom = if (asList) 6.dp else 0.dp)
+        .semantics { heading() },
+    Arrangement.spacedBy(12.dp),
+    Alignment.CenterVertically,
+) {
+    val colors = LocalPageColors.current
+    Text(title, Type.section, Modifier.weight(1f), colors.ink, maxLines = 1)
+    Text(if (count == 1) "1 book" else "$count books", Type.caption, color = colors.soft, maxLines = 1)
 }
 
 /** Says that some books are left out, with the way back to all of them. */

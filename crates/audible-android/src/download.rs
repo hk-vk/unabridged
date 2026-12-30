@@ -11,7 +11,7 @@ use std::sync::Arc;
 use audible::api::content::{ContentDrm, License};
 use audible::credentials::Secret;
 use audible::download::{Downloader, Progress, ProgressCallback};
-use audible::drm::{Decrypter, DecryptionKey, NativeDecrypter};
+use audible::drm::{DecryptionKey, NativeDecrypter};
 use audible::models::Quality;
 use audible::{Asin, Audible, AudibleClient};
 use reqwest::header::HeaderMap;
@@ -143,11 +143,10 @@ pub(crate) async fn download(
     };
     let free_bytes = free_bytes + freed;
     let have = length(&fetched).await.max(length(&part).await);
-    let copy = match license.drm {
-        ContentDrm::Aaxc(_) => size,
-        ContentDrm::None => 0,
-    };
-    let needed = size.saturating_sub(have) + copy + SPARE_BYTES;
+    // AAXC is decrypted in place (moved to `<asin>.m4b.tmp` and patched without
+    // a second full copy), so only the remaining download bytes plus spare room
+    // are needed on the phone.
+    let needed = size.saturating_sub(have) + SPARE_BYTES;
     if free_bytes < needed {
         return Err(BridgeError::NoSpace(format!(
             "{needed} bytes needed, {free_bytes} free"
@@ -196,18 +195,19 @@ async fn finish(
     match drm {
         ContentDrm::None => fs::rename(fetched, output).await?,
         ContentDrm::Aaxc(key) => {
-            // Writes beside `output` and moves it there when it is whole.
+            // Moves `fetched` beside `output`, decrypts in place, and moves it
+            // to `output` when whole.
             let made = NativeDecrypter
-                .decrypt(fetched, output, &key, Some(report))
+                .decrypt_in_place(fetched, output, &key, Some(report))
                 .await;
             if made.is_err() {
                 fs::remove_file(output.with_extension("m4b.tmp")).await.ok();
-            }
-            // A damaged file would fail the same way every time, so it is
-            // fetched again. One there was no room to convert is fine.
-            if !matches!(&made, Err(audible::Error::Io(error)) if error.kind() != ErrorKind::UnexpectedEof)
-            {
-                fs::remove_file(fetched).await?;
+                // A damaged file fails before moving and would fail the same
+                // way every time, so remove it to fetch cleanly next time.
+                if !matches!(&made, Err(audible::Error::Io(error)) if error.kind() != ErrorKind::UnexpectedEof)
+                {
+                    fs::remove_file(fetched).await.ok();
+                }
             }
             made?;
         }
@@ -383,6 +383,32 @@ mod tests {
         let full = start(&account, books.path(), SPARE_BYTES, Arc::default()).await;
         assert!(matches!(full, Err(BridgeError::NoSpace(_))));
         assert!(names(books.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn in_place_decryption_needs_no_second_copy() {
+        let server = MockServer::start().await;
+        let account = account(&server).await;
+        let file = encrypted();
+        Mock::given(path(format!("/{ASIN}.aaxc")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(file.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let books = tempfile::tempdir().unwrap();
+        // Exactly 1x file size + SPARE_BYTES (previously failed because AAXC
+        // required 2x file size + SPARE_BYTES).
+        start(
+            &account,
+            books.path(),
+            file.len() as u64 + SPARE_BYTES,
+            Arc::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names(books.path()), [format!("{ASIN}.m4b")]);
+        let book = std::fs::read(books.path().join(format!("{ASIN}.m4b"))).unwrap();
+        assert_eq!(&book[8..12], b"M4B ");
     }
 
     #[tokio::test]

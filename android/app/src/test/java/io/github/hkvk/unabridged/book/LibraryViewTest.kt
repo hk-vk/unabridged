@@ -1,23 +1,55 @@
 package io.github.hkvk.unabridged.book
 
 import io.github.hkvk.unabridged.MINUTE
+import io.github.hkvk.unabridged.audible.AudibleBook
+import io.github.hkvk.unabridged.audible.Download
+import io.github.hkvk.unabridged.audible.Series
 import io.github.hkvk.unabridged.audiobookshelf.AbsBook
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownload
+import io.github.hkvk.unabridged.audiobookshelf.AbsDownloadedPart
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSeries
 import io.github.hkvk.unabridged.testBook
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryViewTest {
     private fun book(id: String, title: String, author: String, minutes: Int, place: Place? = null) =
         Listing(id, title, author, "", minutes * MINUTE, addedAt = 0, place, book = null)
 
-    private fun absBook(id: String, title: String, podcast: Boolean = false) = AbsBook(
+    private fun audibleBook(
+        asin: String,
+        title: String,
+        series: List<Series> = emptyList(),
+    ) = AudibleBook(
+        asin = asin,
+        title = title,
+        subtitle = null,
+        authors = listOf("Author"),
+        narrators = listOf("Narrator"),
+        series = series,
+        lengthMs = 60 * MINUTE,
+        coverUrl = null,
+        progress = 0f,
+        finished = false,
+        addedAt = 0,
+        downloadable = true,
+    )
+
+    private fun absBook(
+        id: String,
+        title: String,
+        podcast: Boolean = false,
+        series: List<AbsSeries> = emptyList(),
+    ) = AbsBook(
         serverUrl = "https://books.example.com",
         itemId = id,
         libraryId = "lib-1",
         title = title,
         author = "Author",
         narrator = "Narrator",
-        series = emptyList(),
+        series = series,
         description = null,
         durationMs = 60 * MINUTE,
         addedAt = 0,
@@ -58,6 +90,79 @@ class LibraryViewTest {
         assertEquals("245", kept(Filter.NotStarted))
         assertEquals("5", kept(Filter.OnThisPhone))
         assertEquals("12345", kept(Filter.YourFiles))
+    }
+
+    @Test
+    fun `downloaded filter keeps only downloaded remote books including finished downloads`() {
+        val audibleCloud = audibleBook("B1", "Cloud Book")
+        val audibleReady = audibleBook("B2", "Ready Book")
+        val audibleDonePendingOpen = audibleBook("B3", "Just Downloaded")
+        val absDone = absBook("li-done", "ABS Downloaded")
+        val local = testBook.listed(null).copy(id = "local-1", title = "Local File")
+
+        val mixed = listOf(
+            Listing(audibleCloud.id, audibleCloud.title, "A", "", 60 * MINUTE, 0, null, book = null, audible = audibleCloud),
+            Listing(audibleReady.id, audibleReady.title, "A", "", 60 * MINUTE, 0, null, book = testBook.copy(id = audibleReady.id), audible = audibleReady, download = Download.Done(1000)),
+            Listing(audibleDonePendingOpen.id, audibleDonePendingOpen.title, "A", "", 60 * MINUTE, 0, null, book = null, audible = audibleDonePendingOpen, download = Download.Done(2000)),
+            Listing(absDone.id, absDone.title, "A", "", 60 * MINUTE, 0, null, book = null, absBook = absDone, absDownload = AbsDownload.Done(listOf(AbsDownloadedPart("/tmp/a.m4b", 60 * MINUTE, 3000L)))),
+            local,
+        )
+
+        assertFalse(mixed[0].isDownloaded)
+        assertTrue(mixed[1].isDownloaded)
+        assertTrue(mixed[2].isDownloaded)
+        assertTrue(mixed[3].isDownloaded)
+        assertFalse(mixed[4].isDownloaded)
+
+        assertEquals(
+            listOf(audibleReady.id, audibleDonePendingOpen.id, absDone.id),
+            LibraryView(filter = Filter.Downloaded).of(mixed).map { it.id },
+        )
+        assertEquals(
+            listOf(audibleReady.id, audibleDonePendingOpen.id, absDone.id, local.id),
+            LibraryView(filter = Filter.OnThisPhone).of(mixed).map { it.id },
+        )
+    }
+
+    @Test
+    fun `series sort groups books by series in numeric book order and puts standalones last`() {
+        val exp10 = audibleBook("E10", "Tiamat's Wrath", listOf(Series("The Expanse", "8")))
+        val exp1 = audibleBook("E1", "Leviathan Wakes", listOf(Series("The Expanse", "1")))
+        val exp2 = audibleBook("E2", "Caliban's War", listOf(Series("the expanse", "2")))
+        val expNovella = audibleBook("E25", "Gods of Risk", listOf(Series("The Expanse", "2.5")))
+        val expUnnumbered = audibleBook("E99", "Memory's Legion", listOf(Series("The Expanse", null)))
+        val dune1 = absBook("D1", "Dune", series = listOf(AbsSeries("Dune", "Book 1")))
+        val standalone = audibleBook("S1", "Project Hail Mary")
+
+        val mixed = listOf(
+            Listing(standalone.id, standalone.title, "Andy Weir", "", 60 * MINUTE, 0, null, null, audible = standalone),
+            Listing(exp10.id, exp10.title, "James S. A. Corey", "", 60 * MINUTE, 0, null, null, audible = exp10),
+            Listing(expUnnumbered.id, expUnnumbered.title, "James S. A. Corey", "", 60 * MINUTE, 0, null, null, audible = expUnnumbered),
+            Listing(exp2.id, exp2.title, "James S. A. Corey", "", 60 * MINUTE, 0, null, null, audible = exp2),
+            Listing(dune1.id, dune1.title, "Frank Herbert", "", 60 * MINUTE, 0, null, null, absBook = dune1),
+            Listing(expNovella.id, expNovella.title, "James S. A. Corey", "", 60 * MINUTE, 0, null, null, audible = expNovella),
+            Listing(exp1.id, exp1.title, "James S. A. Corey", "", 60 * MINUTE, 0, null, null, audible = exp1),
+        )
+
+        val sections = LibraryView(Sort.Series).sections(mixed)
+        assertEquals(listOf("Dune", "The Expanse", STANDALONE_SECTION), sections.map { it.title })
+        assertEquals(listOf(dune1.id), sections[0].books.map { it.id })
+        assertEquals(
+            listOf(exp1.id, exp2.id, expNovella.id, exp10.id, expUnnumbered.id),
+            sections[1].books.map { it.id },
+        )
+        assertEquals(listOf(standalone.id), sections[2].books.map { it.id })
+
+        // Flat Sort.Series ordering matches section order.
+        assertEquals(
+            sections.flatMap { it.books }.map { it.id },
+            LibraryView(Sort.Series).of(mixed).map { it.id },
+        )
+
+        // When no books belong to a series, no redundant Standalone heading is produced.
+        val noSeriesSections = LibraryView(Sort.Series).sections(books)
+        assertEquals(1, noSeriesSections.size)
+        assertEquals(null, noSeriesSections[0].title)
     }
 
     @Test

@@ -24,14 +24,9 @@ use crate::error::{Error, Result};
 
 const PROGRESS_STEP: u64 = 4 * 1024 * 1024;
 
-/// Decrypt `input` into `output`. Blocking; call from `spawn_blocking`.
-/// Returns the number of audio bytes decrypted.
-pub(crate) fn decrypt_file(
-    input: &Path,
-    output: &Path,
-    key: &DecryptionKey,
-    progress: Option<&ProgressCallback>,
-) -> Result<u64> {
+type TrackKey = ([u8; 16], [u8; 16]);
+
+fn prepare_decrypt(input: &Path, key: &DecryptionKey) -> Result<(mp4::Layout, Vec<TrackKey>)> {
     let layout = mp4::parse(&mut File::open(input)?)?;
     if layout.tracks.is_empty() {
         return Err(Error::InvalidMedia(
@@ -43,6 +38,18 @@ pub(crate) fn decrypt_file(
         .iter()
         .map(|t| track_key(t, key))
         .collect::<Result<Vec<_>>>()?;
+    Ok((layout, keys))
+}
+
+/// Decrypt `input` into `output`. Blocking; call from `spawn_blocking`.
+/// Returns the number of audio bytes decrypted.
+pub(crate) fn decrypt_file(
+    input: &Path,
+    output: &Path,
+    key: &DecryptionKey,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
+    let (layout, keys) = prepare_decrypt(input, key)?;
 
     let tmp = tmp_path(output);
     std::fs::copy(input, &tmp)?;
@@ -51,6 +58,46 @@ pub(crate) fn decrypt_file(
         Ok(bytes) => {
             std::fs::rename(&tmp, output)?;
             info!(bytes, path = %output.display(), "decrypted audiobook");
+            Ok(bytes)
+        }
+        Err(e) => {
+            std::fs::remove_file(&tmp).ok();
+            Err(e)
+        }
+    }
+}
+
+/// Decrypt `input` into `output` in place by moving `input` to a temporary
+/// sibling file, patching and decrypting it without a second full-file copy,
+/// and atomically renaming it to `output`. Falls back to copying when `input`
+/// and `output` are on different filesystems.
+///
+/// The MP4 layout and keys are validated before `input` is moved so a damaged
+/// file fails without mutating anything.
+pub(crate) fn decrypt_file_in_place(
+    input: &Path,
+    output: &Path,
+    key: &DecryptionKey,
+    progress: Option<&ProgressCallback>,
+) -> Result<u64> {
+    let (layout, keys) = prepare_decrypt(input, key)?;
+
+    let tmp = tmp_path(output);
+    let moved = match std::fs::rename(input, &tmp) {
+        Ok(()) => true,
+        Err(_) => {
+            std::fs::copy(input, &tmp)?;
+            false
+        }
+    };
+    let result = patch_and_decrypt(&tmp, &layout, &keys, progress);
+    match result {
+        Ok(bytes) => {
+            std::fs::rename(&tmp, output)?;
+            if !moved {
+                std::fs::remove_file(input).ok();
+            }
+            info!(bytes, path = %output.display(), "decrypted audiobook in place");
             Ok(bytes)
         }
         Err(e) => {
@@ -365,5 +412,36 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::InvalidMedia(_)), "{err:?}");
+    }
+
+    #[test]
+    fn decrypt_in_place_matches_copy_and_leaves_damaged_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, iv) = ([0x5au8; 16], [0xa5u8; 16]);
+        let encrypted = make_encrypted(dir.path(), None, &key, &iv);
+        let k = DecryptionKey::Aaxc { key, iv };
+
+        let copied_in = dir.path().join("copy.aaxc");
+        let copied_out = dir.path().join("copy.m4b");
+        std::fs::write(&copied_in, &encrypted).unwrap();
+        decrypt_file(&copied_in, &copied_out, &k, None).unwrap();
+
+        let inplace_in = dir.path().join("inplace.aaxc");
+        let inplace_out = dir.path().join("inplace.m4b");
+        std::fs::write(&inplace_in, &encrypted).unwrap();
+        decrypt_file_in_place(&inplace_in, &inplace_out, &k, None).unwrap();
+
+        assert!(!inplace_in.exists(), "in-place decryption consumes input");
+        assert_eq!(
+            std::fs::read(&inplace_out).unwrap(),
+            std::fs::read(&copied_out).unwrap()
+        );
+
+        let damaged = dir.path().join("damaged.aaxc");
+        std::fs::write(&damaged, b"not an mp4").unwrap();
+        let err =
+            decrypt_file_in_place(&damaged, &dir.path().join("bad.m4b"), &k, None).unwrap_err();
+        assert!(matches!(err, Error::InvalidMedia(_)));
+        assert!(damaged.exists(), "damaged input fails before rename");
     }
 }
