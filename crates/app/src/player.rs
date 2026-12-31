@@ -2396,13 +2396,7 @@ mod tests {
             if let Some(failure) = self.failure {
                 anyhow::bail!(failure);
             }
-            if offset >= self.fail_from {
-                // A connection takes a while to drop. Failing at once could
-                // beat the player to being ready, and that is another case:
-                // a stream that never opened.
-                std::thread::sleep(Duration::from_secs(1));
-                anyhow::bail!("dropped mid-book");
-            }
+            anyhow::ensure!(offset < self.fail_from, "dropped mid-book");
             let start = (offset as usize).min(self.bytes.len());
             let n = buf.len().min(self.bytes.len() - start).min(self.max_read);
             buf[..n].copy_from_slice(&self.bytes[start..start + n]);
