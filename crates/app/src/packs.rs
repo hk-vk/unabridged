@@ -37,6 +37,12 @@ pub fn title(pack: &Pack, first: Option<&str>) -> String {
         let first = names.remove(at);
         names.insert(0, first);
     }
+    listed(names)
+}
+
+/// "Telugu, Kannada and Malayalam".
+pub fn listed(names: impl IntoIterator<Item = &'static str>) -> String {
+    let names: Vec<_> = names.into_iter().collect();
     match names.split_last() {
         Some((last, [])) => (*last).to_owned(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),

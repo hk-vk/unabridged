@@ -5,7 +5,8 @@ Turns a book's narration into text with times, on the phone. No audio leaves it.
 ```kotlin
 val engine = ReadAlongEngine(context, scope, extractors, dataSources)
 
-engine.models.choice(language)  // what to read it with, and whether that is Missing, Downloading or Ready
+engine.models.choices(language) // all that can read it, the first choice first, each Missing, Downloading or Ready
+choose(choices)                 // what to read it with now; offered(choices) is what to let the listener pick from
 engine.models.download(model)   // goes on where it stopped, and checks the file
 engine.models.delete(model)
 
@@ -46,7 +47,7 @@ Checked on 2026-12-28 against each project's own documentation.
 
 **Chosen:** Parakeet 110M with 2 threads for English, and a TinyASR language pack for the rest. Whisper small, also with 2, still reads Catalan, which has no pack, and the languages it read before for whoever has downloaded it. Ultra is left out: it was slower and is a much larger download.
 
-**Language packs** come from [TinyASR](https://github.com/dkaraush/tinyasr) and run through `crates/speech`, the Rust library desktop uses too. One is 30 to 40 MB, reads one language or a few, and times each word. `SpokenLanguage.models` lists what can read a language, the first choice first, and `choose` in `SpeechModels.kt` picks one: a model that is on the phone before one that isn't. Their speed on a phone has not been measured here yet: `SpeedTest` takes an unpacked `.tzf` file as its `model`, with a clip in English.
+**Language packs** come from [TinyASR](https://github.com/dkaraush/tinyasr) and run through `crates/speech`, the Rust library desktop uses too. One is 30 to 40 MB, reads one language or a few, and times each word. `SpokenLanguage.models` lists what can read a language, the first choice first, and `choose` in `SpeechModels.kt` picks one: a model that is on the phone before one that isn't. With none there, the listener picks from `offered`, with the first marked as recommended. A phone with little memory is recommended the pack for English too. Their speed on a phone has not been measured here yet: `SpeedTest` takes an unpacked `.tzf` file as its `model`, with a clip in English.
 
 Totals from the first runs on one phone, for a clip of 273 seconds read by a computer voice, with loading and decoding included:
 

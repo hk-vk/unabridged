@@ -34,10 +34,10 @@ class ReadAlongEngine(
     private val extractors: ExtractorsFactory,
     private val sources: DataSource.Factory,
 ) {
-    val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope)
+    private val phone = Phone(context)
+    val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope, smallPhone = phone.isSmall)
 
     private val folder = File(context.filesDir, "readalong")
-    private val phone = Phone(context)
 
     /** Dedicated low-priority thread so Whisper/decode never leak low priority into Dispatchers.IO. */
     private val worker = Executors.newSingleThreadExecutor { task ->

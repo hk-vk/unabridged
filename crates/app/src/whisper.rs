@@ -74,20 +74,6 @@ impl Model {
         }
     }
 
-    /// The choice offered first on this platform.
-    pub fn recommended(self) -> bool {
-        Self::choices()[0] == self
-    }
-
-    /// The label with size, and "Recommended" on the platform's first choice.
-    pub fn choice_label(self) -> String {
-        if self.recommended() {
-            format!("{} ({} MB) · Recommended", self.label(), self.megabytes())
-        } else {
-            format!("{} ({} MB)", self.label(), self.megabytes())
-        }
-    }
-
     /// Names the model in transcript cache paths, so one model's
     /// transcripts never stand in for another's.
     pub fn id(self) -> &'static str {

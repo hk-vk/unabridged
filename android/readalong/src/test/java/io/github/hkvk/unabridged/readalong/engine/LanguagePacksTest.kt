@@ -1,6 +1,8 @@
 package io.github.hkvk.unabridged.readalong.engine
 
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -41,6 +43,32 @@ class LanguagePacksTest {
         assertEquals(whisper, choose(listOf(choice(pack, ModelState.Downloading(0.5f)), choice(whisper, ModelState.Ready))).model)
         // Nothing here: go on with what was started.
         assertEquals(whisper, choose(listOf(choice(pack), choice(whisper, ModelState.Missing(0.3f)))).model)
+    }
+
+    @Test
+    fun `offers one of each kind, the recommended one first`() {
+        fun offeredFor(language: SpokenLanguage, vararg started: SpeechModel) = offered(
+            language.models.map { choice(it, if (it in started) ModelState.Missing(0.3f) else ModelState.Missing()) },
+        ).map { it.model }
+
+        val english = offeredFor(SpokenLanguage.English)
+        assertEquals(listOf(SpeechModel.English, SpokenLanguage.Russian.models.first()), english)
+        val german = offeredFor(SpokenLanguage.German)
+        assertTrue(german.first().isPack)
+        assertEquals(SpeechModel.OtherLanguages, german.last())
+        assertEquals(2, german.size)
+        assertEquals(listOf(pack), offeredFor(SpokenLanguage.Malayalam))
+        // One that was started for another language can still be gone on with.
+        val spanish = SpokenLanguage.Spanish.models.first()
+        assertTrue(spanish in offeredFor(SpokenLanguage.English, spanish))
+    }
+
+    @Test
+    fun `a small phone is recommended the pack`() {
+        val folder = File(System.getProperty("java.io.tmpdir"), "no-speech-here")
+        val scope = CoroutineScope(Dispatchers.Default)
+        assertEquals(SpeechModel.English, SpeechModels(folder, scope).chosen(SpokenLanguage.English))
+        assertTrue(SpeechModels(folder, scope, smallPhone = true).chosen(SpokenLanguage.English).isPack)
     }
 
     @Test

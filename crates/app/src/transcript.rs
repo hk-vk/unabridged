@@ -231,6 +231,103 @@ fn choose(preference: Preference, offers: Offers) -> Engine {
     }
 }
 
+/// Something the listener can add to read a book along with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Source {
+    Apple,
+    Pack(&'static speech::Pack),
+    Whisper(crate::whisper::Model),
+}
+
+impl Source {
+    fn engine(self) -> Engine {
+        match self {
+            Self::Apple => Engine::Apple,
+            Self::Pack(_) => Engine::Pack,
+            Self::Whisper(_) => Engine::Whisper,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Apple => "Built-in speech",
+            Self::Pack(_) => "Language pack",
+            Self::Whisper(crate::whisper::Model::Small) => "Whisper Small",
+            Self::Whisper(crate::whisper::Model::Turbo) => "Whisper Turbo",
+        }
+    }
+
+    /// The download, and what sets it apart from the others for `locale`,
+    /// unless it's the `only` one.
+    pub fn note(self, locale: &str, only: bool) -> String {
+        match self {
+            Self::Apple => "Part of your Mac. macOS downloads the language once.".into(),
+            Self::Pack(pack) => {
+                let own = language_of(locale);
+                let names = pack.names();
+                let also = if names.len() > 1 {
+                    let others = crate::packs::listed(names.into_iter().filter(|n| *n != own));
+                    format!(" Also reads {others}.")
+                } else {
+                    String::new()
+                };
+                let smallest = if only { "" } else { " The smallest download." };
+                format!("{} MB.{smallest}{also}", pack.megabytes())
+            }
+            Self::Whisper(model @ crate::whisper::Model::Small) => {
+                format!("{} MB. The lighter Whisper model.", model.megabytes())
+            }
+            Self::Whisper(model @ crate::whisper::Model::Turbo) => format!(
+                "{} MB. Good with accents and names, best on a fast computer.",
+                model.megabytes()
+            ),
+        }
+    }
+}
+
+/// Everything the listener can add for `locale`, the recommended one first.
+/// Never waits for Apple's helper, as it's called while drawing.
+pub fn sources(locale: &str) -> Vec<Source> {
+    let apple = apple_available() && apple_known(locale) != Some(false);
+    offered(Offers::of(locale, apple), crate::packs::pack_for(locale))
+}
+
+fn offered(offers: Offers, pack: Option<&'static speech::Pack>) -> Vec<Source> {
+    let mut sources: Vec<Source> = pack.map(Source::Pack).into_iter().collect();
+    if offers.apple {
+        let at = usize::from(!offers.apple_leads).min(sources.len());
+        sources.insert(at, Source::Apple);
+    }
+    if offers.whisper {
+        sources.extend(crate::whisper::Model::choices().map(Source::Whisper));
+    }
+    sources
+}
+
+/// The preference that has `source` read `locale` once it's here: the one set
+/// now if that will do, or else Automatic, or else `source`'s own.
+pub fn preference_for(source: Source, locale: &str) -> Preference {
+    let apple = apple_available() && apple_known(locale) != Some(false);
+    settle(preference(), source, Offers::of(locale, apple))
+}
+
+fn settle(now: Preference, source: Source, mut offers: Offers) -> Preference {
+    match source {
+        Source::Apple => offers.apple = true,
+        Source::Pack(_) => offers.pack_here = true,
+        Source::Whisper(_) => offers.whisper_here = true,
+    }
+    let own = match source {
+        Source::Apple => Preference::Apple,
+        Source::Pack(_) => Preference::Packs,
+        Source::Whisper(_) => Preference::Whisper,
+    };
+    [now, Preference::Automatic]
+        .into_iter()
+        .find(|preference| choose(*preference, offers) == source.engine())
+        .unwrap_or(own)
+}
+
 /// The engine that reads `locale` along on this computer.
 pub fn engine(locale: &str) -> Engine {
     forced().unwrap_or_else(|| {
@@ -1422,22 +1519,20 @@ fn model_status(locale: &str) -> Result<bool, String> {
     }
 }
 
-/// Downloads the speech model, reporting progress into `job`. The caller
+/// Downloads `source` for `locale`, reporting progress into `job`. The caller
 /// restarts the read-along once the phase leaves `Downloading`.
-pub fn install_model(locale: &'static str, job: SharedJob) {
+pub fn install(source: Source, locale: &'static str, job: SharedJob) {
     set_phase(&job, Phase::Downloading(0.));
     std::thread::spawn(move || {
         let downloading = |progress| set_phase(&job, Phase::Downloading(progress));
-        let result = match engine(locale) {
-            Engine::Pack => crate::packs::pack_for(locale)
-                .ok_or_else(|| UNSUPPORTED.to_string())
-                .and_then(|pack| {
-                    crate::packs::download(pack, downloading).map_err(|error| error.to_string())
-                }),
-            Engine::Whisper => {
+        let result = match source {
+            Source::Pack(pack) => {
+                crate::packs::download(pack, downloading).map_err(|error| error.to_string())
+            }
+            Source::Whisper(_) => {
                 crate::whisper::download(downloading).map_err(|error| error.to_string())
             }
-            Engine::Apple => run(&["install", locale], &|| false, |value| {
+            Source::Apple => run(&["install", locale], &|| false, |value| {
                 if let Some(progress) = value["progress"].as_f64() {
                     downloading(progress as f32);
                 }
@@ -1640,6 +1735,75 @@ mod tests {
             Engine::Apple
         );
         assert_eq!(auto(Offers::default()), Engine::Whisper);
+    }
+
+    #[test]
+    fn the_recommended_source_is_offered_first() {
+        let pack = speech::packs_for("hi").next();
+        let engines = |offers, pack| -> Vec<Engine> {
+            let sources = offered(offers, pack);
+            sources.into_iter().map(Source::engine).collect()
+        };
+        let hindi = Offers {
+            pack: true,
+            ..Offers::default()
+        };
+        assert_eq!(engines(hindi, pack), [Engine::Pack]);
+        let hindi_on_a_mac = Offers {
+            apple: true,
+            ..hindi
+        };
+        assert_eq!(engines(hindi_on_a_mac, pack), [Engine::Pack, Engine::Apple]);
+        let english_on_a_mac = Offers {
+            apple_leads: true,
+            whisper: true,
+            ..hindi_on_a_mac
+        };
+        assert_eq!(
+            engines(english_on_a_mac, pack),
+            [
+                Engine::Apple,
+                Engine::Pack,
+                Engine::Whisper,
+                Engine::Whisper
+            ]
+        );
+        // Nepali has only Apple's, and Catalan only Whisper.
+        let nepali = Offers {
+            apple: true,
+            ..Offers::default()
+        };
+        assert_eq!(engines(nepali, None), [Engine::Apple]);
+    }
+
+    #[test]
+    fn what_the_listener_adds_is_what_reads() {
+        let pack = Source::Pack(speech::packs_for("en").next().unwrap());
+        let whisper = Source::Whisper(crate::whisper::Model::Small);
+        let english = Offers {
+            pack: true,
+            whisper: true,
+            apple_leads: true,
+            ..Offers::default()
+        };
+        // Automatic goes with whatever is here, so it can stay.
+        let settled = |now, source| settle(now, source, english);
+        assert_eq!(settled(Preference::Automatic, pack), Preference::Automatic);
+        assert_eq!(
+            settled(Preference::Automatic, whisper),
+            Preference::Automatic
+        );
+        // A pack instead of the Whisper picked before.
+        assert_eq!(settled(Preference::Whisper, pack), Preference::Automatic);
+        // On a Mac, Automatic would go on with Apple's.
+        let on_a_mac = Offers {
+            apple: true,
+            ..english
+        };
+        for source in [pack, whisper, Source::Apple] {
+            let preference = settle(Preference::Automatic, source, on_a_mac);
+            assert!(choose(preference, on_a_mac) == source.engine());
+        }
     }
 
     #[test]

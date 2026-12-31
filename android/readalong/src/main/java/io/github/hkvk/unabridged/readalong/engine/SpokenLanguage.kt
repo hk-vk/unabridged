@@ -98,6 +98,9 @@ enum class SpokenLanguage(val code: String, vararg val others: String) {
             Turkish, Ukrainian,
         )
 
+        /** How many Whisper reads. */
+        val readByWhisper: Int get() = whisper.size
+
         /** The language called [name], such as "German", "mandarin_chinese" or "de-AT". Malayalam isn't Malay. */
         fun named(name: String): SpokenLanguage? {
             val wanted = name.trim().lowercase().replace('_', '-')

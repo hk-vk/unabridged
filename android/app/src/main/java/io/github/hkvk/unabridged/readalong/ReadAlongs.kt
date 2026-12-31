@@ -18,6 +18,7 @@ import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.audibleProblem
 import io.github.hkvk.unabridged.playback.audioExtractors
+import io.github.hkvk.unabridged.readalong.engine.Choice
 import io.github.hkvk.unabridged.readalong.engine.Following
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.Narration
@@ -26,6 +27,8 @@ import io.github.hkvk.unabridged.readalong.engine.Rest
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedText
+import io.github.hkvk.unabridged.readalong.engine.choose
+import io.github.hkvk.unabridged.readalong.engine.offered
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -55,8 +58,8 @@ sealed interface ReadAlongState {
     /** Audible can't send this book as it plays, so it has to be on the phone. [download] says how far that is. */
     data class NeedsBook(val download: Download?) : ReadAlongState
 
-    /** [model] is what to download for the [language]. */
-    data class NeedsSpeech(val language: SpokenLanguage, val model: SpeechModel, val state: ModelState) : ReadAlongState
+    /** [options] are what the listener can download for the [language], the recommended one first. */
+    data class NeedsSpeech(val language: SpokenLanguage, val options: List<Choice>) : ReadAlongState
 
     /** Read along can't write this [language] down well enough to follow. */
     data class NotInLanguage(val language: String) : ReadAlongState
@@ -160,8 +163,9 @@ class ReadAlongs(
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
-    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.choice(language).flatMapLatest { (model, state) ->
-        if (state == ModelState.Ready) read(wanted, language, model) else readSaved(wanted, language, ReadAlongState.NeedsSpeech(language, model, state))
+    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.choices(language).flatMapLatest { choices ->
+        val (model, state) = choose(choices)
+        if (state == ModelState.Ready) read(wanted, language, model) else readSaved(wanted, language, ReadAlongState.NeedsSpeech(language, offered(choices)))
     }
 
     /** Shows what was written before where the voice is, and [otherwise] everywhere else. */

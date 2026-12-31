@@ -1,20 +1,33 @@
 package io.github.hkvk.unabridged.ui.readalong
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.audible.Download
 import io.github.hkvk.unabridged.readalong.ReadAlongState
@@ -22,6 +35,8 @@ import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
+import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
+import io.github.hkvk.unabridged.readalong.engine.choose
 import io.github.hkvk.unabridged.readalong.engine.mayLackMemory
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.theme.DarkPage
@@ -32,6 +47,7 @@ import io.github.hkvk.unabridged.ui.kit.QuietButton
 import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.forButtons
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.loading.Skeleton
 import io.github.hkvk.unabridged.ui.loading.TextBlock
 
@@ -90,26 +106,70 @@ private fun NeedsBook(download: Download?, colors: BookColors, onDownload: () ->
 
 @Composable
 private fun NeedsSpeech(needs: ReadAlongState.NeedsSpeech, does: OfferActions, colors: BookColors) {
-    val model = needs.model
-    when (val state = needs.state) {
-        is ModelState.Downloading -> {
-            Line("Adding ${needs.language} speech", colors)
-            Progress(state.fraction, colors)
-        }
-        is ModelState.Missing -> {
-            Line(problemInWords(state.problem) ?: "Your phone writes the words down as you listen. Nothing leaves it.", colors)
-            val context = LocalContext.current
-            if (remember { mayLackMemory(context) }) {
-                Text("Your phone has little memory, so the words may pause or fall behind.", Type.body, color = colors.onField)
+    val coming = needs.options.firstNotNullOfOrNull { it.state as? ModelState.Downloading }
+    if (coming != null) {
+        Line("Adding ${needs.language} speech", colors)
+        Progress(coming.fraction, colors)
+        return
+    }
+    var picked by remember(needs.language) { mutableStateOf<SpeechModel?>(null) }
+    // Until the listener picks one, what they started before, or else the recommended one.
+    val choice = needs.options.find { it.model == picked } ?: choose(needs.options)
+    val (model, state) = choice
+    if (state !is ModelState.Missing) return
+    Line(problemInWords(state.problem) ?: "Your phone writes the words down as you listen. Nothing leaves it.", colors)
+    val context = LocalContext.current
+    if (remember { mayLackMemory(context) }) {
+        Text("Your phone has little memory, so the words may pause or fall behind.", Type.body, color = colors.onField)
+    }
+    if (needs.options.size > 1) {
+        Column(Modifier.selectableGroup(), Arrangement.spacedBy(8.dp)) {
+            needs.options.forEachIndexed { index, option ->
+                SpeechOption(option.model, needs.language, recommended = index == 0, chosen = option == choice, colors) { picked = option.model }
             }
-            val left = ((1 - state.fraction) * model.megabytes).toInt()
-            val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
-            SolidButton(add, colors = colors.forButtons()) { does.addSpeech(model) }
-            val also = model.languages - needs.language
-            if (also.isNotEmpty()) Text("Also reads ${also.joinToString()}.", Type.body, color = colors.onField)
-            QuietButton("This book isn’t in ${needs.language}", colors = colors.forButtons(), onClick = does.chooseLanguage)
         }
-        ModelState.Ready -> Unit
+    }
+    val left = ((1 - state.fraction) * model.megabytes).toInt()
+    val add = if (state.fraction > 0) "Go on, $left MB left" else "Add ${needs.language} speech, ${model.megabytes} MB"
+    SolidButton(add, colors = colors.forButtons()) { does.addSpeech(model) }
+    if (needs.options.size == 1) alsoReads(model, needs.language)?.let { Text(it, Type.body, color = colors.onField) }
+    QuietButton("This book isn’t in ${needs.language}", colors = colors.forButtons(), onClick = does.chooseLanguage)
+}
+
+/** One of a few speech models to pick from. The chosen one is filled in. */
+@Composable
+private fun SpeechOption(model: SpeechModel, language: SpokenLanguage, recommended: Boolean, chosen: Boolean, colors: BookColors, onPick: () -> Unit) = Column(
+    Modifier.fillMaxWidth().pressable(role = Role.RadioButton, pressedScale = 0.98f, onClick = onPick).semantics { selected = chosen }
+        .background(if (chosen) colors.light else colors.fill, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 11.dp),
+) {
+    val ink = if (chosen) colors.onLight else colors.onField
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Text("${titleOf(model)}, ${model.megabytes} MB", Type.button, Modifier.weight(1f), ink)
+        if (recommended) Text("Recommended", Type.tab, Modifier.border(1.dp, ink.copy(alpha = 0.5f), CircleShape).padding(horizontal = 9.dp, vertical = 3.dp), ink)
+    }
+    Text(noteOn(model, language), Type.small, color = ink.copy(alpha = 0.8f))
+}
+
+private fun titleOf(model: SpeechModel) = when {
+    model.isPack -> "Language pack"
+    model == SpeechModel.English -> "Parakeet"
+    else -> "Whisper"
+}
+
+/** What sets [model] apart from the others that read [language]. */
+internal fun noteOn(model: SpeechModel, language: SpokenLanguage): String = when {
+    model.isPack -> listOfNotNull("Smallest, and needs the least memory. Lights each word.", alsoReads(model, language)).joinToString(" ")
+    model == SpeechModel.English -> "Made for English. Lights each word."
+    else -> "Lights whole lines, not words. Also reads ${SpokenLanguage.readByWhisper - 1} more languages."
+}
+
+/** "Also reads Tamil, Telugu and Kannada.", or null when [model] is for [language] alone. */
+internal fun alsoReads(model: SpeechModel, language: SpokenLanguage): String? {
+    val others = (model.languages - language).map { it.name }
+    return when (others.size) {
+        0 -> null
+        1 -> "Also reads ${others.single()}."
+        else -> "Also reads ${others.dropLast(1).joinToString()} and ${others.last()}."
     }
 }
 

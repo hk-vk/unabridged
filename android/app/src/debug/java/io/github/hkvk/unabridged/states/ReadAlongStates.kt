@@ -25,13 +25,14 @@ import io.github.hkvk.unabridged.readalong.LineStyle
 import io.github.hkvk.unabridged.readalong.LinesAhead
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.ReadingLook
+import io.github.hkvk.unabridged.readalong.engine.Choice
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
-import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.readalong.engine.TimedWord
+import io.github.hkvk.unabridged.readalong.engine.offered
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.readalong.Lines
 import io.github.hkvk.unabridged.ui.readalong.Offer
@@ -44,6 +45,10 @@ import io.github.hkvk.unabridged.ui.sheet.forSheet
 
 private val colors = BookColors.from(Color(0xFF7A3B2E))
 private val nothing = ReadAlongState.Reading(TimedText.Empty, null)
+
+/** With the recommended speech in [state], and none of the rest. */
+private fun needs(language: SpokenLanguage, state: ModelState = ModelState.Missing()) =
+    ReadAlongState.NeedsSpeech(language, offered(language.models.mapIndexed { index, model -> Choice(model, if (index == 0) state else ModelState.Missing()) }))
 
 /** Read along with made-up text and a voice that only the clock hears. The buttons change nothing. */
 val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
@@ -64,10 +69,12 @@ val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
     "read-writing" to { Offered(nothing) },
     "read-press-play" to { Offered(nothing.copy(note = "Press play to see the words")) },
     "read-offline" to { Offered(nothing.copy(note = "You're offline", stuck = true)) },
-    "read-needs-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Missing(0f, null))) },
-    "read-adding-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Downloading(0.4f))) },
-    "read-speech-stopped" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, SpeechModel.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
-    "read-needs-pack" to { SpokenLanguage.Malayalam.let { Offered(ReadAlongState.NeedsSpeech(it, it.models.first(), ModelState.Missing(0f, null))) } },
+    "read-needs-speech" to { Offered(needs(SpokenLanguage.English)) },
+    "read-needs-speech-small-phone" to { Offered(needs(SpokenLanguage.English).let { it.copy(options = it.options.reversed()) }) },
+    "read-needs-pack-or-whisper" to { Offered(needs(SpokenLanguage.Swedish)) },
+    "read-needs-pack" to { Offered(needs(SpokenLanguage.Malayalam)) },
+    "read-adding-speech" to { Offered(needs(SpokenLanguage.English, ModelState.Downloading(0.4f))) },
+    "read-speech-stopped" to { Offered(needs(SpokenLanguage.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
     "read-needs-book" to { Offered(ReadAlongState.NeedsBook(null)) },
     "read-language" to { Offered(ReadAlongState.NotInLanguage("Welsh")) },
 )

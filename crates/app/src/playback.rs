@@ -1851,23 +1851,20 @@ impl Shell {
         }
     }
 
-    /// Downloads the speech model, then transcribes the chapter.
-    /// Downloads `model` for read along where it uses Whisper, remembering
-    /// the choice (and deleting any other model) first.
-    pub(crate) fn download_whisper_model(
-        &mut self,
-        model: crate::whisper::Model,
-        cx: &mut Context<Self>,
-    ) {
-        self.prefs.speech_model = model;
-        self.save_prefs(cx);
-        crate::whisper::select(model);
-        self.download_speech_model(cx);
-    }
-
-    pub(crate) fn download_speech_model(&mut self, cx: &mut Context<Self>) {
+    /// Downloads the `source` the listener picked, then transcribes the
+    /// chapter with it.
+    pub(crate) fn add_speech(&mut self, source: transcript::Source, cx: &mut Context<Self>) {
+        let Some(locale) = self.read_along.as_ref().map(|read| read.locale) else {
+            return;
+        };
+        if let transcript::Source::Whisper(model) = source {
+            self.prefs.speech_model = model;
+            self.save_prefs(cx);
+            crate::whisper::select(model);
+        }
+        self.set_read_along_engine(transcript::preference_for(source, locale), cx);
         if let Some(read) = &mut self.read_along {
-            transcript::install_model(read.locale, read.job.clone());
+            transcript::install(source, locale, read.job.clone());
             read.downloading = true;
         }
         cx.notify();

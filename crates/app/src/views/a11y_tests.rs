@@ -655,6 +655,19 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     press_key(cx, "enter");
     assert!(!shell.read_with(cx, |s, _| s.font_picker_open));
 
+    // Read along with nothing to read the book with: every option can be drawn.
+    for locale in ["en-US", "ml-IN", "ca-ES"] {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let read = shell.read_along.as_mut().unwrap();
+                read.locale = locale;
+                read.job.lock().unwrap().phase = transcript::Phase::NeedsModel;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
     // 3. Settings page: jump to Read along, cycle every Settings tab, search, and open Discord Customize modal.
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| shell.open_read_along_font_settings(cx));

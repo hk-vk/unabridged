@@ -35,32 +35,60 @@ sealed interface ModelState {
 
 enum class ModelProblem { Offline, NoSpace, Damaged }
 
-/** The model a language is to be read with, and whether it is on the phone. */
+/** A model that can read a language, and whether it is on the phone. */
 data class Choice(val model: SpeechModel, val state: ModelState)
 
 /**
  * Picks the model for a language from what [states] says of each that can read it, the first choice first. One that is
  * here wins, so nobody is asked to download something for a book the phone can read. Then one on its way.
  */
-internal fun choose(states: List<Choice>): Choice =
+fun choose(states: List<Choice>): Choice =
     states.find { it.state == ModelState.Ready }
         ?: states.find { it.state is ModelState.Downloading }
-        ?: states.find { (it.state as? ModelState.Missing)?.let { missing -> missing.fraction > 0 || missing.problem != null } == true }
+        ?: states.find { it.isStarted }
         ?: states.first()
 
-/** Downloads the speech models and keeps them. Call it from the main thread. */
-class SpeechModels(private val folder: File, private val scope: CoroutineScope, models: List<SpeechModel> = SpeechModel.all) {
+/**
+ * What to offer the listener out of [states], the recommended one first. Several language packs can read English, which
+ * is no choice worth making, so only the best of them is there, and any whose download has started.
+ */
+fun offered(states: List<Choice>): List<Choice> {
+    val pack = states.find { it.model.isPack }
+    return states.filter { !it.model.isPack || it == pack || it.isStarted }
+}
+
+private val Choice.isStarted: Boolean
+    get() = when (state) {
+        is ModelState.Missing -> state.fraction > 0 || state.problem != null
+        else -> true
+    }
+
+/**
+ * Downloads the speech models and keeps them. Call it from the main thread. On a [smallPhone] language packs come first
+ * for every language, as they need the least memory.
+ */
+class SpeechModels(
+    private val folder: File,
+    private val scope: CoroutineScope,
+    models: List<SpeechModel> = SpeechModel.all,
+    private val smallPhone: Boolean = false,
+) {
     private val states = models.associate { it.id to MutableStateFlow(stateOnDisk(it)) }
     private val downloads = mutableMapOf<String, Job>()
 
     fun state(model: SpeechModel): StateFlow<ModelState> = states.getValue(model.id).asStateFlow()
 
-    /** What to read [language] with. It changes when a model comes or goes. */
-    fun choice(language: SpokenLanguage): Flow<Choice> =
-        combine(language.models.map(::state)) { now -> choose(language.models.zip(now.toList(), ::Choice)) }.distinctUntilChanged()
+    /** All that can read [language], the first choice first. It changes when a model comes or goes. */
+    fun choices(language: SpokenLanguage): Flow<List<Choice>> {
+        val models = inOrder(language)
+        return combine(models.map(::state)) { now -> models.zip(now.toList(), ::Choice) }.distinctUntilChanged()
+    }
 
-    /** The same for right now. */
-    fun chosen(language: SpokenLanguage): SpeechModel = choose(language.models.map { Choice(it, state(it).value) }).model
+    /** What to read [language] with right now. */
+    fun chosen(language: SpokenLanguage): SpeechModel = choose(inOrder(language).map { Choice(it, state(it).value) }).model
+
+    internal fun inOrder(language: SpokenLanguage): List<SpeechModel> =
+        if (smallPhone) language.models.sortedBy { !it.isPack } else language.models
 
     /** Goes on where an earlier download stopped. */
     fun download(model: SpeechModel) {

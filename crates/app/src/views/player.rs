@@ -1096,6 +1096,78 @@ pub(crate) enum ReadAlongPlace {
     MiniPlayer,
 }
 
+/// One of the speech downloads read along offers: what it is, what sets it
+/// apart, and whether it's the one to take.
+fn speech_option(
+    title: &'static str,
+    note: String,
+    recommended: bool,
+    palette: &ui::theme::BookPalette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let label = if recommended {
+        format!("Add {title}, recommended. {note}")
+    } else {
+        format!("Add {title}. {note}")
+    };
+    div()
+        .id(gpui_kit::SharedString::from(format!("add-speech-{title}")))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(px(ui::metrics::radius::ROW))
+        .border_1()
+        .border_color(if recommended {
+            palette.on_field
+        } else {
+            palette.on_field_track
+        })
+        .text_color(palette.on_field)
+        .accessible_control(gpui_kit::Role::Button, label, palette.on_field, None, None)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.86))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .type_style(ui::text::CALLOUT)
+                        .child(title)
+                        .when(recommended, |row| {
+                            row.child(
+                                div()
+                                    .px(px(7.))
+                                    .rounded_full()
+                                    .bg(palette.on_field_track)
+                                    .type_style(ui::text::CAPTION)
+                                    .child("Recommended"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .type_style(ui::text::CAPTION)
+                        .text_color(palette.on_field_muted)
+                        .child(note),
+                ),
+        )
+        .child(
+            ui::icon(Icon::Download)
+                .flex_none()
+                .size(px(ui::metrics::icon::SMALL))
+                .text_color(palette.on_field),
+        )
+}
+
 /// The read-along transcript: the spoken line bright, the rest soft,
 /// following playback. Click a line to jump there.
 ///
@@ -1205,147 +1277,28 @@ pub(crate) fn read_along_list(
             return transcript_placeholder("Getting ready", palette, mini, reduce_motion);
         }
         transcript::Phase::NeedsModel => {
-            let language = transcript::speech_name(read.locale);
-            let engine = transcript::engine(read.locale);
-            let whisper = engine == transcript::Engine::Whisper;
-            // A pack of its own language, where that's what read along needs.
-            let pack =
-                crate::packs::pack_for(read.locale).filter(|_| engine == transcript::Engine::Pack);
-            let chip = |id: &'static str, label: String| {
-                Chip::new(id)
-                    .label(label)
-                    .icon(Icon::Download, palette.on_field)
-                    .height(ui::metrics::size::POPUP)
-                    .style(ChipStyle::Outline {
-                        outline: palette.on_field_track,
-                        content: palette.on_field,
-                    })
-            };
-            // The other engine, for a listener who'd rather not download
-            // this one: Whisper, or back to Apple's where it knows the
-            // language and Whisper was picked on purpose.
-            let switch = |id: &'static str, label: &'static str, to: transcript::Preference| {
+            let sources = transcript::sources(read.locale);
+            // Recommending the only one there is would say nothing.
+            let several = sources.len() > 1;
+            let options = sources.into_iter().enumerate().map(|(index, source)| {
                 let entity = entity.clone();
-                Chip::new(id)
-                    .label(label)
-                    .icon(Icon::Refresh, palette.on_field)
-                    .height(ui::metrics::size::POPUP)
-                    .style(ChipStyle::Outline {
-                        outline: palette.on_field_track,
-                        content: palette.on_field,
-                    })
-                    .on_click(move |_, _, cx| {
-                        let _ = entity.update(cx, |this, cx| this.switch_read_along_engine(to, cx));
-                    })
-            };
-            // Where read along uses Whisper, the listener picks the model as
-            // they download it: the recommended option appears first.
-            let actions = if whisper {
-                crate::whisper::Model::choices()
-                    .into_iter()
-                    .map(|model| {
-                        let entity = entity.clone();
-                        chip(
-                            match model {
-                                crate::whisper::Model::Turbo => "download-whisper-turbo",
-                                crate::whisper::Model::Small => "download-whisper-small",
-                            },
-                            model.choice_label(),
-                        )
-                        .on_click(move |_, _, cx| {
-                            let _ = entity
-                                .update(cx, |this, cx| this.download_whisper_model(model, cx));
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            } else {
-                let entity = entity.clone();
-                let label = match pack {
-                    Some(pack) => format!(
-                        "Add {} speech ({} MB)",
-                        transcript::language_of(read.locale),
-                        pack.megabytes()
-                    ),
-                    None => format!("Add {language} speech"),
-                };
-                vec![
-                    chip("download-speech-model", label).on_click(move |_, _, cx| {
-                        let _ = entity.update(cx, |this, cx| this.download_speech_model(cx));
-                    }),
-                ]
-            };
-            let to_whisper = || {
-                switch(
-                    "read-along-use-whisper",
-                    "Use Whisper instead",
-                    transcript::Preference::Whisper,
+                let note = source.note(read.locale, !several);
+                speech_option(source.title(), note, several && index == 0, palette).on_click(
+                    move |_, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.add_speech(source, cx));
+                    },
                 )
-            };
-            let to_apple = || {
-                switch(
-                    "read-along-use-apple",
-                    "Use built-in speech instead",
-                    transcript::Preference::Apple,
-                )
-            };
-            let apple = transcript::apple_available()
-                && transcript::apple_known(read.locale) != Some(false);
-            let other = match engine {
-                transcript::Engine::Pack if apple => Some(to_apple()),
-                transcript::Engine::Pack => crate::whisper::language(read.locale)
-                    .is_ok()
-                    .then(to_whisper),
-                transcript::Engine::Apple => Some(to_whisper()),
-                transcript::Engine::Whisper
-                    if transcript::preference() == transcript::Preference::Whisper && apple =>
-                {
-                    Some(to_apple())
-                }
-                transcript::Engine::Whisper => crate::packs::pack_for(read.locale).map(|_| {
-                    switch(
-                        "read-along-use-pack",
-                        "Use a language pack instead",
-                        transcript::Preference::Packs,
-                    )
-                }),
-            };
+            });
             return div()
                 .flex()
                 .flex_col()
                 .gap(px(14.))
-                .child(
-                    div()
-                        .type_style(ui::text::BODY)
-                        .text_color(palette.on_field_muted)
-                        .child(if whisper {
-                            "Read along transcribes on this computer with an open speech model, a one-time download. Fast runs smoothly on most computers; Most accurate is better with accents and names on faster machines. Nothing leaves your computer.".to_string()
-                        } else if let Some(pack) = pack {
-                            let name = transcript::language_of(read.locale);
-                            let reads = if pack.names().len() > 1 {
-                                format!(
-                                    " This one reads {}.",
-                                    crate::packs::title(pack, Some(name))
-                                )
-                            } else {
-                                String::new()
-                            };
-                            format!(
-                                "Read along writes the words down on this computer as you listen, with a small one-time download for the language.{reads} Nothing leaves your computer."
-                            )
-                        } else {
-                            format!(
-                                "Read along uses your Mac’s built-in speech recognition. macOS needs to add {language} speech first. It’s a one-time download that macOS keeps. Nothing leaves your Mac."
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(8.))
-                        .children(actions)
-                        .children(other),
-                )
+                .max_w(px(440.))
+                .child(message(&format!(
+                    "Read along writes the words down on this computer as you listen. Add {} speech once to start. Nothing leaves your computer.",
+                    transcript::language_of(read.locale)
+                )))
+                .child(div().flex().flex_col().gap(px(8.)).children(options))
                 .into_any_element();
         }
         transcript::Phase::Downloading(progress) => {
@@ -1358,21 +1311,11 @@ pub(crate) fn read_along_list(
                     div()
                         .type_style(ui::text::CAPTION.tabular())
                         .text_color(palette.on_field_muted)
-                        .child(match transcript::engine(read.locale) {
-                            transcript::Engine::Whisper => {
-                                format!("Downloading speech model… {:.0}%", progress * 100.)
-                            }
-                            engine => format!(
-                                "Adding {} speech… {:.0}%",
-                                match engine {
-                                    transcript::Engine::Pack => {
-                                        transcript::language_of(read.locale)
-                                    }
-                                    _ => transcript::speech_name(read.locale),
-                                },
-                                progress * 100.
-                            ),
-                        }),
+                        .child(format!(
+                            "Adding {} speech… {:.0}%",
+                            transcript::language_of(read.locale),
+                            progress * 100.
+                        )),
                 )
                 .child(
                     SegmentedProgress::new(0., *progress, 0.)
