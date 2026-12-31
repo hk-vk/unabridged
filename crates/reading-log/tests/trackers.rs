@@ -634,8 +634,22 @@ async fn literal_hears_of_a_book_too() {
     let told: Vec<_> = told.iter().map(|query| query.as_str().unwrap()).collect();
     assert_eq!(told.len(), 3);
     assert!(told[0].contains(r#"bookId: "b1", readingStatus: IS_READING"#));
-    assert!(told[1].contains("progress: 10, capacity: 100, unit: percent"));
+    assert!(told[1].contains("progress: 10, capacity: 100, unit: Percent"));
     assert!(told[2].contains("readingStatus: FINISHED"));
+}
+
+#[tokio::test]
+async fn literal_says_only_in_words_that_a_sign_in_ended() {
+    let world = World::new(literal()).await;
+    let with = SignIn::Literal {
+        email: "ada@example.com".into(),
+        password: r#"it's "right""#.into(),
+    };
+    world.log.sign_in(with, world.now()).await.unwrap();
+    let ended = json!({ "errors": [{ "message": "Unauthenticated user" }], "data": null });
+    world.site().trouble = vec![ok(ended)];
+    world.listen(HOUR).await;
+    assert!(world.needs_sign_in());
 }
 
 fn neodb() -> Answers {

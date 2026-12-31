@@ -150,9 +150,10 @@ impl Literal {
         }
         let percent = want.percent();
         if want.progress && percent > 0 {
+            // Its docs write "percent", but its server only knows "Percent".
             let query = format!(
                 "mutation {{ updateReadingProgress(bookId: {}, progress: {percent}, \
-                 capacity: 100, unit: percent) {{ id }} }}",
+                 capacity: 100, unit: Percent) {{ id }} }}",
                 text(id)
             );
             self.ask(token, &query).await?;

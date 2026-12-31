@@ -92,6 +92,10 @@ pub(crate) async fn accepted(response: Response) -> Result<Response, LogError> {
 fn refusal(error: &Value) -> LogError {
     let message = error["message"].as_str().unwrap_or("no reason").to_owned();
     let code = error["extensions"]["code"].as_str().unwrap_or_default();
+    // Literal says it only in words.
+    if message.to_ascii_lowercase().starts_with("unauthenticated") {
+        return LogError::SignedOut(message);
+    }
     match code.to_ascii_lowercase().as_str() {
         "unauthenticated" | "invalid-jwt" | "access-denied" => LogError::SignedOut(message),
         "unexpected" | "timeout" | "internal_server_error" => LogError::Busy(BUSY_SECONDS),
