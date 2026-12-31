@@ -30,19 +30,28 @@ jobs:
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          cat > lay.py <<'S'
+          import sys,re,xml.etree.ElementTree as E
+          print("LAYOUT ==", sys.argv[2])
+          for n in E.parse(sys.argv[1]).iter("node"):
+              a=n.attrib
+              if a["text"] or a["content-desc"] or a["selected"]=="true":
+                  print("LAYOUT", a["bounds"], "sel" if a["selected"]=="true" else "-", "click" if a["clickable"]=="true" else "-", repr(a["text"] or a["content-desc"]))
+          S
           cat > shots.sh <<'S'
-          set -x
+          adb shell wm size; adb shell wm density
           mkdir -p shots
           adb install -r "$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)"
           P=$(adb shell pm list packages | tr -d '\r' | sed 's/package://' | grep unabridged | head -1)
-          shot() { n=$1; shift; adb shell am start -S -W -n $P/io.github.hkvk.unabridged.states.StatesActivity "$@"; sleep 5; adb exec-out screencap -p > shots/$n.png; }
+          dump() { adb shell uiautomator dump /sdcard/u.xml >/dev/null; adb pull /sdcard/u.xml shots/$1.xml >/dev/null; python3 lay.py shots/$1.xml $1; }
+          shot() { n=$1; shift; adb shell am start -S -W -n $P/io.github.hkvk.unabridged.states.StatesActivity "$@"; sleep 5; adb exec-out screencap -p > shots/$n.png; dump $n; }
           for s in read-needs-speech read-needs-speech-small-phone read-needs-pack-or-whisper read-needs-pack read-speech-stopped read-adding-speech; do shot $s --es state $s; done
           shot small --es state read-needs-speech --ez small true
           shot bigtext --es state read-needs-speech --ef text 1.6
           adb shell am start -S -W -n $P/io.github.hkvk.unabridged.states.StatesActivity --es state read-needs-speech; sleep 4
-          adb shell uiautomator dump /sdcard/u.xml; adb pull /sdcard/u.xml shots/u.xml
-          B=$(grep -o 'text="Language pack[^>]*bounds="[^"]*"' shots/u.xml | grep -o '\[[0-9]*,[0-9]*\]' | head -1 | tr -d '[]')
-          adb shell input tap $((${B%,*}+40)) $((${B#*,}+20)); sleep 2; adb exec-out screencap -p > shots/picked.png
+          dump before
+          B=$(grep -o 'text="Language pack[^>]*bounds="[^"]*"' shots/before.xml | grep -o '\[[0-9]*,[0-9]*\]' | head -1 | tr -d '[]')
+          adb shell input tap $((${B%,*}+40)) $((${B#*,}+20)); sleep 2; adb exec-out screencap -p > shots/picked.png; dump picked
           adb logcat -d | grep -iE "AndroidRuntime|FATAL" | tail -30 > shots/log.txt || true
           S
       - uses: reactivecircus/android-emulator-runner@v2
