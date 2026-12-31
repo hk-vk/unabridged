@@ -39,6 +39,7 @@ jobs:
                   print("LAYOUT", a["bounds"], "sel" if a["selected"]=="true" else "-", "click" if a["clickable"]=="true" else "-", repr(a["text"] or a["content-desc"]))
           S
           cat > shots.sh <<'S'
+          sleep 30; adb shell settings put global hide_error_dialogs 1; adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS; adb shell am force-stop com.google.android.apps.nexuslauncher
           adb shell wm size; adb shell wm density
           mkdir -p shots
           adb install -r "$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)"
