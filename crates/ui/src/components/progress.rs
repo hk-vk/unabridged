@@ -7,12 +7,13 @@ use gpui_kit::{
     AccessibleAction, App, Bounds, BoxShadow, ElementId, Hsla, InteractiveElement, IntoElement,
     MouseButton, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement, Pixels, RenderOnce,
     Role, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    prelude::FluentBuilder as _, px, relative,
+    prelude::FluentBuilder as _, relative,
 };
 
 use super::focus::{SLIDER_CONTEXT, apply_focus_ring, field_focus_ring, window_focus_ring};
 use crate::color::{hex, with_alpha};
 use crate::metrics::size;
+use crate::px;
 use crate::theme::{ActiveTheme, BookPalette};
 use crate::tokens::mono;
 

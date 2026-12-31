@@ -20,7 +20,7 @@ impl Shell {
         {
             return view;
         }
-        let compact = f32::from(window.viewport_size().width) < 1000.;
+        let compact = ui::scale::design(window.viewport_size().width) < 1000.;
         let cover_size = if compact { 190. } else { 320. };
         let content_gap = if compact { 24. } else { 64. };
         let gutter = if compact { 24. } else { 56. };
@@ -1664,7 +1664,7 @@ pub(crate) fn read_along_list(
     let ahead_style = settings.read_along_ahead;
     // Room above (Bottom) or below (Top) the lines, so the spoken line holds
     // its place at the start and the end of a chapter too.
-    let view_height = f32::from(viewport.size.height);
+    let view_height = ui::scale::design(viewport.size.height);
     let (pad_top, pad_bottom) = if mini { (40., 240.) } else { (0., 120.) };
     let pad_top = match anchor {
         ui::theme::ReadAlongAnchor::Bottom => f32::max(pad_top, view_height * 0.7),

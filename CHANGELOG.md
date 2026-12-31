@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Zoom the whole app.** Ctrl and + or − (⌘ on a Mac) make everything larger or smaller, from 70% to 150%, and Ctrl+0 goes back. Your size is remembered. On Now Playing the same keys still change read along’s text, and on a PDF its pages.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.
