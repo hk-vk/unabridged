@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Your sign-in is kept in the keyring on Linux.** With GNOME Keyring, KWallet or another Secret Service running, Unabridged keeps your Audible sign-in there instead of in a plain file, and moves an existing one over. Without a keyring nothing changes.
+
 ## 0.6.3
 
 - **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.

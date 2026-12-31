@@ -31,6 +31,11 @@ zeroize = { version = "1", features = ["serde"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Secret Service credential storage. Same feature set as gpui-kit's oo7 so the
+# two unify instead of turning on both of oo7's executors.
+oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"

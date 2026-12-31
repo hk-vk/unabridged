@@ -5,7 +5,7 @@ The backend library for Better Audible. It is pure Rust and async (tokio + reqwe
 | Module | What it does |
 | --- | --- |
 | `auth` | OAuth 2 sign-in URL with PKCE, reading the redirect, device registration, token refresh, deregistration |
-| `credentials` | `Credentials`, `Secret` (redacted, zeroed on drop), the `CredentialStore` trait, `KeychainStore` (macOS) and `MemoryStore` (tests) |
+| `credentials` | `Credentials`, `Secret` (redacted, zeroed on drop), the `CredentialStore` trait, `SecretServiceStore` (Linux keyring), `FileStore`, `KeychainStore` (macOS) and `MemoryStore` (tests) |
 | `signing` | ADP request signing (`SHA256withRSA`) |
 | `http` | The signed client, with retries (backoff plus `Retry-After`) and mapping of HTTP statuses to typed errors |
 | `api::{library, catalog, content, position}` | Endpoint wrappers |
@@ -126,7 +126,7 @@ The main source is mkb79's Python `audible` 0.13.1 (`auth.py`, `login.py`, `regi
 
 ## What is tested, and what is only taken from the references
 
-All tests run offline. They use wiremock and temp dirs, and none of them touch the network. The Keychain round-trip test is `#[ignore]`d because it writes to the real login keychain. It passed when run manually.
+All tests run offline. They use wiremock and temp dirs, and none of them touch the network. The Keychain round-trip test and the Linux Secret Service round-trip test are `#[ignore]`d because they write to the real keychain. Both passed when run manually.
 
 **Checked against independent implementations:**
 * **Signing:** known-answer tests against `openssl dgst -sha256 -sign`. A wiremock test also checks the signature against what actually went over the wire, including query encoding.

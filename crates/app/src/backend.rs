@@ -123,16 +123,31 @@ fn session() -> &'static Arc<SessionStore> {
             file: audible::credentials::FileStore::new(credentials_directory()),
             keychain: audible::credentials::KeychainStore::new(),
         });
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let inner: Arc<dyn CredentialStore> =
             Arc::new(audible::credentials::FileStore::new(credentials_directory()));
+        #[cfg(target_os = "linux")]
+        let inner: Arc<dyn CredentialStore> = {
+            let file: Arc<dyn CredentialStore> =
+                Arc::new(audible::credentials::FileStore::new(credentials_directory()));
+            // The keyring is the listener's own whatever folder is used: a test
+            // keeps to its scratch folder, or it would use the real sign-in.
+            if !cfg!(test) && audible::credentials::SecretServiceStore::available() {
+                Arc::new(MovedToKeyring {
+                    file,
+                    keyring: Arc::new(audible::credentials::SecretServiceStore::new()),
+                })
+            } else {
+                file
+            }
+        };
         Arc::new(SessionStore::new(inner))
     })
 }
 
-/// Where the sign-in is kept: private files, not the Keychain. The app is
-/// signed with a self-signed identity, which macOS does not trust, so the
-/// Keychain asked for access again after every rebuild and update.
+/// Where private-file sign-ins are kept: on macOS because the Keychain does
+/// not trust the app's self-signed identity and asks after every rebuild or
+/// update, and on Linux only as a fallback when no Secret Service runs.
 fn credentials_directory() -> std::path::PathBuf {
     crate::paths::support()
         .expect("Application data directory not found")
@@ -179,6 +194,45 @@ impl CredentialStore for MovedFromKeychain {
             return Ok(());
         }
         self.keychain.delete(profile)
+    }
+}
+
+/// The keyring store, which moves a sign-in saved as a plaintext file into
+/// the desktop keyring the first time it is read and removes the file.
+#[cfg(target_os = "linux")]
+struct MovedToKeyring {
+    file: Arc<dyn CredentialStore>,
+    keyring: Arc<dyn CredentialStore>,
+}
+
+#[cfg(target_os = "linux")]
+impl CredentialStore for MovedToKeyring {
+    fn load(&self, profile: &str) -> audible::Result<Option<audible::credentials::Credentials>> {
+        if let Some(credentials) = self.keyring.load(profile)? {
+            // A file left behind by an interrupted move is stale now.
+            let _ = self.file.delete(profile);
+            return Ok(Some(credentials));
+        }
+        let Some(credentials) = self.file.load(profile)? else {
+            return Ok(None);
+        };
+        self.keyring.save(profile, &credentials)?;
+        self.file.delete(profile)?;
+        Ok(Some(credentials))
+    }
+
+    fn save(
+        &self,
+        profile: &str,
+        credentials: &audible::credentials::Credentials,
+    ) -> audible::Result<()> {
+        self.keyring.save(profile, credentials)?;
+        self.file.delete(profile)
+    }
+
+    fn delete(&self, profile: &str) -> audible::Result<()> {
+        self.keyring.delete(profile)?;
+        self.file.delete(profile)
     }
 }
 
@@ -3602,5 +3656,72 @@ mod tests {
         let old = register_save(&asin);
         let _new = register_save(&asin);
         assert!(save_position(&"a".repeat(64), &asin, 1200, old).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plaintext_sign_in_moves_to_the_keyring_and_the_file_is_removed() {
+        let credentials = |token: &str| -> audible::credentials::Credentials {
+            serde_json::from_value(serde_json::json!({
+                "marketplace": "united_states",
+                "device_serial": "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f",
+                "device_type": "test", "customer_id": "test", "adp_token": token,
+                "device_private_key": "test", "access_token": token,
+                "access_token_expires": "2030-01-01T00:00:00Z", "refresh_token": "test"
+            }))
+            .unwrap()
+        };
+        let file = Arc::new(audible::credentials::MemoryStore::new());
+        let keyring = Arc::new(audible::credentials::MemoryStore::new());
+        let store = MovedToKeyring {
+            file: file.clone(),
+            keyring: keyring.clone(),
+        };
+        let old = credentials("old");
+        file.save("default", &old).unwrap();
+        assert_eq!(store.load("default").unwrap(), Some(old.clone()));
+        assert!(file.load("default").unwrap().is_none());
+        assert_eq!(keyring.load("default").unwrap(), Some(old));
+
+        let new = credentials("new");
+        store.save("default", &new).unwrap();
+        assert!(file.load("default").unwrap().is_none());
+        assert_eq!(keyring.load("default").unwrap(), Some(new.clone()));
+        assert_eq!(store.load("default").unwrap(), Some(new));
+
+        store.delete("default").unwrap();
+        assert!(keyring.load("default").unwrap().is_none());
+        assert!(file.load("default").unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stale_plaintext_file_does_not_shadow_the_keyring() {
+        let credentials = |token: &str| -> audible::credentials::Credentials {
+            serde_json::from_value(serde_json::json!({
+                "marketplace": "united_states",
+                "device_serial": "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb7cDe0f",
+                "device_type": "test", "customer_id": "test", "adp_token": token,
+                "device_private_key": "test", "access_token": token,
+                "access_token_expires": "2030-01-01T00:00:00Z", "refresh_token": "test"
+            }))
+            .unwrap()
+        };
+        let file = Arc::new(audible::credentials::MemoryStore::new());
+        let keyring = Arc::new(audible::credentials::MemoryStore::new());
+        let store = MovedToKeyring {
+            file: file.clone(),
+            keyring: keyring.clone(),
+        };
+        let current = credentials("keyring");
+        keyring.save("default", &current).unwrap();
+        file.save("default", &credentials("file")).unwrap();
+        assert_eq!(store.load("default").unwrap(), Some(current));
+        assert!(file.load("default").unwrap().is_none());
+    }
+
+    #[test]
+    fn tests_never_see_the_listeners_own_sign_in() {
+        assert!(!has_sign_in());
     }
 }
