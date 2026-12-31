@@ -61,6 +61,29 @@ impl std::ops::Deref for LibraryItem {
     }
 }
 
+impl LibraryItem {
+    /// Whether the listener can still play this title.
+    ///
+    /// A returned title can stay in the library response with `status`
+    /// still `Active` while every `customer_rights` flag is switched off.
+    /// Pre-orders and pending purchases are not playable yet, but stay in
+    /// the library. Unknown rights (not requested) are treated as owned.
+    pub fn is_entitled(&self) -> bool {
+        if self.status.as_deref() == Some("Revoked") {
+            return false;
+        }
+        let awaiting = self.library_status.as_ref().is_some_and(|status| {
+            status.is_preordered == Some(true) || status.is_pending == Some(true)
+        });
+        awaiting
+            || self
+                .customer_rights
+                .as_ref()
+                .and_then(|rights| rights.is_consumable)
+                .unwrap_or(true)
+    }
+}
+
 /// One page of library results.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LibraryPage {
@@ -81,5 +104,61 @@ impl LibraryPage {
             Some(total) => u64::from(self.page) * u64::from(self.page_size) < total,
             None => self.items.len() as u64 >= u64::from(self.page_size),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(fields: serde_json::Value) -> LibraryItem {
+        let mut value = serde_json::json!({ "asin": "B071VQ7JP4" });
+        for (key, field) in fields.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_returned_title_with_rights_withdrawn_is_not_entitled() {
+        let returned = item(serde_json::json!({
+            "status": "Active",
+            "origin_type": "Purchase",
+            "customer_rights": {
+                "is_consumable": false,
+                "is_consumable_offline": false,
+                "is_consumable_indefinitely": false
+            }
+        }));
+        assert!(!returned.is_entitled());
+    }
+
+    #[test]
+    fn owned_unknown_and_awaiting_titles_stay_in_the_library() {
+        let owned = item(serde_json::json!({
+            "status": "Active",
+            "customer_rights": { "is_consumable": true }
+        }));
+        assert!(owned.is_entitled());
+        assert!(item(serde_json::json!({ "status": "Active" })).is_entitled());
+        let preordered = item(serde_json::json!({
+            "status": "Active",
+            "library_status": { "is_preordered": true },
+            "customer_rights": { "is_consumable": false }
+        }));
+        assert!(preordered.is_entitled());
+        let pending = item(serde_json::json!({
+            "status": "Active",
+            "library_status": { "is_pending": true },
+            "customer_rights": { "is_consumable": false }
+        }));
+        assert!(pending.is_entitled());
+        assert!(
+            !item(serde_json::json!({
+                "status": "Revoked",
+                "customer_rights": { "is_consumable": true }
+            }))
+            .is_entitled()
+        );
     }
 }

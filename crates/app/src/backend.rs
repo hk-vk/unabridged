@@ -457,6 +457,12 @@ pub fn add_to_library(asin: &audible::Asin) -> anyhow::Result<AddToLibrary> {
     })
 }
 
+/// Drops titles Audible still lists after the listener has lost the right to
+/// play them, such as a returned book.
+fn retain_entitled(items: &mut Vec<LibraryItem>) {
+    items.retain(LibraryItem::is_entitled);
+}
+
 fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Result<Library> {
     use sha2::{Digest, Sha256};
     let credentials = rt.block_on(client.credentials());
@@ -464,7 +470,8 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
     let cache = account_directory(&account_key)?.join("library.json");
     let marketplace = client.marketplace().display_name().to_string();
     match rt.block_on(client.library(&Default::default())) {
-        Ok(items) => {
+        Ok(mut items) => {
+            retain_entitled(&mut items);
             let mut library = Library {
                 items,
                 episodes: Default::default(),
@@ -546,6 +553,7 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 && let Ok(mut library) = serde_json::from_slice::<Library>(&bytes)
                 && library.account_key == account_key
             {
+                retain_entitled(&mut library.items);
                 library.offline = true;
                 crate::local::merge(&mut library.items);
                 crate::abs::merge(&mut library);
@@ -1381,6 +1389,7 @@ pub fn cached() -> Option<Library> {
     if library.account_key != key {
         return crate::abs::is_connected().then(own_files);
     }
+    retain_entitled(&mut library.items);
     crate::local::merge(&mut library.items);
     crate::abs::merge(&mut library);
     add_kept_episodes(&mut library);
@@ -2834,6 +2843,40 @@ mod tests {
         );
         library.mark_listened(&audible::Asin::new("B000000005").unwrap());
         assert_eq!(order(&library)[0], "B000000005");
+    }
+
+    #[test]
+    fn titles_audible_no_longer_grants_are_not_offered_in_the_library() {
+        let item = |asin: &str, rights: Option<serde_json::Value>| -> LibraryItem {
+            let mut value = serde_json::json!({
+                "asin": asin,
+                "status": "Active",
+                "origin_type": "Purchase",
+                "percent_complete": 26.,
+            });
+            if let Some(rights) = rights {
+                value["customer_rights"] = rights;
+            }
+            serde_json::from_value(value).unwrap()
+        };
+        let mut items = vec![
+            item(
+                "B071VQ7JP4",
+                Some(serde_json::json!({
+                    "is_consumable": false,
+                    "is_consumable_offline": false,
+                    "is_consumable_indefinitely": false
+                })),
+            ),
+            item(
+                "B000000002",
+                Some(serde_json::json!({ "is_consumable": true })),
+            ),
+            item("B000000003", None),
+        ];
+        retain_entitled(&mut items);
+        let asins: Vec<_> = items.iter().map(|item| item.asin.as_str()).collect();
+        assert_eq!(asins, ["B000000002", "B000000003"]);
     }
 
     #[test]
