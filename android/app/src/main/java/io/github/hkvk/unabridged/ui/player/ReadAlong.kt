@@ -96,7 +96,10 @@ fun ReadAlong(
                 }
             } else {
                 val does = with(app.readAlong) { OfferActions(::downloadBook, models::download, onLanguage, ::tryAgain) }
-                Offer(state, does, seen, colors, Modifier.padding(start = layout.panelSide.dp, end = layout.panelSide.dp, top = 34.dp))
+                Offer(
+                    state, does, seen, canScroll = motion.stage == READING, colors,
+                    Modifier.padding(start = layout.panelSide.dp, end = layout.panelSide.dp, top = 34.dp, bottom = 24.dp),
+                )
             }
         }
     }

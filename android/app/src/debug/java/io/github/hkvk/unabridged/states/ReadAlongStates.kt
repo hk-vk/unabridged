@@ -128,7 +128,7 @@ private fun Voiced(look: ReadingLook, timesWords: Boolean = true) = Card {
 
 @Composable
 private fun Offered(state: ReadAlongState) = Card {
-    Offer(state, OfferActions({}, {}, {}, {}), seen = true, colors, Modifier.padding(start = 24.dp, end = 24.dp, top = 34.dp))
+    Offer(state, OfferActions({}, {}, {}, {}), seen = true, canScroll = true, colors, Modifier.padding(start = 24.dp, end = 24.dp, top = 34.dp, bottom = 24.dp))
 }
 
 @Composable

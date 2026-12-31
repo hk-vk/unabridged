@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,10 +62,16 @@ class OfferActions(
     val tryAgain: () -> Unit,
 )
 
-/** What stands in the text's place while there is none, and how to get it. It only moves while it is [seen]. */
+/**
+ * What stands in the text's place while there is none, and how to get it. It only moves while it is [seen]. With large
+ * text or on a small phone it can be longer than the panel, and then scrolls where the listener [canScroll]. Otherwise
+ * it leaves every drag to the player.
+ */
 @Composable
-fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, colors: BookColors, modifier: Modifier = Modifier) =
-    Column(modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
+fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, canScroll: Boolean, colors: BookColors, modifier: Modifier = Modifier) {
+    val scroll = rememberScrollState()
+    val isLonger by remember(scroll) { derivedStateOf { scroll.maxValue > 0 } }
+    Column(Modifier.verticalScroll(scroll, enabled = canScroll && isLonger).then(modifier).fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
         when (state) {
             is ReadAlongState.NeedsBook -> NeedsBook(state.download, colors, does.downloadBook)
             is ReadAlongState.NeedsSpeech -> NeedsSpeech(state, does, colors)
@@ -77,6 +86,7 @@ fun Offer(state: ReadAlongState, does: OfferActions, seen: Boolean, colors: Book
             }
         }
     }
+}
 
 @Composable
 private fun LinesToCome(colors: BookColors) = CompositionLocalProvider(LocalPageColors provides if (colors.dark) DarkPage else LightPage) {

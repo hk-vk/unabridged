@@ -45,9 +45,11 @@ jobs:
           P=$(adb shell pm list packages | tr -d '\r' | sed 's/package://' | grep unabridged | head -1)
           dump() { adb shell uiautomator dump /sdcard/u.xml >/dev/null; adb pull /sdcard/u.xml shots/$1.xml >/dev/null; python3 lay.py shots/$1.xml $1; }
           shot() { n=$1; shift; adb shell am start -S -W -n $P/io.github.hkvk.unabridged.states.StatesActivity "$@"; sleep 5; adb exec-out screencap -p > shots/$n.png; dump $n; }
-          for s in read-needs-speech read-needs-speech-small-phone read-needs-pack-or-whisper read-needs-pack read-speech-stopped read-adding-speech; do shot $s --es state $s; done
+          for s in read-needs-speech read-writing; do shot $s --es state $s; done
           shot small --es state read-needs-speech --ez small true
+          for i in 1 2 3; do adb shell input swipe 540 1100 540 500 300; sleep 1; done; dump small-scrolled
           shot bigtext --es state read-needs-speech --ef text 1.6
+          for i in 1 2 3; do adb shell input swipe 540 1500 540 600 300; sleep 1; done; dump bigtext-scrolled
           adb shell am start -S -W -n $P/io.github.hkvk.unabridged.states.StatesActivity --es state read-needs-speech; sleep 4
           dump before
           B=$(grep -o 'text="Language pack[^>]*bounds="[^"]*"' shots/before.xml | grep -o '\[[0-9]*,[0-9]*\]' | head -1 | tr -d '[]')
