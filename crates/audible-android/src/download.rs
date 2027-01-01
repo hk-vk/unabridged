@@ -143,11 +143,8 @@ pub(crate) async fn download(
     };
     let free_bytes = free_bytes + freed;
     let have = length(&fetched).await.max(length(&part).await);
-    let copy = match license.drm {
-        ContentDrm::Aaxc(_) => size,
-        ContentDrm::None => 0,
-    };
-    let needed = size.saturating_sub(have) + copy + SPARE_BYTES;
+    // AAXC can be decrypted in place, so room for a second copy isn't required.
+    let needed = size.saturating_sub(have) + SPARE_BYTES;
     if free_bytes < needed {
         return Err(BridgeError::NoSpace(format!(
             "{needed} bytes needed, {free_bytes} free"
@@ -157,10 +154,13 @@ pub(crate) async fn download(
         let report = callback(progress.clone(), DownloadStep::Downloading);
         fetch(client, &license.download_url, &fetched, report).await?;
     }
+    // With room for a copy, one that is interrupted here goes on from the
+    // fetched file instead of fetching it again.
+    let in_place = size == 0 || free_bytes < needed + size;
     let report = callback(progress, DownloadStep::Preparing);
     // Its own task, so stopping the download doesn't free the files under it.
     let key = license.drm.clone();
-    tokio::spawn(async move { finish(&fetched, &output, key, report).await })
+    tokio::spawn(async move { finish(&fetched, &output, key, in_place, report).await })
         .await
         .map_err(|_| BridgeError::Other("making the book playable failed".into()))??;
     Ok(Some(license))
@@ -190,16 +190,32 @@ async fn finish(
     fetched: &Path,
     output: &Path,
     drm: ContentDrm,
+    in_place: bool,
     report: ProgressCallback,
 ) -> audible::Result<()> {
     let _finishing = FINISHING.lock().await;
     match drm {
         ContentDrm::None => fs::rename(fetched, output).await?,
         ContentDrm::Aaxc(key) => {
-            // Writes beside `output` and moves it there when it is whole.
-            let made = NativeDecrypter
-                .decrypt(fetched, output, &key, Some(report))
-                .await;
+            // Both write beside `output` and move it there when it is whole.
+            let copied = if in_place {
+                None
+            } else {
+                let made = NativeDecrypter
+                    .decrypt(fetched, output, &key, Some(report.clone()))
+                    .await;
+                // Another download may have taken the room since.
+                Some(made).filter(|made| !is_full(made))
+            };
+            let made = match copied {
+                Some(made) => made,
+                None => {
+                    fs::remove_file(output.with_extension("m4b.tmp")).await.ok();
+                    NativeDecrypter
+                        .decrypt_in_place(fetched, output, &key, Some(report))
+                        .await
+                }
+            };
             if made.is_err() {
                 fs::remove_file(output.with_extension("m4b.tmp")).await.ok();
             }
@@ -207,12 +223,16 @@ async fn finish(
             // fetched again. One there was no room to convert is fine.
             if !matches!(&made, Err(audible::Error::Io(error)) if error.kind() != ErrorKind::UnexpectedEof)
             {
-                fs::remove_file(fetched).await?;
+                fs::remove_file(fetched).await.ok();
             }
             made?;
         }
     }
     Ok(())
+}
+
+fn is_full(made: &audible::Result<()>) -> bool {
+    matches!(made, Err(audible::Error::Io(error)) if error.kind() == ErrorKind::StorageFull)
 }
 
 fn callback(progress: Arc<dyn DownloadProgress>, step: DownloadStep) -> ProgressCallback {
@@ -383,6 +403,81 @@ mod tests {
         let full = start(&account, books.path(), SPARE_BYTES, Arc::default()).await;
         assert!(matches!(full, Err(BridgeError::NoSpace(_))));
         assert!(names(books.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn in_place_decryption_needs_no_second_copy() {
+        let server = MockServer::start().await;
+        let account = account(&server).await;
+        let file = encrypted();
+        Mock::given(path(format!("/{ASIN}.aaxc")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(file.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let books = tempfile::tempdir().unwrap();
+        // Exactly 1x file size + SPARE_BYTES (previously failed because AAXC
+        // required 2x file size + SPARE_BYTES).
+        start(
+            &account,
+            books.path(),
+            file.len() as u64 + SPARE_BYTES,
+            Arc::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(names(books.path()), [format!("{ASIN}.m4b")]);
+        let book = std::fs::read(books.path().join(format!("{ASIN}.m4b"))).unwrap();
+        assert_eq!(&book[8..12], b"M4B ");
+    }
+
+    #[test]
+    fn only_a_full_phone_turns_a_copy_into_decrypting_in_place() {
+        let failed = |kind: ErrorKind| Err(audible::Error::Io(kind.into()));
+        assert!(is_full(&failed(ErrorKind::StorageFull)));
+        assert!(!is_full(&failed(ErrorKind::UnexpectedEof)));
+        assert!(!is_full(&Ok(())));
+    }
+
+    /// Whether the fetched file is there while the book is made playable.
+    struct Fetched(std::path::PathBuf, StdMutex<Option<bool>>);
+
+    impl DownloadProgress for Fetched {
+        fn moved(&self, step: DownloadStep, _: u64, _: u64) {
+            if step == DownloadStep::Preparing {
+                let kept = names(&self.0).iter().any(|name| name.ends_with(".aaxc"));
+                *self.1.lock().unwrap() = Some(kept);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn with_room_the_fetched_file_stays_until_the_book_is_whole() {
+        let server = MockServer::start().await;
+        let account = account(&server).await;
+        let file = encrypted();
+        Mock::given(path(format!("/{ASIN}.aaxc")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(file.clone()))
+            .mount(&server)
+            .await;
+        let twice = 2 * file.len() as u64 + SPARE_BYTES;
+        for (free, kept) in [(twice, true), (twice - 1, false)] {
+            let books = tempfile::tempdir().unwrap();
+            let seen = Arc::new(Fetched(books.path().to_owned(), StdMutex::default()));
+            let directory = books.path().to_str().unwrap().to_owned();
+            account
+                .download(
+                    ASIN.into(),
+                    SoundQuality::High,
+                    directory,
+                    free,
+                    seen.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(*seen.1.lock().unwrap(), Some(kept));
+            assert_eq!(names(books.path()), [format!("{ASIN}.m4b")]);
+        }
     }
 
     #[tokio::test]

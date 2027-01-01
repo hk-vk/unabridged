@@ -57,4 +57,12 @@ class WantedTest {
         val saved = """{"B1":{"title":"The Hobbit","totalBytes":1000}}"""
         assertEquals(SoundQuality.High, Json.decodeFromString(Wanted.serializer, saved).getValue("B1").quality)
     }
+
+    @Test
+    fun `needed bytes are read from a no-space message`() {
+        assertEquals(942_134_528L, parseNeededBytes("no space: 942134528 bytes needed, 512000000 free"))
+        assertEquals(123_456L, parseNeededBytes("123456 bytes needed, 0 free"))
+        assertNull(parseNeededBytes("No space left on device"))
+        assertNull(parseNeededBytes(null))
+    }
 }

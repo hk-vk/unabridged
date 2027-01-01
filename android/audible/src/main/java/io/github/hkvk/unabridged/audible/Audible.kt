@@ -65,7 +65,7 @@ class Audible internal constructor(
     private val covers = Covers(File(files, "covers"))
     val library = AudibleLibrary(covers, listening, scope)
     val catalogue = Catalogue(library, covers)
-    val downloads = Downloads(DownloadJobs(phone), scope)
+    val downloads = Downloads(DownloadJobs(phone), scope, AndroidStorageRoom(phone))
 
     val stores: List<Store> by lazy { bridgeStores().map { it.toStore() } }
 
@@ -180,7 +180,10 @@ class Audible internal constructor(
         val contents = try {
             shelf.contents(book.asin)
         } catch (error: AudibleException) {
-            Contents(shelf.lengthOnPhone(book.asin) ?: throw error, emptyList())
+            val lengthMs = shelf.lengthOnPhone(book.asin)
+                ?: book.lengthMs.takeIf { it > 0 && shelf.hasFile(book.asin) }
+                ?: throw error
+            Contents(lengthMs, emptyList())
         }
         val chapters = contents.chapters.ifEmpty { listOf(AudibleChapter(book.title, 0, contents.lengthMs)) }
         return Playable(uriOf(book.asin), contents.lengthMs, chapters)

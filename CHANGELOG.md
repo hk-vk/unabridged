@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Sort the Android library by series.** Books are grouped under their series in reading order, with the others last. New filters show what is or isn’t downloaded, filters can be combined, and downloaded books have a tick.
+- **Audible downloads on Android need half the room.** They no longer stop with “phone full” while there is space for the book.
 - **Read along in more than 70 languages, on desktop and Android.** Hindi, Malayalam, Tamil, Telugu, Bengali, Arabic, Persian, Greek, Vietnamese and many more are new, with small language packs of 30 to 40 MB that run on any computer or phone and light each word as it’s spoken. They use TinyASR, an open speech model by Telegram.
 - **Read along picks its engine for each book.** It uses what’s already on your device where that can read the book, and otherwise lets you pick what to download, with each option’s size and strengths and one marked as recommended. Languages that needed the 265 or 575 MB Whisper model on Windows, Linux and older Macs now need about 35 MB.
 - **Add languages in Settings.** Settings > Read along > Languages opens to the languages on your device, each to add or remove by itself.

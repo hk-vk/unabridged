@@ -43,4 +43,15 @@ internal class Streams(private val account: BridgeAccount, private val folder: F
             }
         }
     }
+
+    /** Deletes cached stream files for books that are not open right now, making room for a download. */
+    suspend fun evictIdle() {
+        val active = synchronized(slots) { slots.keys.toSet() }
+        withContext(Dispatchers.IO) {
+            folder.listFiles().orEmpty().forEach { file ->
+                val asin = file.name.substringBefore('.')
+                if (asin !in active) file.delete()
+            }
+        }
+    }
 }
