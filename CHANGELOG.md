@@ -6,6 +6,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Returned books leave your library.** Audible keeps listing some titles after you lose access to them, and playing one failed with “license denied”. They no longer show.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.
