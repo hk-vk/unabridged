@@ -3,10 +3,11 @@
 use gpui_kit::{
     App, ElementId, ImageSource, InteractiveElement as _, IntoElement, ObjectFit, ParentElement,
     RenderOnce, Resource, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    StyledImage as _, Window, canvas, div, img, px, relative,
+    StyledImage as _, Window, canvas, div, img, relative,
 };
 
 use crate::elevation::{Elevation, ElevationExt};
+use crate::px;
 use crate::theme::ActiveTheme;
 
 /// How a [`Cover`] is sized.

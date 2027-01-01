@@ -4,9 +4,10 @@ use std::rc::Rc;
 
 use gpui_kit::{
     App, BoxShadow, ElementId, FocusHandle, Hsla, KeyContext, KeyDownEvent, MouseButton, Role,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, px,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
 };
 
+use crate::px;
 use crate::theme::{ActiveTheme, BookPalette};
 
 /// Key context on focusable controls (buttons, switches, rows, chips).

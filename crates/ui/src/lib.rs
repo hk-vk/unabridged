@@ -6,6 +6,7 @@
 //! - [`metrics`] holds shape and size tokens.
 //! - [`elevation`] turns named levels into clean, pixel-snapped surfaces.
 //! - [`icon`] and [`assets`] bundle the Hugeicons set behind the typed [`Icon`].
+//! - [`scale`] holds the app zoom and the scaled [`px`] every layout uses.
 //! - [`components`] holds the reusable controls.
 //!
 //! Call [`init`] once at startup.
@@ -16,6 +17,7 @@ pub mod components;
 pub mod elevation;
 pub mod icon;
 pub mod metrics;
+pub mod scale;
 pub mod theme;
 pub mod tokens;
 pub mod typography;
@@ -23,6 +25,7 @@ pub mod typography;
 pub use assets::Assets;
 pub use elevation::{Elevation, ElevationExt, Surface};
 pub use icon::{Icon, icon};
+pub use scale::px;
 pub use theme::{ActiveTheme, Theme, ThemeSettings};
 pub use typography::{TypeStyle, TypographyExt, text};
 

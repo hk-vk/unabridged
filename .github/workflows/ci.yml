@@ -44,6 +44,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-avx2-ci-v1
+          # Only main saves: caches made on a tag or a pull request can't be used
+          # elsewhere, and they push main's out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
         run: cargo fmt --all --check
@@ -100,8 +103,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: whisper-vulkan-avx2-ci-v2
-          workspaces: ". -> ..\\..\\..\\t"
+          shared-key: whisper-vulkan-avx2-ci-v3
+          workspaces: |
+            . -> ..\..\..\t
+            crates/audible -> ..\..\..\..\..\ta
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -109,7 +115,11 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # Its own target folder, because it has its own Cargo.lock: rust-cache
+      # clears whatever the main workspace doesn't use out of D:\t.
       - name: Test the Audible crate
+        env:
+          CARGO_TARGET_DIR: D:\ta
         run: cargo test --manifest-path crates/audible/Cargo.toml
 
   linux:
@@ -118,15 +128,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build dependencies
-        run: tools/linux/ci-dependencies.sh
+      # Named after the runner image, since the packages it lacks change with it.
+      - name: Name the package cache
+        run: echo "IMAGE=$ImageVersion" >> "$GITHUB_ENV"
+
+      # Ubuntu's mirror sometimes takes ten minutes over these.
+      - name: Cache Ubuntu packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/unabridged-debs
+          key: debs-ci-v1-${{ env.IMAGE }}-${{ hashFiles('tools/linux/ci-dependencies.sh') }}
 
       # The player tests play real audio: GStreamer's playbin and AAC decoder,
       # and ffmpeg to make their test audiobook.
-      - name: Install test dependencies
-        run: |
-          sudo apt-get install -y --no-install-recommends ffmpeg \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - name: Install build and test dependencies
+        run: >
+          tools/linux/ci-dependencies.sh ffmpeg
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
 
       - name: Install Rust
         run: rustup show active-toolchain || rustup toolchain install
@@ -140,6 +158,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-linux-ci-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -177,13 +196,15 @@ jobs:
       - name: Install Rust & cargo-ndk
         run: |
           rustup show active-toolchain || rustup toolchain install
-          rustup target add aarch64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi
           command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: audible-android-ci-v1
+          # android-release.yml restores this one too.
+          shared-key: audible-android-ci-v2
           workspaces: ". -> target/audible-android"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache readalong native CMake build
         uses: actions/cache@v4
@@ -191,7 +212,7 @@ jobs:
           path: |
             android/readalong/.cxx
             android/readalong/build/intermediates/cxx
-          key: readalong-cxx-v1-arm64-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
+          key: readalong-cxx-v2-${{ hashFiles('android/readalong/build.gradle.kts', 'android/readalong/src/main/cpp/**') }}
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -201,3 +222,14 @@ jobs:
           ./gradlew
           -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
           :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :audiobookshelf:testDebugUnitTest :app:assemblePreview
+
+      # A release also builds for 32-bit phones. Building that native code here
+      # checks it before a tag does, and saves it for the release to start from.
+      - name: Build the 32-bit native libraries
+        if: github.ref == 'refs/heads/main'
+        working-directory: android
+        run: >
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+          -Pabi=armeabi-v7a
+          :audible:buildReleaseBridge :audiobookshelf:buildReleaseAbsBridge :readalong:externalNativeBuildRelease

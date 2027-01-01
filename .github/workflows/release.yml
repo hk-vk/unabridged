@@ -24,8 +24,9 @@ on:
     branches: [main]
     # Only what no build reads. CHANGELOG.md and docs/media/icon-light.png are
     # compiled into the app, so they still count.
+    # Nothing here builds the Android app; CI does.
     # Tags ignore this filter, so a release always runs.
-    paths-ignore: ['README.md', 'docs/*.md', 'docs/media/*.jpg', 'docs/media/*.webp']
+    paths-ignore: ['README.md', 'docs/*.md', 'docs/media/*.jpg', 'docs/media/*.webp', 'android/**', '.github/workflows/android-release.yml']
   workflow_dispatch:
     inputs:
       tag:
@@ -78,6 +79,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-avx2-release-v1
+          # Only main saves: caches made on a tag or a pull request can't be used
+          # elsewhere, and they push main's out of GitHub's 10 GB.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check the version
         run: |
@@ -192,6 +196,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-avx2-release-v2
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: ". -> ..\\..\\..\\t"
 
       - name: Build
@@ -243,6 +248,17 @@ jobs:
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
 
+      # Named after the runner image, since the packages it lacks change with it.
+      - name: Name the package cache
+        run: echo "IMAGE=$ImageVersion" >> "$GITHUB_ENV"
+
+      # Ubuntu's mirror sometimes takes ten minutes over these.
+      - name: Cache Ubuntu packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/unabridged-debs
+          key: debs-release-v1-${{ env.IMAGE }}-${{ hashFiles('tools/linux/ci-dependencies.sh') }}
+
       - name: Install build dependencies
         run: tools/linux/ci-dependencies.sh
 
@@ -258,6 +274,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: whisper-vulkan-linux-release-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: cargo build --release -p better-audible
