@@ -33,7 +33,6 @@ import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.LibraryView
 import io.github.hkvk.unabridged.book.Listing
-import io.github.hkvk.unabridged.book.STANDALONE_SECTION
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.primarySeries
 import io.github.hkvk.unabridged.theme.LocalPageColors
@@ -121,18 +120,17 @@ fun LibraryPage(
         sections.forEachIndexed { index, section ->
             val heading = section.title
             if (heading != null) {
-                item(key = "section:$heading", span = wide) {
+                item(key = if (section.isSeries) "series:$heading" else "standalone", span = wide) {
                     SeriesSectionHeader(heading, section.books.size, first = index == 0, asList = view.asList)
                 }
             }
-            val inNamedSeries = heading != null && heading != STANDALONE_SECTION
             if (view.asList) {
                 items(section.books, key = { it.id }, span = { wide() }) { book ->
-                    BookRow(book, actions, Modifier.animateItem().acrossPadding(20), libraryNote(book, speed, inNamedSeries), showSource = showSourceBadges)
+                    BookRow(book, actions, Modifier.animateItem().acrossPadding(20), libraryNote(book, speed, section.isSeries), showSource = showSourceBadges)
                 }
             } else {
                 items(section.books, key = { it.id }) { book ->
-                    BookTile(book, libraryNote(book, speed, inNamedSeries), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
+                    BookTile(book, libraryNote(book, speed, section.isSeries), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
                 }
             }
         }

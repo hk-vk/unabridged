@@ -6,6 +6,9 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Sort the Android library by series.** Books are grouped under their series in reading order, with the others last. New filters show what is or isn’t downloaded, filters can be combined, and downloaded books have a tick.
+- **Audible downloads on Android need half the room.** They no longer stop with “phone full” while there is space for the book.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.

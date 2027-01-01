@@ -56,8 +56,8 @@ enum class Filter(val label: String) {
     }
 }
 
-/** A visual group of books in the library, with an optional heading (used for Series view). */
-data class LibrarySection(val title: String?, val books: List<Listing>)
+/** A visual group of books in the library, with an optional heading (used for Series view). [isSeries] tells a series called "Standalone" from the books in none. */
+data class LibrarySection(val title: String?, val books: List<Listing>, val isSeries: Boolean = false)
 
 /** How the library shows its books. Multiple orthogonal [filters] can be combined (AND). */
 data class LibraryView(
@@ -114,6 +114,7 @@ data class LibraryView(
                 LibrarySection(
                     title = displayTitle.getValue(key),
                     books = list.sortedWith(withinSeriesComparator),
+                    isSeries = true,
                 )
             }
             .toMutableList()

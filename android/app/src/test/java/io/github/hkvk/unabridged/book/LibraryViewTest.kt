@@ -159,6 +159,13 @@ class LibraryViewTest {
             LibraryView(Sort.Series).of(mixed).map { it.id },
         )
 
+        // A series can have that name too.
+        val namesake = audibleBook("N1", "Alone", listOf(Series("Standalone", "1")))
+        val both = LibraryView(Sort.Series).sections(
+            mixed + Listing(namesake.id, namesake.title, "Someone", "", 60 * MINUTE, 0, null, null, audible = namesake),
+        ).filter { it.title == STANDALONE_SECTION }
+        assertEquals(listOf(true, false), both.map { it.isSeries })
+
         // When no books belong to a series, no redundant Standalone heading is produced.
         val noSeriesSections = LibraryView(Sort.Series).sections(books)
         assertEquals(1, noSeriesSections.size)
