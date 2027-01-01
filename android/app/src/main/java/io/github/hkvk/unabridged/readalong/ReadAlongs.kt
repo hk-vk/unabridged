@@ -18,6 +18,7 @@ import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.playback.audibleProblem
 import io.github.hkvk.unabridged.playback.audioExtractors
+import io.github.hkvk.unabridged.readalong.engine.Choice
 import io.github.hkvk.unabridged.readalong.engine.Following
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.Narration
@@ -25,6 +26,8 @@ import io.github.hkvk.unabridged.readalong.engine.ReadAlongEngine
 import io.github.hkvk.unabridged.readalong.engine.Rest
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedText
+import io.github.hkvk.unabridged.readalong.engine.choose
+import io.github.hkvk.unabridged.readalong.engine.offered
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -54,16 +57,17 @@ sealed interface ReadAlongState {
     /** Audible can't send this book as it plays, so it has to be on the phone. [download] says how far that is. */
     data class NeedsBook(val download: Download?) : ReadAlongState
 
-    data class NeedsSpeech(val language: SpokenLanguage, val state: ModelState) : ReadAlongState
+    /** [options] are what the listener can download for the [language], the recommended one first. */
+    data class NeedsSpeech(val language: SpokenLanguage, val options: List<Choice>) : ReadAlongState
 
     /** Read along can't write this [language] down well enough to follow. */
     data class NotInLanguage(val language: String) : ReadAlongState
 
     /**
      * [note] says why no text comes where the voice is, or is null while it is being written. With [stuck] the listener
-     * can have it try again. [timesWords] when each word has its own moment, and not only the line.
+     * can have it try again.
      */
-    data class Reading(val text: TimedText, val note: String?, val stuck: Boolean = false, val timesWords: Boolean = false) : ReadAlongState
+    data class Reading(val text: TimedText, val note: String?, val stuck: Boolean = false) : ReadAlongState
 }
 
 /** What shows for the moment it takes to find the text. */
@@ -105,7 +109,7 @@ class ReadAlongs(
 
     private val tries = MutableStateFlow(0)
 
-    /** Without a [language] it isn't known yet; [unsupportedLanguage] holds a non-blank language not supported by Whisper. */
+    /** Without a [language] it isn't known yet; [unsupportedLanguage] holds a non-blank language nothing here reads. */
     private data class Wanted(
         val book: Book,
         val streamed: Boolean,
@@ -141,7 +145,7 @@ class ReadAlongs(
             if (rawLang.isEmpty()) {
                 return@combine Wanted(book, streamed, SpokenLanguage.English, tries)
             }
-            val matched = matchSpokenLanguage(rawLang)
+            val matched = SpokenLanguage.named(rawLang)
             return@combine if (matched != null) {
                 Wanted(book, streamed, matched, tries)
             } else {
@@ -158,18 +162,24 @@ class ReadAlongs(
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
-    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.state(language.model).flatMapLatest { model ->
-        if (model == ModelState.Ready) read(wanted, language) else readSaved(wanted, language, ReadAlongState.NeedsSpeech(language, model))
+    /** Starts over only when another model is to read, and not with each step of a download. */
+    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> {
+        val choices = models.choices(language)
+        return choices.map { now -> choose(now).takeIf { it.state == ModelState.Ready }?.model }.distinctUntilChanged().flatMapLatest { model ->
+            if (model != null) read(wanted, language) else readSaved(wanted, language, choices.map { ReadAlongState.NeedsSpeech(language, offered(it)) })
+        }
     }
 
     /** Shows what was written before where the voice is, and [otherwise] everywhere else. */
-    private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: ReadAlongState): Flow<ReadAlongState> = flow {
+    private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: Flow<ReadAlongState>): Flow<ReadAlongState> = flow {
         val text = engine.saved(narrationOf(wanted, language))
-        val reading = ReadAlongState.Reading(text, note = null, timesWords = language == SpokenLanguage.English)
-        while (true) {
-            emit(if (text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs })) reading else otherwise)
-            delay(LOOK_EVERY_MS)
-        }
+        val covered = flow {
+            while (true) {
+                emit(text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs }))
+                delay(LOOK_EVERY_MS)
+            }
+        }.distinctUntilChanged()
+        emitAll(combine(covered, otherwise) { isCovered, other -> if (isCovered) ReadAlongState.Reading(text, note = null) else other })
     }.distinctUntilChanged()
 
     private fun narrationOf(wanted: Wanted, language: SpokenLanguage) = with(wanted.book) {
@@ -187,7 +197,7 @@ class ReadAlongs(
         } catch (_: AudibleException) {
             null
         }
-        val language = SpokenLanguage.entries.find { name.orEmpty().contains(it.name, ignoreCase = true) }
+        val language = SpokenLanguage.named(name.orEmpty())
         when {
             name == null -> emitAll(readOnceReady(wanted, SpokenLanguage.English))
             language != null -> choices.setLanguage(wanted.book.id, language)
@@ -233,38 +243,9 @@ class ReadAlongs(
                 ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
             } else {
                 val note = noteOn(now, waitsForPlay = !played && !playing)
-                ReadAlongState.Reading(now.text, note, now.problem != null, timesWords = language == SpokenLanguage.English)
+                ReadAlongState.Reading(now.text, note, now.problem != null)
             }
         }.distinctUntilChanged()
-    }
-}
-
-/** Matches a language name, ISO 639-1/639-2 code, or BCP-47 tag (e.g. `"en"`, `"en-GB"`, `"deu"`, `"German"`) to [SpokenLanguage]. */
-private fun matchSpokenLanguage(raw: String): SpokenLanguage? {
-    val normalized = raw.trim().lowercase().replace('_', '-')
-    if (normalized.isEmpty()) return null
-    val primary = normalized.substringBefore('-')
-    val iso2 = when (primary) {
-        "eng" -> "en"
-        "cat" -> "ca"
-        "zho", "chi", "cmn" -> "zh"
-        "nld", "dut" -> "nl"
-        "fra", "fre" -> "fr"
-        "deu", "ger" -> "de"
-        "ita" -> "it"
-        "jpn" -> "ja"
-        "kor" -> "ko"
-        "pol" -> "pl"
-        "por" -> "pt"
-        "rus" -> "ru"
-        "spa" -> "es"
-        "swe" -> "sv"
-        "tur" -> "tr"
-        "ukr" -> "uk"
-        else -> primary
-    }
-    return SpokenLanguage.entries.find {
-        it.code.equals(iso2, ignoreCase = true) || normalized.contains(it.name, ignoreCase = true)
     }
 }
 

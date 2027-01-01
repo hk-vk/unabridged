@@ -128,7 +128,7 @@ private fun LightOrDark(label: String, chosen: Appearance, onChoose: (Appearance
         }
     }
 
-/** [speech] has a row for each speech model on this phone. */
+/** [speech] has the rows for the languages it reads. */
 @Composable
 fun ReadAlongGroup(look: ReadingLook, onLook: (ReadingLook) -> Unit, onFont: () -> Unit, speech: List<@Composable () -> Unit>) {
     val rows = buildList<@Composable () -> Unit> {

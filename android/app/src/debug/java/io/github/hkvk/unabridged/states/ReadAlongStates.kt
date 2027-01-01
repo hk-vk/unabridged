@@ -25,12 +25,14 @@ import io.github.hkvk.unabridged.readalong.LineStyle
 import io.github.hkvk.unabridged.readalong.LinesAhead
 import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.readalong.ReadingLook
+import io.github.hkvk.unabridged.readalong.engine.Choice
 import io.github.hkvk.unabridged.readalong.engine.ModelProblem
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedLine
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.readalong.engine.TimedWord
+import io.github.hkvk.unabridged.readalong.engine.offered
 import io.github.hkvk.unabridged.theme.BookColors
 import io.github.hkvk.unabridged.ui.readalong.Lines
 import io.github.hkvk.unabridged.ui.readalong.Offer
@@ -44,11 +46,15 @@ import io.github.hkvk.unabridged.ui.sheet.forSheet
 private val colors = BookColors.from(Color(0xFF7A3B2E))
 private val nothing = ReadAlongState.Reading(TimedText.Empty, null)
 
+/** With the recommended speech in [state], and none of the rest. */
+private fun needs(language: SpokenLanguage, state: ModelState = ModelState.Missing()) =
+    ReadAlongState.NeedsSpeech(language, offered(language.models.mapIndexed { index, model -> Choice(model, if (index == 0) state else ModelState.Missing()) }))
+
 /** Read along with made-up text and a voice that only the clock hears. The buttons change nothing. */
 val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
     "read" to { Voiced(ReadingLook()) },
     "read-large" to { Voiced(ReadingLook(size = 4)) },
-    "read-lines-only" to { Voiced(ReadingLook(), timesWords = false) },
+    "read-lines-only" to { Voiced(ReadingLook(), linesOnly) },
     "read-sentences" to { Voiced(ReadingLook(style = LineStyle.Sentences)) },
     "read-top" to { Voiced(ReadingLook(place = LinePlace.Top)) },
     "read-bottom" to { Voiced(ReadingLook(place = LinePlace.Bottom)) },
@@ -63,11 +69,14 @@ val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
     "read-writing" to { Offered(nothing) },
     "read-press-play" to { Offered(nothing.copy(note = "Press play to see the words")) },
     "read-offline" to { Offered(nothing.copy(note = "You're offline", stuck = true)) },
-    "read-needs-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Missing(0f, null))) },
-    "read-adding-speech" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Downloading(0.4f))) },
-    "read-speech-stopped" to { Offered(ReadAlongState.NeedsSpeech(SpokenLanguage.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
+    "read-needs-speech" to { Offered(needs(SpokenLanguage.English)) },
+    "read-needs-speech-small-phone" to { Offered(needs(SpokenLanguage.English).let { it.copy(options = it.options.reversed()) }) },
+    "read-needs-pack-or-whisper" to { Offered(needs(SpokenLanguage.Swedish)) },
+    "read-needs-pack" to { Offered(needs(SpokenLanguage.Malayalam)) },
+    "read-adding-speech" to { Offered(needs(SpokenLanguage.English, ModelState.Downloading(0.4f))) },
+    "read-speech-stopped" to { Offered(needs(SpokenLanguage.English, ModelState.Missing(0.4f, ModelProblem.Offline))) },
     "read-needs-book" to { Offered(ReadAlongState.NeedsBook(null)) },
-    "read-language" to { Offered(ReadAlongState.NotInLanguage("Hindi")) },
+    "read-language" to { Offered(ReadAlongState.NotInLanguage("Welsh")) },
 )
 
 private val sentences = listOf(
@@ -83,7 +92,12 @@ private val sentences = listOf(
 private const val LETTER_MS = 62L
 
 /** The sentences over and over, read at an even pace. */
-private val text: TimedText = run {
+private val text = textOf(timesWords = true)
+
+/** The same from a model that only times lines. */
+private val linesOnly = textOf(timesWords = false)
+
+private fun textOf(timesWords: Boolean): TimedText {
     var ms = 1_000L
     val lines = List(8) { sentences }.flatten().flatMap { phrases ->
         phrases.mapIndexed { index, phrase ->
@@ -93,10 +107,10 @@ private val text: TimedText = run {
                 TimedWord(word, start, ms - 40)
             }
             ms += 260
-            TimedLine(words, opens = index == 0)
+            TimedLine(words, opens = index == 0, timesWords)
         }
     }
-    TimedText.of(lines, untilMs = ms)
+    return TimedText.of(lines, untilMs = ms)
 }
 
 @Composable
@@ -105,7 +119,7 @@ private fun Card(content: @Composable () -> Unit) = Box(Modifier.fillMaxSize().b
 }
 
 @Composable
-private fun Voiced(look: ReadingLook, timesWords: Boolean = true) = Card {
+private fun Voiced(look: ReadingLook, text: TimedText = io.github.hkvk.unabridged.states.text) = Card {
     var ms by remember { mutableLongStateOf(12_000L) }
     LaunchedEffect(Unit) {
         var last = withFrameNanos { it }
@@ -114,12 +128,12 @@ private fun Voiced(look: ReadingLook, timesWords: Boolean = true) = Card {
             last = it
         }
     }
-    BoxWithConstraints { Lines(text, { ms }, timesWords, look, colors, 24.dp, maxHeight, canScroll = true, { ms = it }, {}) }
+    BoxWithConstraints { Lines(text, { ms }, look, colors, 24.dp, maxHeight, canScroll = true, { ms = it }, {}) }
 }
 
 @Composable
 private fun Offered(state: ReadAlongState) = Card {
-    Offer(state, OfferActions({}, {}, {}, {}), seen = true, colors, Modifier.padding(start = 24.dp, end = 24.dp, top = 34.dp))
+    Offer(state, OfferActions({}, {}, {}, {}), seen = true, canScroll = true, colors, Modifier.padding(start = 24.dp, end = 24.dp, top = 34.dp, bottom = 24.dp))
 }
 
 @Composable

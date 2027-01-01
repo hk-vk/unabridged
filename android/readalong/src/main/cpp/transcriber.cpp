@@ -17,7 +17,7 @@ static void fail(JNIEnv *env, const char *message) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_load(JNIEnv *env, jclass, jstring file, jint threads) {
+Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_load(JNIEnv *env, jclass, jstring file, jint threads) {
     // The engine's own log can name words it heard.
     static const bool quiet = [] {
         transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr);
@@ -48,7 +48,7 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_load(JNIEnv *env, jc
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclass, jlong handle) {
+Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_free(JNIEnv *, jclass, jlong handle) {
     if (!handle) return;
     auto engine = reinterpret_cast<Engine *>(handle);
     transcribe_close(engine->session);
@@ -60,14 +60,14 @@ Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_free(JNIEnv *, jclas
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_clearStop(JNIEnv *, jclass, jlong handle) {
+Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_clearStop(JNIEnv *, jclass, jlong handle) {
     if (!handle) return;
     reinterpret_cast<Engine *>(handle)->stopped.store(false);
 }
 
 // From any thread. The run ends as soon as the model next asks.
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_stop(JNIEnv *, jclass, jlong handle) {
+Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_stop(JNIEnv *, jclass, jlong handle) {
     if (!handle) return;
     reinterpret_cast<Engine *>(handle)->stopped.store(true);
 }
@@ -81,7 +81,7 @@ static void add_row(std::string &rows, char kind, int64_t start, int64_t end, co
 
 // One row for each line and word, as "kind, start ms, end ms, text" split by tabs. Bytes, because JNI strings aren't UTF-8.
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_hkvk_unabridged_readalong_engine_Transcriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
+Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
                                                                 jint count, jstring language) {
     if (!handle) {
         fail(env, "Closed");

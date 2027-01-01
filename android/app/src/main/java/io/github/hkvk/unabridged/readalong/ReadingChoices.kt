@@ -12,6 +12,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.edit
 import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import java.io.File
 import java.io.IOException
@@ -120,6 +121,24 @@ class ReadingChoices(context: Context) {
     /** By book ID. A book that isn't here is taken to be in English, as on desktop. */
     val languages: StateFlow<Map<String, SpokenLanguage>> = _languages.asStateFlow()
 
+    private val _addedLanguages = MutableStateFlow(
+        saved.getStringSet(ADDED_LANGUAGES, null).orEmpty().mapNotNull { name -> SpokenLanguage.entries.find { it.name == name } }.toSet(),
+    )
+
+    /** Those the listener added in Settings, without a book in them. */
+    val addedLanguages: StateFlow<Set<SpokenLanguage>> = _addedLanguages.asStateFlow()
+
+    /** Takes the place of any other language that the same pack reads. */
+    fun addLanguage(language: SpokenLanguage) = keepLanguages(addedAfter(language, _addedLanguages.value))
+
+    /** For when [model] is deleted. */
+    fun forgetLanguages(model: SpeechModel) = keepLanguages(_addedLanguages.value - model.languages)
+
+    private fun keepLanguages(languages: Set<SpokenLanguage>) {
+        _addedLanguages.value = languages
+        saved.edit { putStringSet(ADDED_LANGUAGES, languages.map { it.name }.toSet()) }
+    }
+
     fun setLook(look: ReadingLook) {
         _look.value = look
         saved.edit {
@@ -182,6 +201,7 @@ class ReadingChoices(context: Context) {
 
     private companion object {
         const val LANGUAGE = "language:"
+        const val ADDED_LANGUAGES = "added languages"
 
         /** Ends the name of a font still being copied. */
         const val PART = ".part"
@@ -190,3 +210,9 @@ class ReadingChoices(context: Context) {
 
 private inline fun <reified T : Enum<T>> SharedPreferences.choice(key: String, usual: T): T =
     enumValues<T>().find { it.name == getString(key, null) } ?: usual
+
+/** [before] with [language], and without the others its pack reads, as a pack goes by one name. */
+internal fun addedAfter(language: SpokenLanguage, before: Set<SpokenLanguage>): Set<SpokenLanguage> {
+    val pack = language.models.find { it.isPack } ?: return before + language
+    return before - pack.languages + language
+}

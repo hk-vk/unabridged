@@ -1,0 +1,51 @@
+name: Speech
+
+# Reads a recording with a real language pack on every kind of computer the app
+# is built for, because the engine has its own code for each processor. Only
+# when that engine changes: it downloads a pack.
+
+on:
+  pull_request:
+    paths: ['crates/speech/**', 'crates/tinyasr/**', '.cargo/config.toml', '.github/workflows/speech.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  read:
+    name: Read with a language pack (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Read a recording
+        run: cargo test --locked --release -p speech -- --include-ignored --nocapture
+
+  phones:
+    name: Compile for phones
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+
+      # Without linking, so it needs no NDK.
+      - name: Compile
+        run: |
+          for target in aarch64-linux-android armv7-linux-androideabi; do
+            cargo rustc --locked --release -p speech --lib --crate-type rlib --target "$target"
+          done

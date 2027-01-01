@@ -82,7 +82,7 @@ fun ReadAlong(
                 TextSearch(reading?.text ?: TimedText.Empty, chapters, colors, layout.panelSide.dp, playback::jumpTo) { motion.searching = false }
             } else if (reading != null && reading.text.lines.isNotEmpty()) {
                 Lines(
-                    reading.text, { head.positionMs + (LEAD_MS * speed).toLong() }, reading.timesWords, look, colors,
+                    reading.text, { head.positionMs + (LEAD_MS * speed).toLong() }, look, colors,
                     layout.panelSide.dp, innerHeight.dp, canScroll = motion.stage == READING, playback::jumpTo, onLook,
                 )
                 val hasWords by remember(reading.text) { derivedStateOf { reading.text.covers(head.positionMs) } }
@@ -96,7 +96,10 @@ fun ReadAlong(
                 }
             } else {
                 val does = with(app.readAlong) { OfferActions(::downloadBook, models::download, onLanguage, ::tryAgain) }
-                Offer(state, does, seen, colors, Modifier.padding(start = layout.panelSide.dp, end = layout.panelSide.dp, top = 34.dp))
+                Offer(
+                    state, does, seen, canScroll = motion.stage == READING, colors,
+                    Modifier.padding(start = layout.panelSide.dp, end = layout.panelSide.dp, top = 34.dp, bottom = 24.dp),
+                )
             }
         }
     }
