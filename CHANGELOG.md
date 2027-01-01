@@ -9,6 +9,8 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **Read along in more than 70 languages, on desktop and Android.** Hindi, Malayalam, Tamil, Telugu, Bengali, Arabic, Persian, Greek, Vietnamese and many more are new, with small language packs of 30 to 40 MB that run on any computer or phone and light each word as it’s spoken. They use TinyASR, an open speech model by Telegram.
 - **Read along picks its engine for each book.** It uses what’s already on your device where that can read the book, and otherwise lets you pick what to download, with each option’s size and strengths and one marked as recommended. Languages that needed the 265 or 575 MB Whisper model on Windows, Linux and older Macs now need about 35 MB.
 - **Add languages in Settings.** Settings, Read along lists the language packs, each to add or remove by itself.
+- **Zoom the whole app.** Ctrl and + or − (⌘ on a Mac) make everything larger or smaller, from 70% to 150%, and Ctrl+0 goes back. You can also change it under Settings > Appearance > Interface size. Your size is remembered. On Now Playing the same keys still change read along’s text, and on a PDF its pages.
+- **Returned books leave your library.** Audible keeps listing some titles after you lose access to them, and playing one failed with “license denied”. They no longer show.
 
 ## 0.6.1
 

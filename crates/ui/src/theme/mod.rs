@@ -348,7 +348,7 @@ impl Theme {
         ComponentTheme::change(mode, None, cx);
         #[cfg(target_os = "linux")]
         ComponentTheme::update(cx, |theme| {
-            theme.window_radius = gpui_kit::px(crate::metrics::radius::WINDOW);
+            theme.window_radius = crate::px(crate::metrics::radius::WINDOW);
             theme.colors.window_border = Colors::for_appearance(appearance).hairline;
         });
     }

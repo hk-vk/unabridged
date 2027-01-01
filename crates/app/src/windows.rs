@@ -4,7 +4,11 @@ use crate::*;
 /// Window options shared by the initial launch and reopening the main window.
 pub(crate) fn main_window_options() -> WindowOptions {
     let show = std::env::var_os("BETTER_AUDIBLE_SMOKE_AUDIO").is_none();
-    let bounds = Bounds::new(point(px(100.), px(100.)), size(px(1200.), px(800.)));
+    // The window keeps its size across launches; the interface zooms inside it.
+    let bounds = Bounds::new(
+        point(gpui_kit::px(100.), gpui_kit::px(100.)),
+        size(gpui_kit::px(1200.), gpui_kit::px(800.)),
+    );
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         show,

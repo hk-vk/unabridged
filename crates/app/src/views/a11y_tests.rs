@@ -1476,3 +1476,78 @@ fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContex
         assert_eq!(shown(shell), "LATEST");
     });
 }
+
+#[gpui::test]
+fn a_pdf_page_fits_its_area_and_finds_the_character_clicked_at_any_zoom(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_resize(size(gpui_kit::px(1000.), gpui_kit::px(800.)));
+    for zoom in [1., 1.5, 0.7] {
+        ui::scale::set_scale(zoom);
+        shell.update(cx, |shell, cx| {
+            // Ten rows of ten characters, filling a square page.
+            let text = (0..100)
+                .map(|at| {
+                    let (row, column) = ((at / 10) as f32, (at % 10) as f32);
+                    pdf::Glyph('a', [column / 10., row / 10., 0.1, 0.1])
+                })
+                .collect();
+            shell.book_pdf = Some(BookPdf {
+                asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+                title: "Dune".into(),
+                file: None,
+                pages: vec![pdf::Page {
+                    path: "/nonexistent.png".into(),
+                    width: 1000,
+                    height: 1000,
+                }],
+                list: gpui_kit::ListState::new(1, gpui_kit::ListAlignment::Top, px(600.)),
+                page: Default::default(),
+                error: None,
+                zoom: 1.,
+                sharp: None,
+                sharp_requested: false,
+                area_width: Default::default(),
+                text: std::rc::Rc::new(vec![text]),
+                selection: None,
+                selecting: None,
+            });
+            shell.page = Page::BookPdf;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let (item, area, page) = shell.read_with(cx, |shell, _| {
+            let view = shell.book_pdf.as_ref().unwrap();
+            (
+                view.list.bounds_for_item(0).unwrap(),
+                view.list.viewport_bounds().size.width,
+                px(crate::shell::pdf_page_width(view)),
+            )
+        });
+        assert!(page <= area, "at {zoom} the page is {page:?} in {area:?}");
+        let corner = point(item.origin.x + (item.size.width - page) / 2., item.origin.y);
+        shell.update(cx, |shell, cx| {
+            shell.pdf_press(corner + point(page * 0.25, page * 0.25), 1, cx)
+        });
+        let clicked = shell.read_with(cx, |shell, _| shell.book_pdf.as_ref().unwrap().selection);
+        assert_eq!(clicked.unwrap().0.index, 22, "at {zoom}");
+    }
+}
+
+#[gpui::test]
+fn the_interface_zooms_from_the_keyboard_while_search_has_focus(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.update(|_, cx| cx.set_global(MainShell(shell.downgrade())));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let search = shell.read(cx).library_search.clone();
+        window.focus(&gpui_kit::Focusable::focus_handle(&search, cx), cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.dispatch_action(ReadAlongLarger);
+    assert_eq!(ui::scale::scale(), 1.1);
+    cx.dispatch_action(ResetZoom);
+    assert_eq!(ui::scale::scale(), 1.);
+}

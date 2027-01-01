@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 
 use super::button::{ClickHandler, PRESSED_OPACITY};
@@ -13,6 +13,7 @@ use super::focus::{AccessibleControlExt as _, window_focus_ring};
 use crate::elevation::{Elevation, ElevationExt};
 use crate::icon::{Icon, icon};
 use crate::metrics::{icon as icon_size, radius, size};
+use crate::px;
 use crate::theme::ActiveTheme;
 use crate::typography::{TypeStyle, TypographyExt, text};
 

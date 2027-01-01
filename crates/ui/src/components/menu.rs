@@ -4,11 +4,12 @@ use gpui_kit::{
     AccessibleAction, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement,
     MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, base::actions::Confirm,
-    component::menu::DropdownMenu, div, prelude::FluentBuilder as _, px,
+    component::menu::DropdownMenu, div, prelude::FluentBuilder as _,
 };
 
 use super::focus::{CONTROL_CONTEXT, apply_focus_ring, window_focus_ring};
 use crate::metrics::radius;
+use crate::px;
 
 /// Wraps a control so `.dropdown_menu(…)` or [`gpui_kit::component::popover::Popover`]
 /// can open a menu from it. Clicks, Enter, Space and VoiceOver Press on the

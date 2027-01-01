@@ -514,7 +514,7 @@ impl Shell {
                 .map(|i| {
                     self.settings_scroll
                         .bounds_for_item(i)
-                        .map(|item| f32::from(item.origin.y + offset_y - viewport.origin.y))
+                        .map(|item| ui::scale::design(item.origin.y + offset_y - viewport.origin.y))
                 })
                 .collect();
             tops.map(|tops| sections[active_index_for_scroll(&tops, at_bottom)].0)
@@ -708,6 +708,101 @@ impl Shell {
                     "Mode".into(),
                     "Choose light, dark, or match your system.".into(),
                     div().flex().gap(px(8.)).children(modes),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        if query_matches(
+            query,
+            &[
+                "appearance",
+                "interface",
+                "size",
+                "zoom",
+                "scale",
+                "larger",
+                "smaller",
+                "bigger",
+                "text",
+            ],
+        ) {
+            let zoom = ui::scale::scale();
+            let ring = window_focus_ring(cx);
+            let step =
+                |id: &'static str, label: &'static str, icon: Icon, steps: i8, limit: f32| {
+                    let disabled = zoom == limit;
+                    div()
+                        .id(id)
+                        .size(px(ui::metrics::size::BUTTON))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(ui::metrics::radius::BUTTON))
+                        .accessible_control(Role::Button, label, ring, None, None)
+                        .child(ui::icon(icon).size(px(12.)).text_color(if disabled {
+                            theme.colors.ink_secondary.opacity(0.4)
+                        } else {
+                            theme.colors.ink
+                        }))
+                        .when(!disabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|style| style.bg(theme.colors.fill))
+                                .active(|style| style.opacity(0.72))
+                                .on_click(move |_, _, cx| crate::zoom_app(steps, cx))
+                        })
+                };
+            let stepper = div()
+                .flex()
+                .items_center()
+                .rounded(px(ui::metrics::radius::BUTTON))
+                .border_1()
+                .border_color(theme.colors.border)
+                .child(step(
+                    "interface-smaller",
+                    "Smaller interface",
+                    Icon::Minus,
+                    -1,
+                    ui::scale::MIN,
+                ))
+                .child(
+                    div()
+                        .w(px(46.))
+                        .text_center()
+                        .type_style(ui::text::BODY_MEDIUM.tabular())
+                        .child(format!("{:.0}%", zoom * 100.)),
+                )
+                .child(step(
+                    "interface-larger",
+                    "Larger interface",
+                    Icon::Plus,
+                    1,
+                    ui::scale::MAX,
+                ));
+            let reset = (zoom != 1.).then(|| {
+                IconButton::new("interface-reset", Icon::Reset, 14.)
+                    .hit_area(30.)
+                    .color(theme.colors.ink_secondary)
+                    .hover_fill(theme.colors.fill)
+                    .tooltip("Back to 100%")
+                    .on_click(|_, _, cx| crate::zoom_app(0, cx))
+            });
+            rows.push(
+                setting_row(
+                    "Interface size".into(),
+                    if cfg!(target_os = "macos") {
+                        "Make everything in the app larger or smaller. ⌘+ and ⌘− work too."
+                    } else {
+                        "Make everything in the app larger or smaller. Ctrl and + or − work too."
+                    }
+                    .into(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(reset)
+                        .child(stepper),
                     &theme,
                 )
                 .into_any_element(),

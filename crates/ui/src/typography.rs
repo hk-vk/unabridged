@@ -8,7 +8,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use gpui_kit::{App, FontFeatures, FontWeight, Styled, px, relative};
+use gpui_kit::{App, FontFeatures, FontWeight, Styled, relative};
+
+use crate::px;
 
 /// Font family names as the bundled files report them.
 pub mod family {

@@ -2204,7 +2204,7 @@ impl Follow {
 }
 
 fn whole_pixels(offset: gpui_kit::Pixels, scale: f32) -> gpui_kit::Pixels {
-    px((f32::from(offset) * scale).round() / scale)
+    gpui_kit::px((f32::from(offset) * scale).round() / scale)
 }
 
 impl Glide {
@@ -2217,6 +2217,17 @@ impl Glide {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glide_lands_where_it_was_sent_at_any_zoom() {
+        for zoom in [1., 1.5, 0.7] {
+            ui::scale::set_scale(zoom);
+            assert_eq!(
+                super::whole_pixels(gpui_kit::px(-1000.), 2.),
+                gpui_kit::px(-1000.)
+            );
+        }
+    }
+
     use super::*;
     use gpui_kit::{InputPreference, KeyContext, Keystroke};
 
