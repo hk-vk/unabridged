@@ -24,7 +24,6 @@ import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.Narration
 import io.github.hkvk.unabridged.readalong.engine.ReadAlongEngine
 import io.github.hkvk.unabridged.readalong.engine.Rest
-import io.github.hkvk.unabridged.readalong.engine.SpeechModel
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.readalong.engine.choose
@@ -66,9 +65,9 @@ sealed interface ReadAlongState {
 
     /**
      * [note] says why no text comes where the voice is, or is null while it is being written. With [stuck] the listener
-     * can have it try again. [timesWords] when each word has its own moment, and not only the line.
+     * can have it try again.
      */
-    data class Reading(val text: TimedText, val note: String?, val stuck: Boolean = false, val timesWords: Boolean = false) : ReadAlongState
+    data class Reading(val text: TimedText, val note: String?, val stuck: Boolean = false) : ReadAlongState
 }
 
 /** What shows for the moment it takes to find the text. */
@@ -163,19 +162,24 @@ class ReadAlongs(
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
-    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage) = models.choices(language).flatMapLatest { choices ->
-        val (model, state) = choose(choices)
-        if (state == ModelState.Ready) read(wanted, language, model) else readSaved(wanted, language, ReadAlongState.NeedsSpeech(language, offered(choices)))
+    /** Starts over only when another model is to read, and not with each step of a download. */
+    private fun readOnceReady(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> {
+        val choices = models.choices(language)
+        return choices.map { now -> choose(now).takeIf { it.state == ModelState.Ready }?.model }.distinctUntilChanged().flatMapLatest { model ->
+            if (model != null) read(wanted, language) else readSaved(wanted, language, choices.map { ReadAlongState.NeedsSpeech(language, offered(it)) })
+        }
     }
 
     /** Shows what was written before where the voice is, and [otherwise] everywhere else. */
-    private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: ReadAlongState): Flow<ReadAlongState> = flow {
+    private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: Flow<ReadAlongState>): Flow<ReadAlongState> = flow {
         val text = engine.saved(narrationOf(wanted, language))
-        val reading = ReadAlongState.Reading(text, note = null, timesWords = models.chosen(language).timesWords)
-        while (true) {
-            emit(if (text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs })) reading else otherwise)
-            delay(LOOK_EVERY_MS)
-        }
+        val covered = flow {
+            while (true) {
+                emit(text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs }))
+                delay(LOOK_EVERY_MS)
+            }
+        }.distinctUntilChanged()
+        emitAll(combine(covered, otherwise) { isCovered, other -> if (isCovered) ReadAlongState.Reading(text, note = null) else other })
     }.distinctUntilChanged()
 
     private fun narrationOf(wanted: Wanted, language: SpokenLanguage) = with(wanted.book) {
@@ -221,7 +225,7 @@ class ReadAlongs(
         scope.launch { engine.forget(bookId) }
     }
 
-    private fun read(wanted: Wanted, language: SpokenLanguage, model: SpeechModel): Flow<ReadAlongState> {
+    private fun read(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> {
         val (book, streamed) = wanted
         // Opening a stream costs data, so that waits until the listener plays the book.
         var played = !streamed
@@ -239,7 +243,7 @@ class ReadAlongs(
                 ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
             } else {
                 val note = noteOn(now, waitsForPlay = !played && !playing)
-                ReadAlongState.Reading(now.text, note, now.problem != null, timesWords = model.timesWords)
+                ReadAlongState.Reading(now.text, note, now.problem != null)
             }
         }.distinctUntilChanged()
     }

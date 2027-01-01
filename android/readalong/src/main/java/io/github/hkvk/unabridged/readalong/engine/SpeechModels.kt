@@ -87,6 +87,9 @@ class SpeechModels(
     /** What to read [language] with right now. */
     fun chosen(language: SpokenLanguage): SpeechModel = choose(inOrder(language).map { Choice(it, state(it).value) }).model
 
+    /** What to download for [language] on this phone. */
+    fun recommended(language: SpokenLanguage): SpeechModel = inOrder(language).first()
+
     internal fun inOrder(language: SpokenLanguage): List<SpeechModel> =
         if (smallPhone) language.models.sortedBy { !it.isPack } else language.models
 
@@ -105,6 +108,11 @@ class SpeechModels(
                 ModelState.Missing(fraction(model), ModelProblem.Offline)
             }
         }
+    }
+
+    /** As [delete], and it goes on when the page that asked is gone. */
+    fun remove(model: SpeechModel) {
+        scope.launch { delete(model) }
     }
 
     /** Stops a download as well. */

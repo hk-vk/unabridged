@@ -668,6 +668,30 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
     }
 
+    // A pack on its way when another engine is picked: it's waited for, but the
+    // later choice stays.
+    let before = transcript::preference();
+    shell.update(cx, |shell, cx| {
+        let on_its_way = |phase| crate::SpeechDownload {
+            source: transcript::Source::Pack(speech::packs_for("en").next().unwrap()),
+            wanted: true,
+            locale: "en-US",
+            job: transcript::empty(phase),
+        };
+        shell.speech_download = Some(on_its_way(transcript::Phase::Downloading(0.5)));
+        assert!(!shell.speech_downloaded(cx));
+        shell.outdate_speech_download();
+        let job = shell.speech_download.as_ref().unwrap().job.clone();
+        job.lock().unwrap().phase = transcript::Phase::Checking;
+        assert!(shell.speech_downloaded(cx), "the open chapter needs it");
+        assert!(shell.speech_download.is_none());
+        // One that failed is forgotten, and changes nothing either.
+        shell.speech_download = Some(on_its_way(transcript::Phase::Failed("Offline".into())));
+        assert!(!shell.speech_downloaded(cx));
+        assert!(shell.speech_download.is_none());
+    });
+    assert_eq!(transcript::preference(), before);
+
     // 3. Settings page: jump to Read along, cycle every Settings tab, search, and open Discord Customize modal.
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| shell.open_read_along_font_settings(cx));
@@ -685,9 +709,11 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
     }
 
-    // Every language pack is listed once asked for, and found by a language's name.
+    // The language packs start closed, list every one once asked for, and are found by a language's name.
+    assert!(shell.read_with(cx, |s, _| !s.packs_open && !s.all_packs_shown));
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
+            shell.packs_open = true;
             shell.all_packs_shown = true;
             cx.notify();
         });

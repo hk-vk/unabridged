@@ -288,7 +288,7 @@ impl Source {
 /// Everything the listener can add for `locale`, the recommended one first.
 /// Never waits for Apple's helper, as it's called while drawing.
 pub fn sources(locale: &str) -> Vec<Source> {
-    let apple = apple_available() && apple_known(locale) != Some(false);
+    let apple = apple_known(locale) == Some(true);
     offered(Offers::of(locale, apple), crate::packs::pack_for(locale))
 }
 
@@ -307,7 +307,7 @@ fn offered(offers: Offers, pack: Option<&'static speech::Pack>) -> Vec<Source> {
 /// The preference that has `source` read `locale` once it's here: the one set
 /// now if that will do, or else Automatic, or else `source`'s own.
 pub fn preference_for(source: Source, locale: &str) -> Preference {
-    let apple = apple_available() && apple_known(locale) != Some(false);
+    let apple = apple_known(locale) == Some(true);
     settle(preference(), source, Offers::of(locale, apple))
 }
 
@@ -344,6 +344,19 @@ pub fn engine(locale: &str) -> Engine {
         let apple = ask && apple_knows(locale);
         choose(preference, Offers { apple, ..offers })
     })
+}
+
+/// What reads `locale` along on this computer, down to the pack or model. A
+/// job asks once and keeps to the answer, so a pack that comes or goes
+/// meanwhile never has one engine's text saved as another's.
+fn reader(locale: &str) -> Result<Source, String> {
+    match engine(locale) {
+        Engine::Apple => Ok(Source::Apple),
+        Engine::Pack => crate::packs::pack_for(locale)
+            .map(Source::Pack)
+            .ok_or_else(|| "Read along does not support this book's language yet.".into()),
+        Engine::Whisper => Ok(Source::Whisper(crate::whisper::selected())),
+    }
 }
 
 /// Whether this Mac has Apple's helper at all (macOS 26 or later).
@@ -690,8 +703,13 @@ fn language_name(language: &str) -> String {
 
 /// A read-along that can't run for this book, showing `message`.
 pub fn unavailable(message: String) -> SharedJob {
+    empty(Phase::Unsupported(message))
+}
+
+/// A read-along in `phase`, with nothing written yet.
+pub fn empty(phase: Phase) -> SharedJob {
     Arc::new(Mutex::new(Job {
-        phase: Phase::Unsupported(message),
+        phase,
         lines: Vec::new(),
         prepended: 0,
     }))
@@ -700,12 +718,8 @@ pub fn unavailable(message: String) -> SharedJob {
 /// `Transcripts/<asin>/<locale>/<start-ms>.json`: one transcript per
 /// language, so a chapter transcribed with the wrong language's model is
 /// never shown once the right one is in use.
-fn cache_path(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<PathBuf> {
-    engine_cache_path(engine(locale), key, asin, locale, start_ms)
-}
-
-fn engine_cache_path(
-    engine: Engine,
+fn cache_path(
+    source: Source,
     key: &str,
     asin: &str,
     locale: &str,
@@ -713,15 +727,12 @@ fn engine_cache_path(
 ) -> Option<PathBuf> {
     Some(
         transcripts_directory(key)?
-            .join(match engine {
-                Engine::Apple => "apple".into(),
-                Engine::Pack => {
-                    let pack = crate::packs::pack_for(locale)?;
-                    format!("pack-{}-{}", pack.id, pack.code(locale)?)
-                }
-                Engine::Whisper => format!(
+            .join(match source {
+                Source::Apple => "apple".into(),
+                Source::Pack(pack) => format!("pack-{}-{}", pack.id, pack.code(locale)?),
+                Source::Whisper(model) => format!(
                     "whisper-{}-{}",
-                    crate::whisper::selected().id(),
+                    model.id(),
                     crate::whisper::language(locale).ok()?
                 ),
             })
@@ -771,7 +782,8 @@ fn cached(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<(Engine,
         }
         (None, picked) => only(choose(picked, offers)),
     };
-    engines.into_iter().find_map(|engine| {
+    sources_of(&engines, locale).into_iter().find_map(|source| {
+        let engine = source.engine();
         // Transcripts saved before they were kept per engine came from Apple's.
         let older = (engine == Engine::Apple).then(|| {
             let directory = transcripts_directory(key)?;
@@ -780,7 +792,7 @@ fn cached(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<(Engine,
         });
         let oldest = (engine == Engine::Apple && locale == "en-US")
             .then(|| legacy_cache_path(key, asin, start_ms));
-        engine_cache_path(engine, key, asin, locale, start_ms)
+        cache_path(source, key, asin, locale, start_ms)
             .into_iter()
             .chain(older.flatten())
             .chain(oldest.flatten())
@@ -789,8 +801,27 @@ fn cached(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<(Engine,
     })
 }
 
-fn store(key: &str, asin: &str, locale: &str, start_ms: u64, lines: &[Line]) {
-    if let Some(path) = cache_path(key, asin, locale, start_ms)
+/// Everything of `engines` that could have written `locale` down before.
+/// Several packs can read one language, and adding another doesn't make the
+/// text from the first any worse.
+fn sources_of(engines: &[Engine], locale: &str) -> Vec<Source> {
+    let mut sources = Vec::new();
+    for engine in engines {
+        match engine {
+            Engine::Apple => sources.push(Source::Apple),
+            Engine::Whisper => sources.push(Source::Whisper(crate::whisper::selected())),
+            Engine::Pack => {
+                let first = crate::packs::pack_for(locale);
+                let others = speech::packs_for(locale).filter(|pack| Some(*pack) != first);
+                sources.extend(first.into_iter().chain(others).map(Source::Pack));
+            }
+        }
+    }
+    sources
+}
+
+fn store(source: Source, span: &Span, lines: &[Line]) {
+    if let Some(path) = cache_path(source, &span.key, &span.asin, span.locale, span.start_ms())
         && let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_ok()
         && let Ok(bytes) = serde_json::to_vec(lines)
@@ -914,6 +945,7 @@ fn fetch_pieces(from: f64, to: f64) -> Vec<(f64, f64)> {
 /// along. Returns the lines too.
 fn transcribe(
     span: &Span,
+    source: Source,
     from: f64,
     to: f64,
     stop: Stop,
@@ -930,6 +962,7 @@ fn transcribe(
         let mut lines = Vec::new();
         let res = transcribe_file(
             &segment,
+            source,
             local_from,
             local_to,
             stop,
@@ -962,16 +995,17 @@ fn transcribe(
                 let sf = (local_from - slice_offset).max(0.);
                 let st = (local_to - slice_offset).max(sf + 0.1);
                 let total_offset = offset + slice_offset;
-                let res = transcribe_file(&segment, sf, st, stop, background, |mut line| {
-                    line.start += total_offset;
-                    line.end += total_offset;
-                    for (start, end) in &mut line.words {
-                        *start += total_offset;
-                        *end += total_offset;
-                    }
-                    lines.push(line.clone());
-                    on_line(line);
-                });
+                let res =
+                    transcribe_file(&segment, source, sf, st, stop, background, |mut line| {
+                        line.start += total_offset;
+                        line.end += total_offset;
+                        for (start, end) in &mut line.words {
+                            *start += total_offset;
+                            *end += total_offset;
+                        }
+                        lines.push(line.clone());
+                        on_line(line);
+                    });
                 let _ = std::fs::remove_file(slice_path);
                 res?;
                 continue;
@@ -980,6 +1014,7 @@ fn transcribe(
             segment.audio = track.cache_path().to_path_buf();
             transcribe_file(
                 &segment,
+                source,
                 local_from,
                 local_to,
                 stop,
@@ -1018,6 +1053,7 @@ fn transcribe(
                 segment.audio = part.path;
                 transcribe_file(
                     &segment,
+                    source,
                     (from - offset).max(0.),
                     to.min(end) - offset,
                     stop,
@@ -1037,29 +1073,36 @@ fn transcribe(
             return Ok(lines);
         }
     }
-    transcribe_file(span, from, to, stop, background, on_line)
+    transcribe_file(span, source, from, to, stop, background, on_line)
 }
 
 fn transcribe_file(
     span: &Span,
+    source: Source,
     from: f64,
     to: f64,
     stop: Stop,
     background: bool,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>, String> {
-    let engine = engine(span.locale);
-    if engine != Engine::Apple {
+    if source != Source::Apple {
         let (audio, locale) = (&span.audio, span.locale);
-        return match (engine, background) {
-            (Engine::Pack, _) => {
-                crate::packs::transcribe(audio, from, to, locale, background, stop, &mut on_line)
+        let removing = || matches!(source, Source::Pack(pack) if crate::packs::removing(pack));
+        return match source {
+            Source::Pack(pack) => {
+                let range = from..to;
+                crate::packs::transcribe(pack, audio, range, locale, background, stop, &mut on_line)
             }
-            (_, true) => crate::whisper::prefetch(audio, from, to, locale, stop, &mut on_line),
-            (_, false) => crate::whisper::transcribe(audio, from, to, locale, stop, &mut on_line),
+            Source::Whisper(model) if background => {
+                crate::whisper::prefetch(model, audio, from, to, locale, stop, &mut on_line)
+            }
+            Source::Whisper(model) => {
+                crate::whisper::transcribe(model, audio, from, to, locale, stop, &mut on_line)
+            }
+            Source::Apple => unreachable!("read by Apple's helper below"),
         }
         .map_err(|error| {
-            if stop() {
+            if stop() || removing() {
                 STOPPED.into()
             } else {
                 error.to_string()
@@ -1210,25 +1253,29 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                 for span in next {
                     prefetch(span, &stop);
                 }
+                crate::packs::rest();
             });
         }
         return job;
     }
-    let job = Arc::new(Mutex::new(Job {
-        phase: Phase::Checking,
-        lines: Vec::new(),
-        prepended: 0,
-    }));
+    let job = empty(Phase::Checking);
     let worker = job.clone();
     std::thread::spawn(move || {
         let stop = || abandoned(&worker);
-        match model_status(span.locale) {
-            Ok(true) => {}
-            Ok(false) => return set_phase(&worker, Phase::NeedsModel),
+        let source = match reader(span.locale)
+            .and_then(|source| model_status(source, span.locale).map(|here| (source, here)))
+        {
+            Ok((source, true)) => source,
+            Ok((_, false)) => {
+                // The options can't ask Apple's helper themselves, as they're
+                // drawn on the main thread.
+                apple_knows(span.locale);
+                return set_phase(&worker, Phase::NeedsModel);
+            }
             Err(message) => return set_phase(&worker, Phase::Unsupported(message)),
-        }
-        let engine = engine(span.locale);
-        let progress = load_progress(&span);
+        };
+        let engine = source.engine();
+        let progress = load_progress(&span, source);
         if let Ok(mut job) = worker.lock() {
             job.lines = progress
                 .lines
@@ -1242,23 +1289,32 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
         let ahead = progress.missing(split, span.end);
         let before = progress.missing(span.start, split);
         let progress = Mutex::new(progress);
-        let result = transcribe_ranges(&span, &ahead, Show::Live(&worker), &progress, &stop)
-            .and_then(|()| {
-                transcribe_ranges(&span, &before, Show::Batch(&worker), &progress, &stop)
-            });
+        let result =
+            transcribe_ranges(&span, source, &ahead, Show::Live(&worker), &progress, &stop)
+                .and_then(|()| {
+                    transcribe_ranges(
+                        &span,
+                        source,
+                        &before,
+                        Show::Batch(&worker),
+                        &progress,
+                        &stop,
+                    )
+                });
         match result {
             Ok(()) => {
                 let progress = progress.into_inner().unwrap_or_default();
-                finish(&span, &progress.lines);
+                finish(&span, source, &progress.lines);
                 set_phase(&worker, Phase::Ready);
             }
             // Nobody is watching a stopped job.
-            Err(message) if message == STOPPED => return,
+            Err(message) if message == STOPPED => return crate::packs::rest(),
             Err(message) => set_phase(&worker, Phase::Failed(message)),
         }
         for span in next {
             prefetch(span, &stop);
         }
+        crate::packs::rest();
     });
     job
 }
@@ -1280,6 +1336,7 @@ enum Show<'a> {
 /// time, the next stretch downloading while this one is transcribed.
 fn transcribe_ranges(
     span: &Span,
+    source: Source,
     ranges: &[(f64, f64)],
     show: Show<'_>,
     progress: &Mutex<Progress>,
@@ -1299,7 +1356,7 @@ fn transcribe_ranges(
             }
         })
         .collect();
-    let engine = engine(span.locale);
+    let engine = source.engine();
     let mut next_fetch: Option<PendingFetch> = None;
     let mut result = Ok(());
     for (index, &(from, to)) in windows.iter().enumerate() {
@@ -1349,22 +1406,30 @@ fn transcribe_ranges(
             set_phase(job, Phase::Transcribing);
         }
         let mut batch = Vec::new();
-        let transcribed = transcribe(span, from, to, stop, matches!(show, Show::Hidden), |line| {
-            if let Ok(mut progress) = progress.lock() {
-                progress.cover(from, line.end);
-                progress.add(line.clone());
-                save_progress(span, &progress);
-            }
-            match show {
-                Show::Live(job) => {
-                    if let Ok(mut job) = job.lock() {
-                        insert(&mut job.lines, for_display(span.locale, engine, line));
-                    }
+        let transcribed = transcribe(
+            span,
+            source,
+            from,
+            to,
+            stop,
+            matches!(show, Show::Hidden),
+            |line| {
+                if let Ok(mut progress) = progress.lock() {
+                    progress.cover(from, line.end);
+                    progress.add(line.clone());
+                    save_progress(span, source, &progress);
                 }
-                Show::Batch(_) => batch.extend(for_display(span.locale, engine, line)),
-                Show::Hidden => {}
-            }
-        });
+                match show {
+                    Show::Live(job) => {
+                        if let Ok(mut job) = job.lock() {
+                            insert(&mut job.lines, for_display(span.locale, engine, line));
+                        }
+                    }
+                    Show::Batch(_) => batch.extend(for_display(span.locale, engine, line)),
+                    Show::Hidden => {}
+                }
+            },
+        );
         if let Show::Batch(job) = show
             && !batch.is_empty()
             && let Ok(mut job) = job.lock()
@@ -1378,7 +1443,7 @@ fn transcribe_ranges(
         }
         if let Ok(mut progress) = progress.lock() {
             progress.cover(from, to);
-            save_progress(span, &progress);
+            save_progress(span, source, &progress);
         }
     }
     if let Some((cancelled, _)) = next_fetch {
@@ -1388,17 +1453,21 @@ fn transcribe_ranges(
 }
 
 fn prefetch(span: Span, stop: Stop) {
-    if cached(&span.key, &span.asin, span.locale, span.start_ms()).is_some()
-        || model_status(span.locale) != Ok(true)
-    {
+    if cached(&span.key, &span.asin, span.locale, span.start_ms()).is_some() {
         return;
     }
-    let progress = load_progress(&span);
+    let Ok(source) = reader(span.locale) else {
+        return;
+    };
+    if model_status(source, span.locale) != Ok(true) {
+        return;
+    }
+    let progress = load_progress(&span, source);
     let ranges = progress.missing(span.start, span.end);
     let progress = Mutex::new(progress);
-    if transcribe_ranges(&span, &ranges, Show::Hidden, &progress, stop).is_ok() {
+    if transcribe_ranges(&span, source, &ranges, Show::Hidden, &progress, stop).is_ok() {
         let progress = progress.into_inner().unwrap_or_default();
-        finish(&span, &progress.lines);
+        finish(&span, source, &progress.lines);
     }
 }
 
@@ -1460,20 +1529,20 @@ impl Progress {
     }
 }
 
-fn progress_path(span: &Span) -> Option<PathBuf> {
-    cache_path(&span.key, &span.asin, span.locale, span.start_ms())
+fn progress_path(span: &Span, source: Source) -> Option<PathBuf> {
+    cache_path(source, &span.key, &span.asin, span.locale, span.start_ms())
         .map(|path| path.with_extension("partial.json"))
 }
 
-fn load_progress(span: &Span) -> Progress {
-    progress_path(span)
+fn load_progress(span: &Span, source: Source) -> Progress {
+    progress_path(span, source)
         .and_then(|path| std::fs::read(path).ok())
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-fn save_progress(span: &Span, progress: &Progress) {
-    if let Some(path) = progress_path(span)
+fn save_progress(span: &Span, source: Source, progress: &Progress) {
+    if let Some(path) = progress_path(span, source)
         && let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_ok()
         && let Ok(bytes) = serde_json::to_vec(progress)
@@ -1488,21 +1557,20 @@ fn save_progress(span: &Span, progress: &Progress) {
 }
 
 /// Keeps a finished chapter and drops its progress file.
-fn finish(span: &Span, lines: &[Line]) {
-    store(&span.key, &span.asin, span.locale, span.start_ms(), lines);
-    if let Some(path) = progress_path(span) {
+fn finish(span: &Span, source: Source, lines: &[Line]) {
+    store(source, span, lines);
+    if let Some(path) = progress_path(span, source) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Whether the speech model for `locale` is installed. `Err` when this Mac
-/// cannot transcribe the language at all.
-fn model_status(locale: &str) -> Result<bool, String> {
-    let engine = engine(locale);
-    if engine == Engine::Pack {
-        return Ok(crate::packs::pack_for(locale).is_some_and(crate::packs::installed));
+/// Whether `source` is here to read `locale`. `Err` when it cannot
+/// transcribe the language at all.
+fn model_status(source: Source, locale: &str) -> Result<bool, String> {
+    if let Source::Pack(pack) = source {
+        return Ok(crate::packs::installed(pack));
     }
-    if engine == Engine::Whisper {
+    if matches!(source, Source::Whisper(_)) {
         crate::whisper::language(locale).map_err(|error| error.to_string())?;
         return crate::whisper::status()
             .map(|status| status == crate::whisper::Status::Ready)

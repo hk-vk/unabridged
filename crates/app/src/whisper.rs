@@ -808,6 +808,7 @@ pub(crate) fn audio_track(tracks: &[Track]) -> Result<&Track> {
 
 /// Decode and transcribe a range, streaming absolute-time segments after each window.
 pub fn transcribe(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -816,11 +817,12 @@ pub fn transcribe(
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, false, stop);
-    transcribe_with_request(path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, on_line, &request)
 }
 
 /// Prefetch only while the engine is idle, yielding between windows to live read along.
 pub fn prefetch(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -829,10 +831,11 @@ pub fn prefetch(
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, true, stop);
-    transcribe_with_request(path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, on_line, &request)
 }
 
 fn transcribe_with_request(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -848,7 +851,6 @@ fn transcribe_with_request(
     let language = language(locale)?;
     let audio = OpenAudio::open(path, from)?;
     let mut context = request.lock(&CONTEXT)?;
-    let model = selected();
     let want_gpu = !gpu_disabled();
     if context
         .as_ref()
@@ -1268,7 +1270,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join("unabridged-whisper-smoke.wav");
         std::fs::write(&path, wav).unwrap();
-        let lines = transcribe(&path, 0., 1., "en-US", &|| false, |_| {})
+        let lines = transcribe(selected(), &path, 0., 1., "en-US", &|| false, |_| {})
             .expect("transcription should not crash");
         eprintln!("transcribed {} lines", lines.len());
     }
@@ -1322,11 +1324,11 @@ mod tests {
         // Warm the model once so the timing is inference, not loading.
         let end = f64::from(seconds);
         let load_start = std::time::Instant::now();
-        transcribe(&path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
+        transcribe(selected(), &path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
         let warmup_secs = load_start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
         let mut first_line_secs = None;
-        let lines = transcribe(&path, 0., end, "en-US", &|| false, |_| {
+        let lines = transcribe(selected(), &path, 0., end, "en-US", &|| false, |_| {
             first_line_secs.get_or_insert_with(|| start.elapsed().as_secs_f64());
         })
         .expect("benchmark");
@@ -1375,17 +1377,25 @@ mod tests {
         );
         let start = std::time::Instant::now();
         let mut last = None;
-        transcribe(Path::new(&audio), 0., 70., "en-US", &|| false, |line| {
-            if last != Some(line.end) {
-                eprintln!(
-                    "  +{:.2}s line ends at {:.1}s: {}",
-                    start.elapsed().as_secs_f64(),
-                    line.end,
-                    line.text
-                );
-                last = Some(line.end);
-            }
-        })
+        transcribe(
+            selected(),
+            Path::new(&audio),
+            0.,
+            70.,
+            "en-US",
+            &|| false,
+            |line| {
+                if last != Some(line.end) {
+                    eprintln!(
+                        "  +{:.2}s line ends at {:.1}s: {}",
+                        start.elapsed().as_secs_f64(),
+                        line.end,
+                        line.text
+                    );
+                    last = Some(line.end);
+                }
+            },
+        )
         .expect("transcribes");
         eprintln!(
             "PROFILE total={:.2}s for 70s",
@@ -1511,9 +1521,9 @@ mod tests {
     fn invalid_ranges_and_missing_audio() {
         let path = Path::new("missing-readalong-test-audio.m4a");
         for (from, to) in [(0., 0.), (-1., 2.), (f64::NAN, 2.), (0., f64::INFINITY)] {
-            assert!(transcribe(path, from, to, "en-US", &|| false, |_| {}).is_err());
+            assert!(transcribe(selected(), path, from, to, "en-US", &|| false, |_| {}).is_err());
         }
-        assert!(transcribe(path, 0., 10., "en-US", &|| false, |_| {}).is_err());
+        assert!(transcribe(selected(), path, 0., 10., "en-US", &|| false, |_| {}).is_err());
     }
 
     #[test]

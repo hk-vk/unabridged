@@ -16,9 +16,6 @@ data class SpeechModel(
 
     val isPack: Boolean get() = unpacked != null
 
-    /** Whether it gives each word its own moment. Whisper only times lines. */
-    val timesWords: Boolean get() = this != OtherLanguages
-
     companion object {
         val English = SpeechModel(
             id = "parakeet-tdt_ctc-110m-q8_0",

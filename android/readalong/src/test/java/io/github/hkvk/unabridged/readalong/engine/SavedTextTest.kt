@@ -40,6 +40,16 @@ class SavedTextTest {
     }
 
     @Test
+    fun `what Whisper wrote keeps its lines when a pack goes on with it`() {
+        val whispers = "English-${SpeechModel.OtherLanguages.id}"
+        // From before a piece said whether its words have times.
+        SavedText.of(folder.root, whispers, 3_600_000).add(first)
+        val text = SavedText.of(folder.root, listOf("English-en-ru-uk", whispers), 3_600_000)
+        text.add(Piece(30_000, 60_000, listOf(HeardWord("Nobody waved back.", 30_100, 30_900)), timesWords = true))
+        assertEquals(listOf(false, true), TimedText.ofBroken(text.readBroken()).lines.map { it.timesWords })
+    }
+
+    @Test
     fun `a new book has no text`() = assertEquals(emptyList<Piece>(), SavedText(file).read())
 
     @Test

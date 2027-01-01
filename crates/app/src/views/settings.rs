@@ -1878,8 +1878,8 @@ impl Shell {
         Some(settings_section(Icon::Subtitle, "Read along", content, cx))
     }
 
-    /// The language packs: those on this computer, and every other one once
-    /// the listener asks to see them, each to add or remove by itself.
+    /// One closed row for read along's languages. It opens to the packs on
+    /// this computer, and from there to every other one.
     fn language_pack_rows(
         &self,
         query: &str,
@@ -1889,6 +1889,7 @@ impl Shell {
         const WORDS: &[&str] = &[
             "read along",
             "language packs",
+            "languages",
             "speech",
             "model",
             "download",
@@ -1898,48 +1899,30 @@ impl Shell {
         // Searching for a language finds its pack, downloaded or not.
         let named = |pack: &speech::Pack| !query.is_empty() && query_matches(query, &pack.names());
         let about = query_matches(query, WORDS);
-        let mut packs: Vec<&'static speech::Pack> = speech::PACKS
-            .iter()
-            .filter(|pack| {
-                let here = crate::packs::installed(pack)
-                    || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack);
-                named(pack) || (about && (here || self.all_packs_shown))
-            })
-            .collect();
+        let mut packs: Vec<&'static speech::Pack> = speech::PACKS.iter().collect();
         packs.sort_by_key(|pack| crate::packs::title(pack, None));
-        let mut rows = Vec::new();
-        if about {
-            let shown = self.all_packs_shown;
-            let toggle = Button::new("settings-show-language-packs")
-                .label(if shown { "Show fewer" } else { "Add languages" })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.all_packs_shown = !shown;
-                    cx.notify();
-                }));
-            rows.push(
-                setting_row(
-                    "Language packs".into(),
-                    device_copy(
-                        "Read along offers the right one when you open a book. Add them here to have them ready on this Mac.",
-                    ),
-                    toggle,
-                    theme,
-                )
-                .into_any_element(),
-            );
-        }
-        rows.extend(packs.into_iter().map(|pack| {
+        let (here, rest): (Vec<_>, Vec<_>) = packs.into_iter().partition(|pack| {
+            crate::packs::installed(pack)
+                || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack)
+        });
+        let open = about && self.packs_open;
+        let adding = open && self.all_packs_shown;
+        let pack_row = |pack: &'static speech::Pack| {
             let title = crate::packs::title(pack, None);
             let size = format!("{} MB", pack.megabytes());
             let progress = self.pack_download.as_ref().filter(|(p, _)| *p == pack);
+            let removing = self.pack_removing == Some(pack);
             let caption = match progress {
+                _ if removing => "Removing…".into(),
                 Some((_, progress)) => {
                     let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
                     format!("Downloading… {:.0}%", done * 100.)
                 }
                 None => size,
             };
-            let button = if progress.is_some() {
+            // Packs come one at a time.
+            let waits = self.pack_download.is_some() && !crate::packs::installed(pack);
+            let button = if waits || removing {
                 div().into_any_element()
             } else if crate::packs::installed(pack) {
                 Button::new(format!("settings-remove-pack-{}", pack.id))
@@ -1955,7 +1938,64 @@ impl Shell {
                     .into_any_element()
             };
             setting_row(title, caption, button, theme).into_any_element()
-        }));
+        };
+        let mut rows = Vec::new();
+        if about {
+            let caption = match &self.pack_download {
+                Some((pack, progress)) => {
+                    let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
+                    format!(
+                        "Adding {}… {:.0}%",
+                        crate::packs::title(pack, None),
+                        done * 100.
+                    )
+                }
+                None => crate::packs::summed(&here),
+            };
+            let toggle = Button::new("settings-show-languages")
+                .label(if open { "Close" } else { "Change" })
+                .aria_label(if open {
+                    "Close languages"
+                } else {
+                    "Change languages"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.packs_open = !open;
+                    this.all_packs_shown = false;
+                    cx.notify();
+                }));
+            rows.push(setting_row("Languages".into(), caption, toggle, theme).into_any_element());
+        }
+        rows.extend(here.into_iter().filter(|p| open || named(p)).map(&pack_row));
+        if open {
+            let toggle = Button::new("settings-show-language-packs")
+                .label(if adding { "Show fewer" } else { "Show all" })
+                .aria_label(if adding {
+                    "Show fewer languages"
+                } else {
+                    "Show all languages to add"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.all_packs_shown = !adding;
+                    cx.notify();
+                }));
+            rows.push(
+                setting_row(
+                    "Add a language".into(),
+                    device_copy(
+                        "Read along offers the right one when you open a book. Add one here to have it ready on this Mac.",
+                    ),
+                    toggle,
+                    theme,
+                )
+                .into_any_element(),
+            );
+        }
+        rows.extend(
+            rest.into_iter()
+                .filter(|p| adding || named(p))
+                .map(&pack_row),
+        );
         rows
     }
 
@@ -2004,15 +2044,22 @@ impl Shell {
     }
 
     fn remove_pack(&mut self, pack: &'static speech::Pack, cx: &mut Context<Self>) {
+        if self.pack_removing.is_some() {
+            return;
+        }
+        self.pack_removing = Some(pack);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move { crate::packs::remove(pack) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.pack_changed(pack, cx),
-                    Err(error) => this.download_notice = Some(error.to_string()),
+                this.pack_removing = None;
+                if let Err(error) = result {
+                    this.download_notice = Some(error.to_string());
                 }
+                // Also when it's still there, as reading with it has stopped.
+                this.pack_changed(pack, cx);
                 cx.notify();
             });
         })
@@ -2030,8 +2077,9 @@ impl Shell {
     /// Switches read along to Whisper with `model`, downloading it first if
     /// it isn't on this Mac.
     fn use_whisper_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
+        self.outdate_speech_download();
         let switched = self.set_read_along_engine(crate::transcript::Preference::Whisper, cx);
-        if crate::whisper::selected() != model {
+        if crate::whisper::selected() != model || !crate::whisper::installed(model) {
             self.choose_speech_model(model, cx);
         } else if switched {
             self.retry_read_along(cx);

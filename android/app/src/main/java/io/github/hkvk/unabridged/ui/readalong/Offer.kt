@@ -183,7 +183,7 @@ internal fun alsoReads(model: SpeechModel, language: SpokenLanguage): String? {
     }
 }
 
-private fun problemInWords(problem: ModelProblem?): String? = when (problem) {
+internal fun problemInWords(problem: ModelProblem?): String? = when (problem) {
     ModelProblem.Offline -> "You’re offline"
     ModelProblem.NoSpace -> "Your phone is too full for the speech model"
     ModelProblem.Damaged -> "The download was damaged"

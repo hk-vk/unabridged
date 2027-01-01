@@ -105,7 +105,7 @@ class ReadAlongEngine(
             if (used < SHORTEST || isSilent(heard, used)) return Piece(next.fromMs, toMs, emptyList())
             val transcriber = transcriber ?: Transcriber.open(model, models.file(model), THREADS).also { transcriber = it }
             val transcript = transcriber.transcribe(heard, narration.language, used)
-            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
+            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs), timesWords = transcript.words.isNotEmpty())
         }
 
         /** The model takes the most memory. An open book stays open, as finding the way around it again costs more. */

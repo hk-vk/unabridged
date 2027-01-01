@@ -54,7 +54,7 @@ private fun needs(language: SpokenLanguage, state: ModelState = ModelState.Missi
 val readAlongStates: Map<String, @Composable () -> Unit> = mapOf(
     "read" to { Voiced(ReadingLook()) },
     "read-large" to { Voiced(ReadingLook(size = 4)) },
-    "read-lines-only" to { Voiced(ReadingLook(), timesWords = false) },
+    "read-lines-only" to { Voiced(ReadingLook(), linesOnly) },
     "read-sentences" to { Voiced(ReadingLook(style = LineStyle.Sentences)) },
     "read-top" to { Voiced(ReadingLook(place = LinePlace.Top)) },
     "read-bottom" to { Voiced(ReadingLook(place = LinePlace.Bottom)) },
@@ -92,7 +92,12 @@ private val sentences = listOf(
 private const val LETTER_MS = 62L
 
 /** The sentences over and over, read at an even pace. */
-private val text: TimedText = run {
+private val text = textOf(timesWords = true)
+
+/** The same from a model that only times lines. */
+private val linesOnly = textOf(timesWords = false)
+
+private fun textOf(timesWords: Boolean): TimedText {
     var ms = 1_000L
     val lines = List(8) { sentences }.flatten().flatMap { phrases ->
         phrases.mapIndexed { index, phrase ->
@@ -102,10 +107,10 @@ private val text: TimedText = run {
                 TimedWord(word, start, ms - 40)
             }
             ms += 260
-            TimedLine(words, opens = index == 0)
+            TimedLine(words, opens = index == 0, timesWords)
         }
     }
-    TimedText.of(lines, untilMs = ms)
+    return TimedText.of(lines, untilMs = ms)
 }
 
 @Composable
@@ -114,7 +119,7 @@ private fun Card(content: @Composable () -> Unit) = Box(Modifier.fillMaxSize().b
 }
 
 @Composable
-private fun Voiced(look: ReadingLook, timesWords: Boolean = true) = Card {
+private fun Voiced(look: ReadingLook, text: TimedText = io.github.hkvk.unabridged.states.text) = Card {
     var ms by remember { mutableLongStateOf(12_000L) }
     LaunchedEffect(Unit) {
         var last = withFrameNanos { it }
@@ -123,7 +128,7 @@ private fun Voiced(look: ReadingLook, timesWords: Boolean = true) = Card {
             last = it
         }
     }
-    BoxWithConstraints { Lines(text, { ms }, timesWords, look, colors, 24.dp, maxHeight, canScroll = true, { ms = it }, {}) }
+    BoxWithConstraints { Lines(text, { ms }, look, colors, 24.dp, maxHeight, canScroll = true, { ms = it }, {}) }
 }
 
 @Composable

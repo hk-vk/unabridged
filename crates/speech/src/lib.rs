@@ -284,9 +284,33 @@ pub fn ends_sentence(word: &str) -> bool {
         ])
 }
 
+/// Whether `word` is a title before a name, whose full stop ends nothing:
+/// "Mr. Bennet".
+pub fn is_title(word: &str) -> bool {
+    word.trim_start_matches(['"', '\'', '“', '‘', '«', '(', '['])
+        .strip_suffix('.')
+        .is_some_and(|word| {
+            [
+                "Mr", "Mrs", "Ms", "Dr", "Prof", "St", "Rev", "Gen", "Capt", "Lt", "Sgt", "Mme",
+                "Mlle", "Hr", "Fr", "Sr", "Sra", "Dra",
+            ]
+            .contains(&word)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_is_no_end_of_a_sentence() {
+        for word in ["Mr.", "“Mrs.", "Dr.", "St."] {
+            assert!(is_title(word), "{word}");
+        }
+        for word in ["Mr", "sister.", "him.”", "."] {
+            assert!(!is_title(word), "{word}");
+        }
+    }
 
     fn piece(text: &str, start: f32, end: f32, join: bool) -> tinyasr::Word {
         tinyasr::Word {

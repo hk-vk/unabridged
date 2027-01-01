@@ -13,6 +13,9 @@ import kotlinx.serialization.json.Json
  * only ever cost the piece being written.
  */
 internal class SavedText(private val file: File) {
+    /** Whisper started this file, so text that doesn't say has no moment for each word. */
+    private val linesOnly = "-${SpeechModel.OtherLanguages.id}-" in file.name
+
     fun read(): List<Piece> {
         if (!file.exists()) return emptyList()
         return file.useLines { lines ->
@@ -32,7 +35,8 @@ internal class SavedText(private val file: File) {
         return file.useLines { lines ->
             lines.mapNotNull { line ->
                 try {
-                    val piece = json.decodeFromString<Piece>(line)
+                    val saved = json.decodeFromString<Piece>(line)
+                    val piece = if (saved.timesWords == null && linesOnly) saved.copy(timesWords = false) else saved
                     TimedPiece(piece.fromMs, piece.toMs, piece.lines)
                 } catch (_: SerializationException) {
                     null // It was cut off.

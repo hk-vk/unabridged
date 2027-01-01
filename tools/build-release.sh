@@ -79,6 +79,8 @@ xcrun swiftc -O -target arm64-apple-macos26.0 crates/app/src/transcribe.swift \
 cp assets/macos/AppIcon.icns assets/macos/AppIcon-light.icns "$app/Contents/Resources/"
 # Sparkle's MIT license travels with the framework (see THIRD-PARTY.md).
 cp target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
+cp crates/tinyasr/LICENSE "$app/Contents/Resources/TinyASR-LICENSE"
+cp crates/speech/assets/SILERO-LICENSE "$app/Contents/Resources/Silero-LICENSE"
 
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 ditto target/sparkle/Sparkle.framework "$sparkle"

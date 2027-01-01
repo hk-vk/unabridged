@@ -2,11 +2,13 @@
 //! one language, or a few that go together. Runs on the processor of any
 //! computer, and gives a time for every word.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use speech::{Pack, Reader, Word};
 
 use crate::transcript::Line;
@@ -15,6 +17,10 @@ use crate::whisper::{self, OpenAudio, Request};
 /// The pack held in memory, and its ID.
 static READER: Mutex<Option<(&'static str, Reader)>> = Mutex::new(None);
 static FOREGROUND_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+/// The ID of the pack in [`READER`], to be asked while that is in use.
+static LOADED: Mutex<Option<&'static str>> = Mutex::new(None);
+/// Packs being removed, by ID: whatever reads with one stops.
+static REMOVING: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 /// A pack that reads `locale`: one that's here already, or else the best one
 /// to download.
@@ -38,6 +44,19 @@ pub fn title(pack: &Pack, first: Option<&str>) -> String {
         names.insert(0, first);
     }
     listed(names)
+}
+
+/// What Settings says of the packs `here` while their list is closed.
+pub fn summed(here: &[&Pack]) -> String {
+    match here {
+        [] => "None added".into(),
+        [pack] => format!("{}, {} MB", title(pack, None), pack.megabytes()),
+        packs => format!(
+            "{} packs, {} MB",
+            packs.len(),
+            packs.iter().map(|pack| pack.megabytes()).sum::<u64>()
+        ),
+    }
 }
 
 /// "Telugu, Kannada and Malayalam".
@@ -92,18 +111,59 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
     Ok(result?)
 }
 
-/// Deletes a downloaded pack, and lets go of it if it's in memory.
-pub fn remove(pack: &Pack) -> Result<()> {
-    let _guard = whisper::MODEL_IO
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Model download lock failed"))?;
-    let mut reader = READER
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?;
-    if reader.as_ref().is_some_and(|(id, _)| *id == pack.id) {
-        *reader = None;
+fn loaded() -> Option<&'static str> {
+    LOADED.lock().ok().and_then(|loaded| *loaded)
+}
+
+/// Only with [`READER`] locked.
+fn set_loaded(id: Option<&'static str>) {
+    if let Ok(mut loaded) = LOADED.lock() {
+        *loaded = id;
     }
-    let path = path(pack)?;
+}
+
+/// Whether `pack` is on its way out, so nothing should read with it.
+pub fn removing(pack: &Pack) -> bool {
+    REMOVING
+        .lock()
+        .is_ok_and(|removing| removing.contains(&pack.id))
+}
+
+/// Deletes a downloaded pack, and lets go of it if it's in memory. Stops a
+/// chapter being read with it first. Other downloads aren't waited for, as
+/// only a pack that is here can be removed.
+pub fn remove(pack: &Pack) -> Result<()> {
+    remove_at(&path(pack)?, pack)
+}
+
+fn remove_at(path: &Path, pack: &Pack) -> Result<()> {
+    struct Leaving(&'static str);
+    impl Drop for Leaving {
+        fn drop(&mut self) {
+            if let Ok(mut removing) = REMOVING.lock()
+                && let Some(at) = removing.iter().position(|id| *id == self.0)
+            {
+                removing.swap_remove(at);
+            }
+        }
+    }
+    REMOVING
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?
+        .push(pack.id);
+    let _leaving = Leaving(pack.id);
+    // What reads with this pack stops at its next word. A chapter another pack
+    // is reading goes on, and isn't waited for.
+    while loaded() == Some(pack.id) {
+        match READER.try_lock() {
+            Ok(mut reader) => {
+                *reader = None;
+                set_loaded(None);
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::Poisoned(_)) => bail!("Speech engine lock failed"),
+        }
+    }
     let _ = std::fs::remove_file(path.with_extension("tzf.gz.part"));
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
@@ -111,29 +171,41 @@ pub fn remove(pack: &Pack) -> Result<()> {
     }
 }
 
-/// Transcribes `from..to` of a file, giving each sentence as it is heard. A
-/// `prefetch` runs only while nothing else is being read.
+/// Transcribes a `range` of a file in seconds with `pack`, giving each
+/// sentence as it is heard. A `prefetch` runs only while nothing else is
+/// being read.
 pub fn transcribe(
+    pack: &'static Pack,
     audio: &Path,
-    from: f64,
-    to: f64,
+    range: Range<f64>,
     locale: &str,
     prefetch: bool,
     stop: &dyn Fn() -> bool,
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
-    let pack = pack_for(locale).context("No language pack reads this language")?;
-    let request = Request::new(&FOREGROUND_REQUESTS, prefetch, stop);
+    let stop = || stop() || removing(pack);
+    let request = Request::new(&FOREGROUND_REQUESTS, prefetch, &stop);
     let mut reader = request.lock(&READER)?;
     if reader.as_ref().is_none_or(|(id, _)| *id != pack.id) {
         // Free the old pack before loading the new one.
         *reader = None;
+        set_loaded(Some(pack.id));
+        // Said before looking, so a removal either sees it or is seen.
+        request.check()?;
         let loaded = Reader::open(&path(pack)?, threads()).map_err(anyhow::Error::msg)?;
         *reader = Some((pack.id, loaded));
     }
     let (_, reader) = reader.as_ref().context("Speech engine unavailable")?;
     let language = pack.code(locale).context("Not in this language pack")?;
-    transcribe_with(reader, language, audio, from, to, &request, on_line)
+    transcribe_with(
+        reader,
+        language,
+        audio,
+        range.start,
+        range.end,
+        &request,
+        on_line,
+    )
 }
 
 fn transcribe_with(
@@ -180,9 +252,10 @@ fn transcribe_with(
     Ok(lines)
 }
 
-/// Steps wait for their slowest thread, so a few fast cores beat all of them.
+/// Two threads read at about 65 times real time on an M5. Four are a fifth
+/// faster, for 40% more processor time and 70 MB more memory.
 fn threads() -> usize {
-    num_cpus::get_physical().clamp(1, 4)
+    num_cpus::get_physical().clamp(1, 2)
 }
 
 /// Gathers words into sentences, with times in the whole file.
@@ -216,7 +289,7 @@ impl Sentences {
             self.words.push(word);
             return line;
         }
-        let ends = speech::ends_sentence(&word.text);
+        let ends = speech::ends_sentence(&word.text) && !speech::is_title(&word.text);
         self.words.push(word);
         (ends || self.words.len() >= LONGEST)
             .then(|| self.end())
@@ -243,6 +316,12 @@ impl Sentences {
     }
 }
 
+/// Lets go of the pack in memory once every chapter asked for is written.
+/// Loading it again for the next one takes a moment.
+pub fn rest() {
+    shutdown();
+}
+
 /// Lets go of the pack in memory. For quitting, after `whisper::shutdown`
 /// has told every transcription to stop.
 pub fn shutdown() {
@@ -250,6 +329,7 @@ pub fn shutdown() {
         && let Ok(mut reader) = READER.try_lock()
     {
         *reader = None;
+        set_loaded(None);
     }
 }
 
@@ -266,6 +346,19 @@ mod tests {
     }
 
     #[test]
+    fn the_closed_list_sums_up_the_packs_here() {
+        let malayalam = speech::packs_for("ml").next().expect("a pack");
+        let hindi = speech::packs_for("hi").next().expect("a pack");
+        assert_eq!(summed(&[]), "None added");
+        assert_eq!(
+            summed(&[malayalam]),
+            "Tamil, Telugu, Kannada and Malayalam, 39 MB"
+        );
+        let both = malayalam.megabytes() + hindi.megabytes();
+        assert_eq!(summed(&[malayalam, hindi]), format!("2 packs, {both} MB"));
+    }
+
+    #[test]
     fn words_become_sentences_at_their_place_in_the_file() {
         let mut sentences = Sentences::new(100., 110.);
         assert!(sentences.add(word("Nobody", 1., 1.5)).is_none());
@@ -277,10 +370,42 @@ mod tests {
         assert!(sentences.add(word("Chapter", 3., 3.5)).is_none());
         let line = sentences.add(word("Mira", 7., 7.5)).unwrap();
         assert_eq!(line.text, "Chapter");
+        // "Mr. Bennet" stays in one piece.
+        assert!(sentences.add(word("Mr.", 8., 8.2)).is_none());
         // Never past the end of what was asked for.
         assert!(sentences.add(word("ran", 9., 12.)).is_none());
         assert_eq!(sentences.end().unwrap().end, 110.);
         assert!(sentences.end().is_none());
+    }
+
+    #[test]
+    fn removing_a_pack_stops_what_reads_with_it() {
+        let pack = speech::packs_for("tg").next().unwrap();
+        let (reading, started) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            // A chapter that would go on for hours.
+            scope.spawn(move || {
+                let _reader = READER.lock().unwrap();
+                set_loaded(Some(pack.id));
+                reading.send(()).unwrap();
+                while !removing(pack) {
+                    std::thread::yield_now();
+                }
+            });
+            started.recv().unwrap();
+            // Another model on its way isn't waited for either.
+            let _download = whisper::MODEL_IO.lock().unwrap();
+            remove_at(&std::env::temp_dir().join("unabridged-no-pack.tzf"), pack).unwrap();
+        });
+        assert!(!removing(pack));
+        assert_eq!(loaded(), None);
+
+        // A chapter another pack is reading goes on, and isn't waited for.
+        let _reader = READER.lock().unwrap();
+        set_loaded(Some("ko"));
+        remove_at(&std::env::temp_dir().join("unabridged-no-pack.tzf"), pack).unwrap();
+        assert_eq!(loaded(), Some("ko"));
+        set_loaded(None);
     }
 
     #[test]

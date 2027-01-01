@@ -184,6 +184,10 @@ fn break_quality(text: &str, before: &Word, after: &Word) -> f64 {
         "were", "will", "with", "would", "you", "your",
     ];
     let word = &text[before.range.clone()];
+    // "Mr." ends nothing, and belongs with the name after it.
+    if speech::is_title(word) {
+        return -0.4;
+    }
     let punctuation = match ending(word) {
         Some('.' | '!' | '?' | '…') => 1.,
         Some(';' | ':' | '—' | '–') => 0.9,
@@ -274,6 +278,17 @@ mod tests {
         ));
         assert_eq!(phrases[0].text, "Review rough drafts of the reports,");
         assert_eq!(phrases[1].text, "then look again at the finished ones.");
+    }
+
+    #[test]
+    fn a_title_stays_with_its_name() {
+        let phrases = split(&line(
+            0.,
+            8.,
+            "She had been waiting all morning for a letter from Mr. Bennet about the dance at the hall.",
+        ));
+        assert!(phrases.len() > 1);
+        assert!(phrases.iter().all(|phrase| !phrase.text.ends_with("Mr.")));
     }
 
     #[test]

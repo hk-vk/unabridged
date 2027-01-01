@@ -26,6 +26,16 @@ class LineBreaksTest {
     }
 
     @Test
+    fun `a title stays with its name`() {
+        assertEquals(
+            listOf("She wrote a letter to Mr. Bennet.", "Nobody answered it."),
+            lines("She wrote a letter to Mr. Bennet. Nobody answered it."),
+        )
+        val long = lines("She had been waiting all morning for a letter from Mr. Bennet about the dance at the hall.")
+        assertTrue(long.size > 1 && long.none { it.endsWith("Mr.") })
+    }
+
+    @Test
     fun `shares a line's time out when the model gives none for the words`() {
         val words = Transcript(listOf(Spoken("One, two.", 1_000, 2_300)), emptyList()).wordsAt(10_000)
         assertEquals(listOf("One,", "two."), words.map { it.text })
