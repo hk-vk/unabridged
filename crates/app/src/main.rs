@@ -732,14 +732,17 @@ fn zoom_app(steps: i8, cx: &mut gpui_kit::App) {
         ui::scale::reset()
     };
     backend::save_zoom(zoom);
-    // The mini player can't be resized by hand, so its window follows.
-    if zoom != before
-        && let Some(mini) = cx
-            .try_global::<MainShell>()
-            .and_then(|main| main.0.upgrade())
-            .and_then(|shell| shell.read(cx).mini_window)
-    {
+    // The mini player can't be resized by hand, so its window follows. Found
+    // later, because the main window is being updated when it asks for this.
+    if zoom != before {
         cx.defer(move |cx| {
+            let Some(mini) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+                .and_then(|shell| shell.read(cx).mini_window)
+            else {
+                return;
+            };
             let _ = mini.update(cx, |_, window, _| {
                 let now = window.bounds().size;
                 window.resize(size(

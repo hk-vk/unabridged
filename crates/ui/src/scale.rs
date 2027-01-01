@@ -1,6 +1,6 @@
 //! Application zoom: every length the app passes to [`px`] scales together.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
 /// Smallest factor zooming out can reach.
 pub const MIN: f32 = 0.7;
@@ -9,7 +9,11 @@ pub const MAX: f32 = 1.5;
 /// Factor changed by one step.
 pub const STEP: f32 = 0.1;
 
-static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+thread_local! {
+    // Layout only ever happens on the main thread. Keeping the factor there
+    // also lets tests zoom side by side without moving each other's layout.
+    static SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
 
 /// Snaps a zoom factor to a step inside [`MIN`]..=[`MAX`].
 pub fn snapped(value: f32) -> f32 {
@@ -22,13 +26,13 @@ pub fn snapped(value: f32) -> f32 {
 
 /// The current zoom factor, 1.0 at the design size.
 pub fn scale() -> f32 {
-    f32::from_bits(SCALE.load(Ordering::Relaxed))
+    SCALE.get()
 }
 
 /// Sets the zoom factor and returns the snapped value stored.
 pub fn set_scale(value: f32) -> f32 {
     let value = snapped(value);
-    SCALE.store(value.to_bits(), Ordering::Relaxed);
+    SCALE.set(value);
     value
 }
 

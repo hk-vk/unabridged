@@ -6,7 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **Zoom the whole app.** Ctrl and + or − (⌘ on a Mac) make everything larger or smaller, from 70% to 150%, and Ctrl+0 goes back. Your size is remembered. On Now Playing the same keys still change read along’s text, and on a PDF its pages.
+- **Zoom the whole app.** Ctrl and + or − (⌘ on a Mac) make everything larger or smaller, from 70% to 150%, and Ctrl+0 goes back. You can also change it under Settings > Appearance > Interface size. Your size is remembered. On Now Playing the same keys still change read along’s text, and on a PDF its pages.
 
 ## 0.6.1
 
