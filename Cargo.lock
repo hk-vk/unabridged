@@ -843,7 +843,7 @@ dependencies = [
 
 [[package]]
 name = "better-audible"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "audible",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "discord-presence"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "hex",
@@ -5024,7 +5024,7 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
 ]
@@ -8583,7 +8583,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "anyhow",
  "gpui-kit",
