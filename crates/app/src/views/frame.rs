@@ -248,7 +248,7 @@ impl Shell {
     ) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         self.player.as_ref().map(|active| {
-            let compact_bar = f32::from(window.viewport_size().width) < 1050.;
+            let compact_bar = ui::scale::design(window.viewport_size().width) < 1050.;
             let title = active.title.clone();
             let image = self.covers.get(&active.asin).cloned();
             let playing = active.player.is_playing();
@@ -674,24 +674,27 @@ impl Shell {
             .rounded_tr(radii.top_right)
             .rounded_bl(radii.bottom_left)
             .rounded_br(radii.bottom_right)
-            // On the PDF, ⌘+ and ⌘− zoom the pages instead of read along's text.
+            // On the PDF, ⌘+ and ⌘− zoom the pages; elsewhere they zoom the
+            // interface. Now Playing handles them as read along text size.
             .on_action(cx.listener(|this, _: &ReadAlongLarger, _, cx| {
                 if this.page == Page::BookPdf {
                     this.step_pdf_zoom(true, cx);
                 } else {
-                    this.step_read_along_size(1, cx);
+                    crate::zoom_app(1, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ReadAlongSmaller, _, cx| {
                 if this.page == Page::BookPdf {
                     this.step_pdf_zoom(false, cx);
                 } else {
-                    this.step_read_along_size(-1, cx);
+                    crate::zoom_app(-1, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetZoom, _, cx| {
                 if this.page == Page::BookPdf {
                     this.zoom_pdf(1., cx);
+                } else {
+                    crate::zoom_app(0, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {

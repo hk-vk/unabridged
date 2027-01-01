@@ -6,6 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Zoom the whole app.** Ctrl and + or − (⌘ on a Mac) make everything larger or smaller, from 70% to 150%, and Ctrl+0 goes back. You can also change it under Settings > Appearance > Interface size. Your size is remembered. On Now Playing the same keys still change read along’s text, and on a PDF its pages.
 - **Returned books leave your library.** Audible keeps listing some titles after you lose access to them, and playing one failed with “license denied”. They no longer show.
 
 ## 0.6.1

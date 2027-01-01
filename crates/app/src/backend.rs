@@ -2539,6 +2539,29 @@ fn playback_path() -> anyhow::Result<std::path::PathBuf> {
     Ok(appearance_path()?.with_file_name("playback.json"))
 }
 
+fn zoom_path() -> anyhow::Result<std::path::PathBuf> {
+    Ok(appearance_path()?.with_file_name("zoom"))
+}
+
+/// The saved interface zoom factor, if any.
+pub fn load_zoom() -> Option<f32> {
+    std::fs::read_to_string(zoom_path().ok()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Saves the interface zoom factor for the next launch.
+pub fn save_zoom(zoom: f32) {
+    if let Ok(path) = zoom_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, format!("{zoom:.2}"));
+    }
+}
+
 /// Whether this Mac has run the app before: an account signed in, or
 /// settings saved here.
 pub fn returning_user() -> bool {
@@ -3536,6 +3559,12 @@ mod tests {
             hidden.settings().read_along_ahead,
             ui::theme::ReadAlongAhead::Dots
         );
+    }
+
+    #[test]
+    fn the_zoom_factor_survives_a_relaunch() {
+        save_zoom(1.3);
+        assert_eq!(load_zoom(), Some(1.3));
     }
 
     #[test]

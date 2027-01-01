@@ -68,7 +68,7 @@ impl Shell {
         let palette = cx
             .theme()
             .book_palette(self.palettes.get(&done.asin).copied());
-        let compact = f32::from(window.viewport_size().width) < 1000.;
+        let compact = ui::scale::design(window.viewport_size().width) < 1000.;
         let generation = done.generation;
         let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
         let image = self.covers.get(&done.asin).cloned();

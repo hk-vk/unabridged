@@ -138,7 +138,7 @@ pub(crate) fn set_height(window: &mut Window, height: f32, duration: std::time::
             unsafe {
                 ba_window_set_height(
                     appkit.ns_view.as_ptr(),
-                    height as f64,
+                    f64::from(f32::from(px(height))),
                     duration.as_secs_f64(),
                 )
             }
