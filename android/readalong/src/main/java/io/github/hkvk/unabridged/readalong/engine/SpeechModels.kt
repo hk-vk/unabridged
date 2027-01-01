@@ -8,6 +8,7 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,7 +17,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -31,12 +35,63 @@ sealed interface ModelState {
 
 enum class ModelProblem { Offline, NoSpace, Damaged }
 
-/** Downloads the speech models and keeps them. Call it from the main thread. */
-class SpeechModels(private val folder: File, private val scope: CoroutineScope, models: List<SpeechModel> = SpeechModel.all) {
+/** A model that can read a language, and whether it is on the phone. */
+data class Choice(val model: SpeechModel, val state: ModelState)
+
+/**
+ * Picks the model for a language from what [states] says of each that can read it, the first choice first. One that is
+ * here wins, so nobody is asked to download something for a book the phone can read. Then one on its way.
+ */
+fun choose(states: List<Choice>): Choice =
+    states.find { it.state == ModelState.Ready }
+        ?: states.find { it.state is ModelState.Downloading }
+        ?: states.find { it.isStarted }
+        ?: states.first()
+
+/**
+ * What to offer the listener out of [states], the recommended one first. Several language packs can read English, which
+ * is no choice worth making, so only the best of them is there, and any whose download has started.
+ */
+fun offered(states: List<Choice>): List<Choice> {
+    val pack = states.find { it.model.isPack }
+    return states.filter { !it.model.isPack || it == pack || it.isStarted }
+}
+
+private val Choice.isStarted: Boolean
+    get() = when (state) {
+        is ModelState.Missing -> state.fraction > 0 || state.problem != null
+        else -> true
+    }
+
+/**
+ * Downloads the speech models and keeps them. Call it from the main thread. On a [smallPhone] language packs come first
+ * for every language, as they need the least memory.
+ */
+class SpeechModels(
+    private val folder: File,
+    private val scope: CoroutineScope,
+    models: List<SpeechModel> = SpeechModel.all,
+    private val smallPhone: Boolean = false,
+) {
     private val states = models.associate { it.id to MutableStateFlow(stateOnDisk(it)) }
     private val downloads = mutableMapOf<String, Job>()
 
     fun state(model: SpeechModel): StateFlow<ModelState> = states.getValue(model.id).asStateFlow()
+
+    /** All that can read [language], the first choice first. It changes when a model comes or goes. */
+    fun choices(language: SpokenLanguage): Flow<List<Choice>> {
+        val models = inOrder(language)
+        return combine(models.map(::state)) { now -> models.zip(now.toList(), ::Choice) }.distinctUntilChanged()
+    }
+
+    /** What to read [language] with right now. */
+    fun chosen(language: SpokenLanguage): SpeechModel = choose(inOrder(language).map { Choice(it, state(it).value) }).model
+
+    /** What to download for [language] on this phone. */
+    fun recommended(language: SpokenLanguage): SpeechModel = inOrder(language).first()
+
+    internal fun inOrder(language: SpokenLanguage): List<SpeechModel> =
+        if (smallPhone) language.models.sortedBy { !it.isPack } else language.models
 
     /** Goes on where an earlier download stopped. */
     fun download(model: SpeechModel) {
@@ -55,6 +110,11 @@ class SpeechModels(private val folder: File, private val scope: CoroutineScope, 
         }
     }
 
+    /** As [delete], and it goes on when the page that asked is gone. */
+    fun remove(model: SpeechModel) {
+        scope.launch { delete(model) }
+    }
+
     /** Stops a download as well. */
     suspend fun delete(model: SpeechModel) {
         downloads.remove(model.id)?.cancelAndJoin()
@@ -65,7 +125,7 @@ class SpeechModels(private val folder: File, private val scope: CoroutineScope, 
         states.getValue(model.id).value = ModelState.Missing()
     }
 
-    internal fun file(model: SpeechModel) = File(folder, "${model.id}.gguf")
+    internal fun file(model: SpeechModel) = File(folder, "${model.id}.${if (model.isPack) "tzf" else "gguf"}")
 
     private fun partial(model: SpeechModel) = File(folder, "${model.id}.part")
 
@@ -77,12 +137,19 @@ class SpeechModels(private val folder: File, private val scope: CoroutineScope, 
     private suspend fun fetch(model: SpeechModel, onProgress: (Float) -> Unit) {
         folder.mkdirs()
         val partial = partial(model)
-        if (folder.usableSpace < model.bytes - partial.length() + KEEP_FREE) throw ModelException(ModelProblem.NoSpace)
+        if (folder.usableSpace < model.bytes - partial.length() + (model.unpacked ?: 0) + KEEP_FREE) throw ModelException(ModelProblem.NoSpace)
         if (partial.length() < model.bytes) receive(model, partial, onProgress)
         if (partial.length() < model.bytes) throw IOException("The download ended early")
         if (partial.length() > model.bytes || sha256(partial) != model.sha256) {
             partial.delete()
             throw ModelException(ModelProblem.Damaged)
+        }
+        if (model.unpacked != null) {
+            val unpacked = File(folder, "${model.id}.unpacked")
+            unpack(partial, unpacked, model.unpacked)
+            partial.delete()
+            Files.move(unpacked.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return
         }
         Files.move(partial.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
@@ -116,6 +183,16 @@ class SpeechModels(private val folder: File, private val scope: CoroutineScope, 
             }
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /** Beside the final place, so that whatever stops the app never leaves half a pack there. */
+    private fun unpack(from: File, to: File, bytes: Long) {
+        val size = GZIPInputStream(from.inputStream(), BUFFER).use { input -> to.outputStream().use { input.copyTo(it, BUFFER) } }
+        if (size != bytes) {
+            from.delete()
+            to.delete()
+            throw ModelException(ModelProblem.Damaged)
         }
     }
 

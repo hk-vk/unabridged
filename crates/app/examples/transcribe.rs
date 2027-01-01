@@ -44,6 +44,7 @@ fn run() -> anyhow::Result<()> {
     })?;
     let start = std::time::Instant::now();
     let lines = whisper::transcribe(
+        whisper::selected(),
         std::path::Path::new(&args[0]),
         from,
         to,

@@ -5,9 +5,10 @@ Turns a book's narration into text with times, on the phone. No audio leaves it.
 ```kotlin
 val engine = ReadAlongEngine(context, scope, extractors, dataSources)
 
-engine.models.state(language.model)     // Missing, Downloading or Ready
-engine.models.download(language.model)  // goes on where it stopped, and checks the file
-engine.models.delete(language.model)
+engine.models.choices(language) // all that can read it, the first choice first, each Missing, Downloading or Ready
+choose(choices)                 // what to read it with now; offered(choices) is what to let the listener pick from
+engine.models.download(model)   // goes on where it stopped, and checks the file
+engine.models.delete(model)
 
 val narration = Narration(book.id, SpokenLanguage.English, listOf(Narration.Part(uri, lengthMs)), chapterStarts)
 engine.follow(narration, needsPhone) { withContext(Dispatchers.Main) { player.positionMs } }.collect { (text, rest, problem) -> … }
@@ -44,7 +45,9 @@ Checked on 2026-12-28 against each project's own documentation.
 - **The first three** run through [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), so one library covers them. It is MIT, as is ggml inside it. Desktop runs Whisper through whisper.cpp, which is built on ggml too. Whisper's lines are enough for read along: desktop shares a line's time out over its words.
 - **Weights:** both Parakeets are CC BY 4.0, so the app must credit NVIDIA, and Moondream for Ultra. Whisper's are MIT from OpenAI; the converted file says Apache 2.0.
 
-**Chosen:** Parakeet 110M with 2 threads for English, Whisper small, also with 2, for the 15 other languages desktop offers. Ultra is left out: it was slower and is a much larger download.
+**Chosen:** Parakeet 110M with 2 threads for English, and a TinyASR language pack for the rest. Whisper small, also with 2, still reads Catalan, which has no pack, and the languages it read before for whoever has downloaded it. Ultra is left out: it was slower and is a much larger download.
+
+**Language packs** come from [TinyASR](https://github.com/dkaraush/tinyasr) and run through `crates/speech`, the Rust library desktop uses too. One is 30 to 40 MB, reads one language or a few, and times each word. `SpokenLanguage.models` lists what can read a language, the first choice first, and `choose` in `SpeechModels.kt` picks one: a model that is on the phone before one that isn't. With none there, the listener picks from `offered`, with the first marked as recommended. A phone with little memory is recommended the pack for English too. Their speed on a phone has not been measured here yet: `SpeedTest` takes an unpacked `.tzf` file as its `model`, with a clip in English.
 
 Totals from the first runs on one phone, for a clip of 273 seconds read by a computer voice, with loading and decoding included:
 

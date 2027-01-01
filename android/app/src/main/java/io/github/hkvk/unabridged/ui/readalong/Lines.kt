@@ -60,13 +60,12 @@ private const val BACK_ABOVE = 70
 
 /**
  * The book's words in a space [height] tall, following the voice until the listener scrolls. [voiceMs] is where the
- * voice is, and [timesWords] says that each word has its own moment.
+ * voice is.
  */
 @Composable
 fun Lines(
     text: TimedText,
     voiceMs: () -> Long,
-    timesWords: Boolean,
     look: ReadingLook,
     colors: BookColors,
     side: Dp,
@@ -103,7 +102,7 @@ fun Lines(
             itemsIndexed(lines, { index, _ -> keys[index] }) { index, line ->
                 val moment = if (index < current) When.Heard else if (index == current) When.Now else When.Ahead
                 val light = remember(line) { WordLight(line) }
-                val lights = moment == When.Now && timesWords && look.style == LineStyle.WordByWord
+                val lights = moment == When.Now && line.timesWords && look.style == LineStyle.WordByWord
                 val above = if (line.opens) BETWEEN_SENTENCES else WITHIN_SENTENCE
                 val below = if (lines.getOrNull(index + 1)?.opens != false) BETWEEN_SENTENCES else WITHIN_SENTENCE
                 SpokenLine(

@@ -16,6 +16,7 @@ mod library_view;
 mod local;
 mod malayalam;
 mod media;
+mod packs;
 mod paths;
 mod pdf;
 mod phrases;
@@ -231,6 +232,16 @@ struct ReadAlong {
     job: transcript::SharedJob,
     /// A model download is running; transcribe once it finishes.
     downloading: bool,
+}
+
+/// Speech the listener picked in read along, on its way.
+struct SpeechDownload {
+    source: transcript::Source,
+    /// Read along goes on with it once it's here. Not when the listener has
+    /// picked another engine since.
+    wanted: bool,
+    locale: &'static str,
+    job: transcript::SharedJob,
 }
 
 /// One on-screen copy of the transcript (Now Playing or the mini player):
@@ -496,9 +507,21 @@ struct Shell {
     /// The What's new sheet is open.
     whats_new_open: bool,
     read_along: Option<ReadAlong>,
+    speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.
     speech_model_progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    /// The language pack being removed in Settings.
+    pack_removing: Option<&'static speech::Pack>,
+    /// The language pack Settings is downloading, with its progress as above.
+    pack_download: Option<(
+        &'static speech::Pack,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    )>,
+    /// Settings shows the downloaded language packs, under Languages.
+    packs_open: bool,
+    /// It also lists every other one, to add.
+    all_packs_shown: bool,
     /// The transcript on Now Playing.
     read_along_follow: Follow,
     /// The transcript in the expanded mini player.
@@ -1021,6 +1044,7 @@ fn main() {
             }
             async {
                 whisper::shutdown();
+                packs::shutdown();
                 #[cfg(not(target_os = "macos"))]
                 self_update::install_on_quit();
             }

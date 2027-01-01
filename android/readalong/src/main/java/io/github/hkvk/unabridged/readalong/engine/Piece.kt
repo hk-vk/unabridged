@@ -9,9 +9,14 @@ internal data class Piece(
     @SerialName("from") val fromMs: Long,
     @SerialName("to") val toMs: Long,
     val words: List<HeardWord>,
+    /** Whether the model gave each word its own moment, or only the line. Null in text from before this was saved. */
+    @SerialName("timed") val timesWords: Boolean? = null,
 ) {
     /** Broken up when shown rather than when saved, so better breaks need no new transcription. */
-    val lines: List<TimedLine> by lazy { breakLines(words) }
+    val lines: List<TimedLine> by lazy {
+        val lines = breakLines(words)
+        if (timesWords == false) lines.map { it.copy(timesWords = false) } else lines
+    }
 }
 
 @Serializable

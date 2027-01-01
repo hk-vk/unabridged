@@ -74,20 +74,6 @@ impl Model {
         }
     }
 
-    /// The choice offered first on this platform.
-    pub fn recommended(self) -> bool {
-        Self::choices()[0] == self
-    }
-
-    /// The label with size, and "Recommended" on the platform's first choice.
-    pub fn choice_label(self) -> String {
-        if self.recommended() {
-            format!("{} ({} MB) · Recommended", self.label(), self.megabytes())
-        } else {
-            format!("{} ({} MB)", self.label(), self.megabytes())
-        }
-    }
-
     /// Names the model in transcript cache paths, so one model's
     /// transcripts never stand in for another's.
     pub fn id(self) -> &'static str {
@@ -173,11 +159,11 @@ struct LoadedModel {
 }
 
 static CONTEXT: Mutex<Option<LoadedModel>> = Mutex::new(None);
-static MODEL_IO: Mutex<()> = Mutex::new(());
+pub(crate) static MODEL_IO: Mutex<()> = Mutex::new(());
 static LOGGING: std::sync::Once = std::sync::Once::new();
 static FOREGROUND_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 /// Set when the app quits: every transcription stops, even mid-window.
-static QUITTING: AtomicBool = AtomicBool::new(false);
+pub(crate) static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Set when GPU acceleration is unavailable, explicitly disabled, or failed so
 /// Whisper runs on the AVX2/NEON CPU backend instead.
 static GPU_DISABLED: AtomicBool = AtomicBool::new(false);
@@ -322,7 +308,7 @@ unsafe extern "C" fn should_abort(user_data: *mut std::ffi::c_void) -> bool {
     request.should_stop()
 }
 
-struct Request<'a> {
+pub(crate) struct Request<'a> {
     foreground: &'a AtomicUsize,
     prefetch: bool,
     /// Nobody wants the result any more (read along moved on): stop at the
@@ -331,7 +317,11 @@ struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
-    fn new(foreground: &'a AtomicUsize, prefetch: bool, stop: &'a dyn Fn() -> bool) -> Self {
+    pub(crate) fn new(
+        foreground: &'a AtomicUsize,
+        prefetch: bool,
+        stop: &'a dyn Fn() -> bool,
+    ) -> Self {
         if !prefetch {
             foreground.fetch_add(1, Ordering::SeqCst);
         }
@@ -348,7 +338,7 @@ impl<'a> Request<'a> {
             || (self.prefetch && self.foreground.load(Ordering::SeqCst) > 0)
     }
 
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         ensure!(
             !(self.stop)() && !QUITTING.load(Ordering::Relaxed),
             "Transcription stopped"
@@ -360,7 +350,7 @@ impl<'a> Request<'a> {
         Ok(())
     }
 
-    fn lock<'b, T>(&self, context: &'b Mutex<T>) -> Result<MutexGuard<'b, T>> {
+    pub(crate) fn lock<'b, T>(&self, context: &'b Mutex<T>) -> Result<MutexGuard<'b, T>> {
         self.check()?;
         let guard = if self.prefetch {
             context
@@ -393,7 +383,7 @@ pub enum Status {
     Ready,
 }
 
-fn models_directory() -> Result<PathBuf> {
+pub(crate) fn models_directory() -> Result<PathBuf> {
     Ok(crate::paths::support()?.join("Models"))
 }
 
@@ -438,7 +428,7 @@ pub fn download(mut progress: impl FnMut(f32)) -> Result<()> {
         ))
 }
 
-async fn download_and_verify(
+pub(crate) async fn download_and_verify(
     url: &str,
     expected_size: u64,
     expected_sha256: &str,
@@ -818,6 +808,7 @@ pub(crate) fn audio_track(tracks: &[Track]) -> Result<&Track> {
 
 /// Decode and transcribe a range, streaming absolute-time segments after each window.
 pub fn transcribe(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -826,11 +817,12 @@ pub fn transcribe(
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, false, stop);
-    transcribe_with_request(path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, on_line, &request)
 }
 
 /// Prefetch only while the engine is idle, yielding between windows to live read along.
 pub fn prefetch(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -839,10 +831,11 @@ pub fn prefetch(
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, true, stop);
-    transcribe_with_request(path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, on_line, &request)
 }
 
 fn transcribe_with_request(
+    model: Model,
     path: &Path,
     from: f64,
     to: f64,
@@ -856,44 +849,8 @@ fn transcribe_with_request(
         "Invalid transcription range"
     );
     let language = language(locale)?;
-    let file = std::fs::File::open(path)?;
-    let mut hint = Hint::new();
-    if let Some(extension) = path.extension().and_then(|s| s.to_str()) {
-        hint.with_extension(extension);
-    }
-    let mut format = symphonia::default::get_probe()
-        .format(
-            &hint,
-            MediaSourceStream::new(Box::new(file), Default::default()),
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )?
-        .format;
-    let track = audio_track(format.tracks())?;
-    let track_id = track.id;
-    // HE-AAC files give the full (SBR) rate here, but Symphonia decodes
-    // only the AAC core at half of it, so the decoded rate is what counts.
-    let mut rate = track
-        .codec_params
-        .sample_rate
-        .context("No audio sample rate")?;
-    ensure!(rate > 0, "Invalid audio sample rate");
-    let mut rate_known = false;
-    let time_base = track.codec_params.time_base.context("No audio time base")?;
-    let mut decoder = symphonia::default::get_codecs().make(
-        &decoder_params(&track.codec_params),
-        &DecoderOptions::default(),
-    )?;
-    format.seek(
-        SeekMode::Accurate,
-        SeekTo::Time {
-            time: Time::from(from),
-            track_id: Some(track_id),
-        },
-    )?;
-    decoder.reset();
+    let audio = OpenAudio::open(path, from)?;
     let mut context = request.lock(&CONTEXT)?;
-    let model = selected();
     let want_gpu = !gpu_disabled();
     if context
         .as_ref()
@@ -904,7 +861,7 @@ fn transcribe_with_request(
         *context = Some(load_model(model)?);
     }
     let mut lines = Vec::new();
-    let mut infer = |resampled: &[f32], offset: f64| -> Result<()> {
+    let infer = |resampled: &[f32], offset: f64| -> Result<()> {
         request.check()?;
         if resampled.is_empty() {
             return Ok(());
@@ -986,150 +943,233 @@ fn transcribe_with_request(
         }
         Ok(())
     };
-    // Overlap Symphonia AAC/MP3 decoding + 16 kHz polyphase resampling with
-    // Whisper inference so the engine never idles between windows. A 1-slot
-    // bounded channel caps buffered PCM at ~2 MB.
-    let cancel = AtomicBool::new(false);
-    let is_prefetch = request.prefetch;
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Vec<f32>, f64)>>(1);
-    std::thread::scope(|scope| -> Result<()> {
-        scope.spawn(|| {
-            let mut samples = Vec::with_capacity(rate as usize * 31);
-            let mut sample_buf: Option<(
-                u64,
-                symphonia::core::audio::SignalSpec,
-                SampleBuffer<f32>,
-            )> = None;
-            let mut resampler: Option<Resampler> = None;
-            let mut offset = from;
-            // For live read along, transcribe a short first stretch (10 s) so
-            // the first sentences appear quickly even on low-spec CPUs, then
-            // use 30 s windows for throughput on the rest of the chapter.
-            let mut first_window = !is_prefetch;
-            let mut produce = || -> Result<()> {
-                loop {
-                    if cancel.load(Ordering::Relaxed) || QUITTING.load(Ordering::Relaxed) {
-                        return Ok(());
-                    }
-                    let packet = match format.next_packet() {
-                        Ok(packet) => packet,
-                        Err(Error::IoError(error))
-                            if error.kind() == std::io::ErrorKind::UnexpectedEof =>
-                        {
-                            break;
-                        }
-                        Err(error) => return Err(error.into()),
-                    };
-                    if packet.track_id() != track_id {
-                        continue;
-                    }
-                    let time = time_base.calc_time(packet.ts());
-                    let packet_start = time.seconds as f64 + time.frac;
-                    if packet_start >= to {
-                        break;
-                    }
-                    // A damaged packet costs a few milliseconds of audio, not the chapter.
-                    let decoded = match decoder.decode(&packet) {
-                        Ok(decoded) => decoded,
-                        Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
-                        Err(error) => return Err(error.into()),
-                    };
-                    let spec = *decoded.spec();
-                    let channels = spec.channels.count();
-                    if !rate_known {
-                        rate = spec.rate;
-                        rate_known = true;
-                        resampler = Some(Resampler::new(rate));
-                    }
-                    ensure!(
-                        channels > 0 && rate > 0 && spec.rate == rate,
-                        "Audio format changed during transcription"
-                    );
-                    let capacity = decoded.capacity() as u64;
-                    let buffer = match sample_buf.as_mut() {
-                        Some((cap, buf_spec, buf)) if *cap >= capacity && *buf_spec == spec => buf,
-                        _ => {
-                            sample_buf =
-                                Some((capacity, spec, SampleBuffer::<f32>::new(capacity, spec)));
-                            &mut sample_buf.as_mut().unwrap().2
-                        }
-                    };
-                    buffer.copy_interleaved_ref(decoded);
-                    let inv_rate = 1. / f64::from(rate);
-                    match channels {
-                        1 => {
-                            for (index, &sample) in buffer.samples().iter().enumerate() {
-                                let time = packet_start + index as f64 * inv_rate;
-                                if time >= from && time < to {
-                                    samples.push(sample);
-                                }
-                            }
-                        }
-                        2 => {
-                            for (index, frame) in
-                                buffer.samples().as_chunks::<2>().0.iter().enumerate()
-                            {
-                                let time = packet_start + index as f64 * inv_rate;
-                                if time >= from && time < to {
-                                    samples.push((frame[0] + frame[1]) * 0.5);
-                                }
-                            }
-                        }
-                        _ => {
-                            let inv_channels = 1. / channels as f32;
-                            for (index, frame) in buffer.samples().chunks(channels).enumerate() {
-                                let time = packet_start + index as f64 * inv_rate;
-                                if time >= from && time < to {
-                                    samples.push(frame.iter().sum::<f32>() * inv_channels);
-                                }
-                            }
-                        }
-                    }
-                    let resampler_ref = resampler.get_or_insert_with(|| Resampler::new(rate));
+    audio.each_window(from, to, request, infer)?;
+    Ok(lines)
+}
+
+/// A stretch of an audio file being decoded for a speech engine.
+pub(crate) struct OpenAudio {
+    format: Box<dyn symphonia::core::formats::FormatReader>,
+    decoder: Box<dyn symphonia::core::codecs::Decoder>,
+    track_id: u32,
+    time_base: symphonia::core::units::TimeBase,
+    rate: u32,
+}
+
+impl OpenAudio {
+    /// Opens the file at `from` seconds.
+    pub(crate) fn open(path: &Path, from: f64) -> Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let mut hint = Hint::new();
+        if let Some(extension) = path.extension().and_then(|s| s.to_str()) {
+            hint.with_extension(extension);
+        }
+        let mut format = symphonia::default::get_probe()
+            .format(
+                &hint,
+                MediaSourceStream::new(Box::new(file), Default::default()),
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )?
+            .format;
+        let track = audio_track(format.tracks())?;
+        let track_id = track.id;
+        // HE-AAC files give the full (SBR) rate here, but Symphonia decodes
+        // only the AAC core at half of it, so the decoded rate is what counts.
+        let rate = track
+            .codec_params
+            .sample_rate
+            .context("No audio sample rate")?;
+        ensure!(rate > 0, "Invalid audio sample rate");
+        let time_base = track.codec_params.time_base.context("No audio time base")?;
+        let mut decoder = symphonia::default::get_codecs().make(
+            &decoder_params(&track.codec_params),
+            &DecoderOptions::default(),
+        )?;
+        format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: Time::from(from),
+                track_id: Some(track_id),
+            },
+        )?;
+        decoder.reset();
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            time_base,
+            rate,
+        })
+    }
+
+    /// Hands `infer` the audio up to `to` as 16 kHz mono, a window at a time,
+    /// each with where in the file it starts.
+    pub(crate) fn each_window(
+        self,
+        from: f64,
+        to: f64,
+        request: &Request<'_>,
+        mut infer: impl FnMut(&[f32], f64) -> Result<()>,
+    ) -> Result<()> {
+        let Self {
+            mut format,
+            mut decoder,
+            track_id,
+            time_base,
+            mut rate,
+        } = self;
+        let mut rate_known = false;
+        // Overlap Symphonia AAC/MP3 decoding + 16 kHz polyphase resampling with
+        // inference so the engine never idles between windows. A 1-slot
+        // bounded channel caps buffered PCM at ~2 MB.
+        let cancel = AtomicBool::new(false);
+        let is_prefetch = request.prefetch;
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(Vec<f32>, f64)>>(1);
+        std::thread::scope(|scope| -> Result<()> {
+            scope.spawn(|| {
+                let mut samples = Vec::with_capacity(rate as usize * 31);
+                let mut sample_buf: Option<(
+                    u64,
+                    symphonia::core::audio::SignalSpec,
+                    SampleBuffer<f32>,
+                )> = None;
+                let mut resampler: Option<Resampler> = None;
+                let mut offset = from;
+                // For live read along, transcribe a short first stretch (10 s) so
+                // the first sentences appear quickly even on low-spec CPUs, then
+                // use 30 s windows for throughput on the rest of the chapter.
+                let mut first_window = !is_prefetch;
+                let mut produce = || -> Result<()> {
                     loop {
-                        let window_secs = if first_window { 10usize } else { 30usize };
-                        let window = rate as usize * window_secs;
-                        if samples.len() < window {
-                            break;
-                        }
-                        let resampled = resampler_ref.process(&samples[..window]);
-                        samples.drain(..window);
-                        let chunk_offset = offset;
-                        offset += window_secs as f64;
-                        first_window = false;
-                        if tx.send(Ok((resampled, chunk_offset))).is_err() {
+                        if cancel.load(Ordering::Relaxed) || QUITTING.load(Ordering::Relaxed) {
                             return Ok(());
                         }
+                        let packet = match format.next_packet() {
+                            Ok(packet) => packet,
+                            Err(Error::IoError(error))
+                                if error.kind() == std::io::ErrorKind::UnexpectedEof =>
+                            {
+                                break;
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        if packet.track_id() != track_id {
+                            continue;
+                        }
+                        let time = time_base.calc_time(packet.ts());
+                        let packet_start = time.seconds as f64 + time.frac;
+                        if packet_start >= to {
+                            break;
+                        }
+                        // A damaged packet costs a few milliseconds of audio, not the chapter.
+                        let decoded = match decoder.decode(&packet) {
+                            Ok(decoded) => decoded,
+                            Err(Error::DecodeError(_) | Error::IoError(_)) => continue,
+                            Err(error) => return Err(error.into()),
+                        };
+                        let spec = *decoded.spec();
+                        let channels = spec.channels.count();
+                        if !rate_known {
+                            rate = spec.rate;
+                            rate_known = true;
+                            resampler = Some(Resampler::new(rate));
+                        }
+                        ensure!(
+                            channels > 0 && rate > 0 && spec.rate == rate,
+                            "Audio format changed during transcription"
+                        );
+                        let capacity = decoded.capacity() as u64;
+                        let buffer = match sample_buf.as_mut() {
+                            Some((cap, buf_spec, buf)) if *cap >= capacity && *buf_spec == spec => {
+                                buf
+                            }
+                            _ => {
+                                sample_buf = Some((
+                                    capacity,
+                                    spec,
+                                    SampleBuffer::<f32>::new(capacity, spec),
+                                ));
+                                &mut sample_buf.as_mut().unwrap().2
+                            }
+                        };
+                        buffer.copy_interleaved_ref(decoded);
+                        let inv_rate = 1. / f64::from(rate);
+                        match channels {
+                            1 => {
+                                for (index, &sample) in buffer.samples().iter().enumerate() {
+                                    let time = packet_start + index as f64 * inv_rate;
+                                    if time >= from && time < to {
+                                        samples.push(sample);
+                                    }
+                                }
+                            }
+                            2 => {
+                                for (index, frame) in
+                                    buffer.samples().as_chunks::<2>().0.iter().enumerate()
+                                {
+                                    let time = packet_start + index as f64 * inv_rate;
+                                    if time >= from && time < to {
+                                        samples.push((frame[0] + frame[1]) * 0.5);
+                                    }
+                                }
+                            }
+                            _ => {
+                                let inv_channels = 1. / channels as f32;
+                                for (index, frame) in buffer.samples().chunks(channels).enumerate()
+                                {
+                                    let time = packet_start + index as f64 * inv_rate;
+                                    if time >= from && time < to {
+                                        samples.push(frame.iter().sum::<f32>() * inv_channels);
+                                    }
+                                }
+                            }
+                        }
+                        let resampler_ref = resampler.get_or_insert_with(|| Resampler::new(rate));
+                        loop {
+                            let window_secs = if first_window { 10usize } else { 30usize };
+                            let window = rate as usize * window_secs;
+                            if samples.len() < window {
+                                break;
+                            }
+                            let resampled = resampler_ref.process(&samples[..window]);
+                            samples.drain(..window);
+                            let chunk_offset = offset;
+                            offset += window_secs as f64;
+                            first_window = false;
+                            if tx.send(Ok((resampled, chunk_offset))).is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if !samples.is_empty() && !cancel.load(Ordering::Relaxed) {
+                        let resampled = resampler
+                            .get_or_insert_with(|| Resampler::new(rate))
+                            .process(&samples);
+                        let _ = tx.send(Ok((resampled, offset)));
+                    }
+                    Ok(())
+                };
+                if let Err(error) = produce() {
+                    let _ = tx.send(Err(error));
+                }
+                drop(tx);
+            });
+            let mut result = Ok(());
+            for chunk in rx {
+                match chunk.and_then(|(resampled, offset)| infer(&resampled, offset)) {
+                    Ok(()) => {}
+                    Err(error) => {
+                        cancel.store(true, Ordering::Relaxed);
+                        result = Err(error);
+                        break;
                     }
                 }
-                if !samples.is_empty() && !cancel.load(Ordering::Relaxed) {
-                    let resampled = resampler
-                        .get_or_insert_with(|| Resampler::new(rate))
-                        .process(&samples);
-                    let _ = tx.send(Ok((resampled, offset)));
-                }
-                Ok(())
-            };
-            if let Err(error) = produce() {
-                let _ = tx.send(Err(error));
             }
-            drop(tx);
-        });
-        let mut result = Ok(());
-        for chunk in rx {
-            match chunk.and_then(|(resampled, offset)| infer(&resampled, offset)) {
-                Ok(()) => {}
-                Err(error) => {
-                    cancel.store(true, Ordering::Relaxed);
-                    result = Err(error);
-                    break;
-                }
-            }
-        }
-        cancel.store(true, Ordering::Relaxed);
-        result
-    })?;
-    Ok(lines)
+            cancel.store(true, Ordering::Relaxed);
+            result
+        })
+    }
 }
 
 /// Some Audible AAC-LC files set "depends on core coder" in their two-byte
@@ -1230,7 +1270,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join("unabridged-whisper-smoke.wav");
         std::fs::write(&path, wav).unwrap();
-        let lines = transcribe(&path, 0., 1., "en-US", &|| false, |_| {})
+        let lines = transcribe(selected(), &path, 0., 1., "en-US", &|| false, |_| {})
             .expect("transcription should not crash");
         eprintln!("transcribed {} lines", lines.len());
     }
@@ -1284,11 +1324,11 @@ mod tests {
         // Warm the model once so the timing is inference, not loading.
         let end = f64::from(seconds);
         let load_start = std::time::Instant::now();
-        transcribe(&path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
+        transcribe(selected(), &path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
         let warmup_secs = load_start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
         let mut first_line_secs = None;
-        let lines = transcribe(&path, 0., end, "en-US", &|| false, |_| {
+        let lines = transcribe(selected(), &path, 0., end, "en-US", &|| false, |_| {
             first_line_secs.get_or_insert_with(|| start.elapsed().as_secs_f64());
         })
         .expect("benchmark");
@@ -1337,17 +1377,25 @@ mod tests {
         );
         let start = std::time::Instant::now();
         let mut last = None;
-        transcribe(Path::new(&audio), 0., 70., "en-US", &|| false, |line| {
-            if last != Some(line.end) {
-                eprintln!(
-                    "  +{:.2}s line ends at {:.1}s: {}",
-                    start.elapsed().as_secs_f64(),
-                    line.end,
-                    line.text
-                );
-                last = Some(line.end);
-            }
-        })
+        transcribe(
+            selected(),
+            Path::new(&audio),
+            0.,
+            70.,
+            "en-US",
+            &|| false,
+            |line| {
+                if last != Some(line.end) {
+                    eprintln!(
+                        "  +{:.2}s line ends at {:.1}s: {}",
+                        start.elapsed().as_secs_f64(),
+                        line.end,
+                        line.text
+                    );
+                    last = Some(line.end);
+                }
+            },
+        )
         .expect("transcribes");
         eprintln!(
             "PROFILE total={:.2}s for 70s",
@@ -1473,9 +1521,9 @@ mod tests {
     fn invalid_ranges_and_missing_audio() {
         let path = Path::new("missing-readalong-test-audio.m4a");
         for (from, to) in [(0., 0.), (-1., 2.), (f64::NAN, 2.), (0., f64::INFINITY)] {
-            assert!(transcribe(path, from, to, "en-US", &|| false, |_| {}).is_err());
+            assert!(transcribe(selected(), path, from, to, "en-US", &|| false, |_| {}).is_err());
         }
-        assert!(transcribe(path, 0., 10., "en-US", &|| false, |_| {}).is_err());
+        assert!(transcribe(selected(), path, 0., 10., "en-US", &|| false, |_| {}).is_err());
     }
 
     #[test]

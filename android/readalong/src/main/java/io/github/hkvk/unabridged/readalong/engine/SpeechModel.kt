@@ -1,13 +1,20 @@
 package io.github.hkvk.unabridged.readalong.engine
 
-/** A speech model to download, checked against its size and SHA-256. */
+/**
+ * A speech model to download, checked against its size and SHA-256. A language pack has the size it is [unpacked] to,
+ * and the [languages] it reads.
+ */
 data class SpeechModel(
     val id: String,
     val url: String,
     val bytes: Long,
     val sha256: String,
+    val unpacked: Long? = null,
+    val languages: List<SpokenLanguage> = emptyList(),
 ) {
     val megabytes: Long get() = (bytes + 999_999) / 1_000_000
+
+    val isPack: Boolean get() = unpacked != null
 
     companion object {
         val English = SpeechModel(
@@ -22,6 +29,6 @@ data class SpeechModel(
             bytes = 269_751_136,
             sha256 = "9b9c8811bbcc82a7766f0fb0925614bdacb0923b2cc630daeac17108b655b860",
         )
-        val all = listOf(English, OtherLanguages)
+        val all by lazy { listOf(English, OtherLanguages) + LanguagePacks.all }
     }
 }

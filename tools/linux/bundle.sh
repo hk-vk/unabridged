@@ -17,6 +17,8 @@ strip "$app/bin/unabridged"
 install -m644 assets/linux/unabridged.desktop "$app/share/applications/unabridged.desktop"
 install -m644 assets/macos/AppIcon.png "$app/share/icons/hicolor/1024x1024/apps/unabridged.png"
 install -m644 LICENSE THIRD-PARTY.md "$app/share/doc/unabridged/"
+install -m644 crates/tinyasr/LICENSE "$app/share/doc/unabridged/TinyASR-LICENSE"
+install -m644 crates/speech/assets/SILERO-LICENSE "$app/share/doc/unabridged/Silero-LICENSE"
 archive="dist/Unabridged-$version-linux-$arch.tar.gz"
 tar -C dist -czf "$archive" unabridged.app
 echo "$archive"
