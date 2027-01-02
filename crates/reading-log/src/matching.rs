@@ -17,11 +17,11 @@ pub(crate) fn same_book(
     if ours.is_empty() || theirs.is_empty() {
         return false;
     }
-    let with_subtitle = [theirs.clone(), words(their_subtitle.unwrap_or_default())].concat();
+    let their_rest = their_subtitle.unwrap_or_default();
     let same_title = ours == theirs
-        || ours == with_subtitle
-        // One of the two leaves the subtitle out.
-        || words(main_title(title)) == theirs
+        || ours == words(&format!("{their_title} {their_rest}"))
+        // One of the two leaves the subtitle out. Another subtitle is another book.
+        || (their_rest.trim().is_empty() && words(main_title(title)) == theirs)
         || ours == words(main_title(their_title));
     let their_part = part(their_title).or_else(|| their_subtitle.and_then(part));
     same_title
@@ -266,6 +266,16 @@ mod tests {
         ));
         assert!(!same(("Dune", ""), ("Dune", None), &["Frank Herbert"]));
         assert!(!same(("", "Frank Herbert"), ("", None), &["Frank Herbert"]));
+    }
+
+    #[test]
+    fn another_book_of_a_series_is_not_taken_for_it() {
+        let ours = ("Star Wars: Heir to the Empire", "Timothy Zahn");
+        let by = ["Timothy Zahn"];
+        assert!(!same(ours, ("Star Wars", Some("Dark Force Rising")), &by));
+        assert!(!same(ours, ("Star Wars: Dark Force Rising", None), &by));
+        assert!(same(ours, ("Star Wars", Some("Heir to the Empire")), &by));
+        assert!(same(ours, ("Star Wars", Some("")), &by));
     }
 
     #[test]

@@ -996,6 +996,36 @@ async fn a_finish_taken_back_the_same_day_isnt_sent() {
 }
 
 #[tokio::test]
+async fn a_book_is_logged_again_after_its_finish_is_taken_back() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.listen(HOUR).await;
+    world.finish_book().await;
+    world.told();
+    world.log.unfinish("audible:B1", "2026-12-31");
+    world.log.send(world.now()).await;
+    assert!(world.told().is_empty(), "nothing was heard since");
+
+    world.wait(60);
+    world.listen(2 * HOUR).await;
+    assert_eq!(world.told()[0]["status_id"], 2);
+    world.finish_book().await;
+    assert!(world.told().iter().any(|told| told["status_id"] == 3));
+}
+
+#[tokio::test]
+async fn playing_on_after_marking_it_as_finished_isnt_listening_again() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.listen(3 * HOUR).await;
+    world.finish_book().await;
+    world.told();
+    world.wait(60);
+    world.listen(3 * HOUR).await;
+    assert!(world.told().is_empty());
+}
+
+#[tokio::test]
 async fn a_tracker_this_build_doesnt_offer_is_forgotten() {
     let world = World::new(hardcover(FOUND)).await;
     world.connect_hardcover().await;

@@ -235,19 +235,25 @@ impl ReadingLog {
     }
 
     /// Takes back that a book was finished on `day`, which is today: that was a
-    /// mistake. A tracker that heard of it already keeps it.
+    /// mistake. A tracker that heard of it already keeps it, until they listen on.
     pub fn unfinish(&self, id: &str, day: &str) {
         let shared = &mut *self.shared();
-        let Some(entry) = shared.saved.books.get_mut(id) else {
+        let saved = &mut shared.saved;
+        let finished = saved
+            .books
+            .get(id)
+            .and_then(|entry| entry.finished_day.as_deref());
+        if finished != Some(day) {
             return;
-        };
-        if entry
-            .finished_day
-            .take_if(|finished| finished == day)
-            .is_some()
-        {
-            self.save(&shared.saved);
         }
+        // The place went to the end with the mark, so the next one heard starts anew.
+        saved.books.remove(id);
+        for account in saved.accounts.values_mut() {
+            account.sent.remove(id);
+        }
+        // What is being sent of it no longer counts.
+        shared.picks += 1;
+        self.save(&shared.saved);
     }
 
     /// Hears where the listener is in `book`. Says whether there is something to send.
@@ -265,8 +271,8 @@ impl ReadingLog {
         let over = before.filter(|entry| entry.finished_day.is_some());
         if let Some(entry) = over {
             // Finishing it once is enough. Listening again begins at the beginning, so
-            // neither the last minutes nor taking the mark back is that.
-            let again = heard.position_ms > 0 && heard.position_ms < book.length_ms / 2;
+            // playing on from where they marked it isn't that.
+            let again = heard.position_ms > 0 && heard.position_ms < book.length_ms / 20;
             // It can wait until the trackers know that they finished it.
             let owed = |account: &Account| account.is_due(entry, &saved.choices, i64::MAX);
             if heard.finished || !again || saved.accounts.values().any(owed) {
