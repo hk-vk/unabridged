@@ -6,6 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Your sign-in is kept in the keyring on Linux.** With GNOME Keyring, KWallet or another Secret Service running, Unabridged keeps your Audible sign-in there instead of in a plain file, and moves an existing one over. If the keyring can’t be used, it tells you and asks before saving a new sign-in in a file.
 - **Choose what syncs, on desktop and Android.** A new Sync section in Settings has a switch each for Audible and Audiobookshelf. Turn one off and your place, finished marks, bookmarks and listening time stay on this device, so people sharing an account don’t move each other’s books. Everything still syncs unless you turn it off.
 - **Your whole library on one page. 📚** On desktop, Library now lists every book below the ones you’re listening to.
 - **Mix filters.** Show just the books you haven’t started, are partway through, haven’t finished or have finished, and only the downloaded ones or the rest. On desktop they work together now, as on Android, and Android gets **Unfinished**.

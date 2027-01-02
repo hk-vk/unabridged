@@ -124,16 +124,71 @@ fn session() -> &'static Arc<SessionStore> {
             file: audible::credentials::FileStore::new(credentials_directory()),
             keychain: audible::credentials::KeychainStore::new(),
         });
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let inner: Arc<dyn CredentialStore> =
             Arc::new(audible::credentials::FileStore::new(credentials_directory()));
+        #[cfg(target_os = "linux")]
+        let inner: Arc<dyn CredentialStore> = match keyring_sign_in() {
+            Some(store) => store.clone(),
+            None => Arc::new(audible::credentials::FileStore::new(credentials_directory())),
+        };
         Arc::new(SessionStore::new(inner))
     })
 }
 
-/// Where the sign-in is kept: private files, not the Keychain. The app is
-/// signed with a self-signed identity, which macOS does not trust, so the
-/// Keychain asked for access again after every rebuild and update.
+/// The store behind [`session`], or `None` in tests. The keyring is the
+/// listener's own whatever folder is used, so a test keeps to its scratch
+/// folder, or it would use the real sign-in.
+#[cfg(target_os = "linux")]
+fn keyring_sign_in() -> Option<&'static Arc<MovedToKeyring>> {
+    static STORE: std::sync::OnceLock<Option<Arc<MovedToKeyring>>> = std::sync::OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            (!cfg!(test)).then(|| {
+                Arc::new(MovedToKeyring {
+                    file: Arc::new(audible::credentials::FileStore::new(credentials_directory())),
+                    keyring: Arc::new(audible::credentials::SecretServiceStore::new()),
+                    running: Box::new(audible::credentials::SecretServiceStore::available),
+                    signed_out: credentials_directory().join("signed-out"),
+                    held: Default::default(),
+                })
+            })
+        })
+        .as_ref()
+}
+
+/// Where to keep a sign-in the keyring did not take.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SignInPlace {
+    Keyring,
+    File,
+}
+
+/// Whether the sign-in is only in memory because the keyring did not take it.
+/// The listener is asked before it goes into a file, which any program they
+/// run can read.
+pub fn sign_in_unsaved() -> bool {
+    #[cfg(target_os = "linux")]
+    return keyring_sign_in().is_some_and(|store| store.has_unsaved());
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Saves a sign-in that is only in memory where the listener chose.
+pub fn save_sign_in(place: SignInPlace) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(store) = keyring_sign_in() {
+        store.save_unsaved(PROFILE, place)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = place;
+    Ok(())
+}
+
+/// Where private-file sign-ins are kept: on macOS because the Keychain does
+/// not trust the app's self-signed identity and asks after every rebuild or
+/// update, and on Linux only when the listener chose it over a keyring that
+/// could not be used, or an older version left it.
 fn credentials_directory() -> std::path::PathBuf {
     crate::paths::support()
         .expect("Application data directory not found")
@@ -180,6 +235,180 @@ impl CredentialStore for MovedFromKeychain {
             return Ok(());
         }
         self.keychain.delete(profile)
+    }
+}
+
+/// The sign-in on Linux: in the desktop keyring. One it does not take stays in
+/// memory until the listener says where to keep it; it never goes into a file
+/// unasked.
+///
+/// A file is there because the listener chose it or an older version left it.
+/// It is newer than what the keyring holds, so it wins, and it moves into the
+/// keyring at the next read that can.
+#[cfg(target_os = "linux")]
+struct MovedToKeyring {
+    file: Arc<dyn CredentialStore>,
+    keyring: Arc<dyn CredentialStore>,
+    /// Whether a keyring runs: it can start or stop while the app is open.
+    running: Box<dyn Fn() -> bool + Send + Sync>,
+    /// An empty file that is there when what the keyring still holds is to be
+    /// removed, not used: it could not be reached at a sign-out, or for a newer
+    /// sign-in.
+    signed_out: std::path::PathBuf,
+    held: std::sync::Mutex<Held>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Held {
+    /// The device whose sign-in is saved. Another one is a new sign-in.
+    saved: Option<audible::auth::DeviceSerial>,
+    /// A new sign-in that is only in memory.
+    unsaved: Option<audible::credentials::Credentials>,
+}
+
+#[cfg(target_os = "linux")]
+impl MovedToKeyring {
+    fn held(&self) -> audible::Result<std::sync::MutexGuard<'_, Held>> {
+        self.held
+            .lock()
+            .map_err(|_| audible::Error::CredentialStore("keyring store lock failed".into()))
+    }
+
+    fn has_unsaved(&self) -> bool {
+        self.held().is_ok_and(|held| held.unsaved.is_some())
+    }
+
+    fn save_unsaved(&self, profile: &str, place: SignInPlace) -> audible::Result<()> {
+        let mut held = self.held()?;
+        let Some(credentials) = &held.unsaved else {
+            return Ok(());
+        };
+        match place {
+            SignInPlace::Keyring => self.save_to_keyring(profile, credentials)?,
+            SignInPlace::File => self.file.save(profile, credentials)?,
+        }
+        held.saved = Some(credentials.device_serial.clone());
+        held.unsaved = None;
+        Ok(())
+    }
+
+    fn keyring(&self) -> audible::Result<&Arc<dyn CredentialStore>> {
+        if (self.running)() {
+            Ok(&self.keyring)
+        } else {
+            Err(audible::Error::CredentialStore(
+                "no keyring is running".into(),
+            ))
+        }
+    }
+
+    /// Saves to the keyring. The file goes last: until then it still wins.
+    fn save_to_keyring(
+        &self,
+        profile: &str,
+        credentials: &audible::credentials::Credentials,
+    ) -> audible::Result<()> {
+        self.keyring()?.save(profile, credentials)?;
+        self.clear_signed_out()?;
+        self.file.delete(profile)
+    }
+
+    /// Removes what the keyring holds, and then the marker asking for it.
+    fn clear_keyring(&self, profile: &str) -> audible::Result<()> {
+        self.keyring()?.delete(profile)?;
+        self.clear_signed_out()
+    }
+
+    fn mark_signed_out(&self) -> audible::Result<()> {
+        crate::paths::write_private(&self.signed_out, b"").map_err(marker_error)
+    }
+
+    fn clear_signed_out(&self) -> audible::Result<()> {
+        match std::fs::remove_file(&self.signed_out) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(marker_error(error)),
+            _ => Ok(()),
+        }
+    }
+
+    fn load_saved(
+        &self,
+        profile: &str,
+    ) -> audible::Result<Option<audible::credentials::Credentials>> {
+        if let Some(credentials) = self.file.load(profile)? {
+            // Without the keyring it stays in the file until a later launch.
+            let _ = self.save_to_keyring(profile, &credentials);
+            return Ok(Some(credentials));
+        }
+        if self.signed_out.try_exists().map_err(marker_error)? {
+            let _ = self.clear_keyring(profile);
+            return Ok(None);
+        }
+        match self.keyring() {
+            Ok(keyring) => keyring.load(profile),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn marker_error(error: std::io::Error) -> audible::Error {
+    audible::Error::CredentialStore(format!("Signed-out marker failed: {error}"))
+}
+
+#[cfg(target_os = "linux")]
+impl CredentialStore for MovedToKeyring {
+    fn load(&self, profile: &str) -> audible::Result<Option<audible::credentials::Credentials>> {
+        let mut held = self.held()?;
+        if held.unsaved.is_some() {
+            return Ok(held.unsaved.clone());
+        }
+        let credentials = self.load_saved(profile)?;
+        held.saved = credentials.as_ref().map(|c| c.device_serial.clone());
+        Ok(credentials)
+    }
+
+    fn save(
+        &self,
+        profile: &str,
+        credentials: &audible::credentials::Credentials,
+    ) -> audible::Result<()> {
+        let mut held = self.held()?;
+        // The listener is being asked about this one, or chose not to save it.
+        if let Some(unsaved) = &mut held.unsaved
+            && unsaved.device_serial == credentials.device_serial
+        {
+            *unsaved = credentials.clone();
+            return Ok(());
+        }
+        let Err(error) = self.save_to_keyring(profile, credentials) else {
+            held.saved = Some(credentials.device_serial.clone());
+            held.unsaved = None;
+            return Ok(());
+        };
+        if held.saved.as_ref() == Some(&credentials.device_serial) {
+            // A change to the saved sign-in: only a file that is already there
+            // may take it.
+            return match self.file.load(profile)? {
+                Some(_) => self.file.save(profile, credentials),
+                None => Err(error),
+            };
+        }
+        // A new sign-in replaces the saved one, even if it is not saved itself.
+        self.mark_signed_out()?;
+        self.file.delete(profile)?;
+        held.saved = None;
+        held.unsaved = Some(credentials.clone());
+        Ok(())
+    }
+
+    fn delete(&self, profile: &str) -> audible::Result<()> {
+        let mut held = self.held()?;
+        // Marked first, so stopping halfway can't bring the old sign-in back.
+        let marked = self.mark_signed_out();
+        self.file.delete(profile)?;
+        *held = Held::default();
+        self.clear_keyring(profile).or(marked)
     }
 }
 
@@ -1550,9 +1779,17 @@ pub fn sign_out() -> anyhow::Result<()> {
     if let Ok(path) = last_account_path() {
         let _ = std::fs::remove_file(path);
     }
-    let store = store()?;
-    let Some(client) = Audible::from_store(store.clone(), PROFILE)? else {
-        return Ok(());
+    sign_out_of(&rt, store()?)
+}
+
+fn sign_out_of(
+    rt: &tokio::runtime::Runtime,
+    store: Arc<dyn CredentialStore>,
+) -> anyhow::Result<()> {
+    let Ok(Some(client)) = Audible::from_store(store.clone(), PROFILE) else {
+        // None to be seen, or it can't be read: a keyring that is missing or
+        // locked now must not sign back in later.
+        return Ok(store.delete(PROFILE)?);
     };
     if rt.block_on(client.sign_out(true)).is_err() {
         // Offline or the token expired: still forget the sign-in here.
@@ -3967,5 +4204,287 @@ mod tests {
         let old = register_save(&asin);
         let _new = register_save(&asin);
         assert!(save_position(&"a".repeat(64), &asin, 1200, old).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn saved_sign_in(token: &str) -> audible::credentials::Credentials {
+        // Each sign-in registers a device of its own.
+        let serial = format!("{token:a<40}");
+        serde_json::from_value(serde_json::json!({
+            "marketplace": "united_states",
+            "device_serial": serial,
+            "device_type": "test", "customer_id": "test", "adp_token": token,
+            "device_private_key": "test", "access_token": token,
+            "access_token_expires": "2030-01-01T00:00:00Z", "refresh_token": "test"
+        }))
+        .unwrap()
+    }
+
+    /// A keyring whose unlock prompt can be closed.
+    #[cfg(target_os = "linux")]
+    #[derive(Default)]
+    struct LockableKeyring {
+        items: audible::credentials::MemoryStore,
+        locked: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl LockableKeyring {
+        fn lock(&self, locked: bool) {
+            self.locked
+                .store(locked, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn items(&self) -> audible::Result<&audible::credentials::MemoryStore> {
+            if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(audible::Error::CredentialStore(
+                    "Prompt was dismissed".into(),
+                ));
+            }
+            Ok(&self.items)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl CredentialStore for LockableKeyring {
+        fn load(
+            &self,
+            profile: &str,
+        ) -> audible::Result<Option<audible::credentials::Credentials>> {
+            self.items()?.load(profile)
+        }
+
+        fn save(
+            &self,
+            profile: &str,
+            credentials: &audible::credentials::Credentials,
+        ) -> audible::Result<()> {
+            self.items()?.save(profile, credentials)
+        }
+
+        fn delete(&self, profile: &str) -> audible::Result<()> {
+            self.items()?.delete(profile)
+        }
+    }
+
+    /// One computer's sign-in storage, launched with and without its keyring.
+    #[cfg(target_os = "linux")]
+    struct KeyringSetup {
+        file: Arc<audible::credentials::MemoryStore>,
+        keyring: Arc<LockableKeyring>,
+        folder: std::path::PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl KeyringSetup {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!(
+                "unabridged-keyring-test-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&folder);
+            Self {
+                file: Default::default(),
+                keyring: Default::default(),
+                folder,
+            }
+        }
+
+        fn launch(&self, with_keyring: bool) -> MovedToKeyring {
+            MovedToKeyring {
+                file: self.file.clone(),
+                keyring: self.keyring.clone(),
+                running: Box::new(move || with_keyring),
+                signed_out: self.folder.join("signed-out"),
+                held: Default::default(),
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for KeyringSetup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plaintext_sign_in_moves_to_the_keyring_and_the_file_is_removed() {
+        let setup = KeyringSetup::new("moves");
+        let store = setup.launch(true);
+        let old = saved_sign_in("old");
+        setup.file.save(PROFILE, &old).unwrap();
+        assert_eq!(store.load(PROFILE).unwrap(), Some(old.clone()));
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+        assert_eq!(setup.keyring.load(PROFILE).unwrap(), Some(old));
+
+        let new = saved_sign_in("new");
+        store.save(PROFILE, &new).unwrap();
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+        assert_eq!(setup.keyring.load(PROFILE).unwrap(), Some(new.clone()));
+        assert_eq!(store.load(PROFILE).unwrap(), Some(new));
+
+        store.delete(PROFILE).unwrap();
+        assert!(setup.keyring.load(PROFILE).unwrap().is_none());
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+        assert!(!setup.folder.join("signed-out").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sign_in_the_keyring_refuses_goes_into_a_file_only_when_chosen() {
+        for with_keyring in [true, false] {
+            let setup = KeyringSetup::new("refused");
+            setup.keyring.lock(true);
+            let store = setup.launch(with_keyring);
+            let new = saved_sign_in("new");
+            store.save(PROFILE, &new).unwrap();
+            // Signed in, but nothing is on disk until the listener chooses.
+            assert_eq!(store.load(PROFILE).unwrap(), Some(new.clone()));
+            assert!(store.has_unsaved());
+            assert!(setup.file.load(PROFILE).unwrap().is_none());
+            // Nor does a later change to it put it there.
+            let mut changed = new.clone();
+            changed.refresh_token = "rotated".into();
+            store.save(PROFILE, &changed).unwrap();
+            assert!(setup.file.load(PROFILE).unwrap().is_none());
+            assert!(store.save_unsaved(PROFILE, SignInPlace::Keyring).is_err());
+            assert!(store.has_unsaved());
+
+            store.save_unsaved(PROFILE, SignInPlace::File).unwrap();
+            assert!(!store.has_unsaved());
+            assert_eq!(setup.file.load(PROFILE).unwrap(), Some(changed.clone()));
+            // Refused again at the next launch: still signed in.
+            assert_eq!(
+                setup.launch(with_keyring).load(PROFILE).unwrap(),
+                Some(changed.clone())
+            );
+            // Unlocked at the one after: it moves over.
+            setup.keyring.lock(false);
+            assert_eq!(
+                setup.launch(true).load(PROFILE).unwrap(),
+                Some(changed.clone())
+            );
+            assert_eq!(setup.keyring.load(PROFILE).unwrap(), Some(changed));
+            assert!(setup.file.load(PROFILE).unwrap().is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trying_the_keyring_again_saves_the_sign_in_there() {
+        let setup = KeyringSetup::new("again");
+        setup.keyring.lock(true);
+        let store = setup.launch(true);
+        let new = saved_sign_in("new");
+        store.save(PROFILE, &new).unwrap();
+        setup.keyring.lock(false);
+        store.save_unsaved(PROFILE, SignInPlace::Keyring).unwrap();
+        assert!(!store.has_unsaved());
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+        assert_eq!(setup.launch(true).load(PROFILE).unwrap(), Some(new));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sign_in_that_is_not_saved_ends_with_the_app_and_so_does_the_old_one() {
+        let setup = KeyringSetup::new("unsaved");
+        let old = saved_sign_in("old");
+        let new = saved_sign_in("new");
+        // The old one in the keyring, and in a file from an older version.
+        for in_file in [false, true] {
+            setup.launch(true).save(PROFILE, &old).unwrap();
+            if in_file {
+                setup.file.save(PROFILE, &old).unwrap();
+            }
+            let store = setup.launch(false);
+            store.load(PROFILE).unwrap();
+            store.save(PROFILE, &new).unwrap();
+            assert_eq!(store.load(PROFILE).unwrap(), Some(new.clone()));
+            assert!(setup.launch(true).load(PROFILE).unwrap().is_none());
+            assert!(setup.keyring.load(PROFILE).unwrap().is_none());
+            assert!(setup.file.load(PROFILE).unwrap().is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_keyring_locked_later_keeps_the_sign_in_it_has() {
+        let setup = KeyringSetup::new("locked-later");
+        let saved = saved_sign_in("saved");
+        setup.launch(true).save(PROFILE, &saved).unwrap();
+        let store = setup.launch(true);
+        store.load(PROFILE).unwrap();
+        setup.keyring.lock(true);
+        let mut changed = saved.clone();
+        changed.refresh_token = "rotated".into();
+        assert!(store.save(PROFILE, &changed).is_err());
+        assert!(!store.has_unsaved());
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+        setup.keyring.lock(false);
+        assert_eq!(setup.launch(true).load(PROFILE).unwrap(), Some(saved));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sign_in_put_in_a_file_replaces_the_one_in_the_keyring() {
+        let setup = KeyringSetup::new("replaces");
+        setup
+            .launch(true)
+            .save(PROFILE, &saved_sign_in("old"))
+            .unwrap();
+        let new = saved_sign_in("new");
+        let store = setup.launch(false);
+        store.save(PROFILE, &new).unwrap();
+        store.save_unsaved(PROFILE, SignInPlace::File).unwrap();
+        for _ in 0..2 {
+            assert_eq!(setup.launch(true).load(PROFILE).unwrap(), Some(new.clone()));
+        }
+        assert_eq!(setup.keyring.load(PROFILE).unwrap(), Some(new));
+        assert!(setup.file.load(PROFILE).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signing_out_without_the_keyring_is_remembered_until_it_is_back() {
+        let setup = KeyringSetup::new("signed-out");
+        let old = saved_sign_in("old");
+        setup.launch(true).save(PROFILE, &old).unwrap();
+        setup.launch(false).delete(PROFILE).unwrap();
+        // Still locked: signed out, with the old entry waiting.
+        setup.keyring.lock(true);
+        assert!(setup.launch(true).load(PROFILE).unwrap().is_none());
+        setup.keyring.lock(false);
+        assert_eq!(setup.keyring.load(PROFILE).unwrap(), Some(old));
+        // Unlocked: the old entry goes.
+        assert!(setup.launch(true).load(PROFILE).unwrap().is_none());
+        assert!(setup.keyring.load(PROFILE).unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn signing_out_works_when_the_keyring_cannot_be_read() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let setup = KeyringSetup::new("unreadable");
+        for with_keyring in [true, false] {
+            setup.keyring.lock(false);
+            setup
+                .launch(true)
+                .save(PROFILE, &saved_sign_in("old"))
+                .unwrap();
+            setup.keyring.lock(true);
+            sign_out_of(&runtime, Arc::new(setup.launch(with_keyring))).unwrap();
+            setup.keyring.lock(false);
+            assert!(setup.launch(true).load(PROFILE).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn tests_never_see_the_listeners_own_sign_in() {
+        assert!(!has_sign_in());
     }
 }

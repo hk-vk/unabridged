@@ -925,6 +925,34 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
 
+#[gpui::test]
+fn a_sign_in_the_keyring_refused_is_asked_about_until_answered(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    let asked = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("sign-in-place").is_some()
+    };
+    assert!(!asked(cx));
+    shell.update(cx, |shell, cx| {
+        shell.ask_where_to_save_sign_in = true;
+        shell.page = Page::Settings;
+        cx.notify();
+    });
+    assert!(asked(cx));
+    for place in [
+        None,
+        Some(backend::SignInPlace::File),
+        Some(backend::SignInPlace::Keyring),
+    ] {
+        shell.update(cx, |shell, cx| {
+            shell.ask_where_to_save_sign_in = true;
+            shell.choose_sign_in_place(place, cx);
+        });
+        cx.run_until_parked();
+        assert!(!asked(cx));
+    }
+}
+
 /// A book in the player, still loading.
 fn loaded(asin: &str) -> ActivePlayer {
     ActivePlayer {

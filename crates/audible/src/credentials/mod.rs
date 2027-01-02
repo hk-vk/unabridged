@@ -2,9 +2,10 @@
 //!
 //! [`Credentials`] holds everything a registered device needs. It is stored
 //! as one JSON blob per profile through a [`CredentialStore`]:
-//! [`FileStore`] (private JSON files) in the app, [`KeychainStore`] (macOS
-//! Keychain, generic password item) for moving older sign-ins over, and
-//! [`MemoryStore`] in tests.
+//! [`SecretServiceStore`] (the desktop keyring on Linux), [`FileStore`]
+//! (private JSON files; the fallback when no keyring runs), [`KeychainStore`]
+//! (macOS Keychain, generic password item) for moving older sign-ins over,
+//! and [`MemoryStore`] in tests.
 
 mod secret;
 mod store;
@@ -18,6 +19,8 @@ pub use secret::Secret;
 pub use store::FileStore;
 #[cfg(target_os = "macos")]
 pub use store::KeychainStore;
+#[cfg(target_os = "linux")]
+pub use store::SecretServiceStore;
 pub use store::{CredentialStore, MemoryStore};
 
 use crate::auth::DeviceSerial;

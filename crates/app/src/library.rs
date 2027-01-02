@@ -384,6 +384,7 @@ impl Shell {
     /// position first; downloads stay on this Mac.
     pub(crate) fn change_store(&mut self, cx: &mut Context<Self>) {
         self.confirm_sign_out = false;
+        self.ask_where_to_save_sign_in = false;
         self.close_player(cx);
         self.pending_purchase = None;
         self.adding_to_library = None;
@@ -578,15 +579,16 @@ impl Shell {
         self.account = Account::Loading;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (result, signed_in) = cx
+            let (result, signed_in, unsaved) = cx
                 .background_spawn(async move {
                     let result = backend::sign_in(session, address);
                     let signed_in = result.is_ok() || backend::has_sign_in();
-                    (result, signed_in)
+                    (result, signed_in, backend::sign_in_unsaved())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.connecting_after_sign_in = false;
+                this.ask_where_to_save_sign_in = unsaved;
                 if had_own_files && !signed_in {
                     this.prefs.own_files = true;
                     this.save_prefs(cx);
@@ -597,6 +599,33 @@ impl Shell {
                 };
                 this.index_covers(cx);
                 this.load_explore(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves the sign-in the keyring didn't take where the listener chose, or
+    /// leaves it in memory until the app closes. Asks again if that fails.
+    pub(crate) fn choose_sign_in_place(
+        &mut self,
+        place: Option<backend::SignInPlace>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask_where_to_save_sign_in = false;
+        cx.notify();
+        let Some(place) = place else { return };
+        cx.spawn(async move |this, cx| {
+            let (result, unsaved) = cx
+                .background_spawn(async move {
+                    (backend::save_sign_in(place), backend::sign_in_unsaved())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.ask_where_to_save_sign_in = unsaved;
+                    this.download_notice = Some(format!("Couldn’t save your sign-in: {error}"));
+                }
                 cx.notify();
             });
         })
