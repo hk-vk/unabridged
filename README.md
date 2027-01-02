@@ -20,15 +20,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sponsors/hk-vk"><img src="https://img.shields.io/badge/Sponsor-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
-  <a href="https://buymeacoffee.com/hkvk"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-ffdd00?logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+  <a href="#macos"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/macos-dark.svg"><img src="docs/media/buttons/macos-light.svg" alt="Install on macOS" width="111" height="42"></picture></a>
+  <a href="#windows"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/windows-dark.svg"><img src="docs/media/buttons/windows-light.svg" alt="Install on Windows" width="125" height="42"></picture></a>
+  <a href="#linux"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/linux-dark.svg"><img src="docs/media/buttons/linux-light.svg" alt="Install on Linux" width="100" height="42"></picture></a>
+  <a href="#android"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/android-dark.svg"><img src="docs/media/buttons/android-light.svg" alt="Install on Android" width="116" height="42"></picture></a>
 </p>
 
 <p align="center">
-  <a href="#macos"><img src="docs/media/platforms/apple.svg" width="14" height="14" alt=""> macOS</a> ·
-  <a href="#windows"><img src="docs/media/platforms/windows.svg" width="14" height="14" alt=""> Windows</a> ·
-  <a href="#linux"><img src="docs/media/platforms/linux.svg" width="14" height="14" alt=""> Linux</a> ·
-  <a href="#android"><img src="docs/media/platforms/android.svg" width="14" height="14" alt=""> Android</a>
+  <a href="https://buymeacoffee.com/hkvk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/coffee-dark.svg"><img src="docs/media/buttons/coffee-light.svg" alt="Buy me a coffee" width="174" height="42"></picture></a>
+  <a href="https://github.com/sponsors/hk-vk"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/buttons/sponsor-dark.svg"><img src="docs/media/buttons/sponsor-light.svg" alt="Sponsor on GitHub" width="117" height="42"></picture></a>
 </p>
 
 <p align="center">

@@ -5,9 +5,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,8 +32,15 @@ sealed interface ModelState {
 
     data class Downloading(val fraction: Float) : ModelState
 
+    /** An existing on-disk model stays usable while a newer revision downloads in place. */
+    data class Updating(val fraction: Float, val problem: ModelProblem? = null) : ModelState
+
     data object Ready : ModelState
 }
+
+/** True whenever a usable model file is already on disk (including during an in-place update). */
+val ModelState.isUsable: Boolean
+    get() = this is ModelState.Ready || this is ModelState.Updating
 
 enum class ModelProblem { Offline, NoSpace, Damaged }
 
@@ -43,7 +52,7 @@ data class Choice(val model: SpeechModel, val state: ModelState)
  * here wins, so nobody is asked to download something for a book the phone can read. Then one on its way.
  */
 fun choose(states: List<Choice>): Choice =
-    states.find { it.state == ModelState.Ready }
+    states.find { it.state.isUsable }
         ?: states.find { it.state is ModelState.Downloading }
         ?: states.find { it.isStarted }
         ?: states.first()
@@ -73,6 +82,7 @@ class SpeechModels(
     models: List<SpeechModel> = SpeechModel.all,
     private val smallPhone: Boolean = false,
 ) {
+    private val diskSizes = ConcurrentHashMap<String, Long>()
     private val states = models.associate { it.id to MutableStateFlow(stateOnDisk(it)) }
     private val downloads = mutableMapOf<String, Job>()
 
@@ -93,6 +103,55 @@ class SpeechModels(
     internal fun inOrder(language: SpokenLanguage): List<SpeechModel> =
         if (smallPhone) language.models.sortedBy { !it.isPack } else language.models
 
+    /** A newer pack superseding [model] that isn't ready yet (e.g. `en` replacing `en-ru-uk`). */
+    fun upgradeFor(model: SpeechModel): SpeechModel? {
+        if (model.id != "en-ru-uk") return null
+        val newer = LanguagePacks.all.firstOrNull { it.id == "en" } ?: return null
+        val state = states[newer.id]?.value ?: return null
+        return newer.takeIf { !state.isUsable }
+    }
+
+    /** Whether a newer version of this same pack ID is available on disk (cached in memory, no main-thread I/O). */
+    fun hasUpdate(model: SpeechModel): Boolean {
+        val expected = model.unpacked ?: return false
+        val size = diskSizes[model.id] ?: return false
+        return size != expected
+    }
+
+    /** Downloads a fresh copy of [model] (or its [upgradeFor]) without breaking the existing file until verified. */
+    fun update(model: SpeechModel, keepLanguages: Collection<SpokenLanguage> = emptyList()) {
+        val target = upgradeFor(model) ?: model
+        val current = states.getValue(target.id).value
+        if (current is ModelState.Downloading || (current is ModelState.Updating && current.problem == null)) return
+        val wasReady = current.isUsable
+        val retiring = target.id == "en" && model.id == "en-ru-uk" &&
+            SpokenLanguage.Russian !in keepLanguages && SpokenLanguage.Ukrainian !in keepLanguages
+        states.getValue(target.id).value =
+            if (wasReady) ModelState.Updating(0f) else ModelState.Downloading(fraction(target))
+        downloads[target.id] = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // Drop any stale partial file from an older revision before an in-place update.
+                    if (wasReady) partial(target).delete()
+                    fetch(target) { frac ->
+                        states.getValue(target.id).value =
+                            if (wasReady) ModelState.Updating(frac) else ModelState.Downloading(frac)
+                    }
+                    diskSizes[target.id] = file(target).length()
+                }
+                // Mark the new pack Ready BEFORE retiring the old one so Read along never flashes NeedsSpeech.
+                states.getValue(target.id).value = ModelState.Ready
+                if (retiring) delete(model)
+            } catch (error: ModelException) {
+                states.getValue(target.id).value =
+                    if (wasReady) ModelState.Updating(0f, error.problem) else ModelState.Missing(fraction(target), error.problem)
+            } catch (_: IOException) {
+                states.getValue(target.id).value =
+                    if (wasReady) ModelState.Updating(0f, ModelProblem.Offline) else ModelState.Missing(fraction(target), ModelProblem.Offline)
+            }
+        }
+    }
+
     /** Goes on where an earlier download stopped. */
     fun download(model: SpeechModel) {
         val state = states.getValue(model.id)
@@ -100,7 +159,10 @@ class SpeechModels(
         state.value = ModelState.Downloading(fraction(model))
         downloads[model.id] = scope.launch {
             state.value = try {
-                withContext(Dispatchers.IO) { fetch(model) { state.value = ModelState.Downloading(it) } }
+                withContext(Dispatchers.IO) {
+                    fetch(model) { state.value = ModelState.Downloading(it) }
+                    diskSizes[model.id] = file(model).length()
+                }
                 ModelState.Ready
             } catch (error: ModelException) {
                 ModelState.Missing(fraction(model), error.problem)
@@ -122,6 +184,7 @@ class SpeechModels(
             file(model).delete()
             partial(model).delete()
         }
+        diskSizes.remove(model.id)
         states.getValue(model.id).value = ModelState.Missing()
     }
 
@@ -131,8 +194,23 @@ class SpeechModels(
 
     private fun fraction(model: SpeechModel) = partial(model).length().toFloat() / model.bytes
 
-    private fun stateOnDisk(model: SpeechModel) =
-        if (file(model).exists()) ModelState.Ready else ModelState.Missing(fraction(model))
+    private fun stateOnDisk(model: SpeechModel): ModelState {
+        val f = file(model)
+        return if (f.exists()) {
+            diskSizes[model.id] = f.length()
+            ModelState.Ready
+        } else {
+            ModelState.Missing(fraction(model))
+        }
+    }
+
+    private fun moveReplacing(from: File, to: File) {
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
 
     private suspend fun fetch(model: SpeechModel, onProgress: (Float) -> Unit) {
         folder.mkdirs()
@@ -146,12 +224,17 @@ class SpeechModels(
         }
         if (model.unpacked != null) {
             val unpacked = File(folder, "${model.id}.unpacked")
-            unpack(partial, unpacked, model.unpacked)
-            partial.delete()
-            Files.move(unpacked.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                unpack(partial, unpacked, model.unpacked)
+                partial.delete()
+                moveReplacing(unpacked, file(model))
+            } catch (error: Throwable) {
+                unpacked.delete()
+                throw error
+            }
             return
         }
-        Files.move(partial.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        moveReplacing(partial, file(model))
     }
 
     private suspend fun receive(model: SpeechModel, partial: File, onProgress: (Float) -> Unit) {

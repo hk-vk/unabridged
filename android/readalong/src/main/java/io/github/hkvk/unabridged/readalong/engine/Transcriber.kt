@@ -21,7 +21,12 @@ data class Transcript(val lines: List<Spoken>, val words: List<Spoken>)
 abstract class Transcriber internal constructor(@Volatile private var handle: Long) : Closeable {
     /** Transcribes the first [count] 16 kHz mono [samples] on this thread. Cancelling stops the model too. */
     @Throws(IOException::class)
-    suspend fun transcribe(samples: FloatArray, language: SpokenLanguage, count: Int = samples.size): Transcript = coroutineScope {
+    suspend fun transcribe(
+        samples: FloatArray,
+        language: SpokenLanguage,
+        count: Int = samples.size,
+        vocabulary: List<String> = emptyList(),
+    ): Transcript = coroutineScope {
         currentCoroutineContext().ensureActive()
         val native = handle
         check(native != 0L) { "Closed" }
@@ -35,14 +40,14 @@ abstract class Transcriber internal constructor(@Volatile private var handle: Lo
         }
         try {
             currentCoroutineContext().ensureActive()
-            read(native, samples, count, language.code)
+            read(native, samples, count, language.code, vocabulary.toTypedArray())
         } finally {
             watch.cancel()
         }
     }
 
-    private fun read(native: Long, samples: FloatArray, count: Int, language: String): Transcript {
-        val rows = rows(native, samples, count, language).decodeToString().lines().filter(String::isNotEmpty).map { it.split('\t') }
+    private fun read(native: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>): Transcript {
+        val rows = rows(native, samples, count, language, vocabulary).decodeToString().lines().filter(String::isNotEmpty).map { it.split('\t') }
         fun spoken(kind: String) = rows.filter { it[0] == kind }.map { Spoken(it[3].trim(), it[1].toLong(), it[2].toLong()) }
         return Transcript(lines = spoken("l"), words = spoken("w"))
     }
@@ -54,7 +59,7 @@ abstract class Transcriber internal constructor(@Volatile private var handle: Lo
     }
 
     /** A line for each thing heard: its kind, start and end in ms, and text, split by tabs. */
-    protected abstract fun rows(handle: Long, samples: FloatArray, count: Int, language: String): ByteArray
+    protected abstract fun rows(handle: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>): ByteArray
 
     /** From any thread. The run ends as soon as the model next looks. */
     protected abstract fun stopped(handle: Long, stopped: Boolean)
@@ -71,7 +76,8 @@ abstract class Transcriber internal constructor(@Volatile private var handle: Lo
 
 /** Parakeet and Whisper, through transcribe.cpp. */
 class ModelTranscriber private constructor(handle: Long) : Transcriber(handle) {
-    override fun rows(handle: Long, samples: FloatArray, count: Int, language: String) = run(handle, samples, count, language)
+    override fun rows(handle: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>) =
+        run(handle, samples, count, language, vocabulary)
 
     override fun stopped(handle: Long, stopped: Boolean) = if (stopped) stop(handle) else clearStop(handle)
 
@@ -85,7 +91,7 @@ class ModelTranscriber private constructor(handle: Long) : Transcriber(handle) {
         }
 
         @JvmStatic private external fun load(file: String, threads: Int): Long
-        @JvmStatic private external fun run(handle: Long, samples: FloatArray, count: Int, language: String): ByteArray
+        @JvmStatic private external fun run(handle: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>): ByteArray
         @JvmStatic private external fun clearStop(handle: Long)
         @JvmStatic private external fun stop(handle: Long)
         @JvmStatic private external fun free(handle: Long)
@@ -94,7 +100,8 @@ class ModelTranscriber private constructor(handle: Long) : Transcriber(handle) {
 
 /** Language packs, through the Rust library desktop uses too (`crates/speech`). It picks the processor's best by itself. */
 class PackTranscriber private constructor(handle: Long) : Transcriber(handle) {
-    override fun rows(handle: Long, samples: FloatArray, count: Int, language: String) = run(handle, samples, count, language)
+    override fun rows(handle: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>) =
+        run(handle, samples, count, language, vocabulary)
 
     override fun stopped(handle: Long, stopped: Boolean) = setStopped(handle, stopped)
 
@@ -108,7 +115,7 @@ class PackTranscriber private constructor(handle: Long) : Transcriber(handle) {
         }
 
         @JvmStatic private external fun load(file: String, threads: Int): Long
-        @JvmStatic private external fun run(handle: Long, samples: FloatArray, count: Int, language: String): ByteArray
+        @JvmStatic private external fun run(handle: Long, samples: FloatArray, count: Int, language: String, vocabulary: Array<String>): ByteArray
         @JvmStatic private external fun setStopped(handle: Long, stopped: Boolean)
         @JvmStatic private external fun free(handle: Long)
     }

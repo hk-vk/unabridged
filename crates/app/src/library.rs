@@ -363,6 +363,8 @@ impl Shell {
         self.player = None;
         self.read_along = None;
         self.read_along_open = false;
+        self.transcribe_whole_book_asin = None;
+        self.confirm_retranscribe_book = false;
         self.sleep = SleepTimer::Off;
     }
 

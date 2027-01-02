@@ -49,6 +49,7 @@ fn run() -> anyhow::Result<()> {
         from,
         to,
         &args[3],
+        None,
         &|| false,
         |line| {
             println!("[{:.2} - {:.2}] {}", line.start, line.end, line.text);

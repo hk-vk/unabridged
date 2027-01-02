@@ -807,39 +807,45 @@ pub(crate) fn audio_track(tracks: &[Track]) -> Result<&Track> {
 }
 
 /// Decode and transcribe a range, streaming absolute-time segments after each window.
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe(
     model: Model,
     path: &Path,
     from: f64,
     to: f64,
     locale: &str,
+    prompt: Option<&str>,
     stop: &dyn Fn() -> bool,
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, false, stop);
-    transcribe_with_request(model, path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, prompt, on_line, &request)
 }
 
 /// Prefetch only while the engine is idle, yielding between windows to live read along.
+#[allow(clippy::too_many_arguments)]
 pub fn prefetch(
     model: Model,
     path: &Path,
     from: f64,
     to: f64,
     locale: &str,
+    prompt: Option<&str>,
     stop: &dyn Fn() -> bool,
     on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
     let request = Request::new(&FOREGROUND_REQUESTS, true, stop);
-    transcribe_with_request(model, path, from, to, locale, on_line, &request)
+    transcribe_with_request(model, path, from, to, locale, prompt, on_line, &request)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcribe_with_request(
     model: Model,
     path: &Path,
     from: f64,
     to: f64,
     locale: &str,
+    prompt: Option<&str>,
     mut on_line: impl FnMut(Line),
     request: &Request<'_>,
 ) -> Result<Vec<Line>> {
@@ -860,10 +866,30 @@ fn transcribe_with_request(
         *context = None;
         *context = Some(load_model(model)?);
     }
+    // Pre-tokenize the rare-only book glossary once per chapter (max 64 tokens).
+    // Uses `set_tokens` rather than `set_initial_prompt` to avoid a per-window
+    // CString leak in whisper-rs 0.16. Pass `p.len().max(64)` as max_tokens so
+    // whisper.cpp's byte-level BPE (at most 1 token/byte) never returns a
+    // negative length (which whisper-rs 0.16 only guards against `-1`).
+    let prompt_tokens: Vec<i32> = prompt
+        .filter(|p| !p.trim().is_empty())
+        .and_then(|p| {
+            let cap = p.len().max(64);
+            context
+                .as_ref()?
+                .context
+                .tokenize(p, cap)
+                .ok()
+                .map(|mut t| {
+                    t.truncate(64);
+                    t
+                })
+        })
+        .unwrap_or_default();
     let mut lines = Vec::new();
     let infer = |resampled: &[f32], offset: f64| -> Result<()> {
         request.check()?;
-        if resampled.is_empty() {
+        if resampled.is_empty() || is_silent_window(resampled) {
             return Ok(());
         }
         let build_params = |threads: i32| {
@@ -874,6 +900,9 @@ fn transcribe_with_request(
             params.set_print_realtime(false);
             params.set_print_timestamps(false);
             params.set_no_context(true);
+            if !prompt_tokens.is_empty() {
+                params.set_tokens(&prompt_tokens);
+            }
             // Disable Whisper's multi-pass temperature fallback loop (default 0.2
             // retries the entire decoder up to 5x on pauses or chapter intros).
             params.set_temperature_inc(0.0);
@@ -1128,14 +1157,17 @@ impl OpenAudio {
                         let resampler_ref = resampler.get_or_insert_with(|| Resampler::new(rate));
                         loop {
                             let window_secs = if first_window { 10usize } else { 30usize };
+                            let min_secs = if first_window { 7usize } else { 20usize };
                             let window = rate as usize * window_secs;
                             if samples.len() < window {
                                 break;
                             }
-                            let resampled = resampler_ref.process(&samples[..window]);
-                            samples.drain(..window);
+                            let cut =
+                                quietest_cut(&samples[..window], rate as usize * min_secs, rate);
+                            let resampled = resampler_ref.process(&samples[..cut]);
+                            samples.drain(..cut);
                             let chunk_offset = offset;
-                            offset += window_secs as f64;
+                            offset += cut as f64 / f64::from(rate);
                             first_window = false;
                             if tx.send(Ok((resampled, chunk_offset))).is_err() {
                                 return Ok(());
@@ -1170,6 +1202,45 @@ impl OpenAudio {
             result
         })
     }
+}
+
+/// Finds the quietest 200 ms pause between `min_cut` and `samples.len()` so
+/// chunk boundaries fall between words instead of slicing mid-word at 30 s.
+fn quietest_cut(samples: &[f32], min_cut: usize, rate: u32) -> usize {
+    let len = samples.len();
+    let frame = (rate as usize / 5).max(1); // 200 ms
+    let step = (rate as usize / 10).max(1); // 100 ms
+    if min_cut + frame >= len {
+        return len;
+    }
+    let mut best_pos = len;
+    let mut best_energy = f32::INFINITY;
+    let mut pos = min_cut;
+    while pos + frame <= len {
+        let slice = &samples[pos..pos + frame];
+        let energy = slice.iter().map(|s| s * s).sum::<f32>() / frame as f32;
+        if energy < best_energy {
+            best_energy = energy;
+            best_pos = pos + frame / 2;
+        }
+        pos += step;
+    }
+    best_pos.clamp(min_cut, len)
+}
+
+/// Skips pure silence before calling Whisper so quiet gaps never produce
+/// prompt hallucinations or waste CPU. Checks peak 200 ms frame RMS rather
+/// than whole-window mean RMS so a brief spoken phrase (e.g. "Chapter One")
+/// surrounded by silence is never dropped.
+fn is_silent_window(samples: &[f32]) -> bool {
+    if samples.is_empty() {
+        return true;
+    }
+    const FRAME: usize = 3_200; // 200 ms at 16 kHz
+    samples.chunks(FRAME).all(|chunk| {
+        let mean_sq = chunk.iter().map(|s| s * s).sum::<f32>() / chunk.len() as f32;
+        mean_sq.sqrt() < 0.0025
+    })
 }
 
 /// Some Audible AAC-LC files set "depends on core coder" in their two-byte
@@ -1270,7 +1341,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join("unabridged-whisper-smoke.wav");
         std::fs::write(&path, wav).unwrap();
-        let lines = transcribe(selected(), &path, 0., 1., "en-US", &|| false, |_| {})
+        let lines = transcribe(selected(), &path, 0., 1., "en-US", None, &|| false, |_| {})
             .expect("transcription should not crash");
         eprintln!("transcribed {} lines", lines.len());
     }
@@ -1324,11 +1395,11 @@ mod tests {
         // Warm the model once so the timing is inference, not loading.
         let end = f64::from(seconds);
         let load_start = std::time::Instant::now();
-        transcribe(selected(), &path, 0., 10., "en-US", &|| false, |_| {}).expect("warmup");
+        transcribe(selected(), &path, 0., 10., "en-US", None, &|| false, |_| {}).expect("warmup");
         let warmup_secs = load_start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
         let mut first_line_secs = None;
-        let lines = transcribe(selected(), &path, 0., end, "en-US", &|| false, |_| {
+        let lines = transcribe(selected(), &path, 0., end, "en-US", None, &|| false, |_| {
             first_line_secs.get_or_insert_with(|| start.elapsed().as_secs_f64());
         })
         .expect("benchmark");
@@ -1383,6 +1454,7 @@ mod tests {
             0.,
             70.,
             "en-US",
+            None,
             &|| false,
             |line| {
                 if last != Some(line.end) {
@@ -1521,9 +1593,11 @@ mod tests {
     fn invalid_ranges_and_missing_audio() {
         let path = Path::new("missing-readalong-test-audio.m4a");
         for (from, to) in [(0., 0.), (-1., 2.), (f64::NAN, 2.), (0., f64::INFINITY)] {
-            assert!(transcribe(selected(), path, from, to, "en-US", &|| false, |_| {}).is_err());
+            assert!(
+                transcribe(selected(), path, from, to, "en-US", None, &|| false, |_| {}).is_err()
+            );
         }
-        assert!(transcribe(selected(), path, 0., 10., "en-US", &|| false, |_| {}).is_err());
+        assert!(transcribe(selected(), path, 0., 10., "en-US", None, &|| false, |_| {}).is_err());
     }
 
     #[test]

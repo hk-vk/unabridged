@@ -52,7 +52,7 @@ class LanguagePacksTest {
         ).map { it.model }
 
         val english = offeredFor(SpokenLanguage.English)
-        assertEquals(listOf(SpeechModel.English, SpokenLanguage.Russian.models.first()), english)
+        assertEquals(listOf(SpeechModel.English, LanguagePacks.all.first()), english)
         val german = offeredFor(SpokenLanguage.German)
         assertTrue(german.first().isPack)
         assertEquals(SpeechModel.OtherLanguages, german.last())
