@@ -250,7 +250,21 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
-            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, choices, sheet::ask))
+            val nameEnrichment by choices.nameEnrichment.collectAsStateWithLifecycle()
+            val absBooks by app.abs.books.collectAsStateWithLifecycle()
+            val absLanguages = remember(absBooks) {
+                absBooks.orEmpty().mapNotNull { book ->
+                    book.language?.takeIf { it.isNotBlank() }?.let(io.github.hkvk.unabridged.readalong.engine.SpokenLanguage::named)
+                }
+            }
+            ReadAlongGroup(
+                look,
+                choices::setLook,
+                { sheet.show(Sheet.Reading) },
+                nameEnrichment,
+                choices::setNameEnrichment,
+                speechRows(app.readAlong.models, choices, sheet::ask, absLanguages),
+            )
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()

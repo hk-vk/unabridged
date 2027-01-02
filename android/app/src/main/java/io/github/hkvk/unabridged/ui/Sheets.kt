@@ -9,6 +9,7 @@ import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.chapterIndexAt
 import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
@@ -139,7 +140,28 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
             }
         }
-        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
+        Sheet.Reading -> {
+            val readAlongState by app.readAlong.state.collectAsStateWithLifecycle()
+            val wholeBookIds by app.readAlong.wholeBookIds.collectAsStateWithLifecycle()
+            val canTranscribe = readAlongState is ReadAlongState.Reading
+            val streamed = actions.isStreamed(playing.book)
+            ReadingSheet(
+                state,
+                app.readAlong.choices,
+                ReadingBook(
+                    id = playing.book.id,
+                    title = playing.book.title,
+                    allTranscribed = app.readAlong.isWholeBookTranscribed(playing.book, readAlongState),
+                    isStreamed = streamed,
+                    wholeBookActive = playing.book.id in wholeBookIds && !streamed,
+                    onRetranscribeChapter = if (canTranscribe) app.readAlong::retranscribeChapter else null,
+                    onTranscribeWholeBook = if (canTranscribe && !streamed) app.readAlong::transcribeWholeBook else null,
+                    onStopWholeBook = if (canTranscribe && !streamed) ({ app.readAlong.stopWholeBook(playing.book.id) }) else null,
+                    onLanguage = { state.show(Sheet.Language) },
+                ),
+                colors,
+            )
+        }
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, app.absBooks, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)

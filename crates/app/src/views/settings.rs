@@ -1761,6 +1761,66 @@ impl Shell {
             );
         }
 
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "names",
+                "spelling",
+                "accuracy",
+                "characters",
+                "places",
+                "enrichment",
+                "metadata",
+                "online",
+                "offline",
+                "wikipedia",
+                "transcript",
+            ],
+        ) {
+            let enrichment_mode = crate::enrichment::mode();
+            let choices = crate::enrichment::Mode::ALL.into_iter().map(|choice| {
+                let selected = enrichment_mode == choice;
+                Button::new(match choice {
+                    crate::enrichment::Mode::Off => "settings-enrichment-off",
+                    crate::enrichment::Mode::Device => "settings-enrichment-device",
+                    crate::enrichment::Mode::Online => "settings-enrichment-online",
+                })
+                .label(choice.label())
+                .aria_label(format!("Book names and spelling, {}", choice.label()))
+                .toggled(selected)
+                .variant(if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_read_along_enrichment(choice, cx);
+                    cx.notify();
+                }))
+            });
+            let caption = match enrichment_mode {
+                crate::enrichment::Mode::Off => {
+                    "Raw speech recognition only. Does not use book details or look up names."
+                }
+                crate::enrichment::Mode::Device => {
+                    "Uses the book’s title, author, chapters and summary on this device. Never goes online."
+                }
+                crate::enrichment::Mode::Online => {
+                    "Uses book details and looks up cast and place names once (~2 KB, cached). Falls back to device details when offline."
+                }
+            };
+            rows.push(
+                setting_row(
+                    "Book names & spelling".into(),
+                    caption.into(),
+                    div().flex().flex_wrap().gap(px(8.)).children(choices),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
         let current = crate::whisper::selected();
         let preference = crate::transcript::preference();
         let model_button = |model: crate::whisper::Model, label: String, selected: bool| {
@@ -1996,16 +2056,31 @@ impl Shell {
         let about = query_matches(query, WORDS);
         let mut packs: Vec<&'static speech::Pack> = speech::PACKS.iter().collect();
         packs.sort_by_key(|pack| crate::packs::title(pack, None));
+        let upgrading_from = self.pack_download.as_ref().and_then(|(dl, _)| {
+            packs
+                .iter()
+                .copied()
+                .find(|p| crate::packs::installed(p) && crate::packs::upgrade_for(p) == Some(*dl))
+        });
         let (here, rest): (Vec<_>, Vec<_>) = packs.into_iter().partition(|pack| {
             crate::packs::installed(pack)
-                || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack)
+                || (upgrading_from.is_none()
+                    && self.pack_download.as_ref().is_some_and(|(p, _)| p == pack))
         });
         let open = about && self.packs_open;
         let adding = open && self.all_packs_shown;
         let pack_row = |pack: &'static speech::Pack| {
             let title = crate::packs::title(pack, None);
             let size = format!("{} MB", pack.megabytes());
-            let progress = self.pack_download.as_ref().filter(|(p, _)| *p == pack);
+            let upgrade = crate::packs::installed(pack)
+                .then(|| crate::packs::upgrade_for(pack))
+                .flatten();
+            let in_place_update = upgrade.is_none() && crate::packs::update_available(pack);
+            let update_target = upgrade.or_else(|| in_place_update.then_some(pack));
+            let progress = self
+                .pack_download
+                .as_ref()
+                .filter(|(p, _)| *p == pack || update_target == Some(*p));
             let removing = self.pack_removing == Some(pack);
             let caption = match progress {
                 _ if removing => "Removing…".into(),
@@ -2013,17 +2088,38 @@ impl Shell {
                     let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
                     format!("Downloading… {:.0}%", done * 100.)
                 }
+                None if upgrade.is_some() => {
+                    format!("{size} · Newer English pack available (~25% fewer mistakes)")
+                }
+                None if in_place_update => format!("{size} · Update available"),
                 None => size,
             };
-            // Packs come one at a time.
+            // Packs come one at a time; never allow removing while an in-place update runs.
             let waits = self.pack_download.is_some() && !crate::packs::installed(pack);
-            let button = if waits || removing {
+            let button = if waits || removing || progress.is_some() {
                 div().into_any_element()
             } else if crate::packs::installed(pack) {
-                Button::new(format!("settings-remove-pack-{}", pack.id))
-                    .label("Remove")
-                    .aria_label(format!("Remove {title}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)))
+                let mut actions = div().flex().items_center().gap(px(8.));
+                if let Some(target) = update_target
+                    && self.pack_download.is_none()
+                {
+                    actions = actions.child(
+                        Button::new(format!("settings-update-pack-{}", pack.id))
+                            .label(format!("Update ({} MB)", target.megabytes()))
+                            .variant(ButtonVariant::Primary)
+                            .aria_label(format!("Update {title}"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.add_pack(target, cx))),
+                    );
+                }
+                actions
+                    .child(
+                        Button::new(format!("settings-remove-pack-{}", pack.id))
+                            .label("Remove")
+                            .aria_label(format!("Remove {title}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)),
+                            ),
+                    )
                     .into_any_element()
             } else {
                 Button::new(format!("settings-add-pack-{}", pack.id))
@@ -2036,6 +2132,13 @@ impl Shell {
         };
         let mut rows = Vec::new();
         if about {
+            let updates = here
+                .iter()
+                .filter(|pack| {
+                    crate::packs::upgrade_for(pack).is_some()
+                        || crate::packs::update_available(pack)
+                })
+                .count();
             let caption = match &self.pack_download {
                 Some((pack, progress)) => {
                     let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
@@ -2045,6 +2148,12 @@ impl Shell {
                         done * 100.
                     )
                 }
+                None if updates > 0 => format!(
+                    "{} · {} {} available",
+                    crate::packs::summed(&here),
+                    updates,
+                    if updates == 1 { "update" } else { "updates" }
+                ),
                 None => crate::packs::summed(&here),
             };
             let toggle = Button::new("settings-show-languages")
@@ -2129,7 +2238,29 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.pack_download = None;
                 match result {
-                    Ok(()) => this.pack_changed(pack, cx),
+                    Ok(()) => {
+                        if let Account::Ready(library) = &this.account {
+                            let locales: Vec<String> = library
+                                .items
+                                .iter()
+                                .filter_map(|item| item.product.language.as_deref())
+                                .filter_map(|lang| {
+                                    crate::transcript::locale_for(Some(lang), &library.marketplace)
+                                        .ok()
+                                        .map(str::to_owned)
+                                })
+                                .collect();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_spawn(async move {
+                                    crate::packs::retire_superseded(pack, &locales);
+                                })
+                                .await;
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }
+                        this.pack_changed(pack, cx);
+                    }
                     Err(error) => this.download_notice = Some(error.to_string()),
                 }
                 cx.notify();

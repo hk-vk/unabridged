@@ -41,6 +41,10 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
         return TimedText(nextLines, nextHeard)
     }
 
+    /** Applies [transform] to each line while preserving heard stretches. */
+    fun mapLines(transform: (TimedLine) -> TimedLine): TimedText =
+        if (lines.isEmpty()) this else TimedText(lines.map(transform), heard)
+
     /** The line being read at [positionMs], or the first one before any has started. */
     fun lineAt(positionMs: Long): Int = lastStarted(lines.size, positionMs) { lines[it].startMs }.coerceAtLeast(0)
 

@@ -4,6 +4,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.abs
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -52,6 +55,47 @@ internal class SavedText(private val file: File) {
         FileOutputStream(file, true).use { output ->
             output.write((before + json.encodeToString(piece) + "\n").encodeToByteArray())
             output.fd.sync()
+        }
+    }
+
+    /**
+     * Atomically removes saved pieces overlapping `[fromMs, toMs)` while preserving
+     * every other stretch of the book (for single-chapter re-transcription), streaming
+     * line-by-line so long books never load all pieces into heap at once.
+     */
+    fun clearRange(fromMs: Long, toMs: Long) {
+        if (!file.exists() || toMs <= fromMs) return
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        var keptAny = false
+        try {
+            FileOutputStream(tmp).use { output ->
+                file.useLines { lines ->
+                    for (line in lines) {
+                        val piece = try {
+                            json.decodeFromString<Piece>(line)
+                        } catch (_: SerializationException) {
+                            continue
+                        }
+                        if (piece.toMs <= fromMs || piece.fromMs >= toMs) {
+                            output.write((line + "\n").encodeToByteArray())
+                            keptAny = true
+                        }
+                    }
+                }
+                output.fd.sync()
+            }
+            if (!keptAny) {
+                tmp.delete()
+                file.delete()
+                return
+            }
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (_: IOException) {
+            tmp.delete()
         }
     }
 

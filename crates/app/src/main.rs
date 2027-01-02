@@ -8,6 +8,7 @@ mod browser_tab;
 mod chrome;
 mod conversations;
 mod discord;
+mod enrichment;
 mod feedback;
 mod file_browser;
 mod fonts;
@@ -220,6 +221,15 @@ struct ActivePlayer {
 }
 
 /// The read-along transcript for the chapter on screen.
+struct TranscribeCountsCache {
+    asin: audible::Asin,
+    locale: &'static str,
+    version: u64,
+    chapter_len: usize,
+    done: usize,
+    total: usize,
+}
+
 struct ReadAlong {
     asin: audible::Asin,
     start_ms: u64,
@@ -508,6 +518,12 @@ struct Shell {
     /// The What's new sheet is open.
     whats_new_open: bool,
     read_along: Option<ReadAlong>,
+    /// Book currently expanding read-along lookahead across the whole book.
+    transcribe_whole_book_asin: Option<audible::Asin>,
+    /// The Transcribe submenu is asking to confirm wiping and re-transcribing the whole book.
+    confirm_retranscribe_book: bool,
+    /// Cached chapter transcription counts to avoid disk stats per render frame.
+    transcribe_counts_cache: std::cell::RefCell<Option<TranscribeCountsCache>>,
     speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.
@@ -1061,6 +1077,7 @@ fn main() {
         let prefs = backend::load_playback();
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);
+        enrichment::set_mode(prefs.read_along_enrichment);
         start_updater();
         open_main_window(cx);
     });
