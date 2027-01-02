@@ -501,6 +501,7 @@ impl Shell {
             } else if should_catch_up {
                 self.catch_up(cx);
             }
+            self.return_to_listening(&key, &asin, cx);
             self.open_player(cx);
             cx.notify();
             return;
@@ -514,6 +515,7 @@ impl Shell {
             cx.notify();
             return;
         }
+        self.return_to_listening(&key, &asin, cx);
         if let Some(active) = &self.player {
             active.player.pause();
             let prev_asin = active.asin.clone();
@@ -891,6 +893,7 @@ impl Shell {
             self.start_player(key, asin, title, cx);
             return;
         } else {
+            let (key, asin) = (active.account_key.clone(), active.asin.clone());
             let start_over = active.player.at_end();
             let switch_to_track0 = start_over
                 && active.abs_multi.is_some()
@@ -900,6 +903,7 @@ impl Shell {
                 active.was_playing = true;
                 self.completed = None;
                 self.switch_abs_track(0, 0.0, cx);
+                self.return_to_listening(&key, &asin, cx);
                 cx.notify();
                 return;
             }
@@ -915,6 +919,7 @@ impl Shell {
                 } else {
                     self.catch_up(cx);
                 }
+                self.return_to_listening(&key, &asin, cx);
             }
         }
         cx.notify();

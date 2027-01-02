@@ -435,8 +435,10 @@ impl Shell {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
         let source_filter = self.prefs.source_filter;
-        let listening: Vec<_> = library
-            .in_progress()
+        let listening: Vec<_> = self
+            .prefs
+            .set_aside
+            .listening(library)
             .into_iter()
             .filter(|item| source_filter.keeps(item))
             .collect();
@@ -715,8 +717,10 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let hairline = cx.theme().colors.hairline;
         let source_filter = self.prefs.source_filter;
-        let items: Vec<_> = library
-            .in_progress()
+        let items: Vec<_> = self
+            .prefs
+            .set_aside
+            .listening(library)
             .into_iter()
             .filter(|item| source_filter.keeps(item))
             .collect();

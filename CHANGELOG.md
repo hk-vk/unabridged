@@ -8,6 +8,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 - **Your whole library on one page. 📚** On desktop, Library now lists every book below the ones you’re listening to.
 - **Mix filters.** Show just the books you haven’t started, are partway through, haven’t finished or have finished, and only the downloaded ones or the rest. On desktop they work together now, as on Android, and Android gets **Unfinished**.
+- **Tidy what you’re listening to.** Choose **Remove from Still listening** in a book’s menu. Your place is kept, and the book comes back when you play it.
 
 ## 0.6.3
 

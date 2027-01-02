@@ -844,30 +844,33 @@ fn the_menu_hides_a_book_and_disconnect_turns_sharing_off(cx: &mut TestAppContex
     assert!(!shell.read_with(cx, |s, _| s.prefs.discord.enabled));
 }
 
+/// A book in the player, still loading.
+fn loaded(asin: &str) -> ActivePlayer {
+    ActivePlayer {
+        asin: audible::Asin::new(asin).unwrap(),
+        account_key: "test-key".into(),
+        title: "Dune".into(),
+        player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
+        was_playing: false,
+        chapters: Vec::new(),
+        outline: Vec::new(),
+        chapters_loading: false,
+        stream: None,
+        abs_stream: None,
+        abs_multi: None,
+        abs_track_index: 0,
+        abs_switching_track: false,
+        streaming: true,
+        stall: None,
+    }
+}
+
 /// A book playing with the main window closed, as after a click on its close
 /// button while the mini player is up.
 fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
     let cx = &mut cx.cx;
-    shell.update(cx, |shell, _| {
-        shell.player = Some(ActivePlayer {
-            asin: audible::Asin::new("LOCALBOOK1").unwrap(),
-            account_key: "test-key".into(),
-            title: "Dune".into(),
-            player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
-            was_playing: false,
-            chapters: Vec::new(),
-            outline: Vec::new(),
-            chapters_loading: false,
-            stream: None,
-            abs_stream: None,
-            abs_multi: None,
-            abs_track_index: 0,
-            abs_switching_track: false,
-            streaming: true,
-            stall: None,
-        });
-    });
+    shell.update(cx, |shell, _| shell.player = Some(loaded("LOCALBOOK1")));
     cx.update(|cx| {
         cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
         let main = shell.read(cx).main_window.unwrap();
@@ -1270,6 +1273,103 @@ fn the_filter_menu_stays_open_and_says_what_is_ticked(cx: &mut TestAppContext) {
     press_key(cx, "enter");
     assert_eq!(focus(cx).label, "Filter");
     assert!(shell.read_with(cx, |s, _| s.library_filters.is_empty()));
+}
+
+/// Opens the menu of the book `asin` and picks `label` from it with the keyboard.
+fn pick_from_menu(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    asin: &str,
+    label: &str,
+) -> bool {
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let at = point(px(300.), px(200.));
+            shell.open_book_menu(audible::Asin::new(asin).unwrap(), at, window, cx);
+        });
+    });
+    for _ in 0..12 {
+        if spoken(cx).1.is_some_and(|focus| focus.label == label) {
+            press_key(cx, "enter");
+            return true;
+        }
+        press_key(cx, "down");
+    }
+    press_key(cx, "escape");
+    false
+}
+
+fn labels(cx: &mut VisualTestContext) -> Vec<String> {
+    spoken(cx).0.into_iter().map(|one| one.label).collect()
+}
+
+/// Three books in progress, last listened to first, and one not started. No other
+/// test has them, as what's set aside is saved where every test reads it.
+fn start_books(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> [&'static str; 4] {
+    let asins = ["LOCALREAD1", "LOCALREAD2", "LOCALREAD3", "LOCALREAD4"];
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = asins.map(|asin| sample_local_item(asin, asin)).to_vec();
+            for (index, item) in library.items.iter_mut().take(3).enumerate() {
+                item.percent_complete = Some(40.);
+                let heard = 30 - index as i64;
+                library.listened.insert(item.asin.to_string(), heard);
+            }
+        }
+        shell.prefs.library_view = Default::default();
+        shell.prefs.set_aside = Default::default();
+        cx.notify();
+    });
+    asins
+}
+
+#[gpui::test]
+fn a_book_taken_off_still_listening_comes_back_when_it_is_played(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_accessibility_activation();
+    let asins = start_books(&shell, cx);
+    let remove = "Remove from Still listening";
+    let hero =
+        |cx: &mut VisualTestContext, asin: &str| labels(cx).contains(&format!("Open {asin}"));
+    assert!(hero(cx, "LOCALREAD1"));
+    assert!(!pick_from_menu(&shell, cx, "LOCALREAD4", remove));
+
+    // The next one takes its place, and Undo puts it back.
+    assert!(pick_from_menu(&shell, cx, "LOCALREAD1", remove));
+    assert!(hero(cx, "LOCALREAD2"));
+    assert!(labels(cx).contains(&"Removed. Play it to bring it back.".to_owned()));
+    tab_to(cx, "Undo");
+    press_key(cx, "enter");
+    assert!(hero(cx, "LOCALREAD1"));
+    assert!(!labels(cx).contains(&"Undo".to_owned()));
+
+    // It stays in the library with its place, but not on the In progress page.
+    assert!(pick_from_menu(&shell, cx, "LOCALREAD1", remove));
+    assert!(!pick_from_menu(&shell, cx, "LOCALREAD1", remove));
+    shell.update(cx, |shell, cx| {
+        shell.toggle_filter(library_view::Filter::InProgress, cx)
+    });
+    assert_eq!(listed(cx, &asins), asins[..3]);
+    shell.update(cx, |shell, _| {
+        shell.page = Page::Progress;
+        shell.prefs.library_view.grid = true;
+    });
+    assert_eq!(listed(cx, &asins), asins[1..3]);
+
+    // Pausing it changes nothing. Playing it puts it back.
+    shell.update(cx, |shell, cx| {
+        shell.player = Some(loaded("LOCALREAD1"));
+        shell.toggle_playback(cx);
+    });
+    assert_eq!(listed(cx, &asins), asins[1..3]);
+    shell.update(cx, |shell, cx| shell.toggle_playback(cx));
+    assert_eq!(listed(cx, &asins), asins[..3]);
+
+    // With every one taken off, the page says so rather than list them.
+    for asin in &asins[..3] {
+        assert!(pick_from_menu(&shell, cx, asin, remove));
+    }
+    assert_eq!(listed(cx, &asins), [""; 0]);
 }
 
 /// Windows and Linux screens are often at 125% or 150%, where each cover's width

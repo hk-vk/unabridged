@@ -282,7 +282,8 @@ impl Shell {
             .iter()
             .filter(|item| source_filter.keeps(item))
             .filter(|item| match self.page {
-                Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
+                // Only comes here when it has nothing to show.
+                Page::Progress => false,
                 Page::OnThisMac => {
                     crate::local::is_local(&item.asin)
                         || backend::downloaded_path(&library.account_key, &item.asin).is_some()
@@ -313,9 +314,7 @@ impl Shell {
                 _ => true,
             })
             .collect();
-        if self.page == Page::Progress {
-            library.sort_by_listened(&mut items);
-        } else if self.page != Page::OnThisMac {
+        if self.page != Page::OnThisMac {
             self.prefs.library_view.sort.arrange(library, &mut items);
         }
         // On this Mac lists the listener's own files, then downloads.

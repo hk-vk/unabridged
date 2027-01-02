@@ -208,6 +208,20 @@ impl Shell {
                 Box::new(move |this, cx| this.remove_local_book(asin.clone(), cx)),
             ));
         }
+        if self
+            .prefs
+            .set_aside
+            .listening(library)
+            .iter()
+            .any(|item| item.asin == asin)
+        {
+            let asin = asin.clone();
+            rows.push((
+                "Remove from Still listening",
+                Icon::Minus,
+                Box::new(move |this, cx| this.remove_from_listening(asin.clone(), cx)),
+            ));
+        }
         if item.pdf_url.is_some() {
             let (asin, title) = (asin.clone(), title.clone());
             rows.push((
@@ -272,7 +286,7 @@ impl Shell {
             .key_context("BookMenu")
             .focus_trap("book-menu-trap", &menu_focus)
             .occlude()
-            .w(px(230.))
+            .w(px(244.))
             .p(px(6.))
             .rounded(px(12.))
             .bg(colors.surface_raised)

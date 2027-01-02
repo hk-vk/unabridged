@@ -39,8 +39,10 @@ impl Shell {
         library: &'a backend::Library,
         done: &audible::Asin,
     ) -> Vec<&'a audible::models::LibraryItem> {
-        let mut books: Vec<_> = library
-            .in_progress()
+        let mut books: Vec<_> = self
+            .prefs
+            .set_aside
+            .listening(library)
             .into_iter()
             .filter(|item| &item.asin != done)
             .collect();

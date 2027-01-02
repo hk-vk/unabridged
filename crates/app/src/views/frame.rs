@@ -646,7 +646,8 @@ impl Shell {
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
         let book_menu = self.book_menu_view(window, cx);
-        let completed_popup = self.completed_popup(cx);
+        // One message in the corner at a time.
+        let corner = self.undo_message(cx).or_else(|| self.completed_popup(cx));
         let full_bleed = matches!(self.page, Page::BookPdf | Page::Settings);
         let content = div()
             .w_full()
@@ -789,7 +790,7 @@ impl Shell {
                     })
                     .children(bar),
             )
-            .children(completed_popup)
+            .children(corner)
             .children(book_menu)
             .children(self.whats_new_sheet(window, cx))
             .children(self.feedback_sheet(window, cx))

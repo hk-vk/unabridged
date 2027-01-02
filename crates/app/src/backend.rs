@@ -299,21 +299,25 @@ fn account_directory(key: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(crate::paths::support()?.join("Accounts").join(key))
 }
 
-/// Where a book's place or bookmarks are kept: with the account, or for the
-/// listener's own files, apart from any account.
-fn record_path(
-    key: &str,
-    folder: &str,
-    asin: &audible::Asin,
-) -> anyhow::Result<std::path::PathBuf> {
-    let key = if crate::local::is_local(asin) {
+/// Whose records of a book these are: the account's, or for the listener's own
+/// files, no account's.
+pub(crate) fn record_key<'a>(key: &'a str, asin: &audible::Asin) -> &'a str {
+    if crate::local::is_local(asin) {
         OWN_FILES_KEY
     } else if crate::abs::is_abs(asin) {
         crate::abs::ABS_ACCOUNT_KEY
     } else {
         key
-    };
-    Ok(account_directory(key)?
+    }
+}
+
+/// Where a book's place or bookmarks are kept.
+fn record_path(
+    key: &str,
+    folder: &str,
+    asin: &audible::Asin,
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(record_key(key, asin))?
         .join(folder)
         .join(format!("{asin}.json")))
 }
@@ -2508,6 +2512,9 @@ pub struct PlaybackPrefs {
     /// What next and previous on headphones and keyboards do.
     #[serde(default)]
     pub track_buttons: TrackButtons,
+    /// Books taken off the listening list.
+    #[serde(default)]
+    pub set_aside: crate::set_aside::SetAside,
 }
 
 /// What the next and previous buttons outside the app do.

@@ -306,6 +306,7 @@ impl Shell {
             whats_new_needs_focus: false,
             feedback_return_focus: None,
             completed: None,
+            undo: None,
             download: None,
             player: None,
             library_fetched: None,

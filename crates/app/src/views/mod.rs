@@ -25,6 +25,7 @@ mod podcast;
 mod releases;
 pub(crate) mod settings;
 pub(crate) mod trackers;
+pub(crate) mod undo;
 mod whats_new;
 
 use crate::*;

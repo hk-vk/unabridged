@@ -27,6 +27,7 @@ mod region;
 mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
 mod self_update;
+mod set_aside;
 mod shell;
 mod streaming;
 #[cfg(debug_assertions)]
@@ -436,6 +437,8 @@ struct Shell {
     /// A book playback just finished: Now Playing shows the book-complete
     /// screen, and other pages a popup leading to it.
     completed: Option<Completed>,
+    /// The last change to a list that can still be undone.
+    undo: Option<views::undo::Undo>,
     download: Option<ActiveDownload>,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.
