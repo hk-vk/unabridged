@@ -335,7 +335,10 @@ async fn get_json_bounded(
         .ok()?
         .error_for_status()
         .ok()?;
-    if resp.content_length().is_some_and(|n| n > MAX_HTTP_BYTES as u64) {
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_HTTP_BYTES as u64)
+    {
         return None;
     }
     let mut buf = Vec::new();
@@ -373,7 +376,10 @@ fn title_matches_hit(expected_title: &str, candidate: &str) -> bool {
         return false;
     }
     let cand = candidate.to_lowercase();
-    let matched = expected.iter().filter(|w| cand.contains(w.as_str())).count();
+    let matched = expected
+        .iter()
+        .filter(|w| cand.contains(w.as_str()))
+        .count();
     let required = if expected.len() >= 3 { 2 } else { 1 };
     matched >= required
 }

@@ -2075,8 +2075,7 @@ impl Shell {
             let upgrade = crate::packs::installed(pack)
                 .then(|| crate::packs::upgrade_for(pack))
                 .flatten();
-            let in_place_update =
-                upgrade.is_none() && crate::packs::update_available(pack);
+            let in_place_update = upgrade.is_none() && crate::packs::update_available(pack);
             let update_target = upgrade.or_else(|| in_place_update.then_some(pack));
             let progress = self
                 .pack_download
@@ -2117,7 +2116,9 @@ impl Shell {
                         Button::new(format!("settings-remove-pack-{}", pack.id))
                             .label("Remove")
                             .aria_label(format!("Remove {title}"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx))),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)),
+                            ),
                     )
                     .into_any_element()
             } else {

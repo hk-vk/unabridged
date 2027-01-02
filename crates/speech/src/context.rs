@@ -221,7 +221,21 @@ fn clean_phrase(raw: &str) -> String {
         .trim_matches(|c: char| {
             matches!(
                 c,
-                '"' | '\'' | '“' | '”' | '‘' | '’' | '(' | ')' | '[' | ']' | ',' | '.' | ';' | ':' | '!' | '?'
+                '"' | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | ','
+                    | '.'
+                    | ';'
+                    | ':'
+                    | '!'
+                    | '?'
             )
         })
         .split_whitespace()
@@ -240,7 +254,10 @@ fn clean_chapter_title(raw: &str) -> Option<String> {
     if cleaned.chars().count() < 3 || is_boilerplate_phrase(&cleaned) {
         return None;
     }
-    if cleaned.chars().all(|c| c.is_ascii_digit() || c.is_whitespace()) {
+    if cleaned
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_whitespace())
+    {
         return None;
     }
     Some(cleaned)
@@ -374,7 +391,8 @@ fn extract_proper_nouns(
                     break;
                 }
             }
-            let phrase_parts: Vec<String> = tokens[i..end].iter().map(|t| clean_phrase(t)).collect();
+            let phrase_parts: Vec<String> =
+                tokens[i..end].iter().map(|t| clean_phrase(t)).collect();
             let phrase = phrase_parts.join(" ");
             if phrase_parts.len() >= 2 {
                 // Allow multi-word proper nouns even at sentence start if the first word isn't a glue word.
@@ -412,9 +430,35 @@ fn is_name_continuation(word: &str) -> bool {
         let low: String = letters.iter().map(|c| c.to_ascii_lowercase()).collect();
         return !matches!(
             low.as_str(),
-            "the" | "and" | "for" | "but" | "not" | "our" | "his" | "her" | "its" | "was" | "are"
-                | "has" | "had" | "who" | "why" | "how" | "now" | "all" | "any" | "one" | "two"
-                | "out" | "off" | "yet" | "nor" | "too" | "can" | "may" | "did"
+            "the"
+                | "and"
+                | "for"
+                | "but"
+                | "not"
+                | "our"
+                | "his"
+                | "her"
+                | "its"
+                | "was"
+                | "are"
+                | "has"
+                | "had"
+                | "who"
+                | "why"
+                | "how"
+                | "now"
+                | "all"
+                | "any"
+                | "one"
+                | "two"
+                | "out"
+                | "off"
+                | "yet"
+                | "nor"
+                | "too"
+                | "can"
+                | "may"
+                | "did"
         );
     }
     !is_common_word(word)
@@ -585,11 +629,7 @@ pub fn align_line(
             let (lead, w0, mid_trail) = split_punct(orig_words[i]);
             let (w1_lead, w1_core, trail) = split_punct(orig_words[i + 1]);
             let (w1, poss) = strip_possessive(w1_core);
-            if mid_trail.is_empty()
-                && w1_lead.is_empty()
-                && !w0.is_empty()
-                && !w1.is_empty()
-            {
+            if mid_trail.is_empty() && w1_lead.is_empty() && !w0.is_empty() && !w1.is_empty() {
                 let pair = format!("{w0} {w1}");
                 if let Some(matched) = best_two_word(&pair, &two_word, 0.82) {
                     let parts: Vec<&str> = matched.split_whitespace().collect();
@@ -803,9 +843,7 @@ fn edit_ratio(a: &str, b: &str) -> f32 {
         curr[0] = i + 1;
         for (j, &cb) in b.iter().enumerate() {
             let cost = usize::from(ca != cb);
-            curr[j + 1] = (prev[j + 1] + 1)
-                .min(curr[j] + 1)
-                .min(prev[j] + cost);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
         }
         std::mem::swap(&mut prev, &mut curr);
     }
@@ -823,7 +861,11 @@ fn split_punct(word: &str) -> (&str, &str, &str) {
         .rev()
         .find(|(_, c)| c.is_alphanumeric())
         .map_or(0, |(i, c)| i + c.len_utf8());
-    (&word[..lead_end], &rest[..trail_start], &rest[trail_start..])
+    (
+        &word[..lead_end],
+        &rest[..trail_start],
+        &rest[trail_start..],
+    )
 }
 
 fn strip_possessive(word: &str) -> (&str, &str) {
@@ -839,50 +881,373 @@ fn is_common_word(word: &str) -> bool {
     static COMMON: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
     let set = COMMON.get_or_init(|| {
         [
-            "the", "and", "for", "that", "with", "this", "from", "have", "they", "were", "been",
-            "their", "there", "where", "when", "what", "which", "about", "into", "over", "after",
-            "before", "under", "while", "other", "these", "those", "would", "could", "should",
-            "being", "through", "between", "against", "during", "without", "within", "along",
-            "across", "behind", "beyond", "around", "among", "until", "since", "never", "always",
-            "every", "first", "second", "third", "great", "small", "large", "young", "little",
-            "world", "water", "earth", "house", "place", "story", "novel", "books", "book",
-            "author", "mother", "father", "sister", "brother", "daughter", "family", "woman",
-            "women", "people", "person", "friend", "friends", "child", "children", "night",
-            "morning", "evening", "winter", "summer", "spring", "autumn", "years", "months",
-            "weeks", "hours", "today", "tomorrow", "yesterday", "again", "still", "might", "shall",
-            "almost", "already", "enough", "really", "actually", "perhaps", "maybe", "though",
-            "although", "because", "however", "therefore", "instead", "rather", "either",
-            "neither", "nothing", "something", "anything", "everything", "someone", "anyone",
-            "everyone", "nobody", "myself", "himself", "herself", "itself", "themselves",
-            "ourselves", "yourself", "between", "below", "above", "under", "front", "inside",
-            "outside", "things", "thing", "times", "place", "river", "ocean", "mountain", "valley",
-            "forest", "garden", "street", "school", "church", "state", "country", "nation",
-            "history", "future", "present", "machine", "system", "systems", "design", "designing",
-            "management", "output", "reliable", "scalable", "applications", "foundations", "data",
-            "power", "human", "truth", "light", "heart", "voice", "sound", "music", "dream",
-            "dreams", "death", "blood", "stone", "glass", "paper", "money", "black", "white",
-            "green", "brown", "golden", "silver", "south", "north", "east", "west", "india",
-            "america", "london", "english", "american", "british", "french", "german", "spanish",
-            "coming", "going", "making", "taking", "giving", "looking", "getting", "finding",
-            "knowing", "thinking", "feeling", "living", "working", "writing", "reading", "playing",
-            "called", "named", "known", "written", "spoken", "heard", "found", "brought", "thought",
-            "started", "ended", "began", "begun", "became", "become", "comes", "covenant",
-            "infinity", "brother", "doctor", "captain", "master", "general", "minister", "president",
-            "professor", "chapter", "part", "series", "edition", "original", "presents", "narrated",
-            "audible", "penguin", "random", "simon", "schuster", "harper", "recorded", "audio",
-            "classic", "modern", "secret", "hidden", "broken", "quiet", "silent", "empty",
-            "strange", "simple", "single", "double", "whole", "final", "early", "later",
-            "longer", "better", "worse", "higher", "lower", "closer", "deeper", "darker",
-            "bright", "heavy", "strong", "sweet", "bitter", "sharp", "clean", "clear", "close",
-            "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twenty", "thirty",
-            "hundred", "thousand", "million", "billion", "january", "february", "march", "april",
-            "june", "july", "august", "september", "october", "november", "december", "monday",
-            "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "cotton",
-            "britain", "quarter", "pottery", "patter", "portray", "preamble", "killer", "collar",
-            "drain", "grant", "chase", "hunter", "frost", "shadow", "crown", "grace", "price",
-            "miles", "storm", "steel", "woods", "field", "raven", "angel", "cross", "royal",
-            "noble", "carter", "porter", "potter", "baker", "miller", "taylor", "walker",
-            "turner", "cooper", "parker", "foster", "palmer", "spencer", "barton", "keller",
+            "the",
+            "and",
+            "for",
+            "that",
+            "with",
+            "this",
+            "from",
+            "have",
+            "they",
+            "were",
+            "been",
+            "their",
+            "there",
+            "where",
+            "when",
+            "what",
+            "which",
+            "about",
+            "into",
+            "over",
+            "after",
+            "before",
+            "under",
+            "while",
+            "other",
+            "these",
+            "those",
+            "would",
+            "could",
+            "should",
+            "being",
+            "through",
+            "between",
+            "against",
+            "during",
+            "without",
+            "within",
+            "along",
+            "across",
+            "behind",
+            "beyond",
+            "around",
+            "among",
+            "until",
+            "since",
+            "never",
+            "always",
+            "every",
+            "first",
+            "second",
+            "third",
+            "great",
+            "small",
+            "large",
+            "young",
+            "little",
+            "world",
+            "water",
+            "earth",
+            "house",
+            "place",
+            "story",
+            "novel",
+            "books",
+            "book",
+            "author",
+            "mother",
+            "father",
+            "sister",
+            "brother",
+            "daughter",
+            "family",
+            "woman",
+            "women",
+            "people",
+            "person",
+            "friend",
+            "friends",
+            "child",
+            "children",
+            "night",
+            "morning",
+            "evening",
+            "winter",
+            "summer",
+            "spring",
+            "autumn",
+            "years",
+            "months",
+            "weeks",
+            "hours",
+            "today",
+            "tomorrow",
+            "yesterday",
+            "again",
+            "still",
+            "might",
+            "shall",
+            "almost",
+            "already",
+            "enough",
+            "really",
+            "actually",
+            "perhaps",
+            "maybe",
+            "though",
+            "although",
+            "because",
+            "however",
+            "therefore",
+            "instead",
+            "rather",
+            "either",
+            "neither",
+            "nothing",
+            "something",
+            "anything",
+            "everything",
+            "someone",
+            "anyone",
+            "everyone",
+            "nobody",
+            "myself",
+            "himself",
+            "herself",
+            "itself",
+            "themselves",
+            "ourselves",
+            "yourself",
+            "between",
+            "below",
+            "above",
+            "under",
+            "front",
+            "inside",
+            "outside",
+            "things",
+            "thing",
+            "times",
+            "place",
+            "river",
+            "ocean",
+            "mountain",
+            "valley",
+            "forest",
+            "garden",
+            "street",
+            "school",
+            "church",
+            "state",
+            "country",
+            "nation",
+            "history",
+            "future",
+            "present",
+            "machine",
+            "system",
+            "systems",
+            "design",
+            "designing",
+            "management",
+            "output",
+            "reliable",
+            "scalable",
+            "applications",
+            "foundations",
+            "data",
+            "power",
+            "human",
+            "truth",
+            "light",
+            "heart",
+            "voice",
+            "sound",
+            "music",
+            "dream",
+            "dreams",
+            "death",
+            "blood",
+            "stone",
+            "glass",
+            "paper",
+            "money",
+            "black",
+            "white",
+            "green",
+            "brown",
+            "golden",
+            "silver",
+            "south",
+            "north",
+            "east",
+            "west",
+            "india",
+            "america",
+            "london",
+            "english",
+            "american",
+            "british",
+            "french",
+            "german",
+            "spanish",
+            "coming",
+            "going",
+            "making",
+            "taking",
+            "giving",
+            "looking",
+            "getting",
+            "finding",
+            "knowing",
+            "thinking",
+            "feeling",
+            "living",
+            "working",
+            "writing",
+            "reading",
+            "playing",
+            "called",
+            "named",
+            "known",
+            "written",
+            "spoken",
+            "heard",
+            "found",
+            "brought",
+            "thought",
+            "started",
+            "ended",
+            "began",
+            "begun",
+            "became",
+            "become",
+            "comes",
+            "covenant",
+            "infinity",
+            "brother",
+            "doctor",
+            "captain",
+            "master",
+            "general",
+            "minister",
+            "president",
+            "professor",
+            "chapter",
+            "part",
+            "series",
+            "edition",
+            "original",
+            "presents",
+            "narrated",
+            "audible",
+            "penguin",
+            "random",
+            "simon",
+            "schuster",
+            "harper",
+            "recorded",
+            "audio",
+            "classic",
+            "modern",
+            "secret",
+            "hidden",
+            "broken",
+            "quiet",
+            "silent",
+            "empty",
+            "strange",
+            "simple",
+            "single",
+            "double",
+            "whole",
+            "final",
+            "early",
+            "later",
+            "longer",
+            "better",
+            "worse",
+            "higher",
+            "lower",
+            "closer",
+            "deeper",
+            "darker",
+            "bright",
+            "heavy",
+            "strong",
+            "sweet",
+            "bitter",
+            "sharp",
+            "clean",
+            "clear",
+            "close",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "twenty",
+            "thirty",
+            "hundred",
+            "thousand",
+            "million",
+            "billion",
+            "january",
+            "february",
+            "march",
+            "april",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "cotton",
+            "britain",
+            "quarter",
+            "pottery",
+            "patter",
+            "portray",
+            "preamble",
+            "killer",
+            "collar",
+            "drain",
+            "grant",
+            "chase",
+            "hunter",
+            "frost",
+            "shadow",
+            "crown",
+            "grace",
+            "price",
+            "miles",
+            "storm",
+            "steel",
+            "woods",
+            "field",
+            "raven",
+            "angel",
+            "cross",
+            "royal",
+            "noble",
+            "carter",
+            "porter",
+            "potter",
+            "baker",
+            "miller",
+            "taylor",
+            "walker",
+            "turner",
+            "cooper",
+            "parker",
+            "foster",
+            "palmer",
+            "spencer",
+            "barton",
+            "keller",
             "dorian",
         ]
         .into_iter()
@@ -935,7 +1300,11 @@ mod tests {
         assert!(!ctx.terms.iter().any(|t| t == "Opening Credits"));
         assert!(!ctx.terms.iter().any(|t| t.contains("New York Times")));
         // Whisper prompt must exclude leading-article title phrases like "The Covenant of Water".
-        assert!(!ctx.whisper_terms.iter().any(|t| t == "The Covenant of Water"));
+        assert!(
+            !ctx.whisper_terms
+                .iter()
+                .any(|t| t == "The Covenant of Water")
+        );
         assert!(ctx.whisper_terms.iter().any(|t| t == "Verghese"));
         let prompt = ctx.whisper_prompt(180).unwrap();
         assert!(prompt.starts_with("Glossary: "));
@@ -967,7 +1336,10 @@ mod tests {
         assert!(times.is_empty());
         assert!(fixed.contains("Abraham Verghese"), "{fixed}");
         assert!(fixed.contains("Mariam Verghese"), "{fixed}");
-        assert!(!fixed.contains("Mariamma"), "must not overwrite Mariam: {fixed}");
+        assert!(
+            !fixed.contains("Mariamma"),
+            "must not overwrite Mariam: {fixed}"
+        );
         assert!(fixed.contains("Rabindranath Tagore"), "{fixed}");
         assert!(fixed.contains("charu kasera"), "{fixed}");
 
@@ -1053,7 +1425,11 @@ mod tests {
             authors: &["Фёдор Достоевский".into()],
             ..Default::default()
         });
-        assert!(ru.whisper_terms.iter().any(|t| t == "Достоевский"), "{:?}", ru.whisper_terms);
+        assert!(
+            ru.whisper_terms.iter().any(|t| t == "Достоевский"),
+            "{:?}",
+            ru.whisper_terms
+        );
 
         let es = BookContext::from_metadata(&BookMetadata {
             title: "Cien años de soledad",
@@ -1061,6 +1437,10 @@ mod tests {
             ..Default::default()
         });
         assert!(es.terms.iter().any(|t| t == "José"), "{:?}", es.terms);
-        assert!(es.whisper_terms.iter().any(|t| t == "José García"), "{:?}", es.whisper_terms);
+        assert!(
+            es.whisper_terms.iter().any(|t| t == "José García"),
+            "{:?}",
+            es.whisper_terms
+        );
     }
 }

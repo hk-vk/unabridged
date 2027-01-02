@@ -859,8 +859,8 @@ pub fn clear_book(key: &str, asin: &str, locale: &str) {
     CLEAR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
     for source in sources_of(&all, locale) {
-        if let Some(chapter_dir) = cache_path(source, key, asin, locale, 0)
-            .and_then(|p| p.parent().map(PathBuf::from))
+        if let Some(chapter_dir) =
+            cache_path(source, key, asin, locale, 0).and_then(|p| p.parent().map(PathBuf::from))
         {
             let _ = std::fs::remove_dir_all(chapter_dir);
         }
@@ -890,9 +890,12 @@ pub fn clear_outdated_chapters(key: &str, asin: &str, locale: &str) {
     };
     CLEAR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
-    for source in sources_of(&all, locale).into_iter().filter(|s| *s != current) {
-        if let Some(chapter_dir) = cache_path(source, key, asin, locale, 0)
-            .and_then(|p| p.parent().map(PathBuf::from))
+    for source in sources_of(&all, locale)
+        .into_iter()
+        .filter(|s| *s != current)
+    {
+        if let Some(chapter_dir) =
+            cache_path(source, key, asin, locale, 0).and_then(|p| p.parent().map(PathBuf::from))
         {
             let _ = std::fs::remove_dir_all(chapter_dir);
         }
@@ -1473,7 +1476,9 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                     {
                         guard.lines = lines
                             .into_iter()
-                            .flat_map(|line| for_display(span.locale, engine, &full_ctx.terms, line))
+                            .flat_map(|line| {
+                                for_display(span.locale, engine, &full_ctx.terms, line)
+                            })
                             .collect();
                     }
                 }

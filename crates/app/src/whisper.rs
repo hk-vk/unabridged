@@ -1162,7 +1162,8 @@ impl OpenAudio {
                             if samples.len() < window {
                                 break;
                             }
-                            let cut = quietest_cut(&samples[..window], rate as usize * min_secs, rate);
+                            let cut =
+                                quietest_cut(&samples[..window], rate as usize * min_secs, rate);
                             let resampled = resampler_ref.process(&samples[..cut]);
                             samples.drain(..cut);
                             let chunk_offset = offset;

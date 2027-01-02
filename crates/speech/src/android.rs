@@ -97,7 +97,7 @@ extern "system" fn Java_io_github_hkvk_unabridged_readalong_engine_PackTranscrib
                 if elem.is_null() {
                     continue;
                 }
-                let jstr: &JString = elem.as_obj().into();
+                let jstr: &JString = (&*elem).into();
                 let s = env.get_string(jstr).map_err(|e| e.to_string())?;
                 let term: String = s.into();
                 if !term.trim().is_empty() {
@@ -113,13 +113,15 @@ extern "system" fn Java_io_github_hkvk_unabridged_readalong_engine_PackTranscrib
     })
 }
 
-fn rows(engine: &Engine, audio: &[f32], language: &str, terms: &[String]) -> Result<String, String> {
+fn rows(
+    engine: &Engine,
+    audio: &[f32],
+    language: &str,
+    terms: &[String],
+) -> Result<String, String> {
     // Pass each term as a separate source entry so TinyASR does not form fake
     // cross-comma bigrams between unrelated names.
-    let sources: Vec<(&str, f32)> = terms
-        .iter()
-        .map(|term| (term.as_str(), 2.0))
-        .collect();
+    let sources: Vec<(&str, f32)> = terms.iter().map(|term| (term.as_str(), 2.0)).collect();
     let mut reading = engine.reader.read_with_context(language, &sources, &[])?;
     let mut rows = String::with_capacity(4096);
     let mut steps = audio.chunks(STEP);

@@ -1849,8 +1849,7 @@ impl Shell {
         //   outward from the current chapter: forward to end of book, then earlier chapters.
         let whole_book =
             self.transcribe_whole_book_asin.as_ref() == Some(&active.asin) && stream.is_none();
-        let all_bounds =
-            book_chapter_bounds(&active.chapters, &active.outline, duration);
+        let all_bounds = book_chapter_bounds(&active.chapters, &active.outline, duration);
         let next: Vec<transcript::Span> =
             smart_chapter_order(&all_bounds, start, whole_book, stream.is_some())
                 .into_iter()
