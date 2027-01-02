@@ -1,7 +1,7 @@
-//! Covers in a grid, and the controls above a list of books: view, cover size,
-//! order and filter.
+//! Covers in a grid, and the controls above a list of books: view, cover size
+//! and order.
 use super::menus::PickerOption;
-use crate::library_view::{COVER_SIDES, Filter, Sort};
+use crate::library_view::{COVER_SIDES, Sort};
 use crate::*;
 use gpui_kit::{FocusHandle, Role, Toggled};
 use std::rc::Rc;
@@ -16,10 +16,6 @@ pub(super) const GAP: f32 = 20.;
 const ROW_GAP: f32 = 26.;
 /// The page's side padding, both sides.
 const PAGE_PADDING: f32 = 72.;
-/// Above the first row: the page's padding and the controls.
-const ABOVE_ROWS: f32 = 84.;
-/// A card's title and detail lines, below its cover.
-const CARD_TEXT: f32 = 42.;
 
 /// Between a cover and its title.
 const ABOVE_NAME: f32 = 10.;
@@ -33,18 +29,6 @@ fn columns(width: f32, smallest: f32, scale: f32) -> (usize, f32) {
     let columns = ((width + GAP) / (smallest + GAP)).floor().max(1.);
     let side = ((width - GAP * (columns - 1.)) / columns).floor();
     (columns as usize, ((side * scale).floor() / scale).max(1.))
-}
-
-/// Where to scroll so the row at the top stays in view when covers go from one
-/// `(columns, side)` to another.
-fn keep_place(scrolled: f32, from: (usize, f32), to: (usize, f32)) -> f32 {
-    if scrolled <= ABOVE_ROWS {
-        return scrolled;
-    }
-    let height = |side: f32| side + CARD_TEXT + ROW_GAP;
-    let row = ((scrolled - ABOVE_ROWS) / height(from.1)).floor() as usize;
-    let first = row * from.0;
-    ABOVE_ROWS + (first / to.0) as f32 * height(to.1)
 }
 
 /// Where a card sits among its neighbours, for the arrow keys.
@@ -155,20 +139,12 @@ impl Shell {
     }
 
     /// Covers at least `side` wide.
-    pub(super) fn set_cover_side(&mut self, side: f32, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn set_cover_side(&mut self, side: f32, cx: &mut Context<Self>) {
         let side = (side.round() as u16).clamp(*COVER_SIDES.start(), *COVER_SIDES.end());
         if side == self.prefs.library_view.cover_side {
             return;
         }
-        let before = self.grid_columns(window);
         self.prefs.library_view.cover_side = side;
-        let after = self.grid_columns(window);
-        // Pages with more than one grid have no single row to hold on to.
-        if before.0 != after.0 && !matches!(self.page, Page::Library | Page::OnThisMac) {
-            let scrolled = -ui::scale::design(self.content_scroll().offset().y);
-            self.content_scroll()
-                .set_offset(point(px(0.), px(-keep_place(scrolled, before, after))));
-        }
         cx.notify();
         // Saved once a drag settles.
         cx.spawn(async move |this, cx| {
@@ -193,7 +169,7 @@ impl Shell {
             columns + 1
         };
         let side = (content_width(window) + GAP) / columns as f32 - GAP;
-        self.set_cover_side(side.floor(), window, cx);
+        self.set_cover_side(side.floor(), cx);
     }
 
     /// Whether this page shows its books as covers.
@@ -218,7 +194,6 @@ impl Shell {
                 self.page,
                 Page::NewReleases
                     | Page::Library
-                    | Page::AllBooks
                     | Page::Progress
                     | Page::OnThisMac
                     | Page::Finished
@@ -256,8 +231,17 @@ impl Shell {
                 gpui_kit::component::tooltip::Tooltip::new("View and cover size").build(window, cx)
             });
         Some(
-            super::menus::panel("view-menu", 220., trigger, label, view_panel, window, cx)
-                .into_any_element(),
+            super::menus::panel(
+                "view-menu",
+                220.,
+                trigger,
+                label,
+                None,
+                view_panel,
+                window,
+                cx,
+            )
+            .into_any_element(),
         )
     }
 
@@ -272,8 +256,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The line above a list of library books: how many, then its filter
-    /// and order.
+    /// The line above a list of library books: how many, and their order.
     pub(super) fn library_tools(
         &self,
         count: String,
@@ -281,56 +264,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         // In progress keeps its own order.
-        let sorts = self.page != Page::Progress;
-        let filter = self.page == Page::AllBooks;
-        let filters = filter.then(|| {
-            self.option_picker(
-                "library-filter",
-                "Show",
-                gpui_kit::Anchor::TopRight,
-                |shell| {
-                    let podcasts = matches!(&shell.account, Account::Ready(library)
-                        if library.items.iter().any(|item| shell.prefs.source_filter.keeps(item) && library_view::is_podcast(item)));
-                    Filter::ALL
-                        .into_iter()
-                        .filter(|filter| *filter != Filter::Podcasts || podcasts)
-                        .map(|filter| PickerOption {
-                            label: filter.label().into(),
-                            selected: shell.library_filter == filter,
-                            pick: Rc::new(move |shell, cx| shell.set_library_filter(filter, cx)),
-                        })
-                        .collect()
-                },
-                window,
-                cx,
-            )
-            .into_any_element()
-        });
-        let sort = sorts.then(|| {
-            self.option_picker(
-                "library-sort",
-                "Sort by",
-                gpui_kit::Anchor::TopRight,
-                |shell| {
-                    Sort::ALL
-                        .into_iter()
-                        .map(|sort| PickerOption {
-                            label: sort.label().into(),
-                            selected: shell.prefs.library_view.sort == sort,
-                            pick: Rc::new(move |shell, cx| {
-                                shell.prefs.library_view.sort = sort;
-                                shell.scroll_to_top();
-                                shell.save_prefs(cx);
-                                cx.notify();
-                            }),
-                        })
-                        .collect()
-                },
-                window,
-                cx,
-            )
-            .into_any_element()
-        });
+        let sort = (self.page != Page::Progress).then(|| self.sort_picker(window, cx));
         div()
             .flex()
             .flex_wrap()
@@ -344,15 +278,41 @@ impl Shell {
                     .text_color(cx.theme().colors.ink_secondary)
                     .child(count),
             )
-            .children(filters)
             .children(sort)
             .into_any_element()
     }
 
-    pub(super) fn set_library_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
-        self.library_filter = filter;
-        self.scroll_to_top();
-        cx.notify();
+    pub(super) fn sort_picker(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        self.option_picker(
+            "library-sort",
+            "Sort by",
+            gpui_kit::Anchor::TopRight,
+            |shell| {
+                Sort::ALL
+                    .into_iter()
+                    .map(|sort| PickerOption {
+                        label: sort.label().into(),
+                        selected: shell.prefs.library_view.sort == sort,
+                        pick: Rc::new(move |shell, cx| {
+                            shell.prefs.library_view.sort = sort;
+                            // Library has the picker partway down.
+                            if shell.page != Page::Library {
+                                shell.scroll_to_top();
+                            }
+                            shell.save_prefs(cx);
+                            cx.notify();
+                        }),
+                    })
+                    .collect()
+            },
+            window,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// Library books (and in-progress podcast episodes) as covers.
@@ -863,9 +823,8 @@ fn view_panel(
                                 gpui_kit::component::tooltip::Tooltip::new("Reset cover size")
                                     .build(window, cx)
                             })
-                            .on_click(move |_, window, cx| {
-                                reset
-                                    .update(cx, |shell, cx| shell.set_cover_side(usual, window, cx))
+                            .on_click(move |_, _, cx| {
+                                reset.update(cx, |shell, cx| shell.set_cover_side(usual, cx))
                             }),
                     ),
             )
@@ -884,13 +843,9 @@ fn view_panel(
                                 .step(0.1)
                                 .aria_label("Cover size")
                                 .aria_value(format!("{across} in a row"))
-                                .on_seek(move |fraction, window, cx| {
+                                .on_seek(move |fraction, _, cx| {
                                     slid.update(cx, |shell, cx| {
-                                        shell.set_cover_side(
-                                            smallest + fraction * range,
-                                            window,
-                                            cx,
-                                        )
+                                        shell.set_cover_side(smallest + fraction * range, cx)
                                     })
                                 }),
                         ),
@@ -945,15 +900,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn changing_size_keeps_the_top_row_in_view() {
-        let (small, large) = ((8, 100.), (4, 230.));
-        assert_eq!(keep_place(30., small, large), 30.);
-        // Row 5 of 8 covers starts at book 40, which is row 10 of 4.
-        let scrolled = ABOVE_ROWS + 5. * (100. + CARD_TEXT + ROW_GAP) + 3.;
-        let expected = ABOVE_ROWS + 10. * (230. + CARD_TEXT + ROW_GAP);
-        assert_eq!(keep_place(scrolled, small, large), expected);
     }
 }

@@ -6,6 +6,9 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Your whole library on one page. 📚** On desktop, Library now lists every book below the ones you’re listening to.
+- **Mix filters.** Show just the books you haven’t started, are partway through, haven’t finished or have finished, and only the downloaded ones or the rest. On desktop they work together now, as on Android, and Android gets **Unfinished**.
+
 ## 0.6.3
 
 - **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.

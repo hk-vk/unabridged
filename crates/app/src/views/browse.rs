@@ -1,6 +1,5 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
 //! (On this Mac, Finished, search results, an author or series).
-use crate::library_view::Filter;
 use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -311,7 +310,6 @@ impl Shell {
                         .iter()
                         .any(|series| series.title.as_ref() == Some(name))
                 }),
-                Page::AllBooks => self.library_filter.keeps(item),
                 _ => true,
             })
             .collect();
@@ -346,32 +344,6 @@ impl Shell {
                             "Books you download from your Audible library show here too.".into()
                         },
                     ))
-                    .into_any_element();
-            }
-            let filter = self.library_filter;
-            if self.page == Page::AllBooks && filter != Filter::All && !library.items.is_empty() {
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(32.))
-                    .child(self.library_tools(titles(0), window, cx))
-                    .child(
-                        base()
-                            .child(heading(match filter {
-                                Filter::Finished => "No finished books",
-                                Filter::Podcasts => "No podcasts",
-                                _ => "You’ve finished every book",
-                            }))
-                            .child(
-                                div().flex().child(
-                                    Button::new("show-all-titles")
-                                        .label("Show all titles")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_library_filter(Filter::All, cx)
-                                        })),
-                                ),
-                            ),
-                    )
                     .into_any_element();
             }
             return base()
@@ -494,6 +466,26 @@ impl Shell {
             .children(grids)
             .child(div().flex().flex_col().children(lists))
             .into_any_element()
+    }
+
+    /// Books as covers or rows, whichever this page shows.
+    pub(super) fn books(
+        &self,
+        library: &backend::Library,
+        items: &[&audible::models::LibraryItem],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        if self.shows_grid() {
+            return self.book_grid("book-grid-nav", library, items, window, cx);
+        }
+        let handles = nav_handles(
+            ("book-list-nav", self.page as usize),
+            items.len(),
+            window,
+            cx,
+        );
+        self.book_rows("books", library, items, 0, &handles, cx)
     }
 
     /// Books as compact rows, the first of them at `first` in `handles`.

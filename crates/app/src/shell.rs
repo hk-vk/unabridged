@@ -290,7 +290,7 @@ impl Shell {
             explore_picked: 0,
             explore_shelves: Default::default(),
             releases: Default::default(),
-            library_filter: Default::default(),
+            library_filters: Default::default(),
             scrolls: Default::default(),
             searching: false,
             search_message: None,

@@ -384,7 +384,7 @@ fn shell_keyboard_context_menu_and_whats_new_modal_flow(cx: &mut TestAppContext)
             listened: Default::default(),
             episodes: Default::default(),
         });
-        shell.page = Page::AllBooks;
+        shell.page = Page::Library;
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -796,10 +796,26 @@ fn open_library(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestConte
             listened: Default::default(),
             episodes: Default::default(),
         });
-        shell.page = Page::AllBooks;
+        shell.page = Page::Library;
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
     (shell, cx)
+}
+
+/// Puts `count` books in the library, GRIDBOOK000 onwards, as covers or rows.
+fn fill_library(shell: &Entity<Shell>, cx: &mut VisualTestContext, count: usize, grid: bool) {
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = (0..count)
+                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
+                .collect();
+        }
+        shell.prefs.library_view = library_view::LibraryView {
+            home_list: !grid,
+            ..Default::default()
+        };
+        cx.notify();
+    });
 }
 
 #[gpui::test]
@@ -962,20 +978,9 @@ fn focused(shell: &Entity<Shell>, cx: &mut VisualTestContext, asin: &str) -> boo
 }
 
 #[gpui::test]
-fn the_library_grid_moves_by_rows_and_keeps_its_filter_and_size(cx: &mut TestAppContext) {
+fn the_library_grid_moves_by_rows_and_keeps_its_place(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
-    shell.update(cx, |shell, cx| {
-        if let Account::Ready(library) = &mut shell.account {
-            library.items = (0..400)
-                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
-                .collect();
-        }
-        shell.prefs.library_view = library_view::LibraryView {
-            grid: true,
-            ..Default::default()
-        };
-        cx.notify();
-    });
+    fill_library(&shell, cx, 400, true);
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let columns = cx.update(|window, cx| shell.read(cx).grid_columns(window).0);
     assert!(columns > 1);
@@ -1007,12 +1012,6 @@ fn the_library_grid_moves_by_rows_and_keeps_its_filter_and_size(cx: &mut TestApp
     assert_eq!(scrolled(cx), px(0.));
     shell.update(cx, |s, cx| s.back(cx));
     assert_eq!(scrolled(cx), px(-300.));
-
-    // A filter with nothing in it offers the way back.
-    shell.update(cx, |shell, cx| {
-        shell.set_library_filter(library_view::Filter::Finished, cx)
-    });
-    cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[gpui::test]
@@ -1071,7 +1070,7 @@ fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppCo
             shell.read(cx).shows_grid()
         })
     };
-    for page in [Page::AllBooks, Page::Progress, Page::OnThisMac] {
+    for page in [Page::Library, Page::Progress, Page::OnThisMac] {
         shell.update(cx, |shell, cx| {
             shell.page = page;
             shell.set_grid(false, cx);
@@ -1080,13 +1079,197 @@ fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppCo
         shell.update(cx, |shell, cx| shell.set_grid(true, cx));
         assert!(is_grid(cx));
     }
-    // Library starts as covers and keeps its own choice.
-    shell.update(cx, |shell, _| shell.page = Page::Library);
-    assert!(is_grid(cx));
-    shell.update(cx, |shell, cx| shell.set_grid(false, cx));
+    // Library keeps its own choice.
+    shell.update(cx, |shell, cx| {
+        shell.page = Page::Library;
+        shell.set_grid(false, cx);
+    });
     assert!(!is_grid(cx));
-    shell.update(cx, |shell, _| shell.page = Page::AllBooks);
+    shell.update(cx, |shell, _| shell.page = Page::Progress);
     assert!(is_grid(cx));
+}
+
+/// The All books covers drawn for `asins`, in the order given.
+fn listed<'a>(cx: &mut VisualTestContext, asins: &[&'a str]) -> Vec<&'a str> {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let mut shown = asins.to_vec();
+    shown.retain(|asin| {
+        let selector: &'static str = format!("grid-{asin}").leak();
+        cx.debug_bounds(selector).is_some()
+    });
+    shown
+}
+
+#[gpui::test]
+fn library_lists_every_book_and_narrows_it_by_progress_and_download(cx: &mut TestAppContext) {
+    use library_view::Filter;
+    let (shell, cx) = open_library(cx);
+    let asins = ["NEWBOOK001", "STARTED001", "FINISHED01"];
+    let key = "f".repeat(64);
+    let books = backend::books_directory(&key).unwrap();
+    std::fs::create_dir_all(&books).unwrap();
+    std::fs::write(books.join("STARTED001.m4b"), "").unwrap();
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.account_key = key;
+            library.items = asins.map(|asin| sample_local_item(asin, asin)).to_vec();
+            library.items[1].percent_complete = Some(40.);
+            library.items[2].is_finished = Some(true);
+        }
+        shell.prefs.library_view = Default::default();
+    });
+    // The one in progress is the hero too.
+    assert_eq!(listed(cx, &asins), asins);
+    for (pick, left) in [
+        (Filter::Unfinished, vec!["NEWBOOK001", "STARTED001"]),
+        (Filter::NotDownloaded, vec!["NEWBOOK001"]),
+        (Filter::Finished, vec!["FINISHED01"]),
+        (Filter::Downloaded, vec![]),
+        (Filter::InProgress, vec!["STARTED001"]),
+    ] {
+        shell.update(cx, |shell, cx| shell.toggle_filter(pick, cx));
+        assert_eq!(listed(cx, &asins), left, "after {pick:?}");
+    }
+    // Going elsewhere and back keeps them.
+    shell.update(cx, |shell, cx| {
+        shell.open_book(audible::Asin::new("STARTED001").unwrap(), cx);
+        shell.back(cx);
+        assert!(shell.page == Page::Library);
+    });
+    assert_eq!(listed(cx, &asins), ["STARTED001"]);
+}
+
+/// The Library page keeps its place by the book at the top, whatever is above
+/// the list.
+#[gpui::test]
+fn changing_the_cover_size_keeps_the_book_at_the_top(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    fill_library(&shell, cx, 400, true);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items[0].percent_complete = Some(40.);
+        }
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    draw(cx);
+    shell.update(cx, |s, cx| {
+        let middle = s.content_scroll().max_offset().y / 2.;
+        s.content_scroll().set_offset(point(px(0.), -middle));
+        cx.notify();
+    });
+    draw(cx);
+    draw(cx);
+    let edge = shell.read_with(cx, |s, _| s.content_scroll().bounds().top());
+    let card = |cx: &mut VisualTestContext, index: usize| {
+        cx.debug_bounds(format!("grid-GRIDBOOK{index:03}").leak())
+    };
+    let top = (1..399)
+        .find(|n| card(cx, *n).is_some_and(|card| card.bottom() > edge))
+        .unwrap();
+    assert!(top > 100, "{top}");
+    for side in [240., 96.] {
+        shell.update(cx, |shell, cx| shell.set_cover_side(side, cx));
+        // In the frame that changes, and once the page has caught up.
+        for _ in 0..2 {
+            draw(cx);
+            let card = card(cx, top).expect("still on screen");
+            assert!(
+                card.top() < edge + px(1.) && card.bottom() > edge,
+                "{card:?} at {side}"
+            );
+        }
+    }
+}
+
+/// A control as a screen reader tells of it.
+#[derive(Clone, Debug, PartialEq)]
+struct Spoken {
+    role: String,
+    label: String,
+    ticked: Option<bool>,
+}
+
+/// Everything with a label in the last frame, and the one with the focus.
+fn spoken(cx: &mut VisualTestContext) -> (Vec<Spoken>, Option<Spoken>) {
+    let json = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.debug_a11y_tree_json().unwrap()
+    });
+    let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let read = |node: &serde_json::Value| {
+        let about = node.as_object()?.values().find(|v| v["role"].is_string())?;
+        Some(Spoken {
+            role: about["role"].as_str()?.into(),
+            label: about["label"].as_str()?.into(),
+            ticked: about["toggled"].as_str().map(|state| state == "True"),
+        })
+    };
+    let nodes = tree["nodes"].as_object().unwrap();
+    let focus = tree["gpui_focus"].as_str().and_then(|id| read(&nodes[id]));
+    (nodes.values().filter_map(read).collect(), focus)
+}
+
+/// Presses Tab until the control called `label` has the focus.
+fn tab_to(cx: &mut VisualTestContext, label: &str) {
+    let found = (0..80).any(|_| {
+        press_key(cx, "tab");
+        spoken(cx).1.is_some_and(|focus| focus.label == label)
+    });
+    assert!(found, "Tab should reach {label}");
+}
+
+#[gpui::test]
+fn the_filter_menu_stays_open_and_says_what_is_ticked(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_accessibility_activation();
+    let focus = |cx: &mut VisualTestContext| spoken(cx).1.unwrap();
+    let row = |label: &str, ticked| Spoken {
+        role: "MenuItemCheckBox".into(),
+        label: label.into(),
+        ticked: Some(ticked),
+    };
+    tab_to(cx, "Filter");
+    press_key(cx, "enter");
+    press_key(cx, "down");
+    assert_eq!(focus(cx), row("Not started", false));
+    for _ in 0..2 {
+        press_key(cx, "down");
+    }
+    press_key(cx, "space");
+    assert_eq!(focus(cx), row("Unfinished", true));
+    // Another of the same kind takes its place. One of the other kind adds to it.
+    press_key(cx, "down");
+    press_key(cx, "enter");
+    assert_eq!(focus(cx), row("Finished", true));
+    press_key(cx, "down");
+    press_key(cx, "enter");
+    let (all, focused) = spoken(cx);
+    assert_eq!(focused, Some(row("Downloaded", true)));
+    let rows: Vec<_> = all
+        .into_iter()
+        .filter(|one| one.role == "MenuItemCheckBox")
+        .collect();
+    // No podcasts here, so no filter for them.
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(rows.contains(&row("Unfinished", false)) && rows.contains(&row("Finished", true)));
+
+    press_key(cx, "escape");
+    assert_eq!(focus(cx).label, "Filter, Finished, Downloaded");
+    let labels: Vec<_> = spoken(cx).0.into_iter().map(|one| one.label).collect();
+    assert!(
+        labels.contains(&"All books, 0 books".to_owned()),
+        "{labels:?}"
+    );
+
+    // Each pill takes its filter off, and the keyboard goes on from there.
+    tab_to(cx, "Remove Finished filter");
+    press_key(cx, "enter");
+    assert_eq!(focus(cx).label, "Remove Downloaded filter");
+    press_key(cx, "enter");
+    assert_eq!(focus(cx).label, "Filter");
+    assert!(shell.read_with(cx, |s, _| s.library_filters.is_empty()));
 }
 
 /// Windows and Linux screens are often at 125% or 150%, where each cover's width
@@ -1094,17 +1277,7 @@ fn every_page_of_library_books_switches_between_list_and_grid(cx: &mut TestAppCo
 #[gpui::test]
 fn every_row_of_covers_is_full_at_any_display_scale(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
-    shell.update(cx, |shell, _| {
-        if let Account::Ready(library) = &mut shell.account {
-            library.items = (0..24)
-                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
-                .collect();
-        }
-        shell.prefs.library_view = library_view::LibraryView {
-            grid: true,
-            ..Default::default()
-        };
-    });
+    fill_library(&shell, cx, 24, true);
     for scale in [1., 1.25, 1.5, 1.75, 2.] {
         cx.simulate_scale_factor_change(scale);
         for width in (760..1500).step_by(37) {
@@ -1140,21 +1313,12 @@ fn a_long_library_builds_the_books_near_the_screen(cx: &mut TestAppContext) {
         cx.debug_bounds(format!("grid-GRIDBOOK{index:03}").leak())
             .is_some()
     };
-    shell.update(cx, |shell, cx| {
-        if let Account::Ready(library) = &mut shell.account {
-            library.items = (0..400)
-                .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
-                .collect();
-        }
-        shell.prefs.library_view = library_view::LibraryView {
-            grid: true,
-            ..Default::default()
-        };
-        cx.notify();
-    });
+    fill_library(&shell, cx, 3000, true);
     cx.simulate_mouse_move(point(px(5.), px(5.)), None, Default::default());
     draw(cx);
-    assert!(built(cx, 0) && !built(cx, 200) && built(cx, 399));
+    assert!(built(cx, 0) && !built(cx, 200) && built(cx, 2999));
+    let count = (0..3000).filter(|n| built(cx, *n)).count();
+    assert!(count < 100, "{count} of 3000 books built");
 
     // Scrolling builds the ones it reaches and drops the ones it left.
     let all = shell.read_with(cx, |s, _| s.content_scroll().max_offset().y);
@@ -1163,12 +1327,12 @@ fn a_long_library_builds_the_books_near_the_screen(cx: &mut TestAppContext) {
         cx.notify();
     });
     draw(cx);
-    assert!(built(cx, 200) && !built(cx, 60));
+    assert!(built(cx, 1500) && !built(cx, 60));
 
     // A key press alone, such as Space to play, doesn't build the rest.
     press_key(cx, "space");
     draw(cx);
-    assert!(built(cx, 200) && !built(cx, 60));
+    assert!(built(cx, 1500) && !built(cx, 60));
 }
 
 /// Tab and the arrow keys go through a long list as if every row were built.
@@ -1179,19 +1343,8 @@ fn the_keyboard_reaches_every_book_in_a_long_library(cx: &mut TestAppContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
     };
     for grid in [true, false] {
-        shell.update(cx, |shell, cx| {
-            if let Account::Ready(library) = &mut shell.account {
-                library.items = (0..400)
-                    .map(|n| sample_local_item(&format!("GRIDBOOK{n:03}"), &format!("Book {n:03}")))
-                    .collect();
-            }
-            shell.prefs.library_view = library_view::LibraryView {
-                grid,
-                ..Default::default()
-            };
-            shell.scroll_to_top();
-            cx.notify();
-        });
+        fill_library(&shell, cx, 400, grid);
+        shell.update(cx, |shell, _| shell.scroll_to_top());
         cx.update(|window, cx| window.blur(cx));
         draw(cx);
         let tab_to = |cx: &mut VisualTestContext, index: usize, most: usize| {
@@ -1251,10 +1404,7 @@ fn a_long_library_only_loads_the_covers_near_the_screen(cx: &mut TestAppContext)
             image::RgbImage::new(4, 4).save(&path).unwrap();
             shell.covers.insert(audible::Asin::new(id).unwrap(), path);
         }
-        shell.prefs.library_view = library_view::LibraryView {
-            grid: true,
-            ..Default::default()
-        };
+        shell.prefs.library_view = Default::default();
     });
     cx.simulate_resize(gpui_kit::size(px(1200.), px(800.)));
     let draw = |cx: &mut VisualTestContext| {
@@ -1282,7 +1432,7 @@ fn a_long_library_only_loads_the_covers_near_the_screen(cx: &mut TestAppContext)
 fn search_stays_clear_of_the_window_buttons_in_a_narrow_window(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
     let controls = if cfg!(target_os = "macos") { 0. } else { 138. };
-    for page in [Page::AllBooks, Page::OnThisMac, Page::NewReleases] {
+    for page in [Page::Library, Page::OnThisMac, Page::NewReleases] {
         shell.update(cx, |shell, _| shell.page = page);
         for width in [630., 700., 800., 1062.] {
             cx.simulate_resize(gpui_kit::size(px(width + controls), px(700.)));
@@ -1302,7 +1452,10 @@ fn search_stays_clear_of_the_window_buttons_in_a_narrow_window(cx: &mut TestAppC
 fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext) {
     let (shell, cx) = open_library(cx);
     shell.update(cx, |shell, cx| {
-        shell.prefs.library_view = Default::default();
+        shell.prefs.library_view = library_view::LibraryView {
+            home_list: true,
+            ..Default::default()
+        };
         cx.notify();
     });
     let redraw = |cx: &mut VisualTestContext| {
@@ -1319,9 +1472,7 @@ fn the_view_menu_changes_layout_and_size_and_stays_open(cx: &mut TestAppContext)
     cx.simulate_click(button, gpui_kit::Modifiers::none());
     redraw(cx);
     let view = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, _| {
-            (s.prefs.library_view.grid, s.prefs.library_view.cover_side)
-        })
+        shell.read_with(cx, |s, _| (s.shows_grid(), s.prefs.library_view.cover_side))
     };
     assert_eq!(view(cx), (false, 144));
     for key in ["down", "enter"] {

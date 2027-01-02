@@ -69,7 +69,6 @@ use ui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Library,
-    AllBooks,
     Progress,
     Explore,
     NewReleases,
@@ -116,7 +115,6 @@ fn page_name(page: Page) -> &'static str {
         Page::Authors | Page::AuthorBooks => "Authors",
         Page::Series | Page::SeriesBooks => "Series",
         Page::Book | Page::CatalogBook | Page::BookPdf => "Book",
-        Page::AllBooks => "All books",
         Page::Settings => "Settings",
         Page::Library | Page::NowPlaying => "Library",
     }
@@ -407,8 +405,8 @@ struct Shell {
     explore_picked: usize,
     explore_shelves: [views::explore::ShelfScroll; 3],
     releases: releases::Releases,
-    /// Which books All books shows, until the app quits.
-    library_filter: library_view::Filter,
+    /// Which books Library lists, until the app quits.
+    library_filters: library_view::Filters,
     /// Where each page is scrolled to, by [`Page`], so going back returns to
     /// the same place.
     scrolls: [gpui_kit::ScrollHandle; Page::Settings as usize + 1],

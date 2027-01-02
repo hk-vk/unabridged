@@ -17,7 +17,6 @@ impl Shell {
                     || matches!(
                         (page, self.page),
                         (Page::Explore, Page::Search | Page::NewReleases)
-                            | (Page::Library, Page::AllBooks)
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {

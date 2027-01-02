@@ -65,7 +65,6 @@ fn import_demo(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App) {
                 shell.update(cx, |shell, cx| {
                     shell.page = match name {
                         "library" => Page::Library,
-                        "all" => Page::AllBooks,
                         "progress" => Page::Progress,
                         "settings" => Page::Settings,
                         _ => Page::OnThisMac,
@@ -154,7 +153,6 @@ pub(crate) fn start(handle: gpui_kit::WindowHandle<Root>, cx: &mut gpui_kit::App
         println!("TOUR launch");
 
         let pages = [
-            (Page::AllBooks, "all-books"),
             (Page::Progress, "in-progress"),
             (Page::Explore, "explore"),
             (Page::Finished, "finished"),
