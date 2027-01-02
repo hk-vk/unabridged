@@ -216,12 +216,19 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Unit tests and preview APK build
+      # Pull requests run the unit tests without :app:assemblePreview (R8
+      # shrinking and lintVital add ~4 minutes). Main still builds the preview
+      # APK so shrinker and lint regressions are caught before any release.
+      - name: Unit tests (and preview APK on main)
         working-directory: android
-        run: >
-          ./gradlew
-          -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
-          :app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :audiobookshelf:testDebugUnitTest :app:assemblePreview
+        run: |
+          TASKS=":app:testDebugUnitTest :readalong:testDebugUnitTest :audible:testDebugUnitTest :audiobookshelf:testDebugUnitTest"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TASKS="$TASKS :app:assemblePreview"
+          fi
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            $TASKS
 
       # A release also builds for 32-bit phones. Building that native code here
       # checks it before a tag does, and saves it for the release to start from.
