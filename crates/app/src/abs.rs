@@ -3149,7 +3149,8 @@ mod tests {
     #[test]
     fn a_refresh_leaves_places_alone_once_sync_is_off() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        for (off_at, expected) in [("never", 300_000), ("/api/libraries/lib-1/items", 60_000)] {
+        // The second server can get the address of the first, and so its bookmarks.
+        for (off_at, expected) in [("/api/libraries/lib-1/items", 60_000), ("never", 300_000)] {
             let (_server, client) = server_turning_sync_off(&runtime, off_at);
             let url = client.server_url();
             let mut titles = [
