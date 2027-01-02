@@ -2,6 +2,16 @@
 
 What changed in each version of the Android app, in the form of the desktop app's CHANGELOG.md. The app shows the newest version's section.
 
+## 0.2.4
+
+- **Better Read along. ✍️** Cleaner punctuation and capital letters, and fewer wrong words.
+- **Names spelled right.** Character and place names come out properly, using your book’s details and a quick online lookup. Change it or turn it off in Settings > Read along > Book names & spelling.
+- **Transcribe again.** If a chapter came out wrong, open the text options in Read along and choose This chapter to redo it from where you are. You can also do a whole downloaded book.
+- **Select several books. 📚** Press and hold a book and choose Select, then download, finish or hide them together.
+- **Tidy your library.** Take a book off Continue listening without losing your place, or hide it from your library. Search still finds hidden books.
+- **Unfinished filter.** See every book you haven’t finished, and combine it with Downloaded or Not downloaded.
+- **Choose what syncs. 🔄** Turn syncing off for Audible or Audiobookshelf in Settings > Sync. Your place, finished marks and bookmarks then stay on this device.
+
 ## 0.2.3
 
 - **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.
