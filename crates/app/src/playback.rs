@@ -942,11 +942,10 @@ impl Shell {
                 .await;
             let Some(found) = found else { return };
             let _ = this.update(cx, |this, cx| {
-                let Some(active) = this
-                    .player
-                    .as_ref()
-                    .filter(|active| active.asin == asin && active.player.is_ready())
-                else {
+                // Sync may have been turned off while the answer was on its way.
+                let Some(active) = this.player.as_ref().filter(|active| {
+                    active.asin == asin && active.player.is_ready() && backend::syncs(&asin)
+                }) else {
                     return;
                 };
                 let untouched = !found.both_moved

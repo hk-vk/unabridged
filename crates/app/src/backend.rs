@@ -1707,7 +1707,7 @@ async fn place_of(
 }
 
 /// Whether a book's place is shared with the listener's other devices.
-fn syncs(asin: &audible::Asin) -> bool {
+pub fn syncs(asin: &audible::Asin) -> bool {
     Connection::of(asin).is_some_and(crate::sync::is_on)
 }
 
