@@ -119,6 +119,7 @@ fun NothingKept(filters: List<Filter>, actions: BookActions) {
         null -> "No matching books" to "None of your books match ${filters.joinToString(" · ") { it.label }}."
         Filter.All -> return
         Filter.InProgress -> "Nothing in progress" to "Books you start listening to show here."
+        Filter.Unfinished -> "No unfinished books" to "You’ve finished every book."
         Filter.Finished -> "No finished books" to "Books you finish show here."
         Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
         Filter.Downloaded -> "No downloaded books yet" to "Download a book from your library to listen without a connection."

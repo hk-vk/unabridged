@@ -27,6 +27,7 @@ enum class Filter(val label: String) {
     All("All books"),
     NotStarted("Not started"),
     InProgress("In progress"),
+    Unfinished("Unfinished"),
     Finished("Finished"),
     Downloaded("Downloaded"),
     OnThisPhone("On this phone"),
@@ -39,6 +40,7 @@ enum class Filter(val label: String) {
         InProgress -> book.inProgress
         Finished -> book.finished
         NotStarted -> !book.inProgress && !book.finished
+        Unfinished -> !book.finished
         Downloaded -> book.isDownloaded
         NotDownloaded -> book.source != BookSource.Local && !book.onPhone
         OnThisPhone -> book.onPhone
@@ -49,12 +51,20 @@ enum class Filter(val label: String) {
     /** Whether [other] belongs to the same mutually exclusive filter group as this filter. */
     internal fun conflictsWith(other: Filter): Boolean = when (this) {
         All -> other != All
-        NotStarted, InProgress, Finished -> other == NotStarted || other == InProgress || other == Finished
+        NotStarted, InProgress, Unfinished, Finished ->
+            other == NotStarted || other == InProgress || other == Unfinished || other == Finished
         Downloaded, OnThisPhone, NotDownloaded, YourFiles ->
             other == Downloaded || other == OnThisPhone || other == NotDownloaded || other == YourFiles
         Podcasts -> false
     }
 }
+
+/** The filters that were on, from their [names] as saved, or the [single] one a version before those saved. */
+fun savedFilters(names: String?, single: String?): Set<Filter> =
+    (names?.split(",") ?: listOfNotNull(single))
+        .mapNotNull { name -> Filter.entries.find { it.name == name } }
+        .filter { it != Filter.All }
+        .toSet()
 
 /** A visual group of books in the library, with an optional heading (used for Series view). [isSeries] tells a series called "Standalone" from the books in none. */
 data class LibrarySection(val title: String?, val books: List<Listing>, val isSeries: Boolean = false)
