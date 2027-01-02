@@ -8,6 +8,21 @@ use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, windo
 /// A book in a list.
 const ROW_HEIGHT: f32 = 64.;
 
+/// Where bookmarks are kept, on an empty page or above the list. `abs_sync` is
+/// whether Audiobookshelf syncs, or `None` when it isn't connected.
+fn bookmarks_note(abs_sync: Option<bool>, empty: bool) -> String {
+    device_copy(match (abs_sync, empty) {
+        (Some(true), true) => "Audiobookshelf bookmarks sync with your server.",
+        (Some(true), false) => "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
+        (Some(false), true) => "Bookmarks stay on this Mac while Audiobookshelf sync is off.",
+        (Some(false), false) => {
+            "Saved on this Mac · Audiobookshelf bookmarks stay here while its sync is off"
+        }
+        (None, true) => "Bookmarks are stored on this Mac.",
+        (None, false) => "Saved on this Mac",
+    })
+}
+
 impl Shell {
     pub(crate) fn bookmarks_view(
         &self,
@@ -24,6 +39,10 @@ impl Shell {
         if self.bookmarks_loading {
             return loading_placeholders("Loading bookmarks…", super::LoadingLayout::Bookmarks, cx);
         }
+        let abs_sync = self
+            .abs_connection
+            .as_ref()
+            .map(|_| self.prefs.sync.audiobookshelf);
         let source_filter = self.prefs.source_filter;
         let entries: Vec<_> = self
             .bookmarks
@@ -37,18 +56,12 @@ impl Shell {
             })
             .collect();
         if entries.is_empty() {
-            let empty_copy = if self.abs_connection.is_some() {
-                device_copy(
-                    "Save a moment from the player and find it here. Audiobookshelf bookmarks sync with your server.",
-                )
-            } else {
-                device_copy(
-                    "Save a moment from the player and find it here. Bookmarks are stored on this Mac.",
-                )
-            };
             return base()
                 .child(heading("No bookmarks yet"))
-                .child(copy(empty_copy))
+                .child(copy(format!(
+                    "Save a moment from the player and find it here. {}",
+                    bookmarks_note(abs_sync, true)
+                )))
                 .into_any_element();
         }
         let handles = nav_handles("bookmarks-nav", entries.len(), window, cx);
@@ -56,15 +69,12 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().type_style(ui::text::BODY).text_color(color).child(
-                if self.abs_connection.is_some() {
-                    device_copy(
-                        "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
-                    )
-                } else {
-                    device_copy("Saved on this Mac")
-                },
-            ))
+            .child(
+                div()
+                    .type_style(ui::text::BODY)
+                    .text_color(color)
+                    .child(bookmarks_note(abs_sync, false)),
+            )
             .children(
                 entries
                     .into_iter()
@@ -781,4 +791,18 @@ impl Shell {
 
 fn titles(count: usize) -> String {
     model::format::plural(count as u64, "title")
+}
+
+#[cfg(test)]
+mod bookmarks_note_tests {
+    #[test]
+    fn bookmarks_are_said_to_sync_only_while_they_do() {
+        for empty in [true, false] {
+            let note = |abs_sync| super::bookmarks_note(abs_sync, empty);
+            assert!(note(Some(true)).contains("sync with your server"));
+            assert!(note(Some(false)).contains("stay"));
+            assert!(!note(Some(false)).contains("with your server"));
+            assert!(!note(None).contains("Audiobookshelf"));
+        }
+    }
 }

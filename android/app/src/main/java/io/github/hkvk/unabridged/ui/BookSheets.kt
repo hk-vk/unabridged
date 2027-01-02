@@ -52,6 +52,7 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
         },
     )
     if (bookId == null) return AllBookmarksSheet(stage.sheet, saved, books, colors, does)
+    val absSync by app.settings.absSync.collectAsStateWithLifecycle()
     val (here, elsewhere) = saved.partition { it.bookId == bookId }
     BookmarksSheet(
         stage.sheet,
@@ -59,7 +60,7 @@ fun Bookmarks(app: UnabridgedApp, stage: Stage, bookId: String?, colors: SheetCo
         colors,
         does,
         if (elsewhere.isEmpty()) null else ({ stage.sheet.show(Sheet.AllBookmarks) }),
-        syncsWithServer = io.github.hkvk.unabridged.audiobookshelf.parseAbsId(bookId)?.let { it.episodeId == null } == true,
+        syncsWithServer = absSync && io.github.hkvk.unabridged.audiobookshelf.parseAbsId(bookId)?.let { it.episodeId == null } == true,
     )
 }
 
