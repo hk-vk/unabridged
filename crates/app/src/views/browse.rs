@@ -1,6 +1,5 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
 //! (On this Mac, Finished, search results, an author or series).
-use crate::library_view::Filter;
 use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
@@ -190,6 +189,7 @@ impl Shell {
             .items
             .iter()
             .filter(|item| self.prefs.source_filter.keeps(item))
+            .filter(|item| !self.prefs.set_aside.hides(&library.account_key, item))
         {
             if authors {
                 for author in &item.authors {
@@ -293,7 +293,8 @@ impl Shell {
             .iter()
             .filter(|item| source_filter.keeps(item))
             .filter(|item| match self.page {
-                Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
+                // Only comes here when it has nothing to show.
+                Page::Progress => false,
                 Page::OnThisMac => {
                     crate::local::is_local(&item.asin)
                         || backend::downloaded_path(&library.account_key, &item.asin).is_some()
@@ -321,13 +322,15 @@ impl Shell {
                         .iter()
                         .any(|series| series.title.as_ref() == Some(name))
                 }),
-                Page::AllBooks => self.library_filter.keeps(item),
                 _ => true,
             })
+            // Hidden books can still be found by name, and their files are still here.
+            .filter(|item| {
+                matches!(self.page, Page::Search | Page::OnThisMac)
+                    || !self.prefs.set_aside.hides(&library.account_key, item)
+            })
             .collect();
-        if self.page == Page::Progress {
-            library.sort_by_listened(&mut items);
-        } else if self.page != Page::OnThisMac {
+        if self.page != Page::OnThisMac {
             self.prefs.library_view.sort.arrange(library, &mut items);
         }
         // On this Mac lists the listener's own files, then downloads.
@@ -356,32 +359,6 @@ impl Shell {
                             "Books you download from your Audible library show here too.".into()
                         },
                     ))
-                    .into_any_element();
-            }
-            let filter = self.library_filter;
-            if self.page == Page::AllBooks && filter != Filter::All && !library.items.is_empty() {
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(32.))
-                    .child(self.library_tools(titles(0), window, cx))
-                    .child(
-                        base()
-                            .child(heading(match filter {
-                                Filter::Finished => "No finished books",
-                                Filter::Podcasts => "No podcasts",
-                                _ => "You’ve finished every book",
-                            }))
-                            .child(
-                                div().flex().child(
-                                    Button::new("show-all-titles")
-                                        .label("Show all titles")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_library_filter(Filter::All, cx)
-                                        })),
-                                ),
-                            ),
-                    )
                     .into_any_element();
             }
             return base()
@@ -504,6 +481,26 @@ impl Shell {
             .children(grids)
             .child(div().flex().flex_col().children(lists))
             .into_any_element()
+    }
+
+    /// Books as covers or rows, whichever this page shows.
+    pub(super) fn books(
+        &self,
+        library: &backend::Library,
+        items: &[&audible::models::LibraryItem],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        if self.shows_grid() {
+            return self.book_grid("book-grid-nav", library, items, window, cx);
+        }
+        let handles = nav_handles(
+            ("book-list-nav", self.page as usize),
+            items.len(),
+            window,
+            cx,
+        );
+        self.book_rows("books", library, items, 0, &handles, cx)
     }
 
     /// Books as compact rows, the first of them at `first` in `handles`.
@@ -641,7 +638,19 @@ impl Shell {
             format!("Mark {title} as finished")
         };
         let play_label = format!("Play {title}");
+        let selectable = self.can_select();
+        let selecting = self.selecting();
+        let selected = self.is_selected(&asin);
+        // Over the cover.
+        let circle = selectable.then(|| {
+            div()
+                .absolute()
+                .left(px(21.))
+                .top(px(19.))
+                .child(self.select_circle(&asin, &title, group.clone(), cx))
+        });
         div()
+            .debug_selector(|| format!("row-{asin}"))
             .flex()
             .items_center()
             .group(group.clone())
@@ -651,6 +660,7 @@ impl Shell {
             .px(px(10.))
             .h(px(ROW_HEIGHT))
             .rounded(px(10.))
+            .when(selected, |row| row.bg(theme_fill))
             .hover(move |style| style.bg(row_hover))
             // Between the titles, clear of the covers.
             .child(
@@ -668,12 +678,17 @@ impl Shell {
                         .id(open_id)
                         .rounded(px(8.))
                         .accessible_control(
-                            Role::Button,
+                            if selecting {
+                                Role::CheckBox
+                            } else {
+                                Role::Button
+                            },
                             row_a11y_label,
                             ring,
                             None,
                             handles.get(index),
                         )
+                        .when(selecting, |row| row.aria_toggled(selected.into()))
                         .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
                     asin.clone(),
                     cx,
@@ -685,7 +700,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        if !selectable || !this.click_selects(&open_asin, event.modifiers(), cx) {
+                            this.open_book(open_asin.clone(), cx);
+                        }
+                    }),
+                )
                 .child(image)
                 .child(
                     div()
@@ -711,7 +732,12 @@ impl Shell {
                 ),
             )
             .child(status)
-            .child({
+            .children(
+                self.lists_hidden()
+                    .then(|| self.show_again_button(item, index, handles, cx)),
+            )
+            .children(circle)
+            .children((!selecting).then(|| {
                 let is_podcast_show = podcasts::has_episodes(item);
                 div()
                     .flex()
@@ -784,7 +810,7 @@ impl Shell {
                                 )
                             })),
                     )
-            })
+            }))
             .into_any_element()
     }
 }

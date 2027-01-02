@@ -300,21 +300,25 @@ fn account_directory(key: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(crate::paths::support()?.join("Accounts").join(key))
 }
 
-/// Where a book's place or bookmarks are kept: with the account, or for the
-/// listener's own files, apart from any account.
-fn record_path(
-    key: &str,
-    folder: &str,
-    asin: &audible::Asin,
-) -> anyhow::Result<std::path::PathBuf> {
-    let key = if crate::local::is_local(asin) {
+/// Whose records of a book these are: the account's, or for the listener's own
+/// files, no account's.
+pub(crate) fn record_key<'a>(key: &'a str, asin: &audible::Asin) -> &'a str {
+    if crate::local::is_local(asin) {
         OWN_FILES_KEY
     } else if crate::abs::is_abs(asin) {
         crate::abs::ABS_ACCOUNT_KEY
     } else {
         key
-    };
-    Ok(account_directory(key)?
+    }
+}
+
+/// Where a book's place or bookmarks are kept.
+fn record_path(
+    key: &str,
+    folder: &str,
+    asin: &audible::Asin,
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(record_key(key, asin))?
         .join(folder)
         .join(format!("{asin}.json")))
 }
@@ -806,6 +810,39 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
         rt.block_on(client.set_finished(asin, finished))
     })?;
     Ok(())
+}
+
+/// Marks several books one after another, each going back to its place in milliseconds
+/// if it has one here. Marks made meanwhile, such as an undo, wait for these.
+pub fn set_all_finished(
+    key: &str,
+    books: Vec<(audible::Asin, Option<u64>)>,
+    finished: bool,
+) -> Vec<(audible::Asin, anyhow::Result<()>)> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Kept first, so a refresh halfway through doesn't take the later ones back.
+    let on_audible =
+        |asin: &audible::Asin| !crate::local::is_local(asin) && !crate::abs::is_abs(asin);
+    if books.len() > 1 && books.iter().any(|(asin, _)| on_audible(asin)) {
+        let _ = update_pending_finished(key, |pending| {
+            for (asin, _) in books.iter().filter(|(asin, _)| on_audible(asin)) {
+                pending.insert(asin.to_string(), finished);
+            }
+        });
+    }
+    books
+        .into_iter()
+        .map(|(asin, place)| {
+            let mut result = set_finished(key, &asin, finished);
+            if let Some(millis) = place.filter(|_| crate::abs::is_abs(&asin)) {
+                result = result.and(crate::abs::sync_position(&asin, millis));
+            }
+            (asin, result)
+        })
+        .collect()
 }
 
 /// Maximum offline listening segments kept on disk per account.
@@ -2583,6 +2620,9 @@ pub struct PlaybackPrefs {
     /// What next and previous on headphones and keyboards do.
     #[serde(default)]
     pub track_buttons: TrackButtons,
+    /// Books taken off the listening list.
+    #[serde(default)]
+    pub set_aside: crate::set_aside::SetAside,
 }
 
 /// What the next and previous buttons outside the app do.

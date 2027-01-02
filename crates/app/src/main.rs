@@ -27,6 +27,7 @@ mod region;
 mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
 mod self_update;
+mod set_aside;
 mod shell;
 mod streaming;
 mod sync;
@@ -70,7 +71,6 @@ use ui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Library,
-    AllBooks,
     Progress,
     Explore,
     NewReleases,
@@ -117,7 +117,6 @@ fn page_name(page: Page) -> &'static str {
         Page::Authors | Page::AuthorBooks => "Authors",
         Page::Series | Page::SeriesBooks => "Series",
         Page::Book | Page::CatalogBook | Page::BookPdf => "Book",
-        Page::AllBooks => "All books",
         Page::Settings => "Settings",
         Page::Library | Page::NowPlaying => "Library",
     }
@@ -408,8 +407,10 @@ struct Shell {
     explore_picked: usize,
     explore_shelves: [views::explore::ShelfScroll; 3],
     releases: releases::Releases,
-    /// Which books All books shows, until the app quits.
-    library_filter: library_view::Filter,
+    /// Which books Library lists, until the app quits.
+    library_filters: library_view::Filters,
+    /// The books picked in Library, while it's selecting.
+    selection: Option<views::selecting::Selection>,
     /// Where each page is scrolled to, by [`Page`], so going back returns to
     /// the same place.
     scrolls: [gpui_kit::ScrollHandle; Page::Settings as usize + 1],
@@ -439,7 +440,10 @@ struct Shell {
     /// A book playback just finished: Now Playing shows the book-complete
     /// screen, and other pages a popup leading to it.
     completed: Option<Completed>,
+    /// The last change to a list that can still be undone.
+    undo: Option<views::undo::Undo>,
     download: Option<ActiveDownload>,
+    downloads_waiting: library::DownloadsWaiting,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.
     library_fetched: Option<std::time::Instant>,

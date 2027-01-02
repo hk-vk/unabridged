@@ -53,7 +53,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val absAccount by app.abs.account.collectAsStateWithLifecycle()
             val shelf by app.shelf.collectAsStateWithLifecycle()
             val counts = remember(shelf) {
-                shelf?.books.orEmpty().groupingBy { it.source }.eachCount()
+                shelf?.shown.orEmpty().groupingBy { it.source }.eachCount()
             }
             return SourceSheet(
                 state = state,
@@ -71,12 +71,12 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
             val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
             val shelf by app.shelf.collectAsStateWithLifecycle()
-            val visibleBooks = remember(shelf, sourceFilter) {
-                shelf?.fromSource(sourceFilter)?.books.orEmpty()
-            }
+            val visible = remember(shelf, sourceFilter) { shelf?.fromSource(sourceFilter) }
+            val visibleBooks = visible?.books.orEmpty()
+            val anyHidden = visible?.hidden.orEmpty().isNotEmpty()
             val hasRemote = visibleBooks.any { it.source != BookSource.Local }
             val hasLocal = visibleBooks.any { it.source == BookSource.Local }
-            val filters = remember(visibleBooks, view.filters) {
+            val filters = remember(visible, view.filters) {
                 Filter.entries.filter { filter ->
                     when (filter) {
                         Filter.All -> false
@@ -85,6 +85,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                         Filter.OnThisPhone -> filter in view.filters || (hasRemote && hasLocal)
                         Filter.NotDownloaded -> filter in view.filters || hasRemote
                         Filter.YourFiles -> filter in view.filters || (hasRemote && hasLocal)
+                        Filter.Hidden -> filter in view.filters || anyHidden
                         else -> true
                     }
                 }

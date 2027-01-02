@@ -142,6 +142,23 @@ impl Shell {
                 Box::new(move |this, cx| this.open_book(asin.clone(), cx)),
             ));
         }
+        if self.can_select()
+            && self
+                .library_books(library)
+                .iter()
+                .any(|item| item.asin == asin)
+        {
+            let asin = asin.clone();
+            rows.push((
+                if self.is_selected(&asin) {
+                    "Deselect"
+                } else {
+                    "Select"
+                },
+                Icon::Tick,
+                Box::new(move |this, cx| this.select_book(&asin, false, cx)),
+            ));
+        }
         if !is_podcast_show {
             let asin = asin.clone();
             rows.push((
@@ -208,6 +225,33 @@ impl Shell {
                 Box::new(move |this, cx| this.remove_local_book(asin.clone(), cx)),
             ));
         }
+        if self
+            .prefs
+            .set_aside
+            .listening(library)
+            .iter()
+            .any(|item| item.asin == asin)
+        {
+            let asin = asin.clone();
+            rows.push((
+                "Remove from Still listening",
+                Icon::Minus,
+                Box::new(move |this, cx| this.remove_from_listening(asin.clone(), cx)),
+            ));
+        }
+        if library.items.iter().any(|item| item.asin == asin) {
+            let (asin, title) = (asin.clone(), title.clone());
+            let hidden = self.prefs.set_aside.hides(&key, item);
+            rows.push((
+                if hidden {
+                    "Show in library"
+                } else {
+                    "Hide from library"
+                },
+                if hidden { Icon::Reset } else { Icon::Cancel },
+                Box::new(move |this, cx| this.hide_book(asin.clone(), &title, !hidden, cx)),
+            ));
+        }
         if item.pdf_url.is_some() {
             let (asin, title) = (asin.clone(), title.clone());
             rows.push((
@@ -272,7 +316,7 @@ impl Shell {
             .key_context("BookMenu")
             .focus_trap("book-menu-trap", &menu_focus)
             .occlude()
-            .w(px(230.))
+            .w(px(244.))
             .p(px(6.))
             .rounded(px(12.))
             .bg(colors.surface_raised)

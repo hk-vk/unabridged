@@ -110,15 +110,21 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
     }
 }
 
-/** The library has books, but none that [filters] keep. */
+/** The library has books, but the listener hid every one. */
+@Composable
+fun AllHidden(actions: BookActions) =
+    Explained("All your books are hidden", "Open them to show one again.") { SolidButton("See hidden books", onClick = actions::showHidden) }
+
+/** The library has books, but none that [filters] keep. Without filters, all are hidden. */
 @Composable
 fun NothingKept(filters: List<Filter>, actions: BookActions) {
-    if (filters.isEmpty()) return
+    if (filters.isEmpty()) return AllHidden(actions)
     val single = filters.singleOrNull()
     val (title, text) = when (single) {
         null -> "No matching books" to "None of your books match ${filters.joinToString(" · ") { it.label }}."
         Filter.All -> return
         Filter.InProgress -> "Nothing in progress" to "Books you start listening to show here."
+        Filter.Unfinished -> "No unfinished books" to "You’ve finished every book."
         Filter.Finished -> "No finished books" to "Books you finish show here."
         Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
         Filter.Downloaded -> "No downloaded books yet" to "Download a book from your library to listen without a connection."
@@ -126,6 +132,7 @@ fun NothingKept(filters: List<Filter>, actions: BookActions) {
         Filter.OnThisPhone -> "Nothing on this phone yet" to "Download a book from your library to listen without a connection."
         Filter.Podcasts -> "No podcasts" to "Podcasts in your library show here."
         Filter.YourFiles -> "No files of your own yet" to "You can add M4B, M4A and MP3 books that are on this phone."
+        Filter.Hidden -> "No hidden books" to "Books you hide from your library show here."
     }
     Explained(title, text) {
         if (single == Filter.YourFiles) SolidButton("Add books", onClick = actions::addBooks) else SolidButton("Show all books", onClick = actions::showAllBooks)

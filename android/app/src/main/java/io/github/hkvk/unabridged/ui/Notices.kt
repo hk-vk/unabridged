@@ -4,18 +4,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.account.inWords
 import io.github.hkvk.unabridged.importing.ImportState
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.ui.kit.Notice
+import io.github.hkvk.unabridged.ui.kit.NoticeAction
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
 import io.github.hkvk.unabridged.ui.settings.TrackerLogo
 import io.github.hkvk.unabridged.ui.settings.title
 import kotlinx.coroutines.delay
 
 private const val SHOWN_MS = 6_000L
+
+/** Long enough to read it and get to Undo. */
+private const val UNDO_MS = 10_000L
 
 /** Without a word a first fetch longer than this looks stuck. */
 private const val FIRST_FETCH_MS = 3_000L
@@ -28,7 +33,7 @@ fun ImportState.inWords(): String? = when (this) {
 
 /** What the listener should hear about: books being read, and anything that went wrong. */
 @Composable
-fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
+fun Notices(app: UnabridgedApp, now: NowPlaying?, actions: BookActions, modifier: Modifier) {
     val importing by app.importer.state.collectAsStateWithLifecycle()
     val accountProblem by app.accountWork.problem.collectAsStateWithLifecycle()
     val fetchProblem by app.accountWork.fetchProblem.collectAsStateWithLifecycle()
@@ -45,7 +50,19 @@ fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
     val connected by app.readingLog.connected.collectAsStateWithLifecycle()
     val text = connected?.let { "Connected to ${it.title}" } ?: importing.inWords() ?: absNotice ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
         ?: if (firstFetch) "Getting your Audible books. The first time can take a minute." else null
-    Notice(text, modifier, connected?.let { { TrackerLogo(it) } })
+    val undoable = actions.undoable
+    Notice(
+        undoable?.text ?: text,
+        modifier,
+        if (undoable == null) connected?.let { { TrackerLogo(it) } } else null,
+        undoable?.let { NoticeAction("Undo", actions::undo) },
+    )
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(undoable) {
+        if (undoable == null) return@LaunchedEffect
+        delay(accessibility?.calculateRecommendedTimeoutMillis(UNDO_MS, containsControls = true) ?: UNDO_MS)
+        actions.undoSeen()
+    }
     LaunchedEffect(connected) {
         if (connected == null) return@LaunchedEffect
         delay(SHOWN_MS)

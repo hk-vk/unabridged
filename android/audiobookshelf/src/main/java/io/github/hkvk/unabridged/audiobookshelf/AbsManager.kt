@@ -96,6 +96,9 @@ class AbsManager(
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
 
+    /** Many books can be asked for at once. The rest wait, rather than share the line. */
+    private val downloadTurns = Semaphore(2)
+
     init {
         scope.launch(Dispatchers.IO) {
             restore()
@@ -720,7 +723,10 @@ class AbsManager(
         }
         val job = scope.launch(Dispatchers.IO) {
             _downloads.update { it + (key to AbsDownload.Waiting) }
+            var hasTurn = false
             try {
+                downloadTurns.acquire()
+                hasTurn = true
                 val cachedEp = episodeId?.let { find(itemId, it) }
                 val (full, files) = if (episodeId != null && cachedEp?.audioIno != null) {
                     null to listOf(
@@ -810,6 +816,7 @@ class AbsManager(
                     _downloads.update { it + (key to AbsDownload.Failed(e.message ?: "Download failed")) }
                 }
             } finally {
+                if (hasTurn) downloadTurns.release()
                 val thisJob = coroutineContext[Job]
                 if (thisJob != null) {
                     downloadJobs.remove(key, thisJob)

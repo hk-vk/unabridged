@@ -93,6 +93,16 @@ impl Shell {
                     this.check_feedback_on_return(cx);
                 }
             }),
+            // Not by the focus, which a click on a book leaves where it was. Whatever
+            // is open above the page takes Escape first.
+            cx.observe_keystrokes(|this, event, _, cx| {
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && event.action.is_none()
+                {
+                    this.stop_selecting(cx);
+                }
+            }),
             cx.subscribe(
                 &library_search,
                 |this: &mut Self, input, event: &InputEvent, cx| {
@@ -290,7 +300,8 @@ impl Shell {
             explore_picked: 0,
             explore_shelves: Default::default(),
             releases: Default::default(),
-            library_filter: Default::default(),
+            library_filters: Default::default(),
+            selection: None,
             scrolls: Default::default(),
             searching: false,
             search_message: None,
@@ -306,7 +317,9 @@ impl Shell {
             whats_new_needs_focus: false,
             feedback_return_focus: None,
             completed: None,
+            undo: None,
             download: None,
+            downloads_waiting: Default::default(),
             player: None,
             library_fetched: None,
             refreshing: false,

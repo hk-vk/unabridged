@@ -74,7 +74,10 @@ fun AboutBook(app: UnabridgedApp, stage: Stage, colors: SheetColors, actions: Bo
     // As it was when the sheet came up, so its row doesn't change while it goes away.
     val hidden = remember(book.id) { app.discord.sharing.value?.choices?.takeIf { it.enabled }?.let { book.id in it.hiddenBooks } }
     val logged = remember(book.id) { if (book.isEpisode) null else isLogged(app.readingLog.state.value, book.id) }
-    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), hidden, logged, actions)
+    val continues = remember(book.id) { shelf?.continues(book.id) == true }
+    val setAside = remember(book.id) { if (book.isEpisode) null else book.id in app.setAside.all.value.hidden }
+    val canSelect = remember(book.id) { stage.atLibrary && !book.isEpisode }
+    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), hidden, logged, continues, setAside, canSelect, actions)
 }
 
 /** Whether a PDF comes with the book. Audible says so a moment after it is asked. */

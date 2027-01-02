@@ -1,8 +1,9 @@
 //! How the library's lists of books look: list or grid, cover size, order and
-//! filter. Everything but the filter is saved between launches.
+//! filters. Everything but the filters is saved between launches.
 use crate::backend::Library;
 use audible::models::LibraryItem;
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 /// The smallest a grid cover gets, in points, from the smallest choice to the
 /// largest. Covers grow from there to fill the row.
@@ -106,40 +107,103 @@ fn author_key(item: &LibraryItem) -> (bool, String, String) {
     (surname.is_empty(), surname, name)
 }
 
-/// Which books All books shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A choice in Library's Filter menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Filter {
-    #[default]
-    All,
+    NotStarted,
+    InProgress,
     Unfinished,
     Finished,
+    Downloaded,
+    NotDownloaded,
     Podcasts,
+    /// The books hidden from the library, in place of the rest.
+    Hidden,
 }
 
 impl Filter {
-    pub(crate) const ALL: [Filter; 4] = [
-        Filter::All,
+    /// One of these at a time.
+    pub(crate) const PROGRESS: [Filter; 4] = [
+        Filter::NotStarted,
+        Filter::InProgress,
         Filter::Unfinished,
         Filter::Finished,
-        Filter::Podcasts,
     ];
+    /// And one of these.
+    pub(crate) const DOWNLOADS: [Filter; 2] = [Filter::Downloaded, Filter::NotDownloaded];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Filter::All => "All titles",
+            Filter::NotStarted => "Not started",
+            Filter::InProgress => "In progress",
             Filter::Unfinished => "Unfinished",
             Filter::Finished => "Finished",
+            Filter::Downloaded => "Downloaded",
+            Filter::NotDownloaded => "Not downloaded",
             Filter::Podcasts => "Podcasts",
+            Filter::Hidden => "Hidden",
         }
     }
 
-    pub(crate) fn keeps(self, item: &LibraryItem) -> bool {
+    /// Whether picking this one puts `other` out.
+    fn replaces(self, other: Filter) -> bool {
+        [&Self::PROGRESS[..], &Self::DOWNLOADS[..]]
+            .iter()
+            .any(|group| group.contains(&self) && group.contains(&other))
+    }
+
+    /// `downloaded` says whether the book is on this computer.
+    fn keeps(self, item: &LibraryItem, downloaded: bool) -> bool {
+        let finished = crate::books::book_finished(item);
+        let started = crate::books::book_progress(item).unwrap_or(0.) > 0.;
         match self {
-            Filter::All => true,
-            Filter::Unfinished => !crate::books::book_finished(item),
-            Filter::Finished => crate::books::book_finished(item),
+            Filter::NotStarted => !finished && !started,
+            Filter::InProgress => !finished && started,
+            Filter::Unfinished => !finished,
+            Filter::Finished => finished,
+            Filter::Downloaded => downloaded,
+            Filter::NotDownloaded => !downloaded,
             Filter::Podcasts => is_podcast(item),
+            // Picks which books there are to keep.
+            Filter::Hidden => true,
         }
+    }
+}
+
+/// The filters that are on. A book has to pass every one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Filters(BTreeSet<Filter>);
+
+impl Filters {
+    pub(crate) fn has(&self, filter: Filter) -> bool {
+        self.0.contains(&filter)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// In the menu's order.
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = Filter> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// Turns `filter` off, or on in place of the one it can't be combined with.
+    pub(crate) fn toggle(&mut self, filter: Filter) {
+        if !self.0.remove(&filter) {
+            self.0.retain(|other| !filter.replaces(*other));
+            self.0.insert(filter);
+        }
+    }
+
+    /// Whether any of them asks what is on this computer, which takes a look at
+    /// the disk.
+    pub(crate) fn need_downloads(&self) -> bool {
+        Filter::DOWNLOADS.iter().any(|filter| self.has(*filter))
+    }
+
+    pub(crate) fn keeps(&self, item: &LibraryItem, downloaded: bool) -> bool {
+        self.iter().all(|filter| filter.keeps(item, downloaded))
     }
 }
 
@@ -233,17 +297,65 @@ mod tests {
         assert_eq!(order(Sort::Length), "3124");
     }
 
+    fn kept(picked: &[Filter]) -> String {
+        let mut library = library();
+        library.items[2].percent_complete = Some(40.);
+        let mut filters = Filters::default();
+        picked.iter().for_each(|filter| filters.toggle(*filter));
+        // B2 and B3 are on this computer.
+        let downloaded = |item: &LibraryItem| ["B2", "B3"].contains(&item.asin.as_str());
+        let items = library.items.iter();
+        items
+            .filter(|item| filters.keeps(item, downloaded(item)))
+            .map(|item| &item.asin.as_str()[1..])
+            .collect()
+    }
+
     #[test]
-    fn filters_keep_the_books_they_name() {
-        let library = library();
-        let kept = |filter: Filter| -> String {
-            let items = library.items.iter().filter(|item| filter.keeps(item));
-            items.map(|item| &item.asin.as_str()[1..]).collect()
+    fn each_filter_keeps_the_books_it_names() {
+        for (filter, books) in [
+            (Filter::NotStarted, "24"),
+            (Filter::InProgress, "3"),
+            (Filter::Unfinished, "234"),
+            (Filter::Finished, "1"),
+            (Filter::Downloaded, "23"),
+            (Filter::NotDownloaded, "14"),
+            (Filter::Podcasts, "4"),
+        ] {
+            assert_eq!(kept(&[filter]), books, "{filter:?}");
+        }
+        assert_eq!(kept(&[]), "1234");
+    }
+
+    #[test]
+    fn a_progress_and_a_download_filter_work_together() {
+        assert_eq!(kept(&[Filter::NotStarted, Filter::Downloaded]), "2");
+        assert_eq!(kept(&[Filter::Unfinished, Filter::NotDownloaded]), "4");
+        assert_eq!(kept(&[Filter::Finished, Filter::Downloaded]), "");
+        let all = [Filter::Unfinished, Filter::NotDownloaded, Filter::Podcasts];
+        assert_eq!(kept(&all), "4");
+    }
+
+    #[test]
+    fn another_filter_of_the_same_kind_takes_its_place() {
+        let on = |picked: &[Filter]| {
+            let mut filters = Filters::default();
+            picked.iter().for_each(|filter| filters.toggle(*filter));
+            filters.iter().collect::<Vec<_>>()
         };
-        assert_eq!(kept(Filter::All), "1234");
-        assert_eq!(kept(Filter::Unfinished), "234");
-        assert_eq!(kept(Filter::Finished), "1");
-        assert_eq!(kept(Filter::Podcasts), "4");
+        for group in [&Filter::PROGRESS[..], &Filter::DOWNLOADS[..]] {
+            for first in group {
+                for second in group.iter().filter(|second| *second != first) {
+                    assert_eq!(on(&[*first, *second]), [*second]);
+                }
+                assert!(on(&[*first, *first]).is_empty());
+            }
+        }
+        // The menu's order, whichever was picked first.
+        assert_eq!(
+            on(&[Filter::Podcasts, Filter::Downloaded, Filter::Finished]),
+            [Filter::Finished, Filter::Downloaded, Filter::Podcasts]
+        );
     }
 
     #[test]

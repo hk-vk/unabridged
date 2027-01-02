@@ -153,47 +153,90 @@ impl Shell {
         finished: bool,
         cx: &mut Context<Self>,
     ) {
+        self.set_all_finished(vec![(asin, None)], finished, cx);
+    }
+
+    /// Marks books, given with their titles, and offers to undo all of it.
+    pub(crate) fn finish_books(
+        &mut self,
+        books: Vec<(audible::Asin, String)>,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let what = match &books[..] {
+            [] => return,
+            [(_, title)] => title.clone(),
+            books => format!("{} books", books.len()),
+        };
+        let mark = if finished { "finished" } else { "unfinished" };
+        let asins = || books.iter().map(|(asin, _)| asin.clone());
+        // Audiobookshelf forgets the place of a book that's finished.
+        let before: Vec<_> = asins()
+            .map(|asin| {
+                let place = crate::abs::place(&asin).filter(|_| finished);
+                (asin, place)
+            })
+            .collect();
+        self.set_all_finished(asins().map(|asin| (asin, None)).collect(), finished, cx);
+        self.offer_undo(format!("{what} marked as {mark}"), cx, move |shell, cx| {
+            shell.set_all_finished(before.clone(), !finished, cx)
+        });
+    }
+
+    /// Marks books, each going back to its place in milliseconds if it has one here.
+    fn set_all_finished(
+        &mut self,
+        mut books: Vec<(audible::Asin, Option<u64>)>,
+        finished: bool,
+        cx: &mut Context<Self>,
+    ) {
         let key = match &mut self.account {
             Account::Ready(library) => {
-                if let Some(item) = library.find_mut(&asin) {
-                    crate::books::set_book_finished(item, finished);
+                for (asin, place) in &books {
+                    if let Some(item) = library.find_mut(asin) {
+                        crate::books::set_book_finished(item, finished);
+                        if let Some(millis) = place {
+                            crate::books::apply_position(item, *millis, None);
+                        }
+                    }
                 }
                 library.account_key.clone()
             }
             // An own file or Audiobookshelf book can play on while an account is being connected.
-            _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
-            _ => return,
+            _ => {
+                books.retain(|(asin, _)| crate::local::is_local(asin) || crate::abs::is_abs(asin));
+                String::new()
+            }
         };
-        if finished {
-            self.log_finished(&asin);
-        } else {
-            self.log_unfinished(&asin);
+        if books.is_empty() {
+            return;
         }
-        self.keep_episode(&asin, cx);
+        for (asin, _) in &books {
+            if finished {
+                self.log_finished(asin);
+            } else {
+                self.log_unfinished(asin);
+            }
+            self.keep_episode(asin, cx);
+        }
         cx.notify();
-        let asin_for_result = asin.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { backend::set_finished(&key, &asin, finished) })
+            let results = cx
+                .background_spawn(async move { backend::set_all_finished(&key, books, finished) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(done) = &mut this.completed
-                    && done.asin == asin_for_result
-                {
-                    done.synced = Some(result.is_ok());
-                } else if let Err(error) = &result {
-                    this.download_notice = Some(if crate::local::is_local(&asin_for_result) {
-                        format!("Could not save that: {error}")
-                    } else if crate::abs::is_abs(&asin_for_result) {
-                        format!("Could not update Audiobookshelf yet: {error}")
-                    } else if error
-                        .downcast_ref::<audible::Error>()
-                        .is_some_and(backend::mark_refused)
+                let mut problem = None;
+                for (asin, result) in results {
+                    if let Some(done) = &mut this.completed
+                        && done.asin == asin
                     {
-                        format!("Audible didn’t accept that: {error}")
-                    } else {
-                        format!("Could not update Audible yet, will try again: {error}")
-                    });
+                        done.synced = Some(result.is_ok());
+                    } else if let Err(error) = result {
+                        problem.get_or_insert_with(|| mark_problem(&asin, &error));
+                    }
+                }
+                if problem.is_some() {
+                    this.download_notice = problem;
                 }
                 cx.notify();
             });
@@ -969,13 +1012,22 @@ impl Shell {
         let Account::Ready(library) = &self.account else {
             return;
         };
+        let books = backend::downloaded_books(&library.account_key);
+        self.remove_downloads(books.into_iter().map(|book| book.asin).collect(), cx);
+    }
+
+    /// Deletes the downloads of `asins`, except the one playing or downloading.
+    pub(crate) fn remove_downloads(&mut self, asins: Vec<audible::Asin>, cx: &mut Context<Self>) {
+        let Account::Ready(library) = &self.account else {
+            return;
+        };
         let key = library.account_key.clone();
         let (mut freed, mut removed, mut failed) = (0, 0, 0);
-        for book in backend::downloaded_books(&key) {
-            if self.in_use(&book.asin) {
+        for asin in asins {
+            if self.in_use(&asin) {
                 continue;
             }
-            match backend::remove_download(&key, &book.asin) {
+            match backend::remove_download(&key, &asin) {
                 Ok(bytes) => {
                     freed += bytes;
                     removed += 1;
@@ -984,7 +1036,7 @@ impl Shell {
             }
         }
         self.download_notice = Some(match (removed, failed) {
-            (0, 0) => "Nothing to remove.".to_string(),
+            (0, 0) => "Nothing to remove. A book that’s open keeps its download.".to_string(),
             (_, 0) => format!(
                 "Removed {} and freed {}.",
                 model::format::plural(removed, "download"),
@@ -997,6 +1049,49 @@ impl Shell {
             ),
         });
         cx.notify();
+    }
+
+    /// Downloads books, given with their titles, one after another.
+    pub(crate) fn download_books(
+        &mut self,
+        books: Vec<(audible::Asin, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (asin, title) in books {
+            let waits = |(one, _): &(audible::Asin, String)| *one == asin;
+            if !self.in_download(&asin) && !self.downloads_waiting.books.iter().any(waits) {
+                self.downloads_waiting.books.push_back((asin, title));
+            }
+        }
+        if self.download.is_none() {
+            self.download_next(cx);
+        }
+        cx.notify();
+    }
+
+    fn in_download(&self, asin: &audible::Asin) -> bool {
+        self.download.as_ref().is_some_and(|one| one.asin == *asin)
+    }
+
+    /// Leaves the books that wait for their download as they are.
+    pub(crate) fn stop_waiting_downloads(&mut self, cx: &mut Context<Self>) {
+        self.downloads_waiting.books.clear();
+        cx.notify();
+    }
+
+    /// Starts on the next book that waits. False when none does.
+    fn download_next(&mut self, cx: &mut Context<Self>) -> bool {
+        let Account::Ready(library) = &self.account else {
+            // They belong to the account that was signed out.
+            self.downloads_waiting.books.clear();
+            return false;
+        };
+        let key = library.account_key.clone();
+        let Some((asin, title)) = self.downloads_waiting.books.pop_front() else {
+            return false;
+        };
+        self.download(key, asin, title, cx);
+        true
     }
 
     pub(crate) fn download(
@@ -1029,10 +1124,15 @@ impl Shell {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.download = None;
-                this.download_notice = Some(match result {
-                    Ok(_) => format!("{title} {}", device_copy("is downloaded to this Mac.")),
-                    Err(error) => format!("Download failed: {error}"),
-                });
+                let waiting = &mut this.downloads_waiting;
+                match result {
+                    Ok(_) => waiting.done += 1,
+                    Err(error) => waiting.failed.push(error.to_string()),
+                }
+                if !this.download_next(cx) {
+                    let waiting = std::mem::take(&mut this.downloads_waiting);
+                    this.download_notice = Some(waiting.outcome(&title));
+                }
                 cx.notify();
             });
         })
@@ -1141,6 +1241,46 @@ fn cover_color(path: &std::path::Path) -> Option<gpui_kit::Hsla> {
     );
     let _ = std::fs::write(&saved, text);
     color
+}
+
+/// What to say when Audible or a server didn't take a mark.
+fn mark_problem(asin: &audible::Asin, error: &anyhow::Error) -> String {
+    if crate::local::is_local(asin) {
+        format!("Could not save that: {error}")
+    } else if crate::abs::is_abs(asin) {
+        format!("Could not update Audiobookshelf yet: {error}")
+    } else if error
+        .downcast_ref::<audible::Error>()
+        .is_some_and(backend::mark_refused)
+    {
+        format!("Audible didn’t accept that: {error}")
+    } else {
+        format!("Could not update Audible yet, will try again: {error}")
+    }
+}
+
+/// The books to download after this one, and how the ones before it went.
+#[derive(Default)]
+pub(crate) struct DownloadsWaiting {
+    pub(crate) books: std::collections::VecDeque<(audible::Asin, String)>,
+    done: u64,
+    failed: Vec<String>,
+}
+
+impl DownloadsWaiting {
+    /// What to say once none is left. `title` is the last one's.
+    fn outcome(&self, title: &str) -> String {
+        let here = |text| device_copy(text);
+        match (self.done, &self.failed[..]) {
+            (1, []) => format!("{title} {}", here("is downloaded to this Mac.")),
+            (done, []) => format!("{done} books {}", here("are downloaded to this Mac.")),
+            (0, [error]) => format!("Download failed: {error}"),
+            (done, [error, ..]) => format!(
+                "Downloaded {done} of {} books. The rest failed: {error}",
+                done + self.failed.len() as u64
+            ),
+        }
+    }
 }
 
 /// Where adding the listener's own files stands.
@@ -1458,6 +1598,7 @@ impl Shell {
         }
         self.download_notice = Some(match crate::local::remove(&asin) {
             Ok(()) => {
+                self.forget_own_book(&asin, cx);
                 if let LocalImport::Done(review) = &mut self.import {
                     review.forget(asin.as_str());
                 }

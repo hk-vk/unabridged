@@ -5,37 +5,26 @@ use gpui_kit::{FocusHandle, Role};
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
 
 impl Shell {
-    /// A row of covers under a section heading. `resume_key` adds a hover
-    /// play button to books in progress.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn shelf(
+    /// The books after the hero's, most recently listened to first. Books in
+    /// progress get a play button under the pointer.
+    fn listening_shelf(
         &self,
-        title: &'static str,
-        id: &'static str,
         books: &[&audible::models::LibraryItem],
         library: &backend::Library,
-        target: Page,
-        detail: Option<String>,
-        resume_key: Option<&str>,
+        summary: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let handles = nav_handles(
-            gpui_kit::SharedString::from(format!("shelf-nav-{id}")),
-            books.len(),
-            window,
-            cx,
-        );
-        let mut header = SectionHeader::new(format!("{id}-all"), title).action(
-            "See all",
-            cx.listener(move |this, _, _, cx| {
-                this.show_from_top(target);
-                cx.notify();
-            }),
-        );
-        if let Some(detail) = detail {
-            header = header.detail(detail);
-        }
+        let handles = nav_handles("shelf-nav-listening", books.len(), window, cx);
+        let header = SectionHeader::new("listening-all", "Still listening")
+            .action(
+                "See all",
+                cx.listener(move |this, _, _, cx| {
+                    this.show_from_top(Page::Progress);
+                    cx.notify();
+                }),
+            )
+            .detail(summary);
         let shelf = if self.shows_grid() {
             let side = self.grid_columns(window).1;
             super::grid::card_grid().children(books.iter().enumerate().map(|(index, item)| {
@@ -44,8 +33,8 @@ impl Shell {
                     index,
                     direction: NavDirection::Horizontal,
                 };
-                let play = resume_key.map(PlayButton::InProgress);
-                self.book_card(id, item, side, play, nav, cx)
+                let play = Some(PlayButton::InProgress(&library.account_key));
+                self.book_card("listening", item, side, play, nav, cx)
             }))
         } else {
             div().flex().flex_col().children(
@@ -61,6 +50,91 @@ impl Shell {
             .gap(px(14.))
             .child(header)
             .child(shelf)
+            .into_any_element()
+    }
+
+    /// The books Library lists below its shelves, with its filters and order.
+    pub(super) fn library_books<'a>(
+        &'a self,
+        library: &'a backend::Library,
+    ) -> Vec<&'a audible::models::LibraryItem> {
+        let filters = &self.library_filters;
+        let downloads: std::collections::HashSet<_> = if filters.need_downloads() {
+            backend::downloaded_books(&library.account_key)
+                .into_iter()
+                .map(|book| book.asin)
+                .collect()
+        } else {
+            Default::default()
+        };
+        let listed: Vec<_> = if self.lists_hidden() {
+            self.hidden_books(library).collect()
+        } else {
+            self.prefs
+                .set_aside
+                .shown(library)
+                .filter(|item| self.prefs.source_filter.keeps(item))
+                .collect()
+        };
+        let mut books: Vec<_> = listed
+            .into_iter()
+            .filter(|item| {
+                let here = crate::local::is_local(&item.asin) || downloads.contains(&item.asin);
+                filters.keeps(item, here)
+            })
+            .collect();
+        self.prefs.library_view.sort.arrange(library, &mut books);
+        books
+    }
+
+    /// Every book, below the hero and Still listening, with its filters and order.
+    fn all_books(
+        &self,
+        library: &backend::Library,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let books = self.library_books(library);
+        let menu = nav_handles("library-filter-trigger", 1, window, cx)[0].clone();
+        let header = SectionHeader::new("all-books", "All books")
+            .detail(model::format::plural(books.len() as u64, "book"))
+            .trailing(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(self.filter_menu(menu.clone(), window, cx))
+                    .child(self.sort_picker(window, cx)),
+            );
+        let list = if books.is_empty() {
+            div()
+                .py(px(30.))
+                .text_center()
+                .child(super::copy(
+                    if self.library_filters.is_empty() {
+                        "All your books are hidden".into()
+                    } else {
+                        "No books match these filters".into()
+                    },
+                    cx.theme().colors.ink_secondary,
+                ))
+                .into_any_element()
+        } else {
+            self.books(library, &books, window, cx)
+        };
+        let top = window.use_keyed_state("all-books-top", cx, |_, _| {
+            gpui_kit::ScrollAnchor::for_handle(self.content_scroll().clone())
+        });
+        let top = top.read(cx).clone();
+        div()
+            .id("all-books-list")
+            .anchor_scroll(Some(top.clone()))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(header)
+            .children(self.filter_pills(&menu, window, cx))
+            .child(list)
+            .children(self.hidden_line(library, menu, top, cx))
             .into_any_element()
     }
 
@@ -388,21 +462,15 @@ impl Shell {
         let color = cx.theme().colors.ink_secondary;
         let ring = window_focus_ring(cx);
         let source_filter = self.prefs.source_filter;
-        let listening: Vec<_> = library
-            .in_progress()
+        let listening: Vec<_> = self
+            .prefs
+            .set_aside
+            .listening(library)
             .into_iter()
             .filter(|item| source_filter.keeps(item))
             .collect();
-        // About this many books, in whole rows when they're covers.
-        let columns = self.shows_grid().then(|| self.grid_columns(window).0);
-        let shelf_len = |want: usize| columns.map_or(want, |n| want.div_ceil(n) * n);
-        let recent: Vec<_> = library
-            .items
-            .iter()
-            .filter(|item| source_filter.keeps(item))
-            .take(shelf_len(8))
-            .collect();
-        if listening.is_empty() && recent.is_empty() {
+        let any = library.items.iter().any(|item| source_filter.keeps(item));
+        if listening.is_empty() && !any {
             let (title, message) = match source_filter {
                 library_view::SourceFilter::Audiobookshelf => (
                     "No Audiobookshelf books yet",
@@ -653,36 +721,18 @@ impl Shell {
                     model::format::plural(others.len() as u64, "book"),
                     model::format::time_left(self.listening_left(seconds))
                 );
-                view = view.child(
-                    self.shelf(
-                        "Still listening",
-                        "listening",
-                        &others
-                            .iter()
-                            .take(shelf_len(4))
-                            .copied()
-                            .collect::<Vec<_>>(),
-                        library,
-                        Page::Progress,
-                        Some(summary),
-                        Some(&library.account_key),
-                        window,
-                        cx,
-                    ),
-                );
+                // About four books, in whole rows when they're covers.
+                let shown = if self.shows_grid() {
+                    let columns = self.grid_columns(window).0;
+                    4_usize.div_ceil(columns) * columns
+                } else {
+                    4
+                };
+                let shown = &others[..shown.min(others.len())];
+                view = view.child(self.listening_shelf(shown, library, summary, window, cx));
             }
         }
-        view = view.child(self.shelf(
-            "Added recently",
-            "recent",
-            &recent,
-            library,
-            Page::AllBooks,
-            None,
-            None,
-            window,
-            cx,
-        ));
+        view = view.child(self.all_books(library, window, cx));
         view.into_any_element()
     }
 
@@ -694,8 +744,10 @@ impl Shell {
     ) -> gpui_kit::AnyElement {
         let hairline = cx.theme().colors.hairline;
         let source_filter = self.prefs.source_filter;
-        let items: Vec<_> = library
-            .in_progress()
+        let items: Vec<_> = self
+            .prefs
+            .set_aside
+            .listening(library)
             .into_iter()
             .filter(|item| source_filter.keeps(item))
             .collect();
