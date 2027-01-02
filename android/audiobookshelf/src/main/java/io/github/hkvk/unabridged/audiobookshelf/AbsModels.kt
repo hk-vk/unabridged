@@ -165,7 +165,8 @@ internal fun List<QueuedLocalSession>.adding(entry: QueuedLocalSession, onlyWait
     val at = indexOfLast { it.itemId == entry.itemId && it.episodeId == entry.episodeId }
     if (at < 0) return if (onlyWaiting) this else this + entry
     val waiting = this[at]
-    val latest = if (entry.updatedAtMs >= waiting.updatedAtMs) entry else waiting
+    // Finishing the open book also saves where it stopped, maybe in the same millisecond. The end wins.
+    val latest = maxOf(waiting, entry, compareBy({ it.updatedAtMs }, { it.currentTimeMs }))
     val merged = waiting.copy(
         currentTimeMs = latest.currentTimeMs,
         timeListenedSecs = waiting.timeListenedSecs + entry.timeListenedSecs,

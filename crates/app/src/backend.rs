@@ -857,9 +857,11 @@ static MARKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// and they are left out of the results.
 pub fn set_all_finished(
     key: &str,
-    books: Vec<(audible::Asin, Option<u64>)>,
+    mut books: Vec<(audible::Asin, Option<u64>)>,
     finished: bool,
 ) -> Vec<(audible::Asin, anyhow::Result<()>)> {
+    // Audible's are slow to confirm and already kept here, so the others don't wait for them.
+    books.sort_by_key(|(asin, _)| !crate::local::is_local(asin) && !crate::abs::is_abs(asin));
     let request = claim_marks(books.iter().map(|(asin, _)| asin));
     // Before its turn, so they hold through a refresh and a quit.
     let kept = keep_marks(key, books.iter().map(|(asin, _)| asin), finished)
