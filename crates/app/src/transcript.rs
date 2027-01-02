@@ -859,6 +859,8 @@ pub struct Span {
     /// For a streamed book, where to fetch `audio` from: it's the stream
     /// cache, which only holds what has been fetched.
     pub stream: Option<StreamAudio>,
+    /// Book metadata used to bias proper nouns and spellings during Read along.
+    pub book: crate::enrichment::BookInfo,
 }
 
 impl Span {
@@ -943,9 +945,11 @@ fn fetch_pieces(from: f64, to: f64) -> Vec<(f64, f64)> {
 /// Transcribes `from..to` of the span's audio, handing each finished line,
 /// as the model wrote it, to `on_line`. `background` work yields to read
 /// along. Returns the lines too.
+#[allow(clippy::too_many_arguments)]
 fn transcribe(
     span: &Span,
     source: Source,
+    context: &speech::BookContext,
     from: f64,
     to: f64,
     stop: Stop,
@@ -963,6 +967,7 @@ fn transcribe(
         let res = transcribe_file(
             &segment,
             source,
+            context,
             local_from,
             local_to,
             stop,
@@ -995,8 +1000,15 @@ fn transcribe(
                 let sf = (local_from - slice_offset).max(0.);
                 let st = (local_to - slice_offset).max(sf + 0.1);
                 let total_offset = offset + slice_offset;
-                let res =
-                    transcribe_file(&segment, source, sf, st, stop, background, |mut line| {
+                let res = transcribe_file(
+                    &segment,
+                    source,
+                    context,
+                    sf,
+                    st,
+                    stop,
+                    background,
+                    |mut line| {
                         line.start += total_offset;
                         line.end += total_offset;
                         for (start, end) in &mut line.words {
@@ -1005,7 +1017,8 @@ fn transcribe(
                         }
                         lines.push(line.clone());
                         on_line(line);
-                    });
+                    },
+                );
                 let _ = std::fs::remove_file(slice_path);
                 res?;
                 continue;
@@ -1015,6 +1028,7 @@ fn transcribe(
             transcribe_file(
                 &segment,
                 source,
+                context,
                 local_from,
                 local_to,
                 stop,
@@ -1054,6 +1068,7 @@ fn transcribe(
                 transcribe_file(
                     &segment,
                     source,
+                    context,
                     (from - offset).max(0.),
                     to.min(end) - offset,
                     stop,
@@ -1073,12 +1088,14 @@ fn transcribe(
             return Ok(lines);
         }
     }
-    transcribe_file(span, source, from, to, stop, background, on_line)
+    transcribe_file(span, source, context, from, to, stop, background, on_line)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcribe_file(
     span: &Span,
     source: Source,
+    context: &speech::BookContext,
     from: f64,
     to: f64,
     stop: Stop,
@@ -1091,13 +1108,42 @@ fn transcribe_file(
         return match source {
             Source::Pack(pack) => {
                 let range = from..to;
-                crate::packs::transcribe(pack, audio, range, locale, background, stop, &mut on_line)
+                crate::packs::transcribe(
+                    pack,
+                    audio,
+                    range,
+                    locale,
+                    context,
+                    background,
+                    stop,
+                    &mut on_line,
+                )
             }
             Source::Whisper(model) if background => {
-                crate::whisper::prefetch(model, audio, from, to, locale, stop, &mut on_line)
+                let prompt = context.whisper_prompt(220);
+                crate::whisper::prefetch(
+                    model,
+                    audio,
+                    from,
+                    to,
+                    locale,
+                    prompt.as_deref(),
+                    stop,
+                    &mut on_line,
+                )
             }
             Source::Whisper(model) => {
-                crate::whisper::transcribe(model, audio, from, to, locale, stop, &mut on_line)
+                let prompt = context.whisper_prompt(220);
+                crate::whisper::transcribe(
+                    model,
+                    audio,
+                    from,
+                    to,
+                    locale,
+                    prompt.as_deref(),
+                    stop,
+                    &mut on_line,
+                )
             }
             Source::Apple => unreachable!("read by Apple's helper below"),
         }
@@ -1209,9 +1255,14 @@ fn stream_windows(from: f64, to: f64) -> Vec<(f64, f64)> {
 /// script here (and improving the conversion never needs a re-transcribe).
 /// Sentences are broken into phrases here for the same reason, when read
 /// along follows word by word.
-fn for_display(locale: &str, engine: Engine, mut line: Line) -> Vec<Phrase> {
+fn for_display(locale: &str, engine: Engine, terms: &[String], mut line: Line) -> Vec<Phrase> {
     if locale == "ml-IN" && engine == Engine::Apple {
         line.text = crate::malayalam::from_manglish(&line.text);
+    }
+    if !terms.is_empty() {
+        let (aligned, words) = speech::align_line(&line.text, &line.words, terms, locale);
+        line.text = aligned;
+        line.words = words;
     }
     if WORD_BY_WORD.load(std::sync::atomic::Ordering::Relaxed) {
         phrases::split(&line)
@@ -1238,17 +1289,40 @@ fn insert(lines: &mut Vec<Phrase>, added: Vec<Phrase>) {
 /// so the list moves once instead of with every line.
 pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
     if let Some((engine, lines)) = cached(&span.key, &span.asin, span.locale, span.start_ms()) {
+        let cached_ctx =
+            crate::enrichment::cached_context(&span.book, &span.key, &span.asin, span.locale);
+        let displayed = lines
+            .iter()
+            .cloned()
+            .flat_map(|line| for_display(span.locale, engine, &cached_ctx.terms, line))
+            .collect();
         let job = Arc::new(Mutex::new(Job {
             phase: Phase::Ready,
-            lines: lines
-                .into_iter()
-                .flat_map(|line| for_display(span.locale, engine, line))
-                .collect(),
+            lines: displayed,
             prepended: 0,
         }));
-        if !next.is_empty() {
+        let needs_lookup =
+            crate::enrichment::needs_online_lookup(&span.book, &span.key, &span.asin, span.locale);
+        if needs_lookup || !next.is_empty() {
             let watch = Arc::downgrade(&job);
             std::thread::spawn(move || {
+                if needs_lookup && watch.strong_count() > 0 {
+                    let full_ctx = crate::enrichment::resolve_context(
+                        &span.book,
+                        &span.key,
+                        &span.asin,
+                        span.locale,
+                    );
+                    if full_ctx.terms != cached_ctx.terms
+                        && let Some(job_ref) = watch.upgrade()
+                        && let Ok(mut guard) = job_ref.lock()
+                    {
+                        guard.lines = lines
+                            .into_iter()
+                            .flat_map(|line| for_display(span.locale, engine, &full_ctx.terms, line))
+                            .collect();
+                    }
+                }
                 let stop = || watch.strong_count() == 0;
                 for span in next {
                     prefetch(span, &stop);
@@ -1276,31 +1350,57 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
         };
         let engine = source.engine();
         let progress = load_progress(&span, source);
+        let initial_ctx =
+            crate::enrichment::cached_context(&span.book, &span.key, &span.asin, span.locale);
         if let Ok(mut job) = worker.lock() {
             job.lines = progress
                 .lines
                 .iter()
                 .cloned()
-                .flat_map(|line| for_display(span.locale, engine, line))
+                .flat_map(|line| for_display(span.locale, engine, &initial_ctx.terms, line))
                 .collect();
         }
         set_phase(&worker, Phase::Transcribing);
+        let context =
+            crate::enrichment::resolve_context(&span.book, &span.key, &span.asin, span.locale);
+        if stop() {
+            return crate::packs::rest();
+        }
+        if context.terms != initial_ctx.terms
+            && !progress.lines.is_empty()
+            && let Ok(mut job) = worker.lock()
+        {
+            job.lines = progress
+                .lines
+                .iter()
+                .cloned()
+                .flat_map(|line| for_display(span.locale, engine, &context.terms, line))
+                .collect();
+        }
         let split = split_point(&span, playhead);
         let ahead = progress.missing(split, span.end);
         let before = progress.missing(span.start, split);
         let progress = Mutex::new(progress);
-        let result =
-            transcribe_ranges(&span, source, &ahead, Show::Live(&worker), &progress, &stop)
-                .and_then(|()| {
-                    transcribe_ranges(
-                        &span,
-                        source,
-                        &before,
-                        Show::Batch(&worker),
-                        &progress,
-                        &stop,
-                    )
-                });
+        let result = transcribe_ranges(
+            &span,
+            source,
+            &context,
+            &ahead,
+            Show::Live(&worker),
+            &progress,
+            &stop,
+        )
+        .and_then(|()| {
+            transcribe_ranges(
+                &span,
+                source,
+                &context,
+                &before,
+                Show::Batch(&worker),
+                &progress,
+                &stop,
+            )
+        });
         match result {
             Ok(()) => {
                 let progress = progress.into_inner().unwrap_or_default();
@@ -1337,6 +1437,7 @@ enum Show<'a> {
 fn transcribe_ranges(
     span: &Span,
     source: Source,
+    context: &speech::BookContext,
     ranges: &[(f64, f64)],
     show: Show<'_>,
     progress: &Mutex<Progress>,
@@ -1409,6 +1510,7 @@ fn transcribe_ranges(
         let transcribed = transcribe(
             span,
             source,
+            context,
             from,
             to,
             stop,
@@ -1422,10 +1524,15 @@ fn transcribe_ranges(
                 match show {
                     Show::Live(job) => {
                         if let Ok(mut job) = job.lock() {
-                            insert(&mut job.lines, for_display(span.locale, engine, line));
+                            insert(
+                                &mut job.lines,
+                                for_display(span.locale, engine, &context.terms, line),
+                            );
                         }
                     }
-                    Show::Batch(_) => batch.extend(for_display(span.locale, engine, line)),
+                    Show::Batch(_) => {
+                        batch.extend(for_display(span.locale, engine, &context.terms, line))
+                    }
                     Show::Hidden => {}
                 }
             },
@@ -1462,10 +1569,22 @@ fn prefetch(span: Span, stop: Stop) {
     if model_status(source, span.locale) != Ok(true) {
         return;
     }
+    let context =
+        crate::enrichment::resolve_context(&span.book, &span.key, &span.asin, span.locale);
     let progress = load_progress(&span, source);
     let ranges = progress.missing(span.start, span.end);
     let progress = Mutex::new(progress);
-    if transcribe_ranges(&span, source, &ranges, Show::Hidden, &progress, stop).is_ok() {
+    if transcribe_ranges(
+        &span,
+        source,
+        &context,
+        &ranges,
+        Show::Hidden,
+        &progress,
+        stop,
+    )
+    .is_ok()
+    {
         let progress = progress.into_inner().unwrap_or_default();
         finish(&span, source, &progress.lines);
     }
@@ -1685,11 +1804,13 @@ mod tests {
         let prefs: crate::backend::PlaybackPrefs =
             serde_json::from_str(r#"{"speed": 1.0, "volume": null}"#).unwrap();
         assert_eq!(prefs.read_along_engine, Preference::Automatic);
+        assert_eq!(prefs.read_along_enrichment, crate::enrichment::Mode::Online);
         let prefs: crate::backend::PlaybackPrefs = serde_json::from_str(
-            r#"{"speed": null, "volume": null, "read_along_engine": "Whisper"}"#,
+            r#"{"speed": null, "volume": null, "read_along_engine": "Whisper", "read_along_enrichment": "Device"}"#,
         )
         .unwrap();
         assert_eq!(prefs.read_along_engine, Preference::Whisper);
+        assert_eq!(prefs.read_along_enrichment, crate::enrichment::Mode::Device);
     }
 
     #[test]

@@ -104,7 +104,7 @@ class ReadAlongEngine(
             val toMs = if (used < heard.size) next.fromMs + used * 1000L / SPEECH_RATE else next.toMs
             if (used < SHORTEST || isSilent(heard, used)) return Piece(next.fromMs, toMs, emptyList())
             val transcriber = transcriber ?: Transcriber.open(model, models.file(model), THREADS).also { transcriber = it }
-            val transcript = transcriber.transcribe(heard, narration.language, used)
+            val transcript = transcriber.transcribe(heard, narration.language, used, narration.vocabulary)
             return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs), timesWords = transcript.words.isNotEmpty())
         }
 

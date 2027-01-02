@@ -91,6 +91,7 @@ class ReadAlongs(
     private val playback: Playback,
     private val scope: CoroutineScope,
 ) {
+    private val appContext = context.applicationContext
     val choices = ReadingChoices(context)
 
     // Opens files as the player does (including Audiobookshelf auth headers & cleartext guard), so times and streams agree.
@@ -115,6 +116,7 @@ class ReadAlongs(
         val streamed: Boolean,
         val language: SpokenLanguage?,
         val tries: Int,
+        val nameEnrichment: NameEnrichment = NameEnrichment.Online,
         val unsupportedLanguage: String? = null,
     )
 
@@ -126,9 +128,9 @@ class ReadAlongs(
         playback.now.map { it?.book }.distinctUntilChanged(),
         audible.downloads.all,
         combine(abs.downloads, abs.books) { d, b -> d to b },
-        choices.languages,
+        combine(choices.languages, choices.nameEnrichment) { l, e -> l to e },
         tries,
-    ) { book, downloads, (absDownloads, absBooks), languages, tries ->
+    ) { book, downloads, (absDownloads, absBooks), (languages, nameEnrichment), tries ->
         if (book == null) return@combine null
         val isAudible = book.id.startsWith(AUDIBLE)
         val isAbs = isAbsBookId(book.id)
@@ -138,21 +140,21 @@ class ReadAlongs(
             (isAbs && absDownloads[absRef?.downloadKey] !is AbsDownload.Done)
         val chosen = languages[book.id]
         if (chosen != null) {
-            return@combine Wanted(book, streamed, chosen, tries)
+            return@combine Wanted(book, streamed, chosen, tries, nameEnrichment)
         }
         if (isAbs) {
             val rawLang = absItemId?.let { id -> absBooks?.find { it.itemId == id }?.language }?.trim().orEmpty()
             if (rawLang.isEmpty()) {
-                return@combine Wanted(book, streamed, SpokenLanguage.English, tries)
+                return@combine Wanted(book, streamed, SpokenLanguage.English, tries, nameEnrichment)
             }
             val matched = SpokenLanguage.named(rawLang)
             return@combine if (matched != null) {
-                Wanted(book, streamed, matched, tries)
+                Wanted(book, streamed, matched, tries, nameEnrichment)
             } else {
-                Wanted(book, streamed, null, tries, unsupportedLanguage = languageLabel(rawLang))
+                Wanted(book, streamed, null, tries, nameEnrichment, unsupportedLanguage = languageLabel(rawLang))
             }
         }
-        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries)
+        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries, nameEnrichment)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
             wanted == null -> flowOf(GettingReady)
@@ -172,18 +174,32 @@ class ReadAlongs(
 
     /** Shows what was written before where the voice is, and [otherwise] everywhere else. */
     private fun readSaved(wanted: Wanted, language: SpokenLanguage, otherwise: Flow<ReadAlongState>): Flow<ReadAlongState> = flow {
-        val text = engine.saved(narrationOf(wanted, language))
+        val initialVocab = BookVocabulary.cachedTerms(appContext, wanted.book, language, wanted.nameEnrichment)
+        val raw = engine.saved(narrationOf(wanted, language, initialVocab))
+        val vocabFlow = flow {
+            emit(initialVocab)
+            BookVocabulary.enrichOnlineIfNeeded(appContext, wanted.book, language, wanted.nameEnrichment)
+                ?.takeIf { it != initialVocab }
+                ?.let { emit(it) }
+        }
+        val alignedText = vocabFlow
+            .map { vocab -> BookVocabulary.align(raw, vocab, language) }
+            .flowOn(Dispatchers.Default)
         val covered = flow {
             while (true) {
-                emit(text.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs }))
+                emit(raw.covers(withContext(Dispatchers.Main.immediate) { playback.positionMs }))
                 delay(LOOK_EVERY_MS)
             }
         }.distinctUntilChanged()
-        emitAll(combine(covered, otherwise) { isCovered, other -> if (isCovered) ReadAlongState.Reading(text, note = null) else other })
+        emitAll(
+            combine(alignedText, covered, otherwise) { text, isCovered, other ->
+                if (isCovered) ReadAlongState.Reading(text, note = null) else other
+            },
+        )
     }.distinctUntilChanged()
 
-    private fun narrationOf(wanted: Wanted, language: SpokenLanguage) = with(wanted.book) {
-        Narration(id, language, parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }, chapters.map { it.startMs }, wanted.streamed)
+    private fun narrationOf(wanted: Wanted, language: SpokenLanguage, vocabulary: List<String> = emptyList()) = with(wanted.book) {
+        Narration(id, language, parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }, chapters.map { it.startMs }, wanted.streamed, vocabulary)
     }
 
     /** Goes by the language Audible gives the book, and by English when it can't be asked. */
@@ -225,8 +241,16 @@ class ReadAlongs(
         scope.launch { engine.forget(bookId) }
     }
 
-    private fun read(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> {
+    private fun read(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> = flow {
         val (book, streamed) = wanted
+        // Start immediately with local + cached terms (zero network block); enrich in parallel.
+        val initialVocab = BookVocabulary.cachedTerms(appContext, book, language, wanted.nameEnrichment)
+        val vocabFlow = flow {
+            emit(initialVocab)
+            BookVocabulary.enrichOnlineIfNeeded(appContext, book, language, wanted.nameEnrichment)
+                ?.takeIf { it != initialVocab }
+                ?.let { emit(it) }
+        }
         // Opening a stream costs data, so that waits until the listener plays the book.
         var played = !streamed
         val needsPhone = flow {
@@ -236,16 +260,24 @@ class ReadAlongs(
                 delay(LOOK_EVERY_MS)
             }
         }.flowOn(Dispatchers.Main.immediate)
-        val following = engine.follow(narrationOf(wanted, language), needsPhone) { withContext(Dispatchers.Main.immediate) { playback.positionMs } }
-        return combine(following, playback.now.map { it?.playing == true }.distinctUntilChanged(), audible.downloads.all) { now, playing, downloads ->
-            val problem = now.problem?.let(::audibleProblem)
-            if (streamed && now.text.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {
-                ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
-            } else {
-                val note = noteOn(now, waitsForPlay = !played && !playing)
-                ReadAlongState.Reading(now.text, note, now.problem != null)
-            }
-        }.distinctUntilChanged()
+        // Run phonetic alignment off the main thread and only when `following` or `vocab` changes
+        // (never re-aligning on download ticks or play/pause toggles).
+        val alignedFollowing = vocabFlow.flatMapLatest { vocab ->
+            engine.follow(narrationOf(wanted, language, vocab), needsPhone) {
+                withContext(Dispatchers.Main.immediate) { playback.positionMs }
+            }.map { now -> now to BookVocabulary.align(now.text, vocab, language) }
+        }.flowOn(Dispatchers.Default)
+        emitAll(
+            combine(alignedFollowing, playback.now.map { it?.playing == true }.distinctUntilChanged(), audible.downloads.all) { (now, aligned), playing, downloads ->
+                val problem = now.problem?.let(::audibleProblem)
+                if (streamed && aligned.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {
+                    ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
+                } else {
+                    val note = noteOn(now, waitsForPlay = !played && !playing)
+                    ReadAlongState.Reading(aligned, note, now.problem != null)
+                }
+            }.distinctUntilChanged(),
+        )
     }
 }
 

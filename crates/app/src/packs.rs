@@ -30,9 +30,63 @@ pub fn pack_for(locale: &str) -> Option<&'static Pack> {
         .or_else(|| speech::packs_for(locale).next())
 }
 
-/// Whether `pack` is downloaded and complete.
+/// Whether `pack` is downloaded and usable on disk. Accepts any valid `.tzf`
+/// header (not just the latest unpacked byte count) so an app update that
+/// refreshes a pack never strands an offline listener without it.
 pub fn installed(pack: &Pack) -> bool {
-    path(pack).is_ok_and(|path| path.metadata().is_ok_and(|m| m.len() == pack.unpacked))
+    path(pack).is_ok_and(|path| is_valid_tzf(&path))
+}
+
+fn is_valid_tzf(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if meta.len() < 16 {
+        return false;
+    }
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).is_ok() && &magic[..3] == b"TZF" && magic[3].is_ascii_digit()
+}
+
+/// Whether a newer version of this same pack ID is available to download.
+pub fn update_available(pack: &Pack) -> bool {
+    path(pack).is_ok_and(|path| {
+        is_valid_tzf(&path) && path.metadata().is_ok_and(|m| m.len() != pack.unpacked)
+    })
+}
+
+/// A better pack superseding `pack` that isn't installed yet (for example,
+/// upgrading existing `en-ru-uk` users to the dedicated `en` pack).
+pub fn upgrade_for(pack: &Pack) -> Option<&'static Pack> {
+    if pack.id == "en-ru-uk" {
+        return speech::packs_for("en").find(|p| p.id == "en" && !installed(p));
+    }
+    None
+}
+
+/// Removes packs superseded by `pack` once it is verified on disk, keeping any
+/// pack whose other languages are still used by books in the library.
+pub fn retire_superseded(pack: &Pack, library_locales: &[String]) {
+    if pack.id != "en" || !installed(pack) {
+        return;
+    }
+    let Some(old) = speech::PACKS.iter().find(|p| p.id == "en-ru-uk") else {
+        return;
+    };
+    if !installed(old) {
+        return;
+    }
+    let needs_old = library_locales.iter().any(|locale| {
+        let lang = locale.split(['-', '_']).next().unwrap_or(locale);
+        lang.eq_ignore_ascii_case("ru") || lang.eq_ignore_ascii_case("uk")
+    });
+    if !needs_old {
+        let _ = remove(old);
+    }
 }
 
 /// "Tamil, Telugu, Kannada and Malayalam", with `first` in front when the
@@ -89,6 +143,11 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
     }
     std::fs::create_dir_all(path.parent().context("No models directory")?)?;
     let packed = path.with_extension("tzf.gz");
+    // Include short sha256 prefix so an interrupted partial file from an older pack
+    // revision is never resumed with Range against a newer revision.
+    let rev_tag = &pack.sha256[..pack.sha256.len().min(8)];
+    let partial = path.with_extension(format!("{rev_tag}.tzf.gz.part"));
+    let _ = std::fs::remove_file(path.with_extension("tzf.gz.part"));
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -96,7 +155,7 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
             url,
             pack.bytes,
             pack.sha256,
-            &path.with_extension("tzf.gz.part"),
+            &partial,
             &packed,
             &mut progress,
         ))?;
@@ -107,6 +166,12 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
     let _ = std::fs::remove_file(&packed);
     if result.is_err() {
         let _ = std::fs::remove_file(&unpacked);
+    } else if loaded() == Some(pack.id)
+        && let Ok(mut reader) = READER.lock()
+    {
+        // Drop any cached reader for this pack so an in-place update loads the new file.
+        *reader = None;
+        set_loaded(None);
     }
     Ok(result?)
 }
@@ -164,7 +229,9 @@ fn remove_at(path: &Path, pack: &Pack) -> Result<()> {
             Err(TryLockError::Poisoned(_)) => bail!("Speech engine lock failed"),
         }
     }
+    let rev_tag = &pack.sha256[..pack.sha256.len().min(8)];
     let _ = std::fs::remove_file(path.with_extension("tzf.gz.part"));
+    let _ = std::fs::remove_file(path.with_extension(format!("{rev_tag}.tzf.gz.part")));
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
@@ -174,11 +241,13 @@ fn remove_at(path: &Path, pack: &Pack) -> Result<()> {
 /// Transcribes a `range` of a file in seconds with `pack`, giving each
 /// sentence as it is heard. A `prefetch` runs only while nothing else is
 /// being read.
+#[allow(clippy::too_many_arguments)]
 pub fn transcribe(
     pack: &'static Pack,
     audio: &Path,
     range: Range<f64>,
     locale: &str,
+    context: &speech::BookContext,
     prefetch: bool,
     stop: &dyn Fn() -> bool,
     on_line: impl FnMut(Line),
@@ -203,17 +272,20 @@ pub fn transcribe(
         audio,
         range.start,
         range.end,
+        context,
         &request,
         on_line,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transcribe_with(
     reader: &Reader,
     language: &str,
     audio: &Path,
     from: f64,
     to: f64,
+    context: &speech::BookContext,
     request: &Request<'_>,
     mut on_line: impl FnMut(Line),
 ) -> Result<Vec<Line>> {
@@ -222,7 +294,29 @@ fn transcribe_with(
         from.is_finite() && to.is_finite() && from >= 0. && to > from,
         "Invalid transcription range"
     );
-    let mut reading = reader.read(language).map_err(anyhow::Error::msg)?;
+    let mut owned_sources: Vec<(String, f32)> = context.sources.clone();
+    // Malayalam books on Audible often have Romanized titles/authors/names;
+    // convert only the extracted proper-noun terms (not full English blurbs)
+    // into Malayalam script so TinyASR's `ml` BPE encoder can bias them cleanly.
+    if language == "ml" {
+        let ml_names: Vec<String> = context
+            .terms
+            .iter()
+            .filter(|t| t.chars().any(|c| c.is_ascii_alphabetic()))
+            .map(|t| crate::malayalam::from_manglish(t))
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        if !ml_names.is_empty() {
+            owned_sources.push((ml_names.join(", "), 2.5));
+        }
+    }
+    let source_refs: Vec<(&str, f32)> = owned_sources
+        .iter()
+        .map(|(text, weight)| (text.as_str(), *weight))
+        .collect();
+    let mut reading = reader
+        .read_with_context(language, &source_refs, &[])
+        .map_err(anyhow::Error::msg)?;
     let mut sentences = Sentences::new(from, to);
     let mut lines = Vec::new();
     let mut hear = |reading: &mut speech::Reading<'_>| -> Result<()> {
@@ -452,6 +546,7 @@ mod tests {
             Path::new(&audio),
             from,
             36_000.,
+            &speech::BookContext::default(),
             &request,
             |_| {},
         )

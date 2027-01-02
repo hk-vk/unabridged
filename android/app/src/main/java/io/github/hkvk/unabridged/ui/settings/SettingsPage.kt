@@ -250,7 +250,15 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
-            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, choices, sheet::ask))
+            val nameEnrichment by choices.nameEnrichment.collectAsStateWithLifecycle()
+            ReadAlongGroup(
+                look,
+                choices::setLook,
+                { sheet.show(Sheet.Reading) },
+                nameEnrichment,
+                choices::setNameEnrichment,
+                speechRows(app.readAlong.models, choices, sheet::ask),
+            )
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()

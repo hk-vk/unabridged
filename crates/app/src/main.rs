@@ -8,6 +8,7 @@ mod browser_tab;
 mod chrome;
 mod conversations;
 mod discord;
+mod enrichment;
 mod feedback;
 mod file_browser;
 mod fonts;
@@ -1061,6 +1062,7 @@ fn main() {
         let prefs = backend::load_playback();
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);
+        enrichment::set_mode(prefs.read_along_enrichment);
         start_updater();
         open_main_window(cx);
     });

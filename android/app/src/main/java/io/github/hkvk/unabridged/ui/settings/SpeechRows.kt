@@ -37,13 +37,16 @@ fun speechRows(models: SpeechModels, choices: ReadingChoices, ask: (Question) ->
     val states = SpeechModel.all.associateWith { models.state(it).collectAsStateWithLifecycle().value }
     val added by choices.addedLanguages.collectAsStateWithLifecycle()
     val ofBooks by choices.languages.collectAsStateWithLifecycle()
+    val known = added + ofBooks.values
     return languageRows(
-        states, added + ofBooks.values, models::recommended,
+        states, known, models::recommended,
+        updateFor = { model -> models.upgradeFor(model) ?: model.takeIf(models::hasUpdate) },
         onAdd = { language, model ->
             choices.addLanguage(language)
             models.download(model)
         },
         onGoOn = models::download,
+        onUpdate = { model -> models.update(model, known) },
         onDelete = { name, model -> ask(deleteSpeech("$name speech", model.megabytes) {
             choices.forgetLanguages(model)
             models.remove(model)
@@ -57,8 +60,10 @@ fun languageRows(
     states: Map<SpeechModel, ModelState>,
     known: Collection<SpokenLanguage>,
     recommended: (SpokenLanguage) -> SpeechModel,
+    updateFor: (SpeechModel) -> SpeechModel? = { null },
     onAdd: (SpokenLanguage, SpeechModel) -> Unit,
     onGoOn: (SpeechModel) -> Unit,
+    onUpdate: (SpeechModel) -> Unit = {},
     onDelete: (String, SpeechModel) -> Unit,
 ): List<@Composable () -> Unit> {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -69,7 +74,22 @@ fun languageRows(
         if (!open) return@buildList
         started.forEach { (model, state) ->
             val name = model.nameFor(known)
-            add { SpeechRow(model, state, name, { onGoOn(model) }) { onDelete(name, model) } }
+            val updateTarget = if (state == ModelState.Ready) {
+                updateFor(model)?.takeUnless { states[it] is ModelState.Downloading }
+            } else {
+                null
+            }
+            add {
+                SpeechRow(
+                    model,
+                    state,
+                    name,
+                    updateTarget,
+                    onGoOn = { onGoOn(model) },
+                    onUpdate = { onUpdate(model) },
+                    onDelete = { onDelete(name, model) },
+                )
+            }
         }
         add { OpeningRow(R.drawable.ic_plus, "Add a language", null, adding) { adding = !adding } }
         if (!adding) return@buildList
@@ -96,22 +116,41 @@ private fun OpeningRow(@DrawableRes icon: Int, label: String, value: String?, op
     }
 }
 
-/** A tap asks to delete what is here, and goes on with a download that stopped. */
+/** A tap asks to delete what is here, updates if a better pack is ready, or goes on with a download that stopped. */
 @Composable
-private fun SpeechRow(model: SpeechModel, state: ModelState, name: String, onGoOn: () -> Unit, onDelete: () -> Unit) {
+private fun SpeechRow(
+    model: SpeechModel,
+    state: ModelState,
+    name: String,
+    updateTarget: SpeechModel?,
+    onGoOn: () -> Unit,
+    onUpdate: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val stopped = state as? ModelState.Missing
     val note = when {
         stopped != null -> "${problemInWords(stopped.problem) ?: "The download didn’t finish"}. Tap to go on"
+        updateTarget != null -> "Better ${if (updateTarget.id == "en") "English " else ""}pack available (${updateTarget.megabytes} MB). Tap to update"
         model.isPack -> model.languages.find { it.name == name }?.let { alsoReads(model, it) }
         model == SpeechModel.English -> "Parakeet"
         else -> "Reads ${SpokenLanguage.readByWhisper} languages"
     }
     val value = if (state is ModelState.Downloading) "${(state.fraction * 100).toInt()}%" else "${model.megabytes} MB"
-    val touch = Modifier.pressable(pressedScale = 0.98f, onClick = if (stopped != null) onGoOn else onDelete)
-        .semantics { onClick(if (stopped != null) "Go on with the download" else "Delete", null) }
+    val primaryAction = when {
+        stopped != null -> onGoOn
+        updateTarget != null -> onUpdate
+        else -> onDelete
+    }
+    val actionLabel = when {
+        stopped != null -> "Go on with the download"
+        updateTarget != null -> "Update"
+        else -> "Delete"
+    }
+    val touch = Modifier.pressable(pressedScale = 0.98f, onClick = primaryAction)
+        .semantics { onClick(actionLabel, null) }
     RowFrame(R.drawable.ic_hard_drive, name, note, value, touch) {
         val soft = LocalPageColors.current.soft
-        if (stopped != null) IconButton(R.drawable.ic_delete, "Delete $name speech", soft, onDelete, iconSize = 18.dp)
+        if (stopped != null || updateTarget != null) IconButton(R.drawable.ic_delete, "Delete $name speech", soft, onDelete, iconSize = 18.dp)
         else Icon(R.drawable.ic_delete, soft, 18.dp)
     }
 }

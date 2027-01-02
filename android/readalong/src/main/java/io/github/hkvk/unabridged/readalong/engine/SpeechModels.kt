@@ -93,6 +93,46 @@ class SpeechModels(
     internal fun inOrder(language: SpokenLanguage): List<SpeechModel> =
         if (smallPhone) language.models.sortedBy { !it.isPack } else language.models
 
+    /** A newer pack superseding [model] that isn't ready yet (e.g. `en` replacing `en-ru-uk`). */
+    fun upgradeFor(model: SpeechModel): SpeechModel? {
+        if (model.id != "en-ru-uk") return null
+        val newer = LanguagePacks.all.firstOrNull { it.id == "en" } ?: return null
+        val state = states[newer.id]?.value ?: return null
+        return newer.takeIf { state !is ModelState.Ready }
+    }
+
+    /** Whether a newer version of this same pack ID is available on disk (size changed in an app update). */
+    fun hasUpdate(model: SpeechModel): Boolean =
+        model.unpacked != null && file(model).exists() && file(model).length() != model.unpacked
+
+    /** Downloads a fresh copy of [model] (or its [upgradeFor]) without breaking the existing file until verified. */
+    fun update(model: SpeechModel, keepLanguages: Collection<SpokenLanguage> = emptyList()) {
+        val target = upgradeFor(model) ?: model
+        if (states.getValue(target.id).value is ModelState.Downloading) return
+        val wasReady = file(target).exists()
+        val retiring = target.id == "en" && model.id == "en-ru-uk" &&
+            SpokenLanguage.Russian !in keepLanguages && SpokenLanguage.Ukrainian !in keepLanguages
+        states.getValue(target.id).value = ModelState.Downloading(if (wasReady) 0f else fraction(target))
+        downloads[target.id] = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    // Drop any stale partial file from an older revision before an in-place update.
+                    if (wasReady) partial(target).delete()
+                    fetch(target) { states.getValue(target.id).value = ModelState.Downloading(it) }
+                }
+                // Mark the new pack Ready BEFORE retiring the old one so Read along never flashes NeedsSpeech.
+                states.getValue(target.id).value = ModelState.Ready
+                if (retiring) delete(model)
+            } catch (error: ModelException) {
+                states.getValue(target.id).value =
+                    if (wasReady) ModelState.Ready else ModelState.Missing(fraction(target), error.problem)
+            } catch (_: IOException) {
+                states.getValue(target.id).value =
+                    if (wasReady) ModelState.Ready else ModelState.Missing(fraction(target), ModelProblem.Offline)
+            }
+        }
+    }
+
     /** Goes on where an earlier download stopped. */
     fun download(model: SpeechModel) {
         val state = states.getValue(model.id)
@@ -146,9 +186,14 @@ class SpeechModels(
         }
         if (model.unpacked != null) {
             val unpacked = File(folder, "${model.id}.unpacked")
-            unpack(partial, unpacked, model.unpacked)
-            partial.delete()
-            Files.move(unpacked.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            try {
+                unpack(partial, unpacked, model.unpacked)
+                partial.delete()
+                Files.move(unpacked.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (error: Throwable) {
+                unpacked.delete()
+                throw error
+            }
             return
         }
         Files.move(partial.toPath(), file(model).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

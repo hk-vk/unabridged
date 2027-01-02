@@ -2487,6 +2487,9 @@ pub struct PlaybackPrefs {
     /// Which engine read along transcribes with: Automatic, Apple or Whisper.
     #[serde(default)]
     pub read_along_engine: crate::transcript::Preference,
+    /// How read along learns character and place names for a book.
+    #[serde(default)]
+    pub read_along_enrichment: crate::enrichment::Mode,
     /// macOS: the Dock icon shows the cover and progress of the book loaded.
     #[serde(default)]
     pub dock_cover: bool,

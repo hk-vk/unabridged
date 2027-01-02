@@ -1748,14 +1748,70 @@ impl Shell {
                 .unwrap_or_default(),
             (None, None) => return,
         };
-        let (language, marketplace) = match &self.account {
-            Account::Ready(library) => (
-                library
-                    .find(&active.asin)
-                    .and_then(|item| item.product.language.clone()),
-                library.marketplace.as_str(),
-            ),
-            _ => (None, ""),
+        let (language, marketplace, book_item) = match &self.account {
+            Account::Ready(library) => {
+                let item = library.find(&active.asin);
+                (
+                    item.and_then(|item| item.product.language.clone()),
+                    library.marketplace.as_str(),
+                    item,
+                )
+            }
+            _ => (None, "", None),
+        };
+        let book_info = {
+            let chapters: Vec<String> = active
+                .chapters
+                .iter()
+                .map(|chapter| chapter.title.clone())
+                .collect();
+            if let Some(item) = book_item {
+                let product = &item.product;
+                let mut summary = Vec::new();
+                if let Some(html) = product.publisher_summary.as_deref() {
+                    summary.extend(crate::books::blurb_paragraphs(html));
+                }
+                if let Some(html) = product.merchandising_summary.as_deref() {
+                    summary.extend(crate::books::blurb_paragraphs(html));
+                }
+                let authors: Vec<String> = product
+                    .authors
+                    .iter()
+                    .map(|author| author.name.clone())
+                    .filter(|name| !name.trim().is_empty())
+                    .collect();
+                // Allow online lookup for Audible/ABS catalog books, or for local files
+                // only when they carry explicit author metadata (never leaking untagged
+                // private filenames to external APIs).
+                let allow_online = !crate::local::is_local(&active.asin) || !authors.is_empty();
+                crate::enrichment::BookInfo {
+                    title: product
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| active.title.clone()),
+                    subtitle: product.subtitle.clone().unwrap_or_default(),
+                    series: product
+                        .series
+                        .iter()
+                        .filter_map(|series| series.title.clone())
+                        .collect(),
+                    authors,
+                    narrators: product
+                        .narrators
+                        .iter()
+                        .map(|narrator| narrator.name.clone())
+                        .collect(),
+                    chapters,
+                    summary,
+                    allow_online,
+                }
+            } else {
+                crate::enrichment::BookInfo {
+                    title: active.title.clone(),
+                    chapters,
+                    ..Default::default()
+                }
+            }
         };
         let locale = match transcript::locale_for(language.as_deref(), marketplace) {
             Ok(locale) => locale,
@@ -1783,6 +1839,7 @@ impl Shell {
             end,
             locale,
             stream: stream.clone(),
+            book: book_info.clone(),
         };
         // The next two chapters are made ready in the background, so read
         // along has them even if the connection drops later. Each is a whole
@@ -1891,6 +1948,21 @@ impl Shell {
             self.outdate_speech_download();
             self.retry_read_along(cx);
         }
+    }
+
+    /// Sets how Read along learns character and place names for a book.
+    pub(crate) fn set_read_along_enrichment(
+        &mut self,
+        mode: crate::enrichment::Mode,
+        cx: &mut Context<Self>,
+    ) {
+        if crate::enrichment::mode() == mode {
+            return;
+        }
+        self.prefs.read_along_enrichment = mode;
+        self.save_prefs(cx);
+        crate::enrichment::set_mode(mode);
+        self.retry_read_along(cx);
     }
 
     /// Downloads the `source` the listener picked, then transcribes the
