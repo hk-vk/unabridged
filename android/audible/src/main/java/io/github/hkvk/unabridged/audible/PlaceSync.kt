@@ -54,6 +54,11 @@ internal class PlaceSync(
     /** Sync was turned off: there is no other device to follow or ask about. */
     fun forgetElsewhere() = changeElsewhere { emptyMap() }
 
+    /** Sync was turned on: a book that went back to its beginning meanwhile may have been heard elsewhere since. */
+    fun askAgain() {
+        resetting.value = emptySet()
+    }
+
     /** Looks where other devices have got to in these books. */
     fun check(asins: Collection<String>) {
         if (!syncing()) return

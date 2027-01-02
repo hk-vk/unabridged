@@ -54,6 +54,7 @@ class Listening internal constructor(private val scope: CoroutineScope) {
             if (field == on) return
             field = on
             if (on) syncingSince = System.currentTimeMillis()
+            if (on) places.value?.askAgain()
             if (on) sendWaiting() else places.value?.forgetElsewhere()
         }
 
