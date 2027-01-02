@@ -21,6 +21,7 @@ on:
 permissions:
   contents: write
   actions: read
+  checks: read
 
 concurrency:
   group: android-release-${{ github.ref }}
@@ -243,7 +244,27 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Skip unit tests when CI's "Build and test (Android)" job already passed
+      # on this exact commit. Any other conclusion (skipped, pending, failed) or
+      # API error falls back to running the tests.
+      - name: Check whether Android CI passed on this commit
+        id: ci_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=false
+          if ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions" and .name == "Build and test (Android)" and .status == "completed" and .conclusion == "success") | .id' \
+              2>/dev/null)" && printf '%s\n' "$ids" | grep -Eq '^[0-9]+$'; then
+            passed=true
+            echo "Android CI already passed on ${GITHUB_SHA}; skipping duplicate unit tests."
+          else
+            echo "No completed passing Android CI check on ${GITHUB_SHA}; will run unit tests."
+          fi
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+
       - name: Run Android unit tests
+        if: steps.ci_check.outputs.passed != 'true'
         working-directory: android
         run: >
           ./gradlew
