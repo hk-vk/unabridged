@@ -528,7 +528,7 @@ impl Shell {
             handles,
             cx,
             move |shell, library, row, cx| match library.items.get(places[row]) {
-                Some(item) => shell.book_row(library, item, first + row, &all, cx),
+                Some(item) => shell.book_row(library, item, first + row, &all, true, cx),
                 None => div().into_any_element(),
             },
         )
@@ -543,6 +543,8 @@ impl Shell {
         item: &audible::models::LibraryItem,
         index: usize,
         handles: &std::rc::Rc<[gpui_kit::FocusHandle]>,
+        // Whether it's in the list books are picked from.
+        pickable: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
@@ -638,9 +640,9 @@ impl Shell {
             format!("Mark {title} as finished")
         };
         let play_label = format!("Play {title}");
-        let selectable = self.can_select();
-        let selecting = self.selecting();
-        let selected = self.is_selected(&asin);
+        let selectable = pickable && self.can_select();
+        let selecting = selectable && self.selecting();
+        let selected = selectable && self.is_selected(&asin);
         // Over the cover.
         let circle = selectable.then(|| {
             div()

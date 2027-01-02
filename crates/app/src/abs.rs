@@ -3077,6 +3077,25 @@ mod tests {
     }
 
     #[test]
+    fn without_sync_undoing_a_finish_goes_back_to_the_listed_place_here() {
+        let mut book = title("http://batch.local", "li-1", None);
+        book.position_ms = 240_000;
+        let asin = audible::Asin::new(&book.asin).unwrap();
+        with_titles(SERVER_OFF, vec![book], Vec::new(), || {
+            let before = place(&asin);
+            let mark = |place, finished| {
+                let books = vec![(asin.clone(), place)];
+                let marked = crate::backend::set_all_finished(ABS_ACCOUNT_KEY, books, finished);
+                assert!(marked[0].1.is_ok());
+            };
+            mark(None, true);
+            assert_eq!(waiting_place(), 600_000);
+            mark(before, false);
+            assert_eq!((place(&asin), waiting_place()), (Some(240_000), 240_000));
+        });
+    }
+
+    #[test]
     fn without_sync_a_whole_library_can_wait_as_finished() {
         let books: Vec<_> = (0..150)
             .map(|book| title("http://all.local", &format!("li-{book}"), None))

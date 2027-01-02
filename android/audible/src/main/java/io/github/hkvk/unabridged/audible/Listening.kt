@@ -138,9 +138,9 @@ class Listening internal constructor(private val scope: CoroutineScope) {
         )
     }
 
-    internal fun mark(asin: String, finished: Boolean) {
+    internal fun mark(asin: String, finished: Boolean, keepsPlace: Boolean) {
         marks?.set(asin, finished)
-        if (finished) places.value?.clearElsewhere(asin) else places.value?.reset(asin)
+        if (finished) places.value?.clearElsewhere(asin) else if (!keepsPlace) places.value?.reset(asin)
         places.value?.wake()
     }
 

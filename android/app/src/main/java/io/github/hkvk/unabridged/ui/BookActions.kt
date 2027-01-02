@@ -245,7 +245,7 @@ class BookActions(
     fun markFinished(books: List<Listing>, finished: Boolean) {
         val before = books.map { book ->
             val place = book.place
-            book to if (isOpen(book.id)) Place(app.playback.positionMs, place?.updatedAt ?: 0, place?.finished == true) else place
+            book to if (isOpen(book.id)) Place(app.playback.positionMs, System.currentTimeMillis()) else place
         }
         stage.selecting.stop()
         books.forEach { mark(it, finished) }

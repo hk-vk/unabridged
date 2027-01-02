@@ -249,14 +249,15 @@ class UnabridgedApp : Application() {
 
     /** Takes back that a book was marked finished, and gives it the place it had [before]. */
     fun undoFinished(id: String, lengthMs: Long, before: Place?) {
-        val positionMs = before?.positionMs ?: 0L
-        places.restore(id, before)
+        // Without a time it is worked out from Audible's percentage. Audible still has the exact one.
+        val heard = before?.takeIf { it.updatedAt > 0 }
+        places.restore(id, heard)
         readingLog.unfinish(id)
         asinOf(id)?.let {
-            audible.library.setFinished(it, false)
-            if (positionMs > 0) audible.listening.heard(it, positionMs, now = true)
+            audible.library.setFinished(it, false, keepsPlace = true)
+            if (heard != null) audible.listening.heard(it, heard.positionMs, now = true)
         }
-        if (isAbsBookId(id)) absBooks.setFinished(id, positionMs, lengthMs, false)
+        if (isAbsBookId(id)) absBooks.setFinished(id, before?.positionMs ?: 0, lengthMs, false)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */
