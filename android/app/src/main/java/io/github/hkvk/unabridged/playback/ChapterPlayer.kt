@@ -14,8 +14,8 @@ import io.github.hkvk.unabridged.book.Covers
 
 /**
  * Shows a book to the system as a playlist of its chapters, whatever files it is
- * made of. That gives the media controls a chapter name, place and length, and
- * makes "next" mean the next chapter.
+ * made of. That gives the media controls a chapter name, place and length. The
+ * next and previous buttons of headphones and cars skip 30 seconds, as on desktop.
  */
 class ChapterPlayer(
     private val exo: ExoPlayer,
@@ -43,12 +43,11 @@ class ChapterPlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        when (seekCommand) {
-            Player.COMMAND_SEEK_BACK -> playback.skip(-SKIP_MS)
-            Player.COMMAND_SEEK_FORWARD -> playback.skip(SKIP_MS)
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> playback.nextChapter()
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> playback.previousChapter()
-            else -> playback.now.value?.book?.chapters?.getOrNull(mediaItemIndex)?.let { chapter ->
+        val skip = skipOf(seekCommand)
+        if (skip != null) {
+            playback.skip(skip)
+        } else {
+            playback.now.value?.book?.chapters?.getOrNull(mediaItemIndex)?.let { chapter ->
                 playback.jumpTo(chapter.startMs + if (positionMs == C.TIME_UNSET) 0 else positionMs)
             }
         }
@@ -81,6 +80,13 @@ class ChapterPlayer(
         listed = book to items
         return items
     }
+}
+
+/** How far a media button moves in the book. Null when [seekCommand] names a place to go to. */
+internal fun skipOf(seekCommand: Int): Long? = when (seekCommand) {
+    Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> -SKIP_MS
+    Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> SKIP_MS
+    else -> null
 }
 
 private val seekCommands = intArrayOf(

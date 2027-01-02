@@ -27,6 +27,7 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
+import io.github.hkvk.unabridged.book.withEpisodes
 import io.github.hkvk.unabridged.discord.listeningTo
 import io.github.hkvk.unabridged.discord.shareListening
 import io.github.hkvk.unabridged.feedback.Conversations
@@ -89,10 +90,7 @@ class UnabridgedApp : Application() {
      */
     val shelf: StateFlow<Shelf?> by lazy {
         combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
-            onPhone?.let {
-                val base = shelf(it, places, account(places), absList(places))
-                base.copy(inProgressEpisodes = eps.values.filter { ep -> ep.inProgress && !ep.finished })
-            }
+            onPhone?.let { shelf(it, places, account(places), absList(places)).withEpisodes(eps.values) }
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 

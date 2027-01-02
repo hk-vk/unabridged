@@ -125,6 +125,27 @@ class LibraryViewTest {
     }
 
     @Test
+    fun `a podcast counts as downloaded once one of its episodes is`() {
+        fun AbsBook.onShelf(download: AbsDownload? = null) =
+            Listing(id, title, author, "", 60 * MINUTE, 0, null, book = null, absBook = this, absDownload = download)
+
+        val kept = absBook("li-kept", "Kept Show", podcast = true)
+        val other = absBook("li-other", "Other Show", podcast = true)
+        val done = AbsDownload.Done(listOf(AbsDownloadedPart("/tmp/e.mp3", 60 * MINUTE, 3000L)))
+        val shelf = Shelf(listOf(kept.onShelf(), other.onShelf())).withEpisodes(
+            listOf(
+                kept.copy(episodeId = "e1", podcast = false).onShelf(done),
+                kept.copy(episodeId = "e2", podcast = false).onShelf(),
+                other.copy(episodeId = "e3", podcast = false).onShelf(),
+            ),
+        )
+
+        assertEquals(listOf(kept.id), LibraryView(filter = Filter.Downloaded).of(shelf.books).map { it.id })
+        assertEquals(listOf(kept.id), LibraryView(filter = Filter.OnThisPhone).of(shelf.books).map { it.id })
+        assertEquals(listOf(other.id), LibraryView(filter = Filter.NotDownloaded).of(shelf.books).map { it.id })
+    }
+
+    @Test
     fun `series sort groups books by series in numeric book order and puts standalones last`() {
         val exp10 = audibleBook("E10", "Tiamat's Wrath", listOf(Series("The Expanse", "8")))
         val exp1 = audibleBook("E1", "Leviathan Wakes", listOf(Series("The Expanse", "1")))
