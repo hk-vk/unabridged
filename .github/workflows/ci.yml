@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -28,8 +29,114 @@ env:
 # run here restored it, found nothing it could reuse and rebuilt everything.
 
 jobs:
+  # Decide which platforms a pull request affects. Pushes to main always run
+  # every job so caches stay warm and nothing slips through. Unknown paths fall
+  # back to running both desktop and Android.
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.filter.outputs.desktop }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          def write_out(desktop: bool, android: bool):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"desktop={'true' if desktop else 'false'}\n")
+                  f.write(f"android={'true' if android else 'false'}\n")
+              print(f"Scope: desktop={desktop}, android={android}")
+
+          if os.environ.get("EVENT_NAME") != "pull_request" or not os.environ.get("PR_NUMBER"):
+              write_out(True, True)
+              raise SystemExit(0)
+
+          try:
+              raw = subprocess.check_output(
+                  [
+                      "gh", "api", "--paginate", "--slurp",
+                      f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{os.environ['PR_NUMBER']}/files",
+                  ],
+                  text=True,
+              )
+              pages = json.loads(raw)
+              files = [entry["filename"] for page in pages for entry in page]
+          except Exception as exc:
+              print(f"Could not list PR files ({exc}); running all jobs.")
+              write_out(True, True)
+              raise SystemExit(0)
+
+          if not files:
+              write_out(True, True)
+              raise SystemExit(0)
+
+          def is_docs_only(path: str) -> bool:
+              if path == "README.md":
+                  return True
+              if path.startswith("docs/") and "/" not in path[5:] and path.endswith(".md"):
+                  return True
+              if path.startswith("docs/media/") and "/" not in path[11:] and (
+                  path.endswith(".jpg") or path.endswith(".webp")
+              ):
+                  return True
+              return False
+
+          DESKTOP_EXACT = {
+              "CHANGELOG.md",
+              "LICENSE",
+              "THIRD-PARTY.md",
+              "docs/media/icon-light.png",
+              ".github/workflows/release.yml",
+              "tools/build-release.sh",
+              "tools/fetch-sparkle.sh",
+              "tools/install-app.sh",
+              "tools/install-preview.sh",
+              "tools/install.ps1",
+              "tools/install.sh",
+              "tools/make-icon.sh",
+              "tools/release-notes.sh",
+              "tools/release-setup.sh",
+              "tools/sign-update.sh",
+              "tools/whisper-msvc-release.cmake",
+          }
+          DESKTOP_PREFIXES = ("crates/app/", "crates/ui/", "assets/", "tools/linux/")
+          ANDROID_EXACT = {
+              ".github/workflows/android-release.yml",
+              "tools/android-release-notes.sh",
+          }
+          ANDROID_PREFIXES = ("android/",)
+
+          desktop = False
+          android = False
+          for path in files:
+              if is_docs_only(path):
+                  continue
+              if path in DESKTOP_EXACT or path.startswith(DESKTOP_PREFIXES):
+                  desktop = True
+              elif path in ANDROID_EXACT or path.startswith(ANDROID_PREFIXES):
+                  android = True
+              else:
+                  # Shared crates (including crates/audible-android, which is in
+                  # the root workspace and tested on desktop), Cargo.toml/lock,
+                  # .cargo/, ci.yml, or any unrecognized path affect both.
+                  desktop = True
+                  android = True
+
+          write_out(desktop, android)
+          PY
+
   check:
     name: Format, lint and test
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +166,8 @@ jobs:
 
   windows:
     name: Lint and test (Windows)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: windows-latest
     env:
       # Whisper's Vulkan shader build nests deep enough under the checkout's
@@ -124,6 +233,8 @@ jobs:
 
   linux:
     name: Lint and test (Linux)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -168,6 +279,8 @@ jobs:
 
   android:
     name: Build and test (Android)
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -233,3 +346,24 @@ jobs:
           -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
           -Pabi=armeabi-v7a
           :audible:buildReleaseBridge :audiobookshelf:buildReleaseAbsBridge :readalong:externalNativeBuildRelease :readalong:buildReleaseSpeechLibrary
+
+  # Single summary check so branch protection always gets a clear pass/fail
+  # even when desktop or Android jobs are skipped on a single-platform PR.
+  ci:
+    name: CI
+    needs: [changes, check, windows, linux, android]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          print("Job results:", results)
+          if bad:
+              sys.exit(1)
+          PY
