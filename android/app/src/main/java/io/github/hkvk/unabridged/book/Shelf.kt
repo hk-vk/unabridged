@@ -12,7 +12,13 @@ data class Shelf(
     val books: List<Listing>,
     /** Podcast episodes currently in progress, surfaced on Home without cluttering Library. */
     val inProgressEpisodes: List<Listing> = emptyList(),
+    val aside: SetAside = SetAside(),
 ) {
+    /** The library as it is shown, without the books the listener hid. */
+    val shown: List<Listing> = books.filterNot(aside::hides)
+
+    val hidden: List<Listing> = books.filter(aside::hides)
+
     private val inProgress: List<Listing> = run {
         val bookIds = books.mapTo(HashSet()) { it.id }
         val activeBooks = books.filter { it.inProgress && !it.hasEpisodes }
@@ -29,13 +35,17 @@ data class Shelf(
                 val parent = item.parentId
                 parent.isNullOrEmpty() || seenShows.add(parent)
             }
+            .filterNot { it.id in aside.removed || aside.hides(it) }
     }
 
     /** Whether there is a book or podcast episode to carry on with. */
     val started: Boolean = inProgress.isNotEmpty()
 
     /** The big cards: books/episodes in progress, or the newest ones when none is. */
-    val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else books.take(NEW_CARDS)
+    val cards: List<Listing> = if (started) inProgress.take(MOST_CARDS) else shown.take(NEW_CARDS)
+
+    /** Whether the book or episode [id] is one to carry on with. */
+    fun continues(id: String): Boolean = inProgress.any { it.id == id }
 
     /** Returns a shelf containing only books from [source], or this shelf if null (All books). */
     fun fromSource(source: BookSource?): Shelf =
@@ -43,11 +53,12 @@ data class Shelf(
         else Shelf(
             books.filter { it.source == source },
             inProgressEpisodes.filter { it.source == source },
+            aside,
         )
 
     /** What to go on to after the book [doneId]: books in progress, then ones not started. */
     fun upNext(doneId: String): List<Listing> =
-        (inProgress + books.filter { !it.inProgress && !it.finished && !it.hasEpisodes })
+        (inProgress + shown.filter { !it.inProgress && !it.finished && !it.hasEpisodes })
             .filter { it.id != doneId && !it.hasEpisodes }
             .take(NEXT_BOOKS)
 

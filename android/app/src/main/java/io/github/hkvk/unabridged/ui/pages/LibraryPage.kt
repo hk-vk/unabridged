@@ -59,10 +59,11 @@ fun LibraryPage(
     absOfflineHost: String? = null,
     showSourceBadges: Boolean = false,
 ) {
-    val sections = remember(shelf, view) { view.sections(shelf.books) }
+    val sections = remember(shelf, view) { view.sections(view.from(shelf)) }
     val totalCount = remember(sections) { sections.sumOf { it.books.size } }
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val hasBooks = shelf.books.isNotEmpty()
+    val hidden = Filter.Hidden in view.filters
     LazyVerticalGrid(
         GridCells.Adaptive(130.dp),
         Modifier.fillMaxSize(),
@@ -126,14 +127,53 @@ fun LibraryPage(
             }
             if (view.asList) {
                 items(section.books, key = { it.id }, span = { wide() }) { book ->
-                    BookRow(book, actions, Modifier.animateItem().acrossPadding(20), libraryNote(book, speed, section.isSeries), showSource = showSourceBadges)
+                    Row(Modifier.animateItem().acrossPadding(20), verticalAlignment = Alignment.CenterVertically) {
+                        BookRow(book, actions, Modifier.weight(1f), libraryNote(book, speed, section.isSeries), showSource = showSourceBadges)
+                        if (hidden) ShowAgain(book, actions, Modifier.padding(end = 20.dp))
+                    }
                 }
             } else {
                 items(section.books, key = { it.id }) { book ->
-                    BookTile(book, libraryNote(book, speed, section.isSeries), actions, Modifier.animateItem(), showSourceBadge = showSourceBadges)
+                    Column(Modifier.animateItem(), Arrangement.spacedBy(8.dp)) {
+                        BookTile(book, libraryNote(book, speed, section.isSeries), actions, showSourceBadge = showSourceBadges)
+                        if (hidden) ShowAgain(book, actions, Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
+        if (!hidden && shelf.hidden.isNotEmpty() && shelf.shown.isNotEmpty()) {
+            item(key = "hidden", span = wide) { HiddenBooks(shelf.hidden.size, Modifier.animateItem(), actions::showHidden) }
+        }
+    }
+}
+
+@Composable
+private fun ShowAgain(book: Listing, actions: BookActions, modifier: Modifier) {
+    val colors = LocalPageColors.current
+    Box(
+        modifier
+            .pressable("Show ${book.title} again") { actions.showAgain(book) }
+            .heightIn(min = 48.dp)
+            .background(colors.fill, CircleShape)
+            .padding(horizontal = 16.dp),
+        Alignment.Center,
+    ) {
+        Text("Show again", Type.caption.copy(fontWeight = FontWeight.Medium), color = colors.ink, maxLines = 1)
+    }
+}
+
+/** At the end of the library, the way to the books hidden from it. */
+@Composable
+private fun HiddenBooks(count: Int, modifier: Modifier, onSee: () -> Unit) = Box(modifier.fillMaxWidth(), Alignment.Center) {
+    val colors = LocalPageColors.current
+    val books = if (count == 1) "1 hidden book" else "$count hidden books"
+    Row(
+        Modifier.pressable("See $books", onClick = onSee).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+        Arrangement.spacedBy(8.dp),
+        Alignment.CenterVertically,
+    ) {
+        Text(books, Type.body, color = colors.soft)
+        Text("See", Type.button, color = colors.accent)
     }
 }
 

@@ -33,7 +33,8 @@ enum class Filter(val label: String) {
     OnThisPhone("On this phone"),
     NotDownloaded("Not downloaded"),
     YourFiles("Your files"),
-    Podcasts("Podcasts");
+    Podcasts("Podcasts"),
+    Hidden("Hidden");
 
     fun keeps(book: Listing): Boolean = when (this) {
         All -> true
@@ -46,6 +47,8 @@ enum class Filter(val label: String) {
         OnThisPhone -> book.onPhone
         YourFiles -> book.source == BookSource.Local
         Podcasts -> book.audible?.podcast == true || book.absBook?.podcast == true
+        // Picks which books there are to keep, in [LibraryView.from].
+        Hidden -> true
     }
 
     /** Whether [other] belongs to the same mutually exclusive filter group as this filter. */
@@ -55,7 +58,7 @@ enum class Filter(val label: String) {
             other == NotStarted || other == InProgress || other == Unfinished || other == Finished
         Downloaded, OnThisPhone, NotDownloaded, YourFiles ->
             other == Downloaded || other == OnThisPhone || other == NotDownloaded || other == YourFiles
-        Podcasts -> false
+        Podcasts, Hidden -> false
     }
 }
 
@@ -95,6 +98,9 @@ data class LibraryView(
     fun without(filter: Filter): LibraryView = copy(filters = filters - filter)
 
     fun clearFilters(): LibraryView = copy(filters = emptySet())
+
+    /** The books to choose from: the hidden ones while those are asked for, or the rest. */
+    fun from(shelf: Shelf): List<Listing> = if (Filter.Hidden in filters) shelf.hidden else shelf.shown
 
     fun keeps(book: Listing): Boolean = activeFilters.all { it.keeps(book) }
 

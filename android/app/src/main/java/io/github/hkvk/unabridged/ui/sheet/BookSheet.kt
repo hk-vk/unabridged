@@ -40,6 +40,10 @@ fun BookSheet(
     hiddenOnDiscord: Boolean?,
     /** Whether book trackers hear of it, or null when there is none to tell. */
     isLogged: Boolean?,
+    /** Whether it is one to carry on with, on Home. */
+    continues: Boolean,
+    /** Whether it is hidden from the library, or null for an episode, which goes with its podcast. */
+    isHidden: Boolean?,
     actions: BookActions,
 ) = SheetHost(
     state,
@@ -59,11 +63,14 @@ fun BookSheet(
                     state.hide()
                     actions.open(book)
                 }
-                return@Column
+            } else {
+                PlayRow(state, book, colors, actions)
             }
-            PlayRow(state, book, colors, actions)
         }
-        if (book.hasEpisodes) return@Column
+        if (book.hasEpisodes) {
+            HideRow(state, book, isHidden, colors, actions)
+            return@Column
+        }
         ActionRow(R.drawable.ic_bookmark, "Bookmarks", null, colors) { state.showAbout(book.id, Sheet.BookmarksOf) }
         val isFinished = remember { book.finished }
         FinishedRow(isFinished, colors) {
@@ -87,6 +94,13 @@ fun BookSheet(
                 actions.hideOnDiscord(book.id, !hiddenOnDiscord)
             }
         }
+        if (continues) {
+            ActionRow(R.drawable.ic_minus, "Remove from Continue listening", "Your place is kept", colors) {
+                state.hide()
+                actions.removeFromListening(book.id)
+            }
+        }
+        HideRow(state, book, isHidden, colors, actions)
         if (!onItsPage) DownloadRow(book, colors, actions)
         RemoveRow(book, colors, actions)
     }
@@ -119,6 +133,19 @@ private fun PlayRow(state: SheetState, book: Listing, colors: SheetColors, actio
             state.hide()
             if (plays) actions.showPlayer()
         }
+    }
+}
+
+@Composable
+private fun HideRow(state: SheetState, book: Listing, isHidden: Boolean?, colors: SheetColors, actions: BookActions) = when (isHidden) {
+    null -> Unit
+    true -> ActionRow(R.drawable.ic_plus, "Show in library", null, colors) {
+        state.hide()
+        actions.showAgain(book)
+    }
+    false -> ActionRow(R.drawable.ic_cancel, "Hide from library", "Find it later under Hidden", colors) {
+        state.hide()
+        actions.hide(book)
     }
 }
 

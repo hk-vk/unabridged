@@ -26,6 +26,7 @@ import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsException
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
 import io.github.hkvk.unabridged.ui.sheet.Sheet
@@ -39,6 +40,9 @@ private val audioTypes = arrayOf("audio/*", "video/mp4", "application/ogg", "app
 
 /** How far in, in percent, a place is worth asking about. Before it there is nothing to lose, and after it only the credits. */
 private val PARTWAY = 1..95
+
+/** Something just done, as [text] tells it, and how to take it back. */
+class Undoable(val text: String, val undo: () -> Unit)
 
 /** What a listener can do with books from any page. */
 @Stable
@@ -54,6 +58,10 @@ class BookActions(
     var opening by mutableStateOf<String?>(null)
         private set
     private var playRequestId = 0
+
+    /** What was last taken off a list or put back, until that can no longer be undone. */
+    var undoable by mutableStateOf<Undoable?>(null)
+        private set
 
     /** Opens the book's own page, or the parent podcast page for an episode. */
     fun open(listing: Listing) {
@@ -79,6 +87,45 @@ class BookActions(
         val choices = app.discord.sharing.value?.choices ?: return
         val others = choices.hiddenBooks - bookId
         app.discord.choose(choices.copy(hiddenBooks = if (hidden) others + bookId else others))
+    }
+
+    /** Takes a book off Continue listening. Playing it puts it back. */
+    fun removeFromListening(id: String) {
+        app.setAside.remove(id)
+        undoable = Undoable("Removed. Play it to bring it back.") { app.setAside.bringBack(id) }
+    }
+
+    /** Hides a book from the library. Search still finds it. */
+    fun hide(listing: Listing) {
+        app.setAside.hide(listing.id)
+        undoable = Undoable("${listing.title} is hidden") { bringOutOfHiding(listing.id) }
+    }
+
+    fun showAgain(listing: Listing) {
+        bringOutOfHiding(listing.id)
+        undoable = Undoable("${listing.title} is back in your library") { app.setAside.hide(listing.id) }
+    }
+
+    /** With no other hidden book to show, the library goes back to the rest. */
+    private fun bringOutOfHiding(id: String) {
+        val hidden = app.shelf.value?.fromSource(app.settings.sourceFilter.value)?.hidden.orEmpty()
+        if (hidden.all { it.id == id } && Filter.Hidden in app.settings.libraryView.value.filters) removeFilter(Filter.Hidden)
+        app.setAside.showAgain(id)
+    }
+
+    /** Opens the library at the hidden books. */
+    fun showHidden() {
+        app.settings.setLibraryView(app.settings.libraryView.value.copy(filters = setOf(Filter.Hidden)))
+        stage.dock.choose(Tab.Library)
+    }
+
+    fun undo() {
+        undoable?.undo?.invoke()
+        undoable = null
+    }
+
+    fun undoSeen() {
+        undoable = null
     }
 
     /** Brings up what else can be done with a book. */

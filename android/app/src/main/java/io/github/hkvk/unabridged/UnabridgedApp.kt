@@ -27,6 +27,8 @@ import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Places
+import io.github.hkvk.unabridged.book.SetAside
+import io.github.hkvk.unabridged.book.SetAsideBooks
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
 import io.github.hkvk.unabridged.book.withEpisodes
@@ -49,9 +51,11 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -83,6 +87,7 @@ class UnabridgedApp : Application() {
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
+    val setAside by lazy { SetAsideBooks(JsonFile(File(filesDir, "set-aside.json"), SetAside.serializer()), scope, disk) }
     val conversations by lazy { Conversations(JsonFile(File(filesDir, "feedback.json"), Conversations.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
@@ -95,7 +100,7 @@ class UnabridgedApp : Application() {
     val shelf: StateFlow<Shelf?> by lazy {
         combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
             onPhone?.let { shelf(it, places, account(places), absList(places)).withEpisodes(eps.values) }
-        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
+        }.combine(setAside.all) { shelf, aside -> shelf?.copy(aside = aside) }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 
     /** Known podcast episodes across Audible and Audiobookshelf, keyed by `Listing.id`. */
@@ -172,6 +177,9 @@ class UnabridgedApp : Application() {
             }
         }
         absBooks.mergeBookmarksInto(bookmarks)
+        scope.launch {
+            playback.now.map { now -> now?.takeIf { it.playing }?.book?.id }.distinctUntilChanged().filterNotNull().collect(setAside::bringBack)
+        }
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
         scope.launch {
@@ -229,6 +237,7 @@ class UnabridgedApp : Application() {
         library.remove(id)
         places.forget(id)
         bookmarks.forget(id)
+        setAside.forget(id)
         covers.delete(id)
         readAlong.forget(id)
     }

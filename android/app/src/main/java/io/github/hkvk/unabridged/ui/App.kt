@@ -204,7 +204,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
     SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet, actions)
     val noticeOffsetY = if (playerCoversScreen) -(bottom + 24f) else dock.player(0f).top - height - 10f
-    Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = noticeOffsetY.dp))
+    Notices(app, now, actions, Modifier.align(Alignment.BottomCenter).offset(y = noticeOffsetY.dp))
     val context = LocalContext.current
     LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()
