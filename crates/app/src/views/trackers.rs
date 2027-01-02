@@ -134,7 +134,7 @@ fn how_to_connect(tracker: Tracker) -> &'static str {
             "You sign in on Hardcover’s own page. It lets Unabridged see and change your library there, but not your password."
         }
         Tracker::Literal => {
-            "Literal has no sign-in page for apps, so you sign in here with your email and password. If you usually sign in another way, set a password on literal.club first."
+            "Literal has no sign-in page for apps, so you sign in here with your email and password. New there, or usually sign in another way? Create an account or set a password on literal.club, then come back here."
         }
         Tracker::NeoDb => {
             "You sign in on your server’s own page. New books are shown to whoever you chose in your NeoDB settings."
@@ -1205,6 +1205,15 @@ impl Shell {
         let working = matches!(stage, Stage::Working);
         column
             .child(text(how_to_connect(tracker)))
+            .when(tracker == Tracker::Literal, |column| {
+                column.child(
+                    div().flex().child(
+                        Button::new("log-open-literal")
+                            .label("Open literal.club")
+                            .on_click(|_, _, cx| cx.open_url("https://literal.club")),
+                    ),
+                )
+            })
             .when_some(first, |column, first| {
                 column
                     .child(label(first))

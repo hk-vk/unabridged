@@ -63,6 +63,7 @@ import io.github.hkvk.unabridged.readinglog.shelfBooks
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.kit.Icon
+import io.github.hkvk.unabridged.ui.kit.QuietButton
 import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
@@ -382,6 +383,7 @@ fun ConnectTrackerPage(
     inside: PaddingValues,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     val soft = LocalPageColors.current.soft
     val inBrowser = tracker == Tracker.HARDCOVER || tracker == Tracker.NEO_DB
@@ -415,6 +417,9 @@ fun ConnectTrackerPage(
         SettingsTitle("Connect ${tracker.title}", onBack)
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp)) {
             Text(howToConnect(tracker), Type.body, color = soft)
+            if (tracker == Tracker.LITERAL) QuietButton("Open literal.club") {
+                if (!openInBrowser(context, "https://literal.club")) problem = connectProblem(tracker, Problem.NoBrowser)
+            }
             if (tracker != Tracker.HARDCOVER) {
                 val isServer = tracker != Tracker.LITERAL
                 Text(if (isServer) "Server address" else "Email", Type.body)
@@ -463,7 +468,7 @@ fun ConnectTrackerPage(
 
 private fun howToConnect(tracker: Tracker) = when (tracker) {
     Tracker.HARDCOVER -> "You sign in on Hardcover’s own page. It lets Unabridged see and change your library there, but not your password."
-    Tracker.LITERAL -> "Literal has no sign-in page for apps, so you sign in here with your email and password. If you usually sign in another way, set a password on literal.club first."
+    Tracker.LITERAL -> "Literal has no sign-in page for apps, so you sign in here with your email and password. New there, or usually sign in another way? Create an account or set a password on literal.club, then come back here."
     Tracker.NEO_DB -> "You sign in on your server’s own page. New books are shown to whoever you chose in your NeoDB settings."
     Tracker.BOOK_ORBIT -> "In BookOrbit, open Settings, then API keys, and make a key with read and write access. Books in your BookOrbit library then follow what you hear in Unabridged."
 }

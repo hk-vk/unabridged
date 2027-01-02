@@ -18,11 +18,19 @@ pub(crate) fn same_book(
         return false;
     }
     let their_rest = their_subtitle.unwrap_or_default();
+    let (plain, note) = without_brackets(title);
+    let (main, rest) = plain.split_once(':').unwrap_or((plain, ""));
+    let only_title = their_rest.trim().is_empty();
     let same_title = ours == theirs
         || ours == words(&format!("{their_title} {their_rest}"))
-        // One of the two leaves the subtitle out. Another subtitle is another book.
-        || (their_rest.trim().is_empty() && words(main_title(title)) == theirs)
-        || ours == words(main_title(their_title));
+        || ours == words(main_title(their_title))
+        // "Paris (Extended Edition)", but not "Thrawn Ascendancy (Book II: Greater Good)".
+        || ((is_note(note) || (only_title && !note.contains(':'))) && words(plain) == theirs)
+        // "Where the Crawdads Sing: Reese's Book Club".
+        || (is_note(rest) && words(main) == theirs)
+        // "The Lord of the Rings: The Fellowship of the Ring" is the second of these, not
+        // the first. That may be all of them.
+        || (!is_note(rest) && words(rest) == theirs);
     let their_part = part(their_title).or_else(|| their_subtitle.and_then(part));
     same_title
         && part(title).map(|part| part.number) == their_part.map(|part| part.number)
@@ -147,6 +155,28 @@ pub(crate) fn plain_isbn(isbn: &str) -> Option<String> {
         10 if digits(&plain[..9]) => Some(plain),
         _ => None,
     }
+}
+
+/// The title before what is in brackets, and what that is.
+fn without_brackets(title: &str) -> (&str, &str) {
+    match title.find(['(', '[']) {
+        Some(at) if at > 0 => (&title[..at], &title[at..]),
+        _ => (title, ""),
+    }
+}
+
+/// Whether `text` says what kind of book or edition this is, rather than which one.
+fn is_note(text: &str) -> bool {
+    const KINDS: [&str; 6] = [
+        "adaptation",
+        "club",
+        "edition",
+        "memoir",
+        "novel",
+        "unabridged",
+    ];
+    let last = words(text).pop();
+    last.is_some_and(|last| KINDS.contains(&last.as_str()))
 }
 
 /// The title before a subtitle or a note such as "(Unabridged)".
@@ -275,7 +305,44 @@ mod tests {
         assert!(!same(ours, ("Star Wars", Some("Dark Force Rising")), &by));
         assert!(!same(ours, ("Star Wars: Dark Force Rising", None), &by));
         assert!(same(ours, ("Star Wars", Some("Heir to the Empire")), &by));
-        assert!(same(ours, ("Star Wars", Some("")), &by));
+        assert!(!same(ours, ("Star Wars", Some("")), &by));
+        assert!(same(ours, ("Heir to the Empire", Some("Star Wars")), &by));
+
+        let ours = (
+            "The Lord of the Rings: The Fellowship of the Ring",
+            "J.R.R. Tolkien",
+        );
+        let by = ["J.R.R. Tolkien"];
+        assert!(!same(ours, ("The Lord of the Rings", None), &by));
+        assert!(same(ours, ("The Fellowship of the Ring", None), &by));
+
+        let ours = (
+            "Star Wars: Thrawn Ascendancy (Book II: Greater Good)",
+            "Timothy Zahn",
+        );
+        let theirs = ("Star Wars: Thrawn Ascendancy", None);
+        assert!(!same(ours, theirs, &["Timothy Zahn"]));
+    }
+
+    #[test]
+    fn a_note_on_the_edition_makes_no_other_book() {
+        let by = ["Delia Owens"];
+        let ours = |title| (title, "Delia Owens");
+        let theirs = ("Where the Crawdads Sing", None);
+        for title in [
+            "Where the Crawdads Sing: Reese's Book Club",
+            "Where the Crawdads Sing: A Novel",
+            "Where the Crawdads Sing (Full-Cast Edition)",
+            "Where the Crawdads Sing [Dramatized Adaptation]",
+        ] {
+            assert!(same(ours(title), theirs, &by), "{title}");
+        }
+        let extended = ("Paris (Extended Edition)", "Paris Hilton");
+        assert!(same(
+            extended,
+            ("Paris", Some("The Memoir")),
+            &["Paris Hilton"]
+        ));
     }
 
     #[test]
