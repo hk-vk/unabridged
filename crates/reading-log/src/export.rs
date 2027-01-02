@@ -71,8 +71,9 @@ pub fn goodreads_csv(books: &[ShelfBook], today: &str) -> String {
         };
         // It lists one author in this column.
         let author = book.author.split(',').next().unwrap_or_default().trim();
+        let title = plain_title(&book.title);
         let value = |column| match column {
-            "Title" => book.title.as_str(),
+            "Title" => title,
             "Author" if author.is_empty() => "Unknown",
             "Author" => author,
             "ISBN" => isbn10,
@@ -82,6 +83,9 @@ pub fn goodreads_csv(books: &[ShelfBook], today: &str) -> String {
             "Date Read" => read,
             // StoryGraph turns a file down when this is empty.
             "Date Added" => day.unwrap_or(&today),
+            // Goodreads only looks here, and takes a book without a shelf for a
+            // finished one. Its own file leaves this empty for those.
+            "Bookshelves" if !book.finished => shelf,
             "Exclusive Shelf" => shelf,
             "Read Count" => count,
             _ => "",
@@ -90,6 +94,18 @@ pub fn goodreads_csv(books: &[ShelfBook], today: &str) -> String {
         list.push_str("\r\n");
     }
     list
+}
+
+/// The title without "(Unabridged)", which isn't part of a book's name there.
+fn plain_title(title: &str) -> &str {
+    const NOTE: &str = "(unabridged)";
+    let title = title.trim();
+    match title.len().checked_sub(NOTE.len()) {
+        Some(at) if title.is_char_boundary(at) && title[at..].eq_ignore_ascii_case(NOTE) => {
+            title[..at].trim_end()
+        }
+        _ => title,
+    }
 }
 
 fn field(text: &str) -> String {
@@ -121,7 +137,7 @@ mod tests {
                 day: Some("2026-12-31".into()),
             },
             ShelfBook {
-                title: "Dune".into(),
+                title: "Dune (Unabridged)".into(),
                 author: String::new(),
                 isbn: None,
                 finished: false,
@@ -140,7 +156,8 @@ mod tests {
         // The author and the day it was added have to be there.
         assert_eq!(
             rows[2],
-            ",Dune,Unknown,,,,,0,,,Audiobook,,,,,2027/01/02,,,currently-reading,,,,0,"
+            ",Dune,Unknown,,,,,0,,,Audiobook,,,,,2027/01/02,currently-reading,,\
+             currently-reading,,,,0,"
         );
     }
 }
