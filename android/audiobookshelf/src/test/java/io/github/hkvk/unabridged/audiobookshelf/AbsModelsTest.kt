@@ -41,6 +41,13 @@ class AbsModelsTest {
     }
 
     @Test
+    fun finishedBookIsNotWhereItStopped() {
+        for (order in listOf(listOf(waiting(600, 2), waiting(200, 2)), listOf(waiting(200, 1), waiting(600, 2)), listOf(waiting(600, 2), waiting(200, 1)))) {
+            assertEquals(listOf(600L), order.fold(emptyList<QueuedLocalSession>()) { queue, entry -> queue.adding(entry) }.map { it.currentTimeMs })
+        }
+    }
+
+    @Test
     fun sentMarkCorrectsAWaitingOneAndAddsNone() {
         val queue = listOf(waiting(600, 2)).adding(waiting(200, 3), onlyWaiting = true)
         assertEquals(listOf(200L), queue.map { it.currentTimeMs })
