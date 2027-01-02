@@ -10,7 +10,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 - **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.
 - **Leave any book out.** Switch a book off in Your books, or choose Don’t log this book in its menu, and no tracker hears of it.
-- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites.
+- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites. Goodreads can miss a book or pick the wrong one, so look over your shelves afterwards.
 - **Choose what next and previous do. 🎧** Skip 30 seconds or change chapter from your headphones and keyboard. Pick one in Settings > Playback.
 
 ## 0.6.2

@@ -6,7 +6,7 @@ What changed in each version of the Android app, in the form of the desktop app'
 
 - **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.
 - **Leave any book out.** Switch a book off in Your books, or choose Don’t log this book in its menu, and no tracker hears of it.
-- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites.
+- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites. Goodreads can miss a book or pick the wrong one, so look over your shelves afterwards.
 - **Headphone buttons skip 30 seconds. 🎧** Next and previous used to jump a whole chapter. To keep that, choose Change chapter in Settings > Playback.
 - **Downloaded podcasts show as downloaded.** A podcast no longer stays under Not downloaded once you’ve downloaded an episode.
 
