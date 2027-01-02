@@ -35,7 +35,18 @@ class SavedTextTest {
         SavedText.of(folder.root, "English", 3_600_000).add(first)
         assertEquals(listOf(first), SavedText.of(folder.root, "English", 3_600_900).read())
         assertEquals("another recording", emptyList<Piece>(), SavedText.of(folder.root, "English", 3_700_000).read())
+        assertEquals("another engine's", listOf(first), SavedText.of(folder.root, listOf("Better", "English"), 3_600_000).read())
         assertEquals("another language", emptyList<Piece>(), SavedText.of(folder.root, "French", 3_600_000).read())
+    }
+
+    @Test
+    fun `what Whisper wrote keeps its lines when a pack goes on with it`() {
+        val whispers = "English-${SpeechModel.OtherLanguages.id}"
+        // From before a piece said whether its words have times.
+        SavedText.of(folder.root, whispers, 3_600_000).add(first)
+        val text = SavedText.of(folder.root, listOf("English-en-ru-uk", whispers), 3_600_000)
+        text.add(Piece(30_000, 60_000, listOf(HeardWord("Nobody waved back.", 30_100, 30_900)), timesWords = true))
+        assertEquals(listOf(false, true), TimedText.ofBroken(text.readBroken()).lines.map { it.timesWords })
     }
 
     @Test

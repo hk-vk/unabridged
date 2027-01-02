@@ -17,7 +17,7 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
                 for (k in i until j) totalWords += lines[k].words.size
                 val merged = ArrayList<TimedWord>(totalWords)
                 for (k in i until j) merged.addAll(lines[k].words)
-                sentences += TimedLine(merged, first.opens)
+                sentences += TimedLine(merged, first.opens, lines.subList(i, j).all { it.timesWords })
             }
             i = j
         }
@@ -88,8 +88,11 @@ class TimedText internal constructor(val lines: List<TimedLine>, private val hea
     }
 }
 
-/** [opens] when a sentence starts with it. A long sentence takes several lines. */
-data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true) {
+/**
+ * [opens] when a sentence starts with it. A long sentence takes several lines. [timesWords] when each word has its own
+ * moment, and not only the line.
+ */
+data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true, val timesWords: Boolean = true) {
     val startMs: Long get() = words.first().startMs
 
     val text: String by lazy(LazyThreadSafetyMode.PUBLICATION) { words.joinToString(" ") { it.text } }
@@ -97,7 +100,7 @@ data class TimedLine(val words: List<TimedWord>, val opens: Boolean = true) {
     /** Whether a sentence stops with it, and not only the audio it was written from. */
     internal val closes: Boolean get() = ending(words.last().text) in SENTENCE_ENDS
 
-    operator fun plus(next: TimedLine) = TimedLine(words + next.words, opens)
+    operator fun plus(next: TimedLine) = TimedLine(words + next.words, opens, timesWords && next.timesWords)
 
     /** The word being spoken at [positionMs], or -1 before the line starts. */
     fun wordAt(positionMs: Long): Int = lastStarted(words.size, positionMs) { words[it].startMs }

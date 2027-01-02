@@ -1,12 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/audible-android", "crates/audiobookshelf", "crates/discord", "crates/model", "crates/reading-log", "crates/ui"]
+members = ["crates/app", "crates/audible-android", "crates/audiobookshelf", "crates/discord", "crates/model", "crates/reading-log", "crates/speech", "crates/ui"]
 # The Audible backend is developed as a standalone crate for now; it joins the
-# workspace once the app starts depending on it.
-exclude = ["crates/audible"]
+# workspace once the app starts depending on it. TinyASR is a copy of someone
+# else's code.
+exclude = ["crates/audible", "crates/tinyasr"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 rust-version = "1.101"
 license = "GPL-3.0-only"
@@ -19,6 +20,7 @@ gpui-kit = "1.1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 model = { path = "crates/model" }
 reading-log = { path = "crates/reading-log" }
+speech = { path = "crates/speech" }
 ui = { path = "crates/ui" }
 
 [workspace.lints.rust]

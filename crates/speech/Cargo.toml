@@ -1,0 +1,21 @@
+[package]
+name = "speech"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Reads narration in many languages with small downloadable packs, on desktop and Android."
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+flate2 = "1"
+tinyasr = { path = "../tinyasr" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[lints]
+workspace = true

@@ -165,7 +165,7 @@ impl Shell {
         let after = self.grid_columns(window);
         // Pages with more than one grid have no single row to hold on to.
         if before.0 != after.0 && !matches!(self.page, Page::Library | Page::OnThisMac) {
-            let scrolled = -f32::from(self.content_scroll().offset().y);
+            let scrolled = -ui::scale::design(self.content_scroll().offset().y);
             self.content_scroll()
                 .set_offset(point(px(0.), px(-keep_place(scrolled, before, after))));
         }
@@ -923,7 +923,9 @@ fn view_panel(
 fn content_width(window: &Window) -> f32 {
     // Linux windows draw their own shadow inside the window's bounds.
     let shadow = window.client_inset().map_or(0., f32::from) * 2.;
-    f32::from(window.viewport_size().width) - shadow - ui::metrics::size::SIDEBAR - PAGE_PADDING
+    ui::scale::design(window.viewport_size().width - gpui_kit::px(shadow))
+        - ui::metrics::size::SIDEBAR
+        - PAGE_PADDING
 }
 
 #[cfg(test)]

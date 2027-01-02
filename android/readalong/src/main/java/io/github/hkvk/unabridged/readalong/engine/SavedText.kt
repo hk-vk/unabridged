@@ -13,6 +13,9 @@ import kotlinx.serialization.json.Json
  * only ever cost the piece being written.
  */
 internal class SavedText(private val file: File) {
+    /** Whisper started this file, so text that doesn't say has no moment for each word. */
+    private val linesOnly = "-${SpeechModel.OtherLanguages.id}-" in file.name
+
     fun read(): List<Piece> {
         if (!file.exists()) return emptyList()
         return file.useLines { lines ->
@@ -32,7 +35,8 @@ internal class SavedText(private val file: File) {
         return file.useLines { lines ->
             lines.mapNotNull { line ->
                 try {
-                    val piece = json.decodeFromString<Piece>(line)
+                    val saved = json.decodeFromString<Piece>(line)
+                    val piece = if (saved.timesWords == null && linesOnly) saved.copy(timesWords = false) else saved
                     TimedPiece(piece.fromMs, piece.toMs, piece.lines)
                 } catch (_: SerializationException) {
                     null // It was cut off.
@@ -58,12 +62,18 @@ internal class SavedText(private val file: File) {
         private const val SAME_LENGTH_MS = 2_000L
 
         /** The text in [folder] of the recording that [kind] was made from, or where to keep it. */
-        fun of(folder: File, kind: String, lengthMs: Long): SavedText {
-            val before = folder.listFiles().orEmpty().find { file ->
-                val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
-                length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+        fun of(folder: File, kind: String, lengthMs: Long): SavedText = of(folder, listOf(kind), lengthMs)
+
+        /** The same for the first of [kinds] there is text of. New text is of the first kind. */
+        fun of(folder: File, kinds: List<String>, lengthMs: Long): SavedText {
+            val files = folder.listFiles().orEmpty()
+            val before = kinds.firstNotNullOfOrNull { kind ->
+                files.find { file ->
+                    val length = file.name.removeSurrounding("$kind-", ".jsonl").toLongOrNull()
+                    length != null && abs(length - lengthMs) <= SAME_LENGTH_MS
+                }
             }
-            return SavedText(before ?: File(folder, "$kind-$lengthMs.jsonl"))
+            return SavedText(before ?: File(folder, "${kinds.first()}-$lengthMs.jsonl"))
         }
     }
 

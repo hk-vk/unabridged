@@ -655,6 +655,43 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     press_key(cx, "enter");
     assert!(!shell.read_with(cx, |s, _| s.font_picker_open));
 
+    // Read along with nothing to read the book with: every option can be drawn.
+    for locale in ["en-US", "ml-IN", "ca-ES"] {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let read = shell.read_along.as_mut().unwrap();
+                read.locale = locale;
+                read.job.lock().unwrap().phase = transcript::Phase::NeedsModel;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    // A pack on its way when another engine is picked: it's waited for, but the
+    // later choice stays.
+    let before = transcript::preference();
+    shell.update(cx, |shell, cx| {
+        let on_its_way = |phase| crate::SpeechDownload {
+            source: transcript::Source::Pack(speech::packs_for("en").next().unwrap()),
+            wanted: true,
+            locale: "en-US",
+            job: transcript::empty(phase),
+        };
+        shell.speech_download = Some(on_its_way(transcript::Phase::Downloading(0.5)));
+        assert!(!shell.speech_downloaded(cx));
+        shell.outdate_speech_download();
+        let job = shell.speech_download.as_ref().unwrap().job.clone();
+        job.lock().unwrap().phase = transcript::Phase::Checking;
+        assert!(shell.speech_downloaded(cx), "the open chapter needs it");
+        assert!(shell.speech_download.is_none());
+        // One that failed is forgotten, and changes nothing either.
+        shell.speech_download = Some(on_its_way(transcript::Phase::Failed("Offline".into())));
+        assert!(!shell.speech_downloaded(cx));
+        assert!(shell.speech_download.is_none());
+    });
+    assert_eq!(transcript::preference(), before);
+
     // 3. Settings page: jump to Read along, cycle every Settings tab, search, and open Discord Customize modal.
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| shell.open_read_along_font_settings(cx));
@@ -672,7 +709,25 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
     }
 
-    for q in ["font", "discord", "whisper", "zzzz-no-match", ""] {
+    // The language packs start closed, list every one once asked for, and are found by a language's name.
+    assert!(shell.read_with(cx, |s, _| !s.packs_open && !s.all_packs_shown));
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.packs_open = true;
+            shell.all_packs_shown = true;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    for q in [
+        "malayalam",
+        "language packs",
+        "font",
+        "discord",
+        "whisper",
+        "zzzz-no-match",
+        "",
+    ] {
         cx.update(|window, cx| {
             let input = shell.read(cx).settings_search.clone();
             input.update(cx, |field, cx| field.set_value(q, window, cx));
@@ -1446,4 +1501,79 @@ fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContex
         shell.load_explore(cx);
         assert_eq!(shown(shell), "LATEST");
     });
+}
+
+#[gpui::test]
+fn a_pdf_page_fits_its_area_and_finds_the_character_clicked_at_any_zoom(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_resize(size(gpui_kit::px(1000.), gpui_kit::px(800.)));
+    for zoom in [1., 1.5, 0.7] {
+        ui::scale::set_scale(zoom);
+        shell.update(cx, |shell, cx| {
+            // Ten rows of ten characters, filling a square page.
+            let text = (0..100)
+                .map(|at| {
+                    let (row, column) = ((at / 10) as f32, (at % 10) as f32);
+                    pdf::Glyph('a', [column / 10., row / 10., 0.1, 0.1])
+                })
+                .collect();
+            shell.book_pdf = Some(BookPdf {
+                asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+                title: "Dune".into(),
+                file: None,
+                pages: vec![pdf::Page {
+                    path: "/nonexistent.png".into(),
+                    width: 1000,
+                    height: 1000,
+                }],
+                list: gpui_kit::ListState::new(1, gpui_kit::ListAlignment::Top, px(600.)),
+                page: Default::default(),
+                error: None,
+                zoom: 1.,
+                sharp: None,
+                sharp_requested: false,
+                area_width: Default::default(),
+                text: std::rc::Rc::new(vec![text]),
+                selection: None,
+                selecting: None,
+            });
+            shell.page = Page::BookPdf;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let (item, area, page) = shell.read_with(cx, |shell, _| {
+            let view = shell.book_pdf.as_ref().unwrap();
+            (
+                view.list.bounds_for_item(0).unwrap(),
+                view.list.viewport_bounds().size.width,
+                px(crate::shell::pdf_page_width(view)),
+            )
+        });
+        assert!(page <= area, "at {zoom} the page is {page:?} in {area:?}");
+        let corner = point(item.origin.x + (item.size.width - page) / 2., item.origin.y);
+        shell.update(cx, |shell, cx| {
+            shell.pdf_press(corner + point(page * 0.25, page * 0.25), 1, cx)
+        });
+        let clicked = shell.read_with(cx, |shell, _| shell.book_pdf.as_ref().unwrap().selection);
+        assert_eq!(clicked.unwrap().0.index, 22, "at {zoom}");
+    }
+}
+
+#[gpui::test]
+fn the_interface_zooms_from_the_keyboard_while_search_has_focus(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.update(|_, cx| cx.set_global(MainShell(shell.downgrade())));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let search = shell.read(cx).library_search.clone();
+        window.focus(&gpui_kit::Focusable::focus_handle(&search, cx), cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.dispatch_action(ReadAlongLarger);
+    assert_eq!(ui::scale::scale(), 1.1);
+    cx.dispatch_action(ResetZoom);
+    assert_eq!(ui::scale::scale(), 1.);
 }

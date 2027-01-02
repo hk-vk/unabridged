@@ -1,6 +1,11 @@
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# 32-bit phones: TinyASR's kernels are written with NEON, which Rust leaves off
+# for this target. The C++ speech engine needs it already.
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "target-feature=+neon"]
+
 [env]
 # whisper.cpp is built by CMake (whisper-rs-sys passes CMAKE_* through). Built
 # for the SDK's own macOS it links Metal classes from macOS 15+ strongly, and

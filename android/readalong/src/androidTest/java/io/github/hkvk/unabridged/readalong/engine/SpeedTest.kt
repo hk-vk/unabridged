@@ -50,7 +50,7 @@ class SpeedTest {
         reportPhone("before")
 
         val opening = SystemClock.elapsedRealtime()
-        Transcriber.open(model, threads, kernels).use { transcriber ->
+        (if (model.extension == "tzf") PackTranscriber.open(model, threads) else ModelTranscriber.open(model, threads, kernels)).use { transcriber ->
             report("opened in ${SystemClock.elapsedRealtime() - opening} ms")
             AudioReader(DefaultExtractorsFactory(), DefaultDataSource.Factory(context), Uri.fromFile(clip)).use { audio ->
                 val measured = mutableListOf<Measured>()

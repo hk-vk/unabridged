@@ -342,6 +342,11 @@ impl Shell {
             read_along: None,
             speech_model_busy: false,
             speech_model_progress: None,
+            speech_download: None,
+            pack_removing: None,
+            pack_download: None,
+            packs_open: false,
+            all_packs_shown: false,
             read_along_follow: Default::default(),
             mini_follow: Default::default(),
             mini_lyrics: false,
@@ -780,7 +785,7 @@ impl Shell {
         };
         // The page counts as current once its top half has scrolled by.
         let mut current = top.item_ix;
-        if f32::from(top.offset_in_item) > page_height(current) / 2. {
+        if ui::scale::design(top.offset_in_item) > page_height(current) / 2. {
             current += 1;
         }
         let current = current.min(view.pages.len().saturating_sub(1));
@@ -806,7 +811,7 @@ impl Shell {
         let Some(view) = self.book_pdf.as_ref().filter(|view| !view.pages.is_empty()) else {
             return false;
         };
-        let screen = f32::from(view.list.viewport_bounds().size.height).max(200.);
+        let screen = ui::scale::design(view.list.viewport_bounds().size.height).max(200.);
         match key {
             "up" => view.list.scroll_by(px(-60.)),
             "down" => view.list.scroll_by(px(60.)),
@@ -828,7 +833,7 @@ impl Shell {
     /// of the page from its top left (held to the page's edges).
     fn pdf_point(&self, position: gpui_kit::Point<gpui_kit::Pixels>) -> Option<pdf::TextPoint> {
         let view = self.book_pdf.as_ref()?;
-        let width = pdf_page_width(view);
+        let width = f32::from(px(pdf_page_width(view)));
         let viewport = view.list.viewport_bounds();
         let mut best: Option<(f32, usize, f32, f32)> = None;
         for index in view.list.logical_scroll_top().item_ix..view.pages.len() {

@@ -110,20 +110,25 @@ fun EmptyShelf(why: Emptiness, actions: BookActions) = when (why) {
     }
 }
 
-/** The library has books, but none that [filter] keeps. */
+/** The library has books, but none that [filters] keep. */
 @Composable
-fun NothingKept(filter: Filter, actions: BookActions) {
-    val (title, text) = when (filter) {
+fun NothingKept(filters: List<Filter>, actions: BookActions) {
+    if (filters.isEmpty()) return
+    val single = filters.singleOrNull()
+    val (title, text) = when (single) {
+        null -> "No matching books" to "None of your books match ${filters.joinToString(" · ") { it.label }}."
         Filter.All -> return
         Filter.InProgress -> "Nothing in progress" to "Books you start listening to show here."
         Filter.Finished -> "No finished books" to "Books you finish show here."
         Filter.NotStarted -> "Nothing left to start" to "You’ve started every book."
+        Filter.Downloaded -> "No downloaded books yet" to "Download a book from your library to listen without a connection."
+        Filter.NotDownloaded -> "Everything is downloaded" to "All books from your account are already on this phone."
         Filter.OnThisPhone -> "Nothing on this phone yet" to "Download a book from your library to listen without a connection."
         Filter.Podcasts -> "No podcasts" to "Podcasts in your library show here."
         Filter.YourFiles -> "No files of your own yet" to "You can add M4B, M4A and MP3 books that are on this phone."
     }
     Explained(title, text) {
-        if (filter == Filter.YourFiles) SolidButton("Add books", onClick = actions::addBooks) else SolidButton("Show all books", onClick = actions::showAllBooks)
+        if (single == Filter.YourFiles) SolidButton("Add books", onClick = actions::addBooks) else SolidButton("Show all books", onClick = actions::showAllBooks)
     }
 }
 

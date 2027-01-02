@@ -6,6 +6,14 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+## 0.6.2
+
+- **Happy New Year! 🎉📚✨** Thank you for listening with Unabridged. Here’s what’s new.
+- **Read along in 73 languages. 🌍** Arabic, Greek, Malayalam, Vietnamese, Persian, Hindi and Bengali are some of the new ones. Each word lights up as it’s spoken, and most languages need a small download of 30 to 40 MB.
+- **Add languages in Settings.** Open Settings > Read along > Languages to add or remove one.
+- **Zoom the whole app. 🔍** Press Ctrl and + or − (⌘ on a Mac), or use the buttons in Settings > Appearance > Interface size. Your size is remembered.
+- **Returned books leave your library.** Books you’ve returned to Audible no longer show up and fail to play.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.

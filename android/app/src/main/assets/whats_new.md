@@ -2,6 +2,15 @@
 
 What changed in each version of the Android app, in the form of the desktop app's CHANGELOG.md. The app shows the newest version's section.
 
+## 0.2.2
+
+- **Happy New Year! 🎉📚✨** Thank you for listening with Unabridged. Here’s what’s new.
+- **Read along in 73 languages. 🌍** Arabic, Greek, Malayalam, Vietnamese, Persian, Hindi and Bengali are some of the new ones. Each word lights up as it’s spoken, and most languages need a small download of 30 to 40 MB.
+- **Add languages in Settings.** Open Settings > Read along > Languages to add or remove one.
+- **Sort your library by series. 📖** Books are grouped by series, in reading order.
+- **Better filters.** See what is or isn’t downloaded, and combine filters, such as In progress and Downloaded. Downloaded books now have a tick.
+- **Downloads need less space.** Audible books now need about half the free space they did before.
+
 ## 0.2.1
 
 - **Podcast episodes from Audible and Audiobookshelf.** Opening a podcast now lists its episodes, newest or oldest first. Stream or download individual episodes, and each one keeps its own place and finished mark.

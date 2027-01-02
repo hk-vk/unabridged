@@ -33,6 +33,9 @@ internal class Shelf(val account: BridgeAccount, private val folder: File, strea
         savedContents(asin).read() ?: keep(asin, bridged { account.contents(asin) })
     }
 
+    /** Whether the finished book file exists on this phone. */
+    suspend fun hasFile(asin: String): Boolean = withContext(Dispatchers.IO) { file(asin).exists() }
+
     /** The length the downloaded file itself gives, or null without one. */
     suspend fun lengthOnPhone(asin: String): Long? = withContext(Dispatchers.IO) {
         val file = file(asin).takeIf(File::exists) ?: return@withContext null
