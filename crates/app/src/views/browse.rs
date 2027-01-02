@@ -179,6 +179,7 @@ impl Shell {
             .items
             .iter()
             .filter(|item| self.prefs.source_filter.keeps(item))
+            .filter(|item| !self.prefs.set_aside.hides(&library.account_key, item))
         {
             if authors {
                 for author in &item.authors {
@@ -312,6 +313,11 @@ impl Shell {
                         .any(|series| series.title.as_ref() == Some(name))
                 }),
                 _ => true,
+            })
+            // Hidden books can still be found by name, and their files are still here.
+            .filter(|item| {
+                matches!(self.page, Page::Search | Page::OnThisMac)
+                    || !self.prefs.set_aside.hides(&library.account_key, item)
             })
             .collect();
         if self.page != Page::OnThisMac {
@@ -692,6 +698,10 @@ impl Shell {
                 ),
             )
             .child(status)
+            .children(
+                self.lists_hidden()
+                    .then(|| self.show_again_button(item, index, handles, cx)),
+            )
             .child({
                 let is_podcast_show = podcasts::has_episodes(item);
                 div()

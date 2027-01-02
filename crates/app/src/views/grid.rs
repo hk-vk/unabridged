@@ -21,6 +21,8 @@ const PAGE_PADDING: f32 = 72.;
 const ABOVE_NAME: f32 = 10.;
 /// Between a card's title and its detail line.
 const ABOVE_DETAIL: f32 = 2.;
+/// Between a card and the button to show it again.
+const ABOVE_SHOW_AGAIN: f32 = 8.;
 
 /// Covers in a row, and the side of each, filling a row `width` wide with covers
 /// at least `smallest` wide. Each side is whole pixels at the display's `scale`,
@@ -328,9 +330,15 @@ impl Shell {
         let handles = nav_handles((id, self.page as usize), items.len(), window, cx);
         let asins: std::rc::Rc<[audible::Asin]> =
             items.iter().map(|item| item.asin.clone()).collect();
+        let hidden = self.lists_hidden();
+        let mut height = card_height(side, window);
+        if hidden {
+            height += window.pixel_snap(px(ABOVE_SHOW_AGAIN))
+                + window.pixel_snap(px(ui::metrics::size::TOOLBAR_BUTTON));
+        }
         let rows = super::long_list::Rows {
             count: asins.len().div_ceil(columns),
-            height: card_height(side, window),
+            height,
             gap: window.pixel_snap(px(ROW_GAP)),
         };
         self.long_list(
@@ -351,7 +359,18 @@ impl Shell {
                             direction: NavDirection::Grid { columns },
                         };
                         let play = Some(PlayButton::Always(&library.account_key));
-                        Some(shell.book_card("grid", item, side, play, nav, cx))
+                        let card = shell.book_card("grid", item, side, play, nav, cx);
+                        if !hidden {
+                            return Some(card);
+                        }
+                        let button = shell.show_again_button(item, index, &handles, cx);
+                        Some(
+                            div()
+                                .w(px(side))
+                                .child(card)
+                                .child(div().mt(px(ABOVE_SHOW_AGAIN)).child(button.width(side)))
+                                .into_any_element(),
+                        )
                     }))
                     .into_any_element()
             },

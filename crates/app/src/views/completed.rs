@@ -35,7 +35,7 @@ impl Shell {
     /// Books to go on to: ones in progress (most recent first), then ones not
     /// started, never the one just finished.
     fn up_next<'a>(
-        &self,
+        &'a self,
         library: &'a backend::Library,
         done: &audible::Asin,
     ) -> Vec<&'a audible::models::LibraryItem> {
@@ -46,7 +46,7 @@ impl Shell {
             .into_iter()
             .filter(|item| &item.asin != done)
             .collect();
-        books.extend(library.items.iter().filter(|item| {
+        books.extend(self.prefs.set_aside.shown(library).filter(|item| {
             &item.asin != done
                 && !podcasts::has_episodes(item)
                 && book_progress(item).unwrap_or(0.) == 0.

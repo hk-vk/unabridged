@@ -117,6 +117,8 @@ pub(crate) enum Filter {
     Downloaded,
     NotDownloaded,
     Podcasts,
+    /// The books hidden from the library, in place of the rest.
+    Hidden,
 }
 
 impl Filter {
@@ -139,6 +141,7 @@ impl Filter {
             Filter::Downloaded => "Downloaded",
             Filter::NotDownloaded => "Not downloaded",
             Filter::Podcasts => "Podcasts",
+            Filter::Hidden => "Hidden",
         }
     }
 
@@ -161,6 +164,8 @@ impl Filter {
             Filter::Downloaded => downloaded,
             Filter::NotDownloaded => !downloaded,
             Filter::Podcasts => is_podcast(item),
+            // Picks which books there are to keep.
+            Filter::Hidden => true,
         }
     }
 }

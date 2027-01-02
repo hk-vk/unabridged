@@ -69,10 +69,17 @@ impl Shell {
         } else {
             Default::default()
         };
-        let mut books: Vec<_> = library
-            .items
-            .iter()
-            .filter(|item| self.prefs.source_filter.keeps(item))
+        let listed: Vec<_> = if self.lists_hidden() {
+            self.hidden_books(library).collect()
+        } else {
+            self.prefs
+                .set_aside
+                .shown(library)
+                .filter(|item| self.prefs.source_filter.keeps(item))
+                .collect()
+        };
+        let mut books: Vec<_> = listed
+            .into_iter()
             .filter(|item| {
                 let here = crate::local::is_local(&item.asin) || downloads.contains(&item.asin);
                 filters.keeps(item, here)
@@ -94,20 +101,31 @@ impl Shell {
                 .py(px(30.))
                 .text_center()
                 .child(super::copy(
-                    "No books match these filters".into(),
+                    if filters.is_empty() {
+                        "All your books are hidden".into()
+                    } else {
+                        "No books match these filters".into()
+                    },
                     cx.theme().colors.ink_secondary,
                 ))
                 .into_any_element()
         } else {
             self.books(library, &books, window, cx)
         };
+        let top = window.use_keyed_state("all-books-top", cx, |_, _| {
+            gpui_kit::ScrollAnchor::for_handle(self.content_scroll().clone())
+        });
+        let top = top.read(cx).clone();
         div()
+            .id("all-books-list")
+            .anchor_scroll(Some(top.clone()))
             .flex()
             .flex_col()
             .gap(px(16.))
             .child(header)
             .children(self.filter_pills(&menu, window, cx))
             .child(list)
+            .children(self.hidden_line(library, menu, top, cx))
             .into_any_element()
     }
 

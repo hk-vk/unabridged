@@ -16,15 +16,111 @@ impl Shell {
     /// Filters apart from the two groups, each shown only when it has something
     /// to find, or is on and needs a way off.
     fn other_filters(&self) -> Vec<Filter> {
-        let podcasts = matches!(&self.account, Account::Ready(library)
-        if library.items.iter().any(|item| {
-            self.prefs.source_filter.keeps(item) && is_podcast(item)
-        }));
-        [(Filter::Podcasts, podcasts)]
+        let Account::Ready(library) = &self.account else {
+            return Vec::new();
+        };
+        let podcasts = library
+            .items
+            .iter()
+            .any(|item| self.prefs.source_filter.keeps(item) && is_podcast(item));
+        let hidden = self.hidden_books(library).next().is_some();
+        [(Filter::Podcasts, podcasts), (Filter::Hidden, hidden)]
             .into_iter()
             .filter(|(filter, any)| *any || self.library_filters.has(*filter))
             .map(|(filter, _)| filter)
             .collect()
+    }
+
+    /// The line at the end of the library that leads to its hidden books, in place
+    /// of whatever was filtered. They show from `top`, with the focus on `menu`.
+    pub(super) fn hidden_line(
+        &self,
+        library: &backend::Library,
+        menu: FocusHandle,
+        top: gpui_kit::ScrollAnchor,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let count = self.hidden_books(library).count();
+        if count == 0 || self.library_filters.has(Filter::Hidden) {
+            return None;
+        }
+        let text = model::format::plural(count as u64, "hidden book");
+        Some(
+            div()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .id("see-hidden")
+                        .debug_selector(|| "see-hidden".into())
+                        .accessible_control(
+                            Role::Button,
+                            format!("See {text}"),
+                            window_focus_ring(cx),
+                            None,
+                            None,
+                        )
+                        .px(px(12.))
+                        .py(px(8.))
+                        .flex()
+                        .gap(px(8.))
+                        .rounded(px(8.))
+                        .type_style(ui::text::BODY)
+                        .text_color(cx.theme().colors.ink_secondary)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.86))
+                        .child(text)
+                        .child(
+                            div()
+                                .type_style(ui::text::BODY_MEDIUM)
+                                .text_color(cx.theme().accent.text)
+                                .child("See"),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.library_filters = Default::default();
+                            this.library_filters.toggle(Filter::Hidden);
+                            menu.focus(window, cx);
+                            top.scroll_to(window, cx);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Whether the page lists hidden books, each with a button to show it again.
+    pub(super) fn lists_hidden(&self) -> bool {
+        self.page == Page::Library && self.library_filters.has(Filter::Hidden)
+    }
+
+    /// Shows the hidden book at `index` of `handles` again. The keyboard goes on to
+    /// the book that takes its place.
+    pub(super) fn show_again_button(
+        &self,
+        item: &audible::models::LibraryItem,
+        index: usize,
+        handles: &std::rc::Rc<[FocusHandle]>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let asin = item.asin.clone();
+        let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
+        let last = handles.len().saturating_sub(1);
+        let next = if index < last {
+            index
+        } else {
+            index.saturating_sub(1)
+        };
+        let next = handles.get(next).cloned();
+        Button::new(format!("show-again-{asin}"))
+            .label("Show again")
+            .aria_label(format!("Show {title} again"))
+            .shape(ButtonShape::Toolbar)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(next) = &next {
+                    next.focus(window, cx);
+                }
+                this.hide_book(asin.clone(), &title, false, cx);
+            }))
     }
 
     /// Opens the filters, which stay open while they're ticked.

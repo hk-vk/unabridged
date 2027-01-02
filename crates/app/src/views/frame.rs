@@ -825,7 +825,8 @@ impl Shell {
             library_view::SourceFilter::Local => Icon::Folder,
         };
         let count_for = |opt: library_view::SourceFilter| {
-            library.items.iter().filter(|item| opt.keeps(item)).count()
+            let shown = self.prefs.set_aside.shown(library);
+            shown.filter(|item| opt.keeps(item)).count()
         };
         let mut options: Vec<library_view::SourceFilter> = vec![library_view::SourceFilter::All];
         if has_audible {

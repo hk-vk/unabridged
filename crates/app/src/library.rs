@@ -1458,8 +1458,7 @@ impl Shell {
         }
         self.download_notice = Some(match crate::local::remove(&asin) {
             Ok(()) => {
-                // Added again, it's a new book.
-                self.return_to_listening("", &asin, cx);
+                self.forget_own_book(&asin, cx);
                 if let LocalImport::Done(review) = &mut self.import {
                     review.forget(asin.as_str());
                 }

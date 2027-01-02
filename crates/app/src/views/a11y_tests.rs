@@ -1372,6 +1372,125 @@ fn a_book_taken_off_still_listening_comes_back_when_it_is_played(cx: &mut TestAp
     assert_eq!(listed(cx, &asins), [""; 0]);
 }
 
+#[gpui::test]
+fn a_hidden_book_leaves_every_list_until_it_is_shown_again(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_accessibility_activation();
+    let asins = start_books(&shell, cx);
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            for item in &mut library.items {
+                item.product.authors = serde_json::from_str(r#"[{"name": "One Writer"}]"#).unwrap();
+            }
+            library.items[3].is_finished = Some(true);
+        }
+        shell.prefs.library_view.grid = true;
+        shell.browse_name = Some("One Writer".into());
+    });
+    let on = |cx: &mut VisualTestContext, page: Page| {
+        shell.update(cx, |shell, cx| {
+            shell.page = page;
+            cx.notify();
+        });
+        listed(cx, &asins)
+    };
+    let has = |cx: &mut VisualTestContext, label: &str| labels(cx).iter().any(|one| one == label);
+
+    // The finished one and the one in the hero.
+    assert!(pick_from_menu(
+        &shell,
+        cx,
+        "LOCALREAD4",
+        "Hide from library"
+    ));
+    assert!(has(cx, "LOCALREAD4 is hidden"));
+    assert!(pick_from_menu(
+        &shell,
+        cx,
+        "LOCALREAD1",
+        "Hide from library"
+    ));
+    assert!(has(cx, "Open LOCALREAD2"));
+    assert_eq!(on(cx, Page::Library), asins[1..3]);
+    assert_eq!(on(cx, Page::Progress), asins[1..3]);
+    assert_eq!(on(cx, Page::AuthorBooks), asins[1..3]);
+    assert_eq!(on(cx, Page::Finished), [""; 0]);
+    on(cx, Page::Authors);
+    assert!(has(cx, "One Writer, 2 books"));
+
+    // Searching by name still finds it, and its menu says it's hidden.
+    cx.update(|window, cx| {
+        let search = shell.read(cx).library_search.clone();
+        search.update(cx, |search, cx| search.set_value("localread1", window, cx));
+    });
+    assert_eq!(on(cx, Page::Search), ["LOCALREAD1"]);
+    assert!(!pick_from_menu(
+        &shell,
+        cx,
+        "LOCALREAD1",
+        "Hide from library"
+    ));
+
+    // The end of the library leads to them.
+    on(cx, Page::Library);
+    tab_to(cx, "See 2 hidden books");
+    press_key(cx, "enter");
+    assert_eq!(listed(cx, &asins), ["LOCALREAD1", "LOCALREAD4"]);
+    assert_eq!(spoken(cx).1.unwrap().label, "Filter, Hidden");
+    assert!(!has(cx, "See 2 hidden books"));
+
+    // Showing the last one again goes back to the whole library.
+    tab_to(cx, "Show LOCALREAD1 again");
+    press_key(cx, "enter");
+    assert!(has(cx, "LOCALREAD1 is back in your library"));
+    assert_eq!(listed(cx, &asins), ["LOCALREAD4"]);
+    assert!(pick_from_menu(&shell, cx, "LOCALREAD4", "Show in library"));
+    assert_eq!(listed(cx, &asins), asins);
+    assert!(shell.read_with(cx, |shell, _| shell.library_filters.is_empty()));
+
+    // With every one hidden the page says so, and how to get them back.
+    for asin in asins {
+        assert!(pick_from_menu(&shell, cx, asin, "Hide from library"));
+    }
+    assert_eq!(listed(cx, &asins), [""; 0]);
+    assert!(has(cx, "See 4 hidden books"));
+    tab_to(cx, "Undo");
+    press_key(cx, "enter");
+    assert_eq!(listed(cx, &asins), ["LOCALREAD4"]);
+}
+
+/// The line that leads to hidden books is below the whole library, so the page has
+/// to go back up for them.
+#[gpui::test]
+fn hidden_books_show_from_the_top(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    fill_library(&shell, cx, 3000, true);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    shell.update(cx, |shell, cx| {
+        let Account::Ready(library) = &shell.account else {
+            unreachable!()
+        };
+        let key = library.account_key.clone();
+        for item in &library.items[..1500] {
+            shell.prefs.set_aside.set_hidden(&key, &item.asin, true);
+        }
+        let end = shell.content_scroll().max_offset().y;
+        shell.content_scroll().set_offset(point(px(0.), -end));
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let line = cx.debug_bounds("see-hidden").unwrap();
+    cx.simulate_click(line.center(), Default::default());
+    assert!(shell.read_with(cx, |shell, _| shell.lists_hidden()));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    let page = shell.read_with(cx, |shell, _| shell.content_scroll().bounds());
+    let first = cx.debug_bounds("grid-GRIDBOOK000").unwrap();
+    assert!(page.contains(&first.origin), "{first:?} in {page:?}");
+}
+
 /// Windows and Linux screens are often at 125% or 150%, where each cover's width
 /// is rounded to whole pixels by itself.
 #[gpui::test]

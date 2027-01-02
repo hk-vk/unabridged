@@ -222,6 +222,19 @@ impl Shell {
                 Box::new(move |this, cx| this.remove_from_listening(asin.clone(), cx)),
             ));
         }
+        if library.items.iter().any(|item| item.asin == asin) {
+            let (asin, title) = (asin.clone(), title.clone());
+            let hidden = self.prefs.set_aside.hides(&key, item);
+            rows.push((
+                if hidden {
+                    "Show in library"
+                } else {
+                    "Hide from library"
+                },
+                if hidden { Icon::Reset } else { Icon::Cancel },
+                Box::new(move |this, cx| this.hide_book(asin.clone(), &title, !hidden, cx)),
+            ));
+        }
         if item.pdf_url.is_some() {
             let (asin, title) = (asin.clone(), title.clone());
             rows.push((
