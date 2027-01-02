@@ -9,12 +9,17 @@ use crate::error::BridgeError;
 use crate::runtime;
 use crate::vault::VaultError;
 
+/// Every address a browser comes back on starts with this. The app's manifest
+/// has it too.
+const HOME: &str = "unabridged://";
+
 type Tracker = reading_log::Tracker;
 type LogChoices = reading_log::Choices;
 type HeardBook = reading_log::HeardBook;
 type Heard = reading_log::Heard;
 type LogState = reading_log::State;
 type TrackerState = reading_log::TrackerState;
+type LoggedBook = reading_log::LoggedBook;
 type UnmatchedBook = reading_log::Unmatched;
 type MatchedBook = reading_log::Matched;
 type TrackerBook = reading_log::Candidate;
@@ -62,7 +67,15 @@ pub struct Heard {
 pub struct LogState {
     pub trackers: Vec<TrackerState>,
     pub choices: LogChoices,
-    pub private_books: Vec<String>,
+    pub books: Vec<LoggedBook>,
+}
+
+/// A book in the log, which the listener can keep from every tracker at once.
+#[uniffi::remote(Record)]
+pub struct LoggedBook {
+    pub id: String,
+    pub title: Option<String>,
+    pub logged: bool,
 }
 
 /// How one tracker is doing.
@@ -156,18 +169,15 @@ pub struct ReadingLog(Arc<reading_log::ReadingLog>);
 
 #[uniffi::export]
 impl ReadingLog {
-    /// Opens the one log there is, kept in `file`. Without a client id,
-    /// Hardcover isn't offered.
+    /// Opens the one log there is, kept in `file`.
     #[uniffi::constructor]
     pub fn new(
         file: String,
-        hardcover_client_id: String,
         literal: bool,
         bookorbit: bool,
         vault: Arc<dyn TrackerVault>,
     ) -> Result<Self, BridgeError> {
         let config = Config {
-            hardcover_client_id: Some(hardcover_client_id).filter(|id| !id.is_empty()),
             literal,
             bookorbit,
             server: None,
@@ -208,7 +218,7 @@ impl ReadingLog {
     /// page to open in a browser.
     pub async fn start(&self, tracker: Tracker, server: String) -> Result<String, BridgeError> {
         let log = self.0.clone();
-        runtime::run(async move { Ok(log.start(tracker, &server).await?) }).await
+        runtime::run(async move { Ok(log.start(tracker, &server, HOME).await?) }).await
     }
 
     /// Ends a sign-in with the address the browser came back on. Returns the
@@ -319,19 +329,18 @@ mod tests {
     async fn only_trackers_this_build_can_talk_to_are_offered() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
-        let offered = |client_id: &str, literal, bookorbit| {
+        let offered = |literal, bookorbit| {
             let vault = Arc::new(Pocket::default());
-            let id = client_id.into();
-            let log = ReadingLog::new(file.clone(), id, literal, bookorbit, vault).unwrap();
+            let log = ReadingLog::new(file.clone(), literal, bookorbit, vault).unwrap();
             let trackers = log.state().trackers.into_iter();
             trackers.map(|state| state.tracker).collect::<Vec<_>>()
         };
-        assert_eq!(offered("", false, false), [Tracker::NeoDb]);
+        assert_eq!(offered(false, false), [Tracker::Hardcover, Tracker::NeoDb]);
         assert_eq!(
-            offered("", false, true),
-            [Tracker::NeoDb, Tracker::BookOrbit]
+            offered(false, true),
+            [Tracker::Hardcover, Tracker::NeoDb, Tracker::BookOrbit]
         );
-        assert_eq!(offered("unabridged", true, true), Tracker::ALL);
+        assert_eq!(offered(true, true), Tracker::ALL);
     }
 
     #[tokio::test]
@@ -339,7 +348,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
         let vault = Arc::new(Pocket::default());
-        let log = ReadingLog::new(file, "unabridged".into(), false, false, vault.clone()).unwrap();
+        let log = ReadingLog::new(file, false, false, vault.clone()).unwrap();
         let page = log.start(Tracker::Hardcover, String::new()).await.unwrap();
         assert!(page.starts_with("https://hardcover.app/oauth2/authorize?"));
         assert!(vault.load(Tracker::Hardcover).unwrap().is_some());

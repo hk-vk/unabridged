@@ -157,7 +157,7 @@ class UnabridgedApp : Application() {
 
     val discord by lazy { Discord(this, scope) }
 
-    val readingLog by lazy { ReadingLog(this, scope, BuildConfig.HARDCOVER_CLIENT_ID, literal = BuildConfig.OFFER_LITERAL, bookOrbit = BuildConfig.OFFER_BOOKORBIT) }
+    val readingLog by lazy { ReadingLog(this, scope, literal = BuildConfig.OFFER_LITERAL, bookOrbit = BuildConfig.OFFER_BOOKORBIT) }
 
     val readAlong by lazy { ReadAlongs(this, audible, abs, playback, scope) }
 

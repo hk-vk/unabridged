@@ -1,5 +1,5 @@
-//! Settings: structured by category (Appearance, Read along, Discord, Account,
-//! Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
+//! Settings: structured by category (Appearance, Read along, Discord, Reading
+//! log, Account, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
 use gpui_kit::{Role, Toggled};
 use ui::components::{
@@ -13,16 +13,18 @@ pub(crate) enum SettingsTab {
     Appearance,
     ReadAlong,
     Discord,
+    ReadingLog,
     Account,
     Storage,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 6] = [
+    pub const ALL: [SettingsTab; 7] = [
         SettingsTab::Appearance,
         SettingsTab::ReadAlong,
         SettingsTab::Discord,
+        SettingsTab::ReadingLog,
         SettingsTab::Account,
         SettingsTab::Storage,
         SettingsTab::About,
@@ -33,6 +35,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "Appearance",
             SettingsTab::ReadAlong => "Read along",
             SettingsTab::Discord => "Discord",
+            SettingsTab::ReadingLog => "Reading log",
             SettingsTab::Account => "Account",
             SettingsTab::Storage => "Storage",
             SettingsTab::About => "About",
@@ -44,6 +47,7 @@ impl SettingsTab {
             SettingsTab::Appearance => Icon::PaintBoard,
             SettingsTab::ReadAlong => Icon::Subtitle,
             SettingsTab::Discord => Icon::Discord,
+            SettingsTab::ReadingLog => Icon::Bookmark,
             SettingsTab::Account => Icon::UserCircle,
             SettingsTab::Storage => Icon::HardDrive,
             SettingsTab::About => Icon::Settings,
@@ -55,6 +59,7 @@ impl SettingsTab {
             SettingsTab::Appearance => "settings-tab-appearance",
             SettingsTab::ReadAlong => "settings-tab-read-along",
             SettingsTab::Discord => "settings-tab-discord",
+            SettingsTab::ReadingLog => "settings-tab-reading-log",
             SettingsTab::Account => "settings-tab-account",
             SettingsTab::Storage => "settings-tab-storage",
             SettingsTab::About => "settings-tab-about",
@@ -95,7 +100,10 @@ fn active_index_for_scroll(tops: &[f32], at_bottom: bool) -> usize {
 }
 
 /// Joins rows with a 1px hairline divider between adjacent items.
-fn stack_rows(rows: Vec<gpui_kit::AnyElement>, hairline: gpui_kit::Hsla) -> gpui_kit::Div {
+pub(super) fn stack_rows(
+    rows: Vec<gpui_kit::AnyElement>,
+    hairline: gpui_kit::Hsla,
+) -> gpui_kit::Div {
     let mut column = div().flex().flex_col().gap(px(16.));
     for (idx, row) in rows.into_iter().enumerate() {
         if idx > 0 {
@@ -327,6 +335,7 @@ impl Shell {
             .filter(|tab| match tab {
                 SettingsTab::Account => has_account,
                 SettingsTab::Storage => has_storage,
+                SettingsTab::ReadingLog => self.reading_log.is_some(),
                 _ => true,
             })
             .collect()
@@ -366,6 +375,27 @@ impl Shell {
                 ],
             ) {
                 matches.push(self.discord_settings(cx));
+            }
+            if query_matches(
+                &query,
+                &[
+                    "reading log",
+                    "book tracker",
+                    "hardcover",
+                    "literal",
+                    "neodb",
+                    "bookorbit",
+                    "goodreads",
+                    "storygraph",
+                    "progress",
+                    "connect",
+                    "sync",
+                    "import",
+                    "export",
+                ],
+            ) && let Some(el) = self.reading_log_settings(cx)
+            {
+                matches.push(el);
             }
             if query_matches(
                 &query,
@@ -496,6 +526,7 @@ impl Shell {
                 SettingsTab::Appearance => self.appearance_settings("", cx),
                 SettingsTab::ReadAlong => self.read_along_settings("", window, cx),
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
+                SettingsTab::ReadingLog => self.reading_log_settings(cx),
                 SettingsTab::Account => self.account_settings(cx),
                 SettingsTab::Storage => self.storage_settings("", cx),
                 SettingsTab::About => self.about_settings("", cx),
@@ -2826,7 +2857,7 @@ static COFFEE: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
     });
 
 /// A label with a caption on the left and an action on the right.
-fn setting_row(
+pub(super) fn setting_row(
     title: String,
     caption: String,
     action: impl IntoElement,

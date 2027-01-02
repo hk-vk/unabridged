@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -80,7 +81,6 @@ val Tracker.title: String
         Tracker.BOOK_ORBIT -> "BookOrbit"
     }
 
-/** What a tracker is, for someone who doesn't know it. */
 @get:DrawableRes
 private val Tracker.logo: Int
     get() = when (this) {
@@ -94,6 +94,7 @@ private val Tracker.logo: Int
 private val Tracker.tint: Color?
     @Composable get() = if (this == Tracker.LITERAL) LocalPageColors.current.ink else null
 
+/** What a tracker is, for someone who doesn't know it. */
 private val Tracker.about: String
     get() = when (this) {
         Tracker.HARDCOVER -> "Book tracker at hardcover.app"
@@ -116,15 +117,45 @@ fun logNote(state: LogState): String {
     }
 }
 
+/** How many books are logged, and how many need the listener. */
+fun booksNote(state: LogState): String {
+    val off = state.books.count { !it.logged }
+    val unsure = state.trackers.flatMap { it.unmatched }.distinctBy { it.id }.size
+    return listOfNotNull(
+        "${state.books.size - off} logged",
+        if (off > 0) "$off switched off" else null,
+        if (unsure > 0) "$unsure to look at" else null,
+    ).joinToString(" · ")
+}
+
+private fun matchesOf(state: LogState, id: String): Map<Tracker, MatchedBook> =
+    state.trackers.mapNotNull { one -> one.matched.find { it.id == id }?.let { one.tracker to it } }.toMap()
+
+private fun unsureOf(state: LogState, id: String): List<Tracker> =
+    state.trackers.filter { one -> one.unmatched.any { it.id == id } }.map { it.tracker }
+
+/** Whether the trackers hear of a book, or null while there is no tracker to tell. */
+fun isLogged(state: LogState?, id: String): Boolean? {
+    if (state == null || state.trackers.none { it.user != null }) return null
+    return state.books.none { it.id == id && !it.logged }
+}
+
+/** Which trackers hear of a book. */
+fun bookLogNote(logged: Boolean, sure: Collection<Tracker>, unsure: Collection<Tracker>): String = when {
+    !logged -> "Not logged"
+    unsure.isNotEmpty() -> "Not found for certain on ${unsure.joinToString { it.title }}"
+    sure.isNotEmpty() -> "Logged on ${sure.joinToString { it.title }}"
+    else -> "Logged from when you next listen"
+}
+
 /** What tells a book on a tracker from the others. */
 fun bookNote(book: TrackerBook): String {
     val length = book.audioSeconds?.let { spokenTime(it.toLong() * 1000) } ?: book.pages?.let { "$it pages" }
     return listOfNotNull(book.author.ifBlank { null }, length).joinToString(" · ")
 }
 
-/** What [tracker] takes a book for, so a wrong one stands out. */
-fun matchNote(tracker: Tracker, book: MatchedBook): String =
-    book.theirTitle?.let { "“$it” on ${tracker.title}" } ?: "On ${tracker.title}"
+/** What a tracker takes a book for, so a wrong one stands out. */
+fun matchNote(book: MatchedBook): String = book.theirTitle?.let { "Matched to “$it”" } ?: "Matched"
 
 @Composable
 fun ReadingLogGroup(state: LogState, onOpen: () -> Unit) {
@@ -133,7 +164,7 @@ fun ReadingLogGroup(state: LogState, onOpen: () -> Unit) {
     SettingsGroup("Reading log", listOf({
         RowFrame(R.drawable.ic_bookmark, label, logNote(state), null, Modifier.pressable(pressedScale = 0.98f, onClick = onOpen)) {
             TrackerLogos(connected)
-            Icon(R.drawable.ic_chevron_down, LocalPageColors.current.soft, 16.dp, Modifier.rotate(-90f))
+            Onward()
         }
     }))
 }
@@ -169,15 +200,13 @@ internal fun ReadingLogScreen(app: UnabridgedApp, motion: SettingsMotion, sheet:
             saved = if (write(context, uri, goodreadsList(books))) "Saved. Import it on the website of Goodreads or StoryGraph" else "It couldn’t be saved there"
         }
     }
-    val titles = remember(shelf) { shelf?.books.orEmpty().associate { it.id to it.title } }
     ReadingLogPage(
-        state ?: return, titles, saved,
+        state ?: return, saved,
         onBack = motion::back,
         onConnect = { motion.open(SettingsScreen.Tracker, it.name) },
         onDisconnect = { sheet.ask(disconnectTracker(it.title) { app.readingLog.disconnect(it) }) },
         onChoose = app.readingLog::choose,
-        onWhichBook = { tracker, id -> motion.open(SettingsScreen.WhichBook, "${tracker.name} $id") },
-        onLogAgain = { app.readingLog.keepPrivate(it, false) },
+        onBooks = { motion.open(SettingsScreen.LoggedBooks) },
         onSaveList = { file.launch(LIST_NAME) },
         inside,
     )
@@ -200,18 +229,18 @@ private fun TrackerRow(tracker: Tracker, note: String, @DrawableRes end: Int, on
     }
 }
 
-/** [titles] are of the books on the shelf, by ID. */
+@Composable
+private fun Onward() = Icon(R.drawable.ic_chevron_down, LocalPageColors.current.soft, 16.dp, Modifier.rotate(-90f))
+
 @Composable
 fun ReadingLogPage(
     state: LogState,
-    titles: Map<String, String>,
     saved: String?,
     onBack: () -> Unit,
     onConnect: (Tracker) -> Unit,
     onDisconnect: (Tracker) -> Unit,
     onChoose: (LogChoices) -> Unit,
-    onWhichBook: (Tracker, String) -> Unit,
-    onLogAgain: (String) -> Unit,
+    onBooks: () -> Unit,
     onSaveList: () -> Unit,
     inside: PaddingValues,
 ) = Column(Modifier.widthIn(max = 560.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(inside)) {
@@ -230,37 +259,79 @@ fun ReadingLogPage(
             }
         }
     })
-    val connected = state.trackers.filter { it.user != null }
-    var allShown by rememberSaveable { mutableStateOf(false) }
-    if (connected.isNotEmpty()) {
+    if (state.trackers.any { it.user != null }) {
         val choices = state.choices
         SettingsGroup("What to send", listOf(
             { SwitchRow(R.drawable.ic_library, "Books you start and finish", choices.status) { onChoose(choices.copy(status = !choices.status)) } },
             { SwitchRow(R.drawable.ic_clock, "How far you are", choices.progress) { onChoose(choices.copy(progress = !choices.progress)) } },
         ))
     }
-    val unsure = connected.flatMap { one -> one.unmatched.map { one.tracker to it } }
-    if (unsure.isNotEmpty()) SettingsGroup("Which book is it?", unsure.map { (tracker, book) ->
-        { SettingsRow(R.drawable.ic_search, book.title, note = "Not found for certain on ${tracker.title}", onClick = { onWhichBook(tracker, book.id) }) }
-    })
-    // A book is on each tracker, and those stay together.
-    val logged = connected.flatMap { one -> one.matched.map { one.tracker to it } }.groupBy { it.second.id }.values
-    if (logged.isNotEmpty()) {
-        val rows = logged.flatten().map<Pair<Tracker, MatchedBook>, @Composable () -> Unit> { (tracker, book) ->
-            { SettingsRow(R.drawable.ic_library, book.title, note = matchNote(tracker, book), onClick = { onWhichBook(tracker, book.id) }) }
-        }
-        val all: @Composable () -> Unit = {
-            SettingsRow(R.drawable.ic_library, "Books you log", "${logged.size}", "Fix a wrong match, or stop logging a book") { allShown = !allShown }
-        }
-        SettingsGroup("Your books", if (allShown) listOf(all) + rows else listOf(all))
-    }
-    if (state.privateBooks.isNotEmpty()) SettingsGroup("Books you don’t log", state.privateBooks.map { id ->
-        { SettingsRow(R.drawable.ic_cancel, titles[id] ?: "A book that isn’t in your library now", note = "Tap to log it again", onClick = { onLogAgain(id) }) }
-    })
+    if (state.books.isNotEmpty()) SettingsGroup("Your books", listOf({
+        SettingsRow(R.drawable.ic_library, "Choose what to log", note = booksNote(state), onClick = onBooks)
+    }))
     SettingsGroup("Goodreads and StoryGraph", listOf({
         SettingsRow(R.drawable.ic_download, "Save a list to import", note = saved ?: "They don’t let apps update them, but both can import your books from a file", onClick = onSaveList)
     }))
 }
+
+@Composable
+internal fun LoggedBooksScreen(app: UnabridgedApp, motion: SettingsMotion, inside: PaddingValues) {
+    val state by app.readingLog.state.collectAsStateWithLifecycle()
+    val shelf by app.shelf.collectAsStateWithLifecycle()
+    val titles = remember(shelf) { shelf?.books.orEmpty().associate { it.id to it.title } }
+    LoggedBooksPage(
+        state ?: return, titles,
+        onBack = motion::back,
+        onLog = { id, logged -> app.readingLog.keepPrivate(id, !logged) },
+        onWhichBook = { tracker, id -> motion.open(SettingsScreen.WhichBook, "${tracker.name} $id") },
+        inside,
+    )
+}
+
+/** Every book in the log, with one switch for all trackers. [titles] are of the books on the shelf, by ID. */
+@Composable
+fun LoggedBooksPage(
+    state: LogState,
+    titles: Map<String, String>,
+    onBack: () -> Unit,
+    onLog: (id: String, logged: Boolean) -> Unit,
+    onWhichBook: (Tracker, String) -> Unit,
+    inside: PaddingValues,
+) = Column(Modifier.widthIn(max = 560.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(inside)) {
+    var openBook by rememberSaveable { mutableStateOf<String?>(null) }
+    SettingsTitle("Your books", onBack)
+    Text(
+        "No tracker hears of a book that is switched off. Tap a book to fix a wrong match.",
+        Type.body, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp), LocalPageColors.current.soft,
+    )
+    SettingsGroup(null, buildList {
+        for (book in state.books) {
+            val title = book.title ?: titles[book.id] ?: "A book that isn’t in your library now"
+            val sure = matchesOf(state, book.id)
+            val unsure = unsureOf(state, book.id)
+            // With one tracker to ask about there is nothing to choose first.
+            val ask = unsure.firstOrNull() ?: sure.keys.singleOrNull()
+            val isOpen = book.logged && openBook == book.id
+            add {
+                BookRow(title, bookLogNote(book.logged, sure.keys, unsure), book.logged, { onLog(book.id, !book.logged) }, when {
+                    !book.logged || (ask == null && sure.isEmpty()) -> null
+                    ask != null -> ({ onWhichBook(ask, book.id) })
+                    else -> ({ openBook = if (isOpen) null else book.id })
+                })
+            }
+            if (isOpen && ask == null) for ((tracker, match) in sure) add {
+                RowFrame(tracker.logo, tracker.title, matchNote(match), null, Modifier.pressable(pressedScale = 0.98f) { onWhichBook(tracker, book.id) }.padding(start = 20.dp), tracker.tint) { Onward() }
+            }
+        }
+    })
+}
+
+/** A book with a switch of its own, next to what a tap on its name opens. */
+@Composable
+private fun BookRow(title: String, note: String, logged: Boolean, onLog: () -> Unit, onOpen: (() -> Unit)?) =
+    RowFrame(R.drawable.ic_library, title, note, null, if (onOpen == null) Modifier else Modifier.pressable(pressedScale = 0.98f, onClick = onOpen)) {
+        Switch(logged, Modifier.toggles(logged, onLog).semantics { contentDescription = "Log $title" })
+    }
 
 @Composable
 internal fun TrackerScreen(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLayer, inside: PaddingValues) {

@@ -27,6 +27,8 @@ pub(crate) struct Session {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Pending {
+    /// Where the browser comes back to.
+    pub(crate) back: String,
     pub(crate) state: String,
     pub(crate) verifier: String,
     pub(crate) server: String,

@@ -18,13 +18,21 @@ pub enum Tracker {
 impl Tracker {
     /// Every tracker, in the order they are shown.
     pub const ALL: [Self; 4] = [Self::Hardcover, Self::Literal, Self::NeoDb, Self::BookOrbit];
+
+    /// Its name, as it writes it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hardcover => "Hardcover",
+            Self::Literal => "Literal",
+            Self::NeoDb => "NeoDB",
+            Self::BookOrbit => "BookOrbit",
+        }
+    }
 }
 
 /// Which trackers this build can connect to.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
-    /// Unabridged's public id at Hardcover. Without one, Hardcover isn't offered.
-    pub hardcover_client_id: Option<String>,
     /// Whether Literal is offered.
     pub literal: bool,
     /// Whether BookOrbit is offered.
@@ -120,8 +128,20 @@ pub struct State {
     pub trackers: Vec<TrackerState>,
     /// What the listener chose to send.
     pub choices: Choices,
-    /// The app's ids of the books that are never sent.
-    pub private_books: Vec<String>,
+    /// The books trackers know or ask about, and the ones that are never sent,
+    /// the one heard last first.
+    pub books: Vec<LoggedBook>,
+}
+
+/// A book in the log, which the listener can keep from every tracker at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggedBook {
+    /// The app's id for it.
+    pub id: String,
+    /// Its title, unless it was made private before it was heard.
+    pub title: Option<String>,
+    /// Whether the trackers hear of it.
+    pub logged: bool,
 }
 
 /// How one tracker is doing.

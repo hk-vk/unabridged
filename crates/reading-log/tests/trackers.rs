@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+const HOME: &str = "unabridged://";
 const HOUR: u64 = 3_600_000;
 const START: i64 = 1_798_700_000_000;
 const MINUTE: i64 = 60_000;
@@ -131,7 +132,7 @@ impl World {
     }
 
     async fn connect_hardcover(&self) {
-        let page = self.log.start(Tracker::Hardcover, "").await.unwrap();
+        let page = self.log.start(Tracker::Hardcover, "", HOME).await.unwrap();
         let back = self.back("hardcover", &page, "code=yes");
         let connected = self.log.finish(&back, self.now()).await.unwrap();
         assert_eq!(connected, Some(Tracker::Hardcover));
@@ -140,7 +141,7 @@ impl World {
     fn back(&self, tracker: &str, page: &str, answer: &str) -> String {
         let page = url::Url::parse(page).unwrap();
         let state = page.query_pairs().find(|(key, _)| key == "state").unwrap();
-        format!("unabridged://{tracker}/callback?{answer}&state={}", state.1)
+        format!("{HOME}{tracker}/callback?{answer}&state={}", state.1)
     }
 
     fn user(&self, tracker: Tracker) -> Option<String> {
@@ -168,7 +169,6 @@ impl World {
 
 fn open(server: &MockServer, folder: &tempfile::TempDir, safe: &Arc<Safe>) -> ReadingLog {
     let config = Config {
-        hardcover_client_id: Some("unabridged".into()),
         literal: true,
         bookorbit: true,
         server: Some(server.uri()),
@@ -455,9 +455,24 @@ async fn a_sign_in_that_ended_there_asks_for_a_new_one() {
 }
 
 #[tokio::test]
+async fn a_computer_signs_in_on_an_address_of_its_own() {
+    let world = World::new(hardcover(FOUND)).await;
+    let home = "http://127.0.0.1:4321/";
+    let page = world.log.start(Tracker::Hardcover, "", home).await.unwrap();
+    let asked = url::Url::parse(&page).unwrap();
+    let back = asked.query_pairs().find(|(key, _)| key == "redirect_uri");
+    assert_eq!(back.unwrap().1, format!("{home}hardcover/callback"));
+    let phone = world.back("hardcover", &page, "code=yes");
+    let computer = phone.replace(HOME, home);
+    let finish = async |address: &str| world.log.finish(address, world.now()).await;
+    assert!(matches!(finish(&phone).await, Err(LogError::Rejected(_))));
+    assert_eq!(finish(&computer).await, Ok(Some(Tracker::Hardcover)));
+}
+
+#[tokio::test]
 async fn only_the_answer_to_our_own_question_signs_in() {
     let world = World::new(hardcover(FOUND)).await;
-    let page = world.log.start(Tracker::Hardcover, "").await.unwrap();
+    let page = world.log.start(Tracker::Hardcover, "", HOME).await.unwrap();
     assert!(page.contains("code_challenge_method=S256"));
     let finish = async |address: &str| world.log.finish(address, world.now()).await;
     let rejected = |result| matches!(result, Err(LogError::Rejected(_)));
@@ -605,6 +620,17 @@ async fn a_wrong_match_can_be_put_right_or_left_out() {
     assert!(matched().is_empty());
     world.listen(2 * HOUR).await;
     assert!(world.told().is_empty());
+
+    // It stays in the list, so it can be switched on again with its match.
+    let listed = world.log.state().books;
+    assert_eq!(listed[0].title.as_deref(), Some("Dune"));
+    assert!(!listed[0].logged);
+    world.log.keep_private("audible:B1", false);
+    assert_eq!(matched()[0].their_title.as_deref(), Some("Dune Messiah"));
+    assert!(world.log.state().books[0].logged);
+    world.wait(60);
+    world.listen(3 * HOUR).await;
+    assert!(!world.told().is_empty());
 }
 
 #[tokio::test]
@@ -617,8 +643,11 @@ async fn private_books_stay_private() {
     assert!(!world.hear(10 * HOUR, true, true));
     world.log.send(world.now()).await;
     assert!(world.told().is_empty());
-    let saved = std::fs::read_to_string(world.folder.path().join("log.json")).unwrap();
-    assert!(!saved.contains("Dune"));
+    // Nor what was heard meanwhile, once it is logged again.
+    world.log.keep_private("audible:B1", false);
+    world.log.send(world.now()).await;
+    let told = world.told();
+    assert!(told.iter().all(|told| told["status_id"] != 3), "{told:?}");
 }
 
 #[tokio::test]
@@ -794,7 +823,11 @@ fn neodb() -> Answers {
 async fn neodb_keeps_what_they_wrote_themselves() {
     let world = World::new(neodb()).await;
     let server = world.server.uri();
-    let page = world.log.start(Tracker::NeoDb, &server).await.unwrap();
+    let page = world
+        .log
+        .start(Tracker::NeoDb, &server, HOME)
+        .await
+        .unwrap();
     assert!(page.starts_with(&format!("{server}/oauth/authorize?")));
     let back = world.back("neodb", &page, "code=yes");
     let connected = world.log.finish(&back, world.now()).await;

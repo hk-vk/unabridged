@@ -75,12 +75,17 @@ fun SettingsRow(@DrawableRes icon: Int, label: String, value: String? = null, no
 /** A row that is on or off. */
 @Composable
 fun SwitchRow(@DrawableRes icon: Int, label: String, on: Boolean, note: String? = null, onClick: () -> Unit) {
+    RowFrame(icon, label, note, null, Modifier.toggles(on, onClick)) { Switch(on) }
+}
+
+/** Makes something a switch that [onClick] turns. */
+@Composable
+fun Modifier.toggles(on: Boolean, onClick: () -> Unit): Modifier {
     val haptics = LocalHapticFeedback.current
-    val touch = Modifier.pressable(role = Role.Switch, pressedScale = 0.98f) {
+    return pressable(role = Role.Switch, pressedScale = 0.98f) {
         haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
         onClick()
     }.semantics { toggleableState = ToggleableState(on) }
-    RowFrame(icon, label, note, null, touch) { Switch(on) }
 }
 
 /** [value] moves under the label when large text leaves no room beside it. Without a [tint], [icon] keeps its own colors. */
@@ -111,10 +116,10 @@ fun RowFrame(
 }
 
 @Composable
-private fun Switch(on: Boolean) {
+fun Switch(on: Boolean, modifier: Modifier = Modifier) {
     val colors = LocalPageColors.current
     val at by animateFloatAsState(if (on) 1f else 0f, tween(200, easing = SoftOut), label = "switch")
-    Canvas(Modifier.size(50.dp, 30.dp)) {
+    Canvas(modifier.size(50.dp, 30.dp)) {
         drawRoundRect(lerp(colors.ink.copy(alpha = 0.26f), colors.accent, at), cornerRadius = CornerRadius(size.height / 2))
         drawCircle(Color.White, 12.dp.toPx(), Offset(lerp(15f, 35f, at) * density, size.height / 2))
     }

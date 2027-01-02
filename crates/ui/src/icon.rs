@@ -142,6 +142,8 @@ icons! {
     Heart => "heart",
     /// Discord's mark, filled.
     Discord => "discord",
+    /// Literal's logo, filled, from literal.club/press.
+    Literal => "literal",
     /// Covers in a grid (drawn for this app).
     Grid => "grid",
     /// Books in a list (drawn for this app).

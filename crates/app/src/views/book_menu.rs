@@ -216,6 +216,21 @@ impl Shell {
                 Box::new(move |this, cx| this.open_book_pdf(asin.clone(), title.clone(), cx)),
             ));
         }
+        if !is_podcast_show
+            && !is_episode
+            && let Some(logged) = self.is_logged(&asin)
+        {
+            let id = asin.to_string();
+            rows.push((
+                if logged {
+                    "Don’t log this book"
+                } else {
+                    "Log this book"
+                },
+                Icon::Bookmark,
+                Box::new(move |this, cx| this.log_book(&id, !logged, cx)),
+            ));
+        }
         if self.prefs.discord.enabled {
             let book_id = asin.to_string();
             let hidden = self.prefs.discord.is_book_hidden(&book_id);

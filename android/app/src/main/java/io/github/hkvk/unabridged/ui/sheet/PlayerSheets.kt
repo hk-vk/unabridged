@@ -101,6 +101,9 @@ fun MoreSheet(
     onPdf: (() -> Unit)?,
     isFinished: Boolean,
     onFinished: (Boolean) -> Unit,
+    /** Whether book trackers hear of it, or null when there is none to tell. */
+    isLogged: Boolean?,
+    onLogged: (Boolean) -> Unit,
     /** Null when there is nothing of the book to remove. */
     onRemove: (() -> Unit)?,
 ) =
@@ -112,6 +115,10 @@ fun MoreSheet(
         FinishedRow(isFinished, colors) {
             state.hide()
             onFinished(it)
+        }
+        LoggedRow(isLogged, colors) {
+            state.hide()
+            onLogged(it)
         }
         if (onRemove == null) return@SheetHost
         val isAbs = io.github.hkvk.unabridged.audiobookshelf.isAbsBookId(book.id)
@@ -128,6 +135,14 @@ fun MoreSheet(
 fun FinishedRow(isFinished: Boolean, colors: SheetColors, onMark: (Boolean) -> Unit) =
     if (isFinished) ActionRow(R.drawable.ic_cancel, "Mark as unfinished", "Starts from the beginning next time", colors) { onMark(false) }
     else ActionRow(R.drawable.ic_tick, "Mark as finished", null, colors) { onMark(true) }
+
+/** Keeps a book from every tracker, or lets them hear of it again. Shows nothing without a tracker. */
+@Composable
+fun LoggedRow(isLogged: Boolean?, colors: SheetColors, onLogged: (Boolean) -> Unit) {
+    if (isLogged == null) return
+    val (label, note) = if (isLogged) "Don’t log this book" to "No book tracker hears of it" else "Log this book" to "Your book trackers hear of it again"
+    ActionRow(R.drawable.ic_bookmark, label, note, colors) { onLogged(!isLogged) }
+}
 
 @Composable
 fun LiveUpdatesOffSheet(state: SheetState, colors: SheetColors, onOpenSettings: () -> Unit) =

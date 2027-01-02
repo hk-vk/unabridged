@@ -17,8 +17,6 @@ use crate::service::{
     Found, Look, Outcome, Pending, Session, Shelf, Step, User, Want, code, random, server, unclear,
 };
 
-/// Where a server sends people back to.
-pub(crate) const REDIRECT: &str = "unabridged://neodb/callback";
 const SCOPE: &str = "read write";
 
 pub(crate) struct NeoDb {
@@ -31,11 +29,15 @@ impl NeoDb {
     }
 
     /// The server's page to sign in on, and what to keep until the listener is back.
-    pub(crate) async fn sign_in(&self, typed: &str) -> Result<(String, Pending), LogError> {
+    pub(crate) async fn sign_in(
+        &self,
+        typed: &str,
+        back: String,
+    ) -> Result<(String, Pending), LogError> {
         let server = server(typed)?;
         let app = self.http.post(format!("{server}/api/v1/apps")).form(&[
             ("client_name", "Unabridged"),
-            ("redirect_uris", REDIRECT),
+            ("redirect_uris", back.as_str()),
             ("scopes", SCOPE),
             ("website", "https://unabridged.cc"),
         ]);
@@ -45,6 +47,7 @@ impl NeoDb {
             value.map(str::to_owned).ok_or_else(|| unclear(name))
         };
         let pending = Pending {
+            back,
             state: random()?,
             client_id: known("client_id")?,
             client_secret: known("client_secret")?,
@@ -56,7 +59,7 @@ impl NeoDb {
             [
                 ("response_type", "code"),
                 ("client_id", &pending.client_id),
-                ("redirect_uri", REDIRECT),
+                ("redirect_uri", &pending.back),
                 ("scope", SCOPE),
                 ("state", &pending.state),
             ],
@@ -81,7 +84,7 @@ impl NeoDb {
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", &code),
-                ("redirect_uri", REDIRECT),
+                ("redirect_uri", &pending.back),
                 ("client_id", &pending.client_id),
                 ("client_secret", &pending.client_secret),
             ]);

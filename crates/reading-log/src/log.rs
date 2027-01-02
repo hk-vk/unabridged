@@ -9,15 +9,15 @@ use url::Url;
 
 use crate::bookorbit::BookOrbit;
 use crate::error::LogError;
-use crate::hardcover::{self, Hardcover};
+use crate::hardcover::Hardcover;
 use crate::http;
 use crate::literal::Literal;
 use crate::matching::{Part, part, search_words};
 use crate::model::{
-    Candidate, Choices, Config, Heard, HeardBook, Matched, SignIn, State, Tracker, TrackerState,
-    Unmatched, Vault,
+    Candidate, Choices, Config, Heard, HeardBook, LoggedBook, Matched, SignIn, State, Tracker,
+    TrackerState, Unmatched, Vault,
 };
-use crate::neodb::{self, NeoDb};
+use crate::neodb::NeoDb;
 use crate::service::{Found, Look, Outcome, Pending, Session, User, Want};
 
 const MINUTE_MS: i64 = 60_000;
@@ -128,7 +128,7 @@ struct Shared {
 
 /// The trackers this build can talk to.
 struct Services {
-    hardcover: Option<Hardcover>,
+    hardcover: Hardcover,
     literal: Option<Literal>,
     neodb: NeoDb,
     bookorbit: Option<BookOrbit>,
@@ -153,10 +153,9 @@ impl ReadingLog {
             .unwrap_or_default();
         let http = http::client()?;
         let server = config.server.as_deref();
-        let client_id = config.hardcover_client_id.filter(|id| !id.is_empty());
         let literal = config.literal.then(|| Literal::new(http.clone(), server));
         let services = Services {
-            hardcover: client_id.map(|id| Hardcover::new(http.clone(), id, server)),
+            hardcover: Hardcover::new(http.clone(), server),
             literal,
             neodb: NeoDb::new(http.clone()),
             bookorbit: config.bookorbit.then(|| BookOrbit::new(http)),
@@ -185,7 +184,7 @@ impl ReadingLog {
             .into_iter()
             .filter(|&tracker| self.services.offers(tracker))
             .map(|tracker| match saved.accounts.get(&tracker) {
-                Some(account) => account.state(tracker, &saved.books),
+                Some(account) => account.state(tracker, saved),
                 None => TrackerState {
                     tracker,
                     user: None,
@@ -197,7 +196,7 @@ impl ReadingLog {
         State {
             trackers: trackers.collect(),
             choices: saved.choices.clone(),
-            private_books: saved.private_books.iter().cloned().collect(),
+            books: saved.logged_books(),
         }
     }
 
@@ -208,13 +207,12 @@ impl ReadingLog {
         self.save(&shared.saved);
     }
 
-    /// Never sends a book, or does again. Forgets what was still to be sent of it.
+    /// Never sends a book to any tracker, or does again. What is heard of it until then isn't kept.
     pub fn keep_private(&self, id: &str, private: bool) {
         let shared = &mut *self.shared();
         let saved = &mut shared.saved;
         if private {
             saved.private_books.insert(id.to_owned());
-            saved.forget(id);
         } else {
             saved.private_books.remove(id);
         }
@@ -315,12 +313,24 @@ impl ReadingLog {
     }
 
     /// Starts signing in to Hardcover, or to the NeoDB `server`. Returns the
-    /// page to open in a browser.
-    pub async fn start(&self, tracker: Tracker, server: &str) -> Result<String, LogError> {
+    /// page to open in a browser. It comes back to an address that starts with
+    /// `home`, such as "unabridged://".
+    pub async fn start(
+        &self,
+        tracker: Tracker,
+        server: &str,
+        home: &str,
+    ) -> Result<String, LogError> {
         let _turn = self.turn.lock().await;
         let (page, pending) = match tracker {
-            Tracker::Hardcover => self.services.hardcover()?.sign_in()?,
-            Tracker::NeoDb => self.services.neodb.sign_in(server).await?,
+            Tracker::Hardcover => {
+                let back = format!("{home}hardcover/callback");
+                self.services.hardcover.sign_in(back)?
+            }
+            Tracker::NeoDb => {
+                let back = format!("{home}neodb/callback");
+                self.services.neodb.sign_in(server, back).await?
+            }
             Tracker::Literal | Tracker::BookOrbit => {
                 return Err(LogError::Other("it has no page to sign in on".into()));
             }
@@ -336,24 +346,20 @@ impl ReadingLog {
     /// tracker that is connected now, or none when the listener said no.
     pub async fn finish(&self, address: &str, now_ms: i64) -> Result<Option<Tracker>, LogError> {
         let _turn = self.turn.lock().await;
-        let back = address.split(['?', '#']).next();
-        let tracker = [
-            (Tracker::Hardcover, hardcover::REDIRECT),
-            (Tracker::NeoDb, neodb::REDIRECT),
-        ]
-        .into_iter()
-        .find(|&(_, redirect)| back == Some(redirect));
-        let (Some((tracker, _)), Ok(address)) = (tracker, Url::parse(address)) else {
-            return Err(LogError::Rejected("not an address of a tracker".into()));
+        let back = address.split(['?', '#']).next().unwrap_or_default();
+        let waiting = [Tracker::Hardcover, Tracker::NeoDb]
+            .into_iter()
+            .find_map(|tracker| {
+                let mut secret = self.secret(tracker);
+                let pending = secret.pending.take_if(|pending| pending.back == back)?;
+                Some((tracker, secret, pending))
+            });
+        let (Some((tracker, secret, pending)), Ok(address)) = (waiting, Url::parse(address)) else {
+            return Err(LogError::Rejected("nobody is signing in there".into()));
         };
-        let mut secret = self.secret(tracker);
-        let pending = secret
-            .pending
-            .take()
-            .ok_or_else(|| LogError::Rejected("nobody is signing in".into()))?;
         let session = match tracker {
             Tracker::Hardcover => {
-                let hardcover = self.services.hardcover()?;
+                let hardcover = &self.services.hardcover;
                 hardcover.came_back(&address, &pending, now_ms).await?
             }
             _ => self.services.neodb.came_back(&address, &pending).await?,
@@ -363,7 +369,7 @@ impl ReadingLog {
             return Ok(None);
         };
         let user = match tracker {
-            Tracker::Hardcover => self.services.hardcover()?.me(&session.token).await?,
+            Tracker::Hardcover => self.services.hardcover.me(&session.token).await?,
             _ => self.services.neodb.me(&session).await?,
         };
         self.connected(tracker, session, user, now_ms)?;
@@ -402,9 +408,9 @@ impl ReadingLog {
         };
         let Some(session) = session else { return };
         // If this fails they can still end it on the tracker's own page.
-        let _ = match (tracker, &self.services.hardcover) {
-            (Tracker::Hardcover, Some(hardcover)) => hardcover.revoke(&session).await,
-            (Tracker::NeoDb, _) => self.services.neodb.revoke(&session).await,
+        let _ = match tracker {
+            Tracker::Hardcover => self.services.hardcover.revoke(&session).await,
+            Tracker::NeoDb => self.services.neodb.revoke(&session).await,
             _ => Ok(()),
         };
     }
@@ -432,7 +438,7 @@ impl ReadingLog {
         let session = self.session(tracker, now_ms).await?;
         match tracker {
             Tracker::Hardcover => {
-                let hardcover = self.services.hardcover()?;
+                let hardcover = &self.services.hardcover;
                 hardcover
                     .candidates(&session.token, &words, book.length_ms)
                     .await
@@ -665,7 +671,7 @@ impl ReadingLog {
         let renewed = match session {
             Some(session) if !ends_soon(&session) => return Ok(session),
             // The only one whose sign-ins run out.
-            Some(session) => self.services.hardcover()?.renew(&session, now_ms).await,
+            Some(session) => self.services.hardcover.renew(&session, now_ms).await,
             None => Err(LogError::SignedOut("no sign-in is kept".into())),
         };
         let shared = &mut *self.shared();
@@ -726,16 +732,10 @@ impl ReadingLog {
 impl Services {
     fn offers(&self, tracker: Tracker) -> bool {
         match tracker {
-            Tracker::Hardcover => self.hardcover.is_some(),
+            Tracker::Hardcover | Tracker::NeoDb => true,
             Tracker::Literal => self.literal.is_some(),
-            Tracker::NeoDb => true,
             Tracker::BookOrbit => self.bookorbit.is_some(),
         }
-    }
-
-    fn hardcover(&self) -> Result<&Hardcover, LogError> {
-        let hardcover = self.hardcover.as_ref();
-        hardcover.ok_or_else(|| LogError::Other("Hardcover isn't offered".into()))
     }
 
     fn literal(&self) -> Result<&Literal, LogError> {
@@ -762,7 +762,7 @@ impl Services {
         });
         let book = unnumbered.as_ref().unwrap_or(book);
         match tracker {
-            Tracker::Hardcover => self.hardcover()?.find(&session.token, book).await,
+            Tracker::Hardcover => self.hardcover.find(&session.token, book).await,
             Tracker::Literal => self.literal()?.find(&session.token, book).await,
             Tracker::NeoDb => self.neodb.find(session, book).await,
             Tracker::BookOrbit => self.bookorbit()?.find(session, book).await,
@@ -778,7 +778,7 @@ impl Services {
     ) -> Result<Outcome, LogError> {
         match tracker {
             Tracker::Hardcover => {
-                let hardcover = self.hardcover()?;
+                let hardcover = &self.hardcover;
                 hardcover.update(&session.token, user_id, want).await
             }
             Tracker::Literal => self.literal()?.update(&session.token, want).await,
@@ -793,7 +793,8 @@ impl Shared {
     /// private or said which one it is since.
     fn current(&mut self, tracker: Tracker, work: &Work, id: &str) -> Option<&mut Account> {
         let same = self.changes[tracker as usize] == work.change && self.picks == work.picks;
-        if !same || !self.saved.books.contains_key(id) {
+        let saved = &self.saved;
+        if !same || !saved.books.contains_key(id) || saved.private_books.contains(id) {
             return None;
         }
         self.saved.accounts.get_mut(&tracker)
@@ -817,6 +818,27 @@ impl Saved {
         }
     }
 
+    /// The books a tracker knows or asks about and the private ones, the one
+    /// heard last first. They keep their places when one is made private.
+    fn logged_books(&self) -> Vec<LoggedBook> {
+        let known = |id: &str| {
+            let mut accounts = self.accounts.values();
+            accounts.any(|account| account.matches.contains_key(id))
+        };
+        let ids = self.books.keys().filter(|id| known(id));
+        let ids: BTreeSet<&String> = ids.chain(&self.private_books).collect();
+        let mut books: Vec<_> = ids.into_iter().map(|id| (id, self.books.get(id))).collect();
+        books.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.map(|entry| entry.heard_ms)));
+        books
+            .into_iter()
+            .map(|(id, entry)| LoggedBook {
+                id: id.clone(),
+                title: entry.map(|entry| entry.book.title.clone()),
+                logged: !self.private_books.contains(id),
+            })
+            .collect()
+    }
+
     fn forget(&mut self, id: &str) {
         self.books.remove(id);
         for account in self.accounts.values_mut() {
@@ -827,7 +849,11 @@ impl Saved {
 
     /// Whether a finished book was turned down and has more tries left.
     fn owes_finish(&self) -> bool {
-        self.books.values().any(|entry| {
+        let mut books = self.books.values();
+        books.any(|entry| {
+            if self.private_books.contains(&entry.book.id) {
+                return false;
+            }
             let mut told = self
                 .accounts
                 .values()
@@ -859,7 +885,10 @@ impl Account {
     /// The books there is something to tell of.
     fn due<'a>(&'a self, saved: &'a Saved, now_ms: i64) -> impl Iterator<Item = &'a Entry> {
         let books = saved.books.values();
-        books.filter(move |entry| self.is_due(entry, &saved.choices, now_ms))
+        books.filter(move |entry| {
+            !saved.private_books.contains(&entry.book.id)
+                && self.is_due(entry, &saved.choices, now_ms)
+        })
     }
 
     fn is_due(&self, entry: &Entry, choices: &Choices, now_ms: i64) -> bool {
@@ -885,10 +914,14 @@ impl Account {
         finished || unsaid || (choices.progress && moved && (entry.settled || waited))
     }
 
-    fn state(&self, tracker: Tracker, books: &BTreeMap<String, Entry>) -> TrackerState {
+    fn state(&self, tracker: Tracker, saved: &Saved) -> TrackerState {
+        let heard = |id: &String| {
+            let entry = saved.books.get(id);
+            entry.filter(|_| !saved.private_books.contains(id))
+        };
         let unsure = self.matches.iter().filter(|(_, found)| found.is_none());
         let known = self.matches.iter().filter_map(|(id, found)| {
-            let (entry, found) = (books.get(id)?, found.as_ref()?);
+            let (entry, found) = (heard(id)?, found.as_ref()?);
             Some((entry, found))
         });
         let mut known: Vec<_> = known.collect();
@@ -898,7 +931,7 @@ impl Account {
             user: Some(self.user.clone()),
             needs_sign_in: self.needs_sign_in,
             unmatched: unsure
-                .filter_map(|(id, _)| books.get(id))
+                .filter_map(|(id, _)| heard(id))
                 .map(|entry| Unmatched {
                     id: entry.book.id.clone(),
                     title: entry.book.title.clone(),

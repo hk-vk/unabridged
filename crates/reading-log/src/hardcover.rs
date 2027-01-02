@@ -22,8 +22,9 @@ use crate::service::{
     Found, Look, Outcome, Pending, Session, Shelf, Step, User, Want, code, part, random, unclear,
 };
 
-/// Where Hardcover sends people back to. Registered for the app there.
-pub(crate) const REDIRECT: &str = "unabridged://hardcover/callback";
+/// Unabridged at hardcover.app/account/developer-apps. No secret. The addresses
+/// people may be sent back to are registered there.
+const CLIENT_ID: &str = "85cb8eb5-b672-42d5-b78e-02a2678fac92";
 /// Their name, finding books, and reading and changing their library. Nothing else.
 const SCOPE: &str = "read:me:content read:catalog read:library write:library";
 
@@ -39,24 +40,23 @@ const ENTRY: &str = "id status_id edition { reading_format_id pages audio_second
 
 pub(crate) struct Hardcover {
     http: Client,
-    client_id: String,
     site: String,
     api: String,
 }
 
 impl Hardcover {
-    pub(crate) fn new(http: Client, client_id: String, server: Option<&str>) -> Self {
+    pub(crate) fn new(http: Client, server: Option<&str>) -> Self {
         Self {
             http,
-            client_id,
             site: server.unwrap_or("https://hardcover.app").to_owned(),
             api: server.unwrap_or("https://api.hardcover.app").to_owned(),
         }
     }
 
     /// Hardcover's page to sign in on, and what to keep until the person is back.
-    pub(crate) fn sign_in(&self) -> Result<(String, Pending), LogError> {
+    pub(crate) fn sign_in(&self, back: String) -> Result<(String, Pending), LogError> {
         let pending = Pending {
+            back,
             state: random()?,
             verifier: random()?,
             ..Pending::default()
@@ -66,8 +66,8 @@ impl Hardcover {
             &format!("{}/oauth2/authorize", self.site),
             [
                 ("response_type", "code"),
-                ("client_id", &self.client_id),
-                ("redirect_uri", REDIRECT),
+                ("client_id", CLIENT_ID),
+                ("redirect_uri", &pending.back),
                 ("scope", SCOPE),
                 ("state", &pending.state),
                 ("code_challenge", &challenge),
@@ -96,7 +96,7 @@ impl Hardcover {
             .token(&[
                 ("grant_type", "authorization_code"),
                 ("code", &code),
-                ("redirect_uri", REDIRECT),
+                ("redirect_uri", &pending.back),
                 ("code_verifier", &pending.verifier),
             ])
             .await?;
@@ -123,7 +123,7 @@ impl Hardcover {
         let response = self
             .http
             .post(format!("{}/oauth2/token", self.api))
-            .form(&[form, &[("client_id", &self.client_id)]].concat())
+            .form(&[form, &[("client_id", CLIENT_ID)]].concat())
             .send()
             .await
             .map_err(unreachable)?;
@@ -138,7 +138,7 @@ impl Hardcover {
             .form(&[
                 ("token", session.refresh.as_deref().unwrap_or_default()),
                 ("token_type_hint", "refresh_token"),
-                ("client_id", &self.client_id),
+                ("client_id", CLIENT_ID),
             ])
             .send()
             .await

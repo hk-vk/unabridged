@@ -128,6 +128,7 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
         }
         SettingsScreen.Licences -> Licences(app.assets, motion, inside)
         SettingsScreen.ReadingLog -> ReadingLogScreen(app, motion, sheet, inside)
+        SettingsScreen.LoggedBooks -> LoggedBooksScreen(app, motion, inside)
         SettingsScreen.Tracker -> TrackerScreen(app, motion, layer, inside)
         SettingsScreen.WhichBook -> WhichBookScreen(app, motion, layer, inside)
     }

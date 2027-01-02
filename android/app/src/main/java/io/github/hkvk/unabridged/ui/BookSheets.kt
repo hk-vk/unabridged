@@ -12,6 +12,7 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
+import io.github.hkvk.unabridged.ui.settings.isLogged
 import io.github.hkvk.unabridged.ui.sheet.AllBookmarksSheet
 import io.github.hkvk.unabridged.ui.sheet.BookSheet
 import io.github.hkvk.unabridged.ui.sheet.BookmarkActions
@@ -71,7 +72,8 @@ fun AboutBook(app: UnabridgedApp, stage: Stage, colors: SheetColors, actions: Bo
     val onItsPage = stage.bookPage.isOpen && stage.bookPage.bookId == book.id
     // As it was when the sheet came up, so its row doesn't change while it goes away.
     val hidden = remember(book.id) { app.discord.sharing.value?.choices?.takeIf { it.enabled }?.let { book.id in it.hiddenBooks } }
-    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), hidden, actions)
+    val logged = remember(book.id) { if (book.isEpisode) null else isLogged(app.readingLog.state.value, book.id) }
+    BookSheet(stage.sheet, book, colors, onItsPage, hasPdf(app, book), hidden, logged, actions)
 }
 
 /** Whether a PDF comes with the book. Audible says so a moment after it is asked. */
