@@ -124,10 +124,10 @@ pub struct ShelfBook {
     pub day: Option<String>,
 }
 
-/// The books as a list that Goodreads and StoryGraph import.
+/// The books as a list that Goodreads and StoryGraph import, made on `today`: "2026-12-31".
 #[uniffi::export]
-pub fn goodreads_list(books: Vec<ShelfBook>) -> String {
-    reading_log::goodreads_csv(&books)
+pub fn goodreads_list(books: Vec<ShelfBook>, today: String) -> String {
+    reading_log::goodreads_csv(&books, &today)
 }
 
 /// Keeps the sign-in of each tracker.

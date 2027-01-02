@@ -5,9 +5,34 @@
 
 use crate::matching::plain_isbn;
 
-/// The columns that both read. Goodreads finds them by their names.
-const COLUMNS: &str = "Title,Author,ISBN,ISBN13,My Rating,Binding,Number of Pages,Date Read,\
-    Date Added,Bookshelves,Exclusive Shelf,My Review,Read Count";
+/// The headings of Goodreads' own file. StoryGraph wants exactly these:
+/// <https://thestorygraph.freshdesk.com/support/solutions/articles/79000146300-bulk-import-template>
+const COLUMNS: [&str; 24] = [
+    "Book Id",
+    "Title",
+    "Author",
+    "Author l-f",
+    "Additional Authors",
+    "ISBN",
+    "ISBN13",
+    "My Rating",
+    "Average Rating",
+    "Publisher",
+    "Binding",
+    "Number of Pages",
+    "Year Published",
+    "Original Publication Year",
+    "Date Read",
+    "Date Added",
+    "Bookshelves",
+    "Bookshelves with positions",
+    "Exclusive Shelf",
+    "My Review",
+    "Spoiler",
+    "Private Notes",
+    "Read Count",
+    "Owned Copies",
+];
 
 /// A book in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,9 +49,9 @@ pub struct ShelfBook {
     pub day: Option<String>,
 }
 
-/// The books as a list that Goodreads and StoryGraph import.
-pub fn goodreads_csv(books: &[ShelfBook]) -> String {
-    let mut list = format!("{COLUMNS}\r\n");
+/// The books as a list that Goodreads and StoryGraph import, made on `today`: "2026-12-31".
+pub fn goodreads_csv(books: &[ShelfBook], today: &str) -> String {
+    let mut list = COLUMNS.join(",") + "\r\n";
     for book in books {
         let isbn = book.isbn.as_deref().and_then(plain_isbn);
         let isbn = isbn.unwrap_or_default();
@@ -36,31 +61,32 @@ pub fn goodreads_csv(books: &[ShelfBook]) -> String {
             ("", isbn.as_str())
         };
         // Goodreads writes days with slashes.
-        let day = book.day.as_deref().unwrap_or_default().replace('-', "/");
+        let day = book.day.as_deref().map(|day| day.replace('-', "/"));
+        let day = day.as_deref();
+        let today = today.replace('-', "/");
         let (shelf, read, count) = if book.finished {
-            ("read", day.as_str(), "1")
+            ("read", day.unwrap_or_default(), "1")
         } else {
             ("currently-reading", "", "0")
         };
         // It lists one author in this column.
         let author = book.author.split(',').next().unwrap_or_default().trim();
-        let fields = [
-            book.title.as_str(),
-            author,
-            isbn10,
-            isbn13,
-            "0",
-            "Audiobook",
-            "",
-            read,
-            &day,
-            shelf,
-            shelf,
-            "",
-            count,
-        ];
-        let fields: Vec<_> = fields.into_iter().map(field).collect();
-        list.push_str(&fields.join(","));
+        let value = |column| match column {
+            "Title" => book.title.as_str(),
+            "Author" if author.is_empty() => "Unknown",
+            "Author" => author,
+            "ISBN" => isbn10,
+            "ISBN13" => isbn13,
+            "My Rating" => "0",
+            "Binding" => "Audiobook",
+            "Date Read" => read,
+            // StoryGraph turns a file down when this is empty.
+            "Date Added" => day.unwrap_or(&today),
+            "Exclusive Shelf" => shelf,
+            "Read Count" => count,
+            _ => "",
+        };
+        list.push_str(&COLUMNS.map(|column| field(value(column))).join(","));
         list.push_str("\r\n");
     }
     list
@@ -78,9 +104,15 @@ fn field(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// The first line of StoryGraph's sample file.
+    const SAMPLE: &str = "Book Id,Title,Author,Author l-f,Additional Authors,ISBN,ISBN13,\
+        My Rating,Average Rating,Publisher,Binding,Number of Pages,Year Published,\
+        Original Publication Year,Date Read,Date Added,Bookshelves,Bookshelves with positions,\
+        Exclusive Shelf,My Review,Spoiler,Private Notes,Read Count,Owned Copies";
+
     #[test]
-    fn a_list_has_a_row_for_every_book() {
-        let list = goodreads_csv(&[
+    fn a_list_has_storygraphs_headings_and_a_row_for_every_book() {
+        let books = [
             ShelfBook {
                 title: "The Lion, the Witch and the \"Wardrobe\"".into(),
                 author: "C. S. Lewis, Someone Else".into(),
@@ -90,23 +122,25 @@ mod tests {
             },
             ShelfBook {
                 title: "Dune".into(),
-                author: "Frank Herbert".into(),
+                author: String::new(),
                 isbn: None,
                 finished: false,
                 day: None,
             },
-        ]);
+        ];
+        let list = goodreads_csv(&books, "2027-01-02");
         let rows: Vec<_> = list.split("\r\n").collect();
         assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].split(',').count(), 13);
+        assert_eq!(rows[0], SAMPLE);
         assert_eq!(
             rows[1],
-            "\"The Lion, the Witch and the \"\"Wardrobe\"\"\",C. S. Lewis,,9780064404990,0,\
-             Audiobook,,2026/12/31,2026/12/31,read,read,,1"
+            ",\"The Lion, the Witch and the \"\"Wardrobe\"\"\",C. S. Lewis,,,,9780064404990,0,,,\
+             Audiobook,,,,2026/12/31,2026/12/31,,,read,,,,1,"
         );
+        // The author and the day it was added have to be there.
         assert_eq!(
             rows[2],
-            "Dune,Frank Herbert,,,0,Audiobook,,,,currently-reading,currently-reading,,0"
+            ",Dune,Unknown,,,,,0,,,Audiobook,,,,,2027/01/02,,,currently-reading,,,,0,"
         );
     }
 }

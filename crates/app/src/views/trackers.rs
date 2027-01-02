@@ -955,7 +955,8 @@ impl Shell {
             let Ok(Ok(Some(path))) = picked.await else {
                 return;
             };
-            let list = reading_log::goodreads_csv(&books);
+            let list =
+                reading_log::goodreads_csv(&books, &chrono::Local::now().date_naive().to_string());
             let saved = cx
                 .background_spawn(async move { std::fs::write(path, list) })
                 .await;
