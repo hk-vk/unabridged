@@ -721,6 +721,7 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     });
     for q in [
         "malayalam",
+        "headphones",
         "language packs",
         "font",
         "discord",
@@ -859,6 +860,41 @@ fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut T
     });
     cx.run_until_parked();
     (shell, cx)
+}
+
+#[gpui::test]
+fn next_and_previous_outside_the_app_skip_or_change_chapter(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    // Chapters of five minutes, in a book of twenty.
+    let chapter = |index: u64| audible::models::Chapter {
+        title: format!("Chapter {}", index + 1),
+        start_offset_ms: index * 300_000,
+        length_ms: 300_000,
+        chapters: Vec::new(),
+    };
+    let press = |cx: &mut TestAppContext, forward| {
+        shell.update(cx, |shell, cx| {
+            shell.seek_fraction(0.3, cx);
+            shell.run_media_command(media::Command::Track { forward }, cx);
+            shell.player.as_ref().unwrap().player.position().round()
+        })
+    };
+    let choose = |cx: &mut TestAppContext, choice| {
+        shell.update(cx, |shell, _| shell.prefs.track_buttons = choice);
+    };
+
+    choose(cx, backend::TrackButtons::Chapter);
+    assert_eq!(press(cx, true), 390., "a book without chapters");
+
+    shell.update(cx, |shell, _| {
+        shell.player.as_mut().unwrap().chapters = (0..4).map(chapter).collect();
+    });
+    assert_eq!(press(cx, true), 600.);
+    assert_eq!(press(cx, false), 300.);
+
+    choose(cx, backend::TrackButtons::Skip);
+    assert_eq!(press(cx, true), 390.);
+    assert_eq!(press(cx, false), 330.);
 }
 
 /// Windows and Linux quit the app when its last window closes, so the mini

@@ -173,7 +173,7 @@ fn start_session(controls: SystemMediaTransportControls) -> ::windows::core::Res
     controls.SetIsEnabled(true)?;
     controls.SetIsPlayEnabled(true)?;
     controls.SetIsPauseEnabled(true)?;
-    // Next and previous skip 30 seconds, as in the app.
+    // Next and previous skip or change chapter, as chosen in Settings.
     controls.SetIsNextEnabled(true)?;
     controls.SetIsPreviousEnabled(true)?;
     controls.SetIsFastForwardEnabled(true)?;
@@ -187,10 +187,12 @@ fn start_session(controls: SystemMediaTransportControls) -> ::windows::core::Res
                 SystemMediaTransportControlsButton::Play => Some(Command::Play),
                 SystemMediaTransportControlsButton::Pause
                 | SystemMediaTransportControlsButton::Stop => Some(Command::Pause),
-                SystemMediaTransportControlsButton::Next
-                | SystemMediaTransportControlsButton::FastForward => Some(Command::Skip(30.)),
-                SystemMediaTransportControlsButton::Previous
-                | SystemMediaTransportControlsButton::Rewind => Some(Command::Skip(-30.)),
+                SystemMediaTransportControlsButton::Next => Some(Command::Track { forward: true }),
+                SystemMediaTransportControlsButton::Previous => {
+                    Some(Command::Track { forward: false })
+                }
+                SystemMediaTransportControlsButton::FastForward => Some(Command::Skip(30.)),
+                SystemMediaTransportControlsButton::Rewind => Some(Command::Skip(-30.)),
                 _ => None,
             };
             if let Some(command) = command {
