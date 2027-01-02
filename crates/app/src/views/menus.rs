@@ -991,6 +991,70 @@ impl Shell {
                     )
                 }));
             }
+            if shell
+                .read_along
+                .as_ref()
+                .is_some_and(|read| !read.locale.is_empty())
+            {
+                let all_done = shell.all_chapters_transcribed();
+                let streamed = shell.active_book_is_streamed();
+                let active_whole = shell
+                    .player
+                    .as_ref()
+                    .is_some_and(|p| shell.transcribe_whole_book_asin.as_ref() == Some(&p.asin));
+                rows.push(group(
+                    4,
+                    "Transcribe",
+                    if active_whole && !streamed {
+                        "Whole book"
+                    } else if all_done {
+                        "Book ready"
+                    } else {
+                        ""
+                    },
+                ));
+                if shell.read_along_menu_open == Some(4) {
+                    rows.push(Choice {
+                        label: "Re-transcribe this chapter".to_string(),
+                        detail: Some("From playhead".to_string()),
+                        selected: false,
+                        pick: Rc::new(|shell, cx| {
+                            shell.read_along_menu_open = None;
+                            shell.retranscribe_chapter(cx);
+                        }),
+                        stepper: None,
+                        style: RowStyle::Quiet,
+                        indent: 0,
+                        expand: None,
+                        font_family: None,
+                    });
+                    rows.push(Choice {
+                        label: if all_done {
+                            "Re-transcribe whole book".to_string()
+                        } else {
+                            "Transcribe whole book".to_string()
+                        },
+                        detail: Some(
+                            if streamed {
+                                "Next 2 chapters"
+                            } else {
+                                "Smart lookahead"
+                            }
+                            .to_string(),
+                        ),
+                        selected: false,
+                        pick: Rc::new(|shell, cx| {
+                            shell.read_along_menu_open = None;
+                            shell.transcribe_whole_book(cx);
+                        }),
+                        stepper: None,
+                        style: RowStyle::Quiet,
+                        indent: 0,
+                        expand: None,
+                        font_family: None,
+                    });
+                }
+            }
             rows
         });
         // Text size on top: − and + round buttons either side of a sample

@@ -509,6 +509,8 @@ struct Shell {
     /// The What's new sheet is open.
     whats_new_open: bool,
     read_along: Option<ReadAlong>,
+    /// Book currently expanding read-along lookahead across the whole book.
+    transcribe_whole_book_asin: Option<audible::Asin>,
     speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.

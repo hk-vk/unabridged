@@ -342,6 +342,7 @@ impl Shell {
             whats_new_since: None,
             whats_new_open: false,
             read_along: None,
+            transcribe_whole_book_asin: None,
             speech_model_busy: false,
             speech_model_progress: None,
             speech_download: None,

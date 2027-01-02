@@ -159,6 +159,17 @@ fn write_cached(key: &str, asin: &str, locale: &str, terms: &[String]) {
     }
 }
 
+/// Clears cached online terms and failure cooldown for a book so an explicit
+/// re-transcribe can fetch fresh metadata once online.
+pub fn clear_cached(key: &str, asin: &str, locale: &str) {
+    if let Some(path) = cache_path(key, asin, locale) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Ok(mut map) = failed_lookups().lock() {
+        map.remove(&format!("{asin}:{locale}"));
+    }
+}
+
 /// Builds a [`BookContext`] synchronously from local metadata + any already-cached
 /// online lookup (zero network I/O — safe to call on the main thread).
 pub fn cached_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> BookContext {

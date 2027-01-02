@@ -66,6 +66,7 @@ class ReadAlongEngine(
                 keepAhead(
                     saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work,
                     Dispatchers.Default, longestMs = longestMs,
+                    wholeBook = narration.transcribeWholeBook && !narration.streamed,
                 ),
             )
         }
@@ -79,6 +80,15 @@ class ReadAlongEngine(
         val others = narration.language.models - model
         val kinds = (listOf(model) + others).map { "${narration.language}-${it.id}" }
         return SavedText.of(folderOf(narration.id), kinds, narration.lengthMs)
+    }
+
+    /** Clears only the saved transcript pieces overlapping `[fromMs, toMs)` for [id]. */
+    suspend fun clearRange(id: String, fromMs: Long, toMs: Long) {
+        withContext(worker) {
+            folderOf(id).listFiles { f -> f.isFile && f.name.endsWith(".jsonl") }
+                .orEmpty()
+                .forEach { file -> SavedText(file).clearRange(fromMs, toMs) }
+        }
     }
 
     /** Deletes what was written of a book. */

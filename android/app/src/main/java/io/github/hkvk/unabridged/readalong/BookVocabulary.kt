@@ -47,6 +47,12 @@ object BookVocabulary {
     @Serializable
     private data class CachedVocab(val terms: List<String> = emptyList())
 
+    /** Clears cached online terms and failure cooldown for a book so explicit re-transcription refreshes them. */
+    fun clearCache(context: Context, bookId: String, language: SpokenLanguage) {
+        failedLookups.remove("$bookId:${language.code}")
+        runCatching { cacheFile(context, bookId, language.code).delete() }
+    }
+
     /**
      * Immediate, zero-network vocabulary from local book metadata plus any already-cached
      * online lookup. Never blocks Read along startup or cached playback.

@@ -4,6 +4,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.abs
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -52,6 +54,31 @@ internal class SavedText(private val file: File) {
         FileOutputStream(file, true).use { output ->
             output.write((before + json.encodeToString(piece) + "\n").encodeToByteArray())
             output.fd.sync()
+        }
+    }
+
+    /**
+     * Atomically removes saved pieces overlapping `[fromMs, toMs)` while preserving
+     * every other stretch of the book (for single-chapter re-transcription).
+     */
+    fun clearRange(fromMs: Long, toMs: Long) {
+        if (!file.exists() || toMs <= fromMs) return
+        val kept = read().filter { it.toMs <= fromMs || it.fromMs >= toMs }
+        if (kept.isEmpty()) {
+            file.delete()
+            return
+        }
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        try {
+            FileOutputStream(tmp).use { output ->
+                for (piece in kept) {
+                    output.write((json.encodeToString(piece) + "\n").encodeToByteArray())
+                }
+                output.fd.sync()
+            }
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            tmp.delete()
         }
     }
 

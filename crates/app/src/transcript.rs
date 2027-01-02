@@ -760,6 +760,102 @@ fn transcripts_directory(key: &str) -> Option<PathBuf> {
     )
 }
 
+/// The preferred source for `locale` without asking Apple's helper (safe on main thread).
+fn preferred_source(locale: &str) -> Option<Source> {
+    let engine = forced().unwrap_or_else(|| {
+        let offers = Offers::of(locale, apple_known(locale) != Some(false));
+        choose(preference(), offers)
+    });
+    match engine {
+        Engine::Apple => Some(Source::Apple),
+        Engine::Pack => crate::packs::pack_for(locale).map(Source::Pack),
+        Engine::Whisper => Some(Source::Whisper(crate::whisper::selected())),
+    }
+}
+
+/// Whether `start_ms` is already cached on the currently preferred engine/pack.
+pub fn is_cached_current(key: &str, asin: &str, locale: &str, start_ms: u64) -> bool {
+    let Some(source) = preferred_source(locale) else {
+        return false;
+    };
+    if cache_path(source, key, asin, locale, start_ms).is_some_and(|p| p.is_file()) {
+        return true;
+    }
+    if source == Source::Apple {
+        let older = transcripts_directory(key)
+            .map(|dir| dir.join(asin).join(locale).join(format!("{start_ms}.json")));
+        let oldest = (locale == "en-US")
+            .then(|| legacy_cache_path(key, asin, start_ms))
+            .flatten();
+        return older.is_some_and(|p| p.is_file()) || oldest.is_some_and(|p| p.is_file());
+    }
+    false
+}
+
+fn remove_chapter_files(path: PathBuf) {
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("partial.json"));
+    let _ = std::fs::remove_file(path.with_extension("partial.tmp"));
+}
+
+/// Deletes cached transcripts (and partials) for a single chapter across all engines.
+pub fn clear_chapter(key: &str, asin: &str, locale: &str, start_ms: u64) {
+    let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
+    for source in sources_of(&all, locale) {
+        if let Some(path) = cache_path(source, key, asin, locale, start_ms) {
+            remove_chapter_files(path);
+        }
+    }
+    if let Some(dir) = transcripts_directory(key) {
+        remove_chapter_files(dir.join(asin).join(locale).join(format!("{start_ms}.json")));
+    }
+    if locale == "en-US"
+        && let Some(path) = legacy_cache_path(key, asin, start_ms)
+    {
+        remove_chapter_files(path);
+    }
+}
+
+/// Deletes all cached chapter transcripts (and partials) for a book in `locale`.
+pub fn clear_book(key: &str, asin: &str, locale: &str) {
+    let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
+    for source in sources_of(&all, locale) {
+        if let Some(chapter_dir) = cache_path(source, key, asin, locale, 0)
+            .and_then(|p| p.parent().map(PathBuf::from))
+        {
+            let _ = std::fs::remove_dir_all(chapter_dir);
+        }
+    }
+    if let Some(dir) = transcripts_directory(key) {
+        let _ = std::fs::remove_dir_all(dir.join(asin).join(locale));
+        if locale == "en-US"
+            && let Ok(entries) = std::fs::read_dir(dir.join(asin))
+        {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+}
+
+/// Clears transcripts written by superseded packs (e.g. old `en-ru-uk` after
+/// upgrading to `en`) so `Transcribe whole book` upgrades those chapters while
+/// preserving chapters already written by the current preferred pack.
+pub fn clear_outdated_pack_chapters(key: &str, asin: &str, locale: &str) {
+    let Some(Source::Pack(current)) = preferred_source(locale) else {
+        return;
+    };
+    for pack in speech::packs_for(locale).filter(|pack| *pack != current) {
+        if let Some(chapter_dir) = cache_path(Source::Pack(pack), key, asin, locale, 0)
+            .and_then(|p| p.parent().map(PathBuf::from))
+        {
+            let _ = std::fs::remove_dir_all(chapter_dir);
+        }
+    }
+}
+
 /// A chapter transcribed before, and the engine that did it.
 fn cached(key: &str, asin: &str, locale: &str, start_ms: u64) -> Option<(Engine, Vec<Line>)> {
     let read = |path: PathBuf| -> Option<Vec<Line>> {

@@ -48,6 +48,7 @@ internal fun keepAhead(
     elsewhere: CoroutineContext,
     time: TimeSource = TimeSource.Monotonic,
     longestMs: Long = PIECE_MS,
+    wholeBook: Boolean = false,
 ): Flow<Following> = flow {
     // Stream JSONL straight into TimedPieces so raw HeardWords are never kept alongside broken lines.
     val pieces = saved.readBroken().sortedBy { it.fromMs }.toMutableList()
@@ -57,6 +58,13 @@ internal fun keepAhead(
     var filling = true
     fun plan(at: Long): NextPiece? {
         val chapterStart = chapterStarts.lastOrNull { it <= at }
+        if (wholeBook) {
+            // Smart playhead-first whole-book expansion: forward from playhead to end of book,
+            // then backfill earlier stretches from chapter start and earlier chapters.
+            return nextPiece(text, at, partLengths, longestMs)
+                ?: earlierPiece(text, chapterStart ?: 0L, at, partLengths, longestMs)
+                ?: earlierPiece(text, 0L, at, partLengths, longestMs)
+        }
         return when {
             filling || text.heardUntil(at) - at < ahead().refillBelowMs -> nextPiece(text, at, partLengths, longestMs)
             chapterStart != null -> earlierPiece(text, maxOf(chapterStart, at - EARLIER_WINDOW_MS), at, partLengths, longestMs)

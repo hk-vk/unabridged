@@ -139,7 +139,19 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
             }
         }
-        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
+        Sheet.Reading -> ReadingSheet(
+            state,
+            app.readAlong.choices,
+            ReadingBook(
+                id = playing.book.id,
+                allTranscribed = app.readAlong.isWholeBookTranscribed(playing.book),
+                isStreamed = !actions.isDownload(playing.book),
+                onRetranscribeChapter = app.readAlong::retranscribeChapter,
+                onTranscribeWholeBook = app.readAlong::transcribeWholeBook,
+                onLanguage = { state.show(Sheet.Language) },
+            ),
+            colors,
+        )
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, app.absBooks, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)

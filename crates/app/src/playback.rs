@@ -1841,24 +1841,19 @@ impl Shell {
             stream: stream.clone(),
             book: book_info.clone(),
         };
-        // The next two chapters are made ready in the background, so read
-        // along has them even if the connection drops later. Each is a whole
-        // chapter with its sections, matching what read along transcribes.
-        let mut next = Vec::new();
-        let mut from = end;
-        while next.len() < READ_AHEAD_CHAPTERS {
-            let Some(index) = active
-                .chapters
-                .iter()
-                .position(|chapter| chapter.start_offset_ms as f64 / 1000. >= from - 0.5)
-            else {
-                break;
-            };
-            let (start_ms, end_ms) = chapter_bounds(&active.chapters, &active.outline, index);
-            let (next_start, next_end) = (start_ms as f64 / 1000., end_ms as f64 / 1000.);
-            next.push(span(next_start, next_end));
-            from = next_end.max(next_start + 0.5);
-        }
+        // Smart playhead-first lookahead:
+        // - Normally (or when streaming), prepare the next READ_AHEAD_CHAPTERS chapters.
+        // - When the user picked "Transcribe whole book" on a downloaded book, expand
+        //   outward from the current chapter: forward to end of book, then earlier chapters.
+        let whole_book =
+            self.transcribe_whole_book_asin.as_ref() == Some(&active.asin) && stream.is_none();
+        let all_bounds =
+            book_chapter_bounds(&active.chapters, &active.outline, duration);
+        let next: Vec<transcript::Span> =
+            smart_chapter_order(&all_bounds, start, whole_book, stream.is_some())
+                .into_iter()
+                .map(|(s, e)| span(s, e))
+                .collect();
         let job = transcript::start(span(start, end), next, position);
         // Speech on its way for this language goes on over the chapter's end,
         // unless the next one is written already.
@@ -1962,6 +1957,90 @@ impl Shell {
         self.prefs.read_along_enrichment = mode;
         self.save_prefs(cx);
         crate::enrichment::set_mode(mode);
+        self.retry_read_along(cx);
+    }
+
+    /// Whether the active book's audio is currently streaming (not downloaded locally).
+    pub(crate) fn active_book_is_streamed(&self) -> bool {
+        let Some(active) = &self.player else {
+            return false;
+        };
+        backend::downloaded_path(&active.account_key, &active.asin).is_none()
+    }
+
+    /// Whether every chapter of the active book is already cached on the preferred engine.
+    pub(crate) fn all_chapters_transcribed(&self) -> bool {
+        let (Some(active), Some(read)) = (&self.player, &self.read_along) else {
+            return false;
+        };
+        if read.locale.is_empty() {
+            return false;
+        }
+        let bounds = book_chapter_bounds(&active.chapters, &active.outline, active.player.duration());
+        !bounds.is_empty()
+            && bounds.iter().all(|(start, _)| {
+                let start_ms = (*start * 1000.) as u64;
+                transcript::is_cached_current(
+                    &active.account_key,
+                    active.asin.as_ref(),
+                    read.locale,
+                    start_ms,
+                )
+            })
+    }
+
+    /// Clears only the current chapter's cached transcript and re-transcribes from playhead.
+    pub(crate) fn retranscribe_chapter(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.player else {
+            return;
+        };
+        let Some(locale) = self
+            .read_along
+            .as_ref()
+            .map(|r| r.locale)
+            .filter(|l| !l.is_empty())
+        else {
+            return;
+        };
+        let start = active
+            .whole_chapter_bounds()
+            .map(|(s, _)| s)
+            .unwrap_or_else(|| (active.player.position().max(0.) / 600.).floor() * 600.);
+        let start_ms = (start * 1000.) as u64;
+        let asin = active.asin.to_string();
+        transcript::clear_chapter(&active.account_key, &asin, locale, start_ms);
+        if crate::enrichment::mode() == crate::enrichment::Mode::Online {
+            crate::enrichment::clear_cached(&active.account_key, &asin, locale);
+        }
+        self.retry_read_along(cx);
+    }
+
+    /// Transcribes remaining (and outdated-pack) chapters in smart playhead-first order,
+    /// or re-transcribes the whole book fresh if every chapter is already cached.
+    pub(crate) fn transcribe_whole_book(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = &self.player else {
+            return;
+        };
+        let Some(locale) = self
+            .read_along
+            .as_ref()
+            .map(|r| r.locale)
+            .filter(|l| !l.is_empty())
+        else {
+            return;
+        };
+        let all_done = self.all_chapters_transcribed();
+        let key = active.account_key.clone();
+        let asin_str = active.asin.to_string();
+        self.transcribe_whole_book_asin = Some(active.asin.clone());
+        if all_done {
+            transcript::clear_book(&key, &asin_str, locale);
+        } else {
+            transcript::clear_outdated_pack_chapters(&key, &asin_str, locale);
+        }
+        if crate::enrichment::mode() == crate::enrichment::Mode::Online {
+            crate::enrichment::clear_cached(&key, &asin_str, locale);
+        }
         self.retry_read_along(cx);
     }
 
@@ -2334,6 +2413,78 @@ impl Glide {
     }
 }
 
+/// Collects deduplicated whole-chapter bounds (in seconds) across the book,
+/// or 10-minute stretches when chapter metadata is absent.
+pub(crate) fn book_chapter_bounds(
+    chapters: &[audible::models::Chapter],
+    outline: &[books::OutlineEntry],
+    duration: f64,
+) -> Vec<(f64, f64)> {
+    if chapters.is_empty() {
+        let mut stretches = Vec::new();
+        let total = duration.max(1.);
+        let mut start = 0.;
+        while start < total - 0.5 {
+            let end = (start + 600.).min(total);
+            stretches.push((start, end));
+            start = end;
+        }
+        return stretches;
+    }
+    let mut bounds = Vec::new();
+    let mut from = 0.;
+    while let Some(index) = chapters
+        .iter()
+        .position(|ch| ch.start_offset_ms as f64 / 1000. >= from - 0.5)
+    {
+        let (start_ms, end_ms) = chapter_bounds(chapters, outline, index);
+        let (start, end) = (start_ms as f64 / 1000., end_ms as f64 / 1000.);
+        if bounds
+            .last()
+            .is_some_and(|&(prev_s, _): &(f64, f64)| (prev_s - start).abs() < 0.5)
+        {
+            break;
+        }
+        bounds.push((start, end));
+        let next_from = end.max(start + 0.5);
+        if next_from <= from {
+            break;
+        }
+        from = next_from;
+    }
+    bounds
+}
+
+/// Orders follow-up chapters to transcribe after the current chapter:
+/// - Streamed or normal mode: up to `READ_AHEAD_CHAPTERS` forward chapters.
+/// - Whole-book mode on downloaded audio: all forward chapters to the end,
+///   then earlier chapters moving backward from the current chapter.
+pub(crate) fn smart_chapter_order(
+    bounds: &[(f64, f64)],
+    current_start: f64,
+    whole_book: bool,
+    streamed: bool,
+) -> Vec<(f64, f64)> {
+    if bounds.is_empty() {
+        return Vec::new();
+    }
+    let cur = bounds
+        .iter()
+        .position(|&(s, _)| (s - current_start).abs() < 0.5)
+        .unwrap_or_else(|| {
+            bounds
+                .iter()
+                .rposition(|&(s, _)| s <= current_start + 0.5)
+                .unwrap_or(0)
+        });
+    let forward = bounds[cur + 1..].iter().copied();
+    if !whole_book || streamed {
+        return forward.take(READ_AHEAD_CHAPTERS).collect();
+    }
+    let backward = bounds[..cur].iter().rev().copied();
+    forward.chain(backward).collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2558,5 +2709,24 @@ mod tests {
         assert!(slot.failed());
         assert!(slot.play().is_err());
         assert!(!slot.is_ready(), "a failed open never syncs its estimate");
+    }
+
+    #[test]
+    fn smart_chapter_order_expands_from_playhead_and_respects_streaming() {
+        let bounds = vec![(0., 10.), (10., 20.), (20., 30.), (30., 40.), (40., 50.)];
+        // Normal / streamed mode caps at READ_AHEAD_CHAPTERS (2) forward.
+        assert_eq!(
+            smart_chapter_order(&bounds, 20., false, false),
+            vec![(30., 40.), (40., 50.)]
+        );
+        assert_eq!(
+            smart_chapter_order(&bounds, 10., true, true),
+            vec![(20., 30.), (30., 40.)]
+        );
+        // Whole-book mode on downloaded audio goes forward to end, then outward backward.
+        assert_eq!(
+            smart_chapter_order(&bounds, 20., true, false),
+            vec![(30., 40.), (40., 50.), (10., 20.), (0., 10.)]
+        );
     }
 }

@@ -109,6 +109,7 @@ class ReadAlongs(
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
+    private val wholeBookIds = MutableStateFlow<Set<String>>(emptySet())
 
     /** Without a [language] it isn't known yet; [unsupportedLanguage] holds a non-blank language nothing here reads. */
     private data class Wanted(
@@ -117,6 +118,7 @@ class ReadAlongs(
         val language: SpokenLanguage?,
         val tries: Int,
         val nameEnrichment: NameEnrichment = NameEnrichment.Online,
+        val wholeBook: Boolean = false,
         val unsupportedLanguage: String? = null,
     )
 
@@ -129,8 +131,8 @@ class ReadAlongs(
         audible.downloads.all,
         combine(abs.downloads, abs.books) { d, b -> d to b },
         combine(choices.languages, choices.nameEnrichment) { l, e -> l to e },
-        tries,
-    ) { book, downloads, (absDownloads, absBooks), (languages, nameEnrichment), tries ->
+        combine(tries, wholeBookIds) { t, w -> t to w },
+    ) { book, downloads, (absDownloads, absBooks), (languages, nameEnrichment), (tries, wholeBooks) ->
         if (book == null) return@combine null
         val isAudible = book.id.startsWith(AUDIBLE)
         val isAbs = isAbsBookId(book.id)
@@ -138,23 +140,24 @@ class ReadAlongs(
         val absItemId = absRef?.itemId
         val streamed = (isAudible && downloads[book.id.removePrefix(AUDIBLE)] !is Download.Done) ||
             (isAbs && absDownloads[absRef?.downloadKey] !is AbsDownload.Done)
+        val wholeBook = book.id in wholeBooks && !streamed
         val chosen = languages[book.id]
         if (chosen != null) {
-            return@combine Wanted(book, streamed, chosen, tries, nameEnrichment)
+            return@combine Wanted(book, streamed, chosen, tries, nameEnrichment, wholeBook)
         }
         if (isAbs) {
             val rawLang = absItemId?.let { id -> absBooks?.find { it.itemId == id }?.language }?.trim().orEmpty()
             if (rawLang.isEmpty()) {
-                return@combine Wanted(book, streamed, SpokenLanguage.English, tries, nameEnrichment)
+                return@combine Wanted(book, streamed, SpokenLanguage.English, tries, nameEnrichment, wholeBook)
             }
             val matched = SpokenLanguage.named(rawLang)
             return@combine if (matched != null) {
-                Wanted(book, streamed, matched, tries, nameEnrichment)
+                Wanted(book, streamed, matched, tries, nameEnrichment, wholeBook)
             } else {
-                Wanted(book, streamed, null, tries, nameEnrichment, unsupportedLanguage = languageLabel(rawLang))
+                Wanted(book, streamed, null, tries, nameEnrichment, wholeBook, unsupportedLanguage = languageLabel(rawLang))
             }
         }
-        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries, nameEnrichment)
+        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries, nameEnrichment, wholeBook)
     }.distinctUntilChanged().flatMapLatest { wanted ->
         when {
             wanted == null -> flowOf(GettingReady)
@@ -199,7 +202,15 @@ class ReadAlongs(
     }.distinctUntilChanged()
 
     private fun narrationOf(wanted: Wanted, language: SpokenLanguage, vocabulary: List<String> = emptyList()) = with(wanted.book) {
-        Narration(id, language, parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) }, chapters.map { it.startMs }, wanted.streamed, vocabulary)
+        Narration(
+            id,
+            language,
+            parts.map { Narration.Part(it.uri.toUri(), it.lengthMs) },
+            chapters.map { it.startMs },
+            wanted.streamed,
+            vocabulary,
+            transcribeWholeBook = wanted.wholeBook,
+        )
     }
 
     /** Goes by the language Audible gives the book, and by English when it can't be asked. */
@@ -235,8 +246,52 @@ class ReadAlongs(
 
     fun tryAgain() = tries.update { it + 1 }
 
+    /** Whether the current book already has its entire audio duration transcribed. */
+    fun isWholeBookTranscribed(book: Book): Boolean {
+        val text = (state.value as? ReadAlongState.Reading)?.text ?: return false
+        return book.durationMs > 0L && text.heardUntil(0L) >= book.durationMs - 2_000L
+    }
+
+    /** Clears only the current chapter's saved transcript and re-transcribes from playhead. */
+    fun retranscribeChapter() {
+        val now = playback.now.value ?: return
+        val book = now.book
+        val posMs = playback.positionMs.coerceAtLeast(0L)
+        val chapter = book.chapters.getOrNull(now.chapterIndex)
+        val fromMs = chapter?.startMs ?: ((posMs / 600_000L) * 600_000L)
+        val toMs = chapter?.endMs ?: minOf(fromMs + 600_000L, book.durationMs.coerceAtLeast(fromMs + 1_000L))
+        val language = choices.languages.value[book.id] ?: SpokenLanguage.English
+        scope.launch {
+            engine.clearRange(book.id, fromMs, toMs)
+            if (choices.nameEnrichment.value == NameEnrichment.Online) {
+                BookVocabulary.clearCache(appContext, book.id, language)
+            }
+            tries.update { it + 1 }
+        }
+    }
+
+    /**
+     * Expands transcription smartly across the whole book from the current playhead.
+     * Skips already-transcribed stretches unless the whole book is already transcribed,
+     * in which case it clears and re-transcribes from the playhead (preserving language).
+     */
+    fun transcribeWholeBook() {
+        val book = playback.now.value?.book ?: return
+        val allDone = isWholeBookTranscribed(book)
+        val language = choices.languages.value[book.id] ?: SpokenLanguage.English
+        wholeBookIds.update { it + book.id }
+        scope.launch {
+            if (allDone) engine.forget(book.id)
+            if (choices.nameEnrichment.value == NameEnrichment.Online) {
+                BookVocabulary.clearCache(appContext, book.id, language)
+            }
+            tries.update { it + 1 }
+        }
+    }
+
     /** Deletes what was written of a book. */
     fun forget(bookId: String) {
+        wholeBookIds.update { it - bookId }
         choices.forget(bookId)
         scope.launch { engine.forget(bookId) }
     }
