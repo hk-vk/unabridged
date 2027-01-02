@@ -608,6 +608,17 @@ pub(crate) mod tests {
             assert!(shown.contains("Connected to Hardcover"), "{shown}");
         }
 
+        /// How the sign-in ended. The browser can have its page a moment sooner.
+        pub fn ended(&self) -> SignInEnd {
+            for _ in 0..200 {
+                if let Some(end) = self.log.take_ended() {
+                    return end;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the sign-in didn't end");
+        }
+
         /// The statuses Hardcover was given, in order, once there are `count`.
         pub fn statuses(&self, count: usize) -> Vec<i64> {
             for _ in 0..200 {
@@ -676,7 +687,7 @@ pub(crate) mod tests {
                 .browse(&page, &back)
                 .contains("Connected to Hardcover")
         );
-        let end = world.log.take_ended().unwrap();
+        let end = world.ended();
         assert_eq!(
             (end.tracker, end.ending),
             (Tracker::Hardcover, Ending::Connected)
@@ -709,7 +720,7 @@ pub(crate) mod tests {
         let page = world.log.start(Tracker::Hardcover, "").unwrap();
         let no = format!("error=access_denied&state={}", state_of(&page));
         assert!(world.browse(&page, &no).contains("isn’t connected"));
-        assert_eq!(world.log.take_ended().unwrap().ending, Ending::SaidNo);
+        assert_eq!(world.ended().ending, Ending::SaidNo);
     }
 
     #[test]

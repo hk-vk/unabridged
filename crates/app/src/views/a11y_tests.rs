@@ -1638,7 +1638,14 @@ fn a_tracker_connects_from_settings_and_hears_of_a_finished_book(cx: &mut TestAp
         .next()
         .unwrap();
     world.browse(&page, &format!("code=yes&state={state}"));
-    shell.update(cx, |shell, cx| shell.tick_reading_log(cx));
+    // The browser can have its page a moment before the app hears of it.
+    for _ in 0..200 {
+        shell.update(cx, |shell, cx| shell.tick_reading_log(cx));
+        if shell.read_with(cx, |shell, _| at_trackers(shell)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     shell.read_with(cx, |shell, _| {
         assert!(at_trackers(shell));
         let said = shell.download_notice.as_deref();
