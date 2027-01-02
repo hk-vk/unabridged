@@ -221,6 +221,15 @@ struct ActivePlayer {
 }
 
 /// The read-along transcript for the chapter on screen.
+struct TranscribeCountsCache {
+    asin: audible::Asin,
+    locale: &'static str,
+    version: u64,
+    chapter_len: usize,
+    done: usize,
+    total: usize,
+}
+
 struct ReadAlong {
     asin: audible::Asin,
     start_ms: u64,
@@ -511,6 +520,10 @@ struct Shell {
     read_along: Option<ReadAlong>,
     /// Book currently expanding read-along lookahead across the whole book.
     transcribe_whole_book_asin: Option<audible::Asin>,
+    /// The Transcribe submenu is asking to confirm wiping and re-transcribing the whole book.
+    confirm_retranscribe_book: bool,
+    /// Cached chapter transcription counts to avoid disk stats per render frame.
+    transcribe_counts_cache: std::cell::RefCell<Option<TranscribeCountsCache>>,
     speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.

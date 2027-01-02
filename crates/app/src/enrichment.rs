@@ -104,11 +104,26 @@ fn wiki_subdomain(locale: &str) -> Option<String> {
     if lang == "yue" {
         return Some("zh-yue".into());
     }
+    if lang == "nb" || lang == "no" {
+        return Some("no".into());
+    }
     if (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase()) {
         Some(lang)
     } else {
         None
     }
+}
+
+fn is_unspaced_lang(locale: &str) -> bool {
+    let lang = locale
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(locale)
+        .to_ascii_lowercase();
+    matches!(
+        lang.as_str(),
+        "zh" | "yue" | "ja" | "th" | "km" | "lo" | "my"
+    )
 }
 
 fn cache_path(key: &str, asin: &str, locale: &str) -> Option<PathBuf> {
@@ -158,7 +173,10 @@ fn write_cached(key: &str, asin: &str, locale: &str, terms: &[String]) {
             terms: terms.to_vec(),
         })
     {
-        let _ = std::fs::write(path, bytes);
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
     }
 }
 
@@ -190,6 +208,7 @@ pub fn cached_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> B
 pub fn needs_online_lookup(info: &BookInfo, key: &str, asin: &str, locale: &str) -> bool {
     mode() == Mode::Online
         && info.allow_online
+        && !is_unspaced_lang(locale)
         && !info.title.trim().is_empty()
         && !recently_failed(asin, locale)
         && read_cached(key, asin, locale).is_none()
@@ -208,9 +227,10 @@ pub fn resolve_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> 
                 return build_with(info, &extra, locale);
             }
             let local = build_with(info, &[], locale);
-            // Skip network if untagged local file, recently failed this session, or
-            // we already have plenty of distinct terms from the blurb/chapters.
+            // Skip network if untagged local file, unspaced script, recently failed
+            // this session, or we already have plenty of distinct terms locally.
             if !info.allow_online
+                || is_unspaced_lang(locale)
                 || local.terms.len() >= 24
                 || info.title.trim().is_empty()
                 || recently_failed(asin, locale)
@@ -329,8 +349,17 @@ async fn get_json_bounded(
 }
 
 fn title_matches_hit(expected_title: &str, candidate: &str) -> bool {
+    // Split on whitespace and punctuation rather than `!is_alphanumeric()`, which
+    // would shatter Indic words on Unicode Virama / combining marks (category Mn).
     let expected: Vec<String> = expected_title
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| {
+            c.is_whitespace()
+                || c.is_ascii_punctuation()
+                || matches!(
+                    c,
+                    '—' | '–' | '…' | '·' | '“' | '”' | '‘' | '’' | '«' | '»' | '।' | '॥'
+                )
+        })
         .map(str::to_lowercase)
         .filter(|w| {
             w.chars().count() >= 3
@@ -392,6 +421,7 @@ async fn wikipedia_extract(
         &[
             ("action", "query"),
             ("prop", "extracts"),
+            ("redirects", "1"),
             ("explaintext", "1"),
             ("exchars", "4500"),
             ("titles", page_title),
@@ -437,6 +467,7 @@ async fn wikipedia_via_english_langlink(
         &[
             ("action", "query"),
             ("prop", "langlinks"),
+            ("redirects", "1"),
             ("lllang", target_subdomain),
             ("titles", en_title),
             ("format", "json"),
@@ -458,6 +489,7 @@ async fn wikipedia_via_english_langlink(
         &[
             ("action", "query"),
             ("prop", "extracts"),
+            ("redirects", "1"),
             ("explaintext", "1"),
             ("exchars", "4500"),
             ("titles", native_title),
@@ -481,7 +513,7 @@ async fn openlibrary_terms(
     let mut params = vec![
         ("title", title),
         ("limit", "1"),
-        ("fields", "person,place"),
+        ("fields", "title,person,place"),
     ];
     if !author.trim().is_empty() {
         params.push(("author", author));
@@ -490,6 +522,12 @@ async fn openlibrary_terms(
     let Some(doc) = resp["docs"].get(0) else {
         return Some(Vec::new());
     };
+    if !doc["title"]
+        .as_str()
+        .is_some_and(|cand| title_matches_hit(title, cand))
+    {
+        return Some(Vec::new());
+    }
     let mut out = Vec::new();
     for field in ["person", "place"] {
         if let Some(arr) = doc[field].as_array() {
@@ -573,6 +611,9 @@ mod tests {
         assert!(terms.iter().any(|t| t == "Kottayam"));
         assert!(terms.iter().any(|t| t == "Parambil"));
         assert!(terms.iter().any(|t| t == "Travancore"));
+        assert!(title_matches_hit("പച്ച മഞ്ഞ ചുവപ്പ്", "പച്ച മഞ്ഞ ചുവപ്പ് (നോവൽ)"));
+        assert!(title_matches_hit("धर्म", "धर्म"));
+        assert_eq!(wiki_subdomain("nb-NO").as_deref(), Some("no"));
 
         let ml = "പച്ച മഞ്ഞ ചുവപ്പ് നോവലിൽ ഉപലേന്ദു ചാറ്റർജി സേലം ഡാനിഷ്പേട്ട് റെയിൽവേ അന്വേഷിക്കുന്നു.";
         let ml_terms = terms_from_article(ml, "ml");

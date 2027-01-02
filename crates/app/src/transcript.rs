@@ -131,6 +131,22 @@ impl Preference {
 }
 
 static PREFERENCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static CLEAR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CACHE_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn clear_generation() -> u64 {
+    CLEAR_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Monotonic version bumped whenever cached transcripts or speech engine/pack
+/// availability changes, so UI code can avoid redundant disk checks per frame.
+pub fn cache_version() -> u64 {
+    CACHE_VERSION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn bump_cache_version() {
+    CACHE_VERSION.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
 
 pub fn preference() -> Preference {
     Preference::ALL
@@ -147,6 +163,7 @@ pub fn set_preference(preference: Preference) {
         .position(|p| *p == preference)
         .unwrap_or(0);
     PREFERENCE.store(index as u8, std::sync::atomic::Ordering::Relaxed);
+    bump_cache_version();
 }
 
 static WORD_BY_WORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -408,6 +425,9 @@ fn run(
     stop: Stop,
     mut on_line: impl FnMut(&serde_json::Value),
 ) -> Result<(), String> {
+    if stop() {
+        return Err(STOPPED.into());
+    }
     let helper = helper().ok_or_else(|| UNSUPPORTED.to_string())?;
     let mut child = Command::new(helper)
         .args(args)
@@ -773,23 +793,39 @@ fn preferred_source(locale: &str) -> Option<Source> {
     }
 }
 
-/// Whether `start_ms` is already cached on the currently preferred engine/pack.
-pub fn is_cached_current(key: &str, asin: &str, locale: &str, start_ms: u64) -> bool {
+/// Counts `(cached, total)` chapters already cached on the currently preferred
+/// engine/pack, resolving `preferred_source` once for the entire book.
+pub fn book_cached_counts(
+    key: &str,
+    asin: &str,
+    locale: &str,
+    start_ms_list: &[u64],
+) -> (usize, usize) {
+    let total = start_ms_list.len();
+    if total == 0 {
+        return (0, 0);
+    }
     let Some(source) = preferred_source(locale) else {
-        return false;
+        return (0, total);
     };
-    if cache_path(source, key, asin, locale, start_ms).is_some_and(|p| p.is_file()) {
-        return true;
-    }
-    if source == Source::Apple {
-        let older = transcripts_directory(key)
-            .map(|dir| dir.join(asin).join(locale).join(format!("{start_ms}.json")));
-        let oldest = (locale == "en-US")
-            .then(|| legacy_cache_path(key, asin, start_ms))
-            .flatten();
-        return older.is_some_and(|p| p.is_file()) || oldest.is_some_and(|p| p.is_file());
-    }
-    false
+    let done = start_ms_list
+        .iter()
+        .filter(|&&start_ms| {
+            if cache_path(source, key, asin, locale, start_ms).is_some_and(|p| p.is_file()) {
+                return true;
+            }
+            if source == Source::Apple {
+                let older = transcripts_directory(key)
+                    .map(|dir| dir.join(asin).join(locale).join(format!("{start_ms}.json")));
+                let oldest = (locale == "en-US")
+                    .then(|| legacy_cache_path(key, asin, start_ms))
+                    .flatten();
+                return older.is_some_and(|p| p.is_file()) || oldest.is_some_and(|p| p.is_file());
+            }
+            false
+        })
+        .count();
+    (done, total)
 }
 
 fn remove_chapter_files(path: PathBuf) {
@@ -800,6 +836,7 @@ fn remove_chapter_files(path: PathBuf) {
 
 /// Deletes cached transcripts (and partials) for a single chapter across all engines.
 pub fn clear_chapter(key: &str, asin: &str, locale: &str, start_ms: u64) {
+    CLEAR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
     for source in sources_of(&all, locale) {
         if let Some(path) = cache_path(source, key, asin, locale, start_ms) {
@@ -814,10 +851,12 @@ pub fn clear_chapter(key: &str, asin: &str, locale: &str, start_ms: u64) {
     {
         remove_chapter_files(path);
     }
+    bump_cache_version();
 }
 
 /// Deletes all cached chapter transcripts (and partials) for a book in `locale`.
 pub fn clear_book(key: &str, asin: &str, locale: &str) {
+    CLEAR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
     for source in sources_of(&all, locale) {
         if let Some(chapter_dir) = cache_path(source, key, asin, locale, 0)
@@ -838,22 +877,41 @@ pub fn clear_book(key: &str, asin: &str, locale: &str) {
             }
         }
     }
+    bump_cache_version();
 }
 
-/// Clears transcripts written by superseded packs (e.g. old `en-ru-uk` after
-/// upgrading to `en`) so `Transcribe whole book` upgrades those chapters while
-/// preserving chapters already written by the current preferred pack.
-pub fn clear_outdated_pack_chapters(key: &str, asin: &str, locale: &str) {
-    let Some(Source::Pack(current)) = preferred_source(locale) else {
+/// Clears transcripts written by engines or superseded packs other than the
+/// current preferred source (e.g. old `en-ru-uk` after upgrading to `en`, or
+/// older Whisper files when upgrading to a Pack) so `Transcribe whole book`
+/// upgrades those chapters while keeping chapters already on the current engine.
+pub fn clear_outdated_chapters(key: &str, asin: &str, locale: &str) {
+    let Some(current) = preferred_source(locale) else {
         return;
     };
-    for pack in speech::packs_for(locale).filter(|pack| *pack != current) {
-        if let Some(chapter_dir) = cache_path(Source::Pack(pack), key, asin, locale, 0)
+    CLEAR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    let all = [Engine::Apple, Engine::Pack, Engine::Whisper];
+    for source in sources_of(&all, locale).into_iter().filter(|s| *s != current) {
+        if let Some(chapter_dir) = cache_path(source, key, asin, locale, 0)
             .and_then(|p| p.parent().map(PathBuf::from))
         {
             let _ = std::fs::remove_dir_all(chapter_dir);
         }
     }
+    if current != Source::Apple
+        && let Some(dir) = transcripts_directory(key)
+    {
+        let _ = std::fs::remove_dir_all(dir.join(asin).join(locale));
+        if locale == "en-US"
+            && let Ok(entries) = std::fs::read_dir(dir.join(asin))
+        {
+            for entry in entries.flatten() {
+                if entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    bump_cache_version();
 }
 
 /// A chapter transcribed before, and the engine that did it.
@@ -1419,9 +1477,13 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                             .collect();
                     }
                 }
-                let stop = || watch.strong_count() == 0;
+                let clear_gen = clear_generation();
+                let stop = || watch.strong_count() == 0 || clear_generation() != clear_gen;
                 for span in next {
-                    prefetch(span, &stop);
+                    if stop() {
+                        break;
+                    }
+                    prefetch(span, &stop, clear_gen);
                 }
                 crate::packs::rest();
             });
@@ -1431,7 +1493,8 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
     let job = empty(Phase::Checking);
     let worker = job.clone();
     std::thread::spawn(move || {
-        let stop = || abandoned(&worker);
+        let clear_gen = clear_generation();
+        let stop = || abandoned(&worker) || clear_generation() != clear_gen;
         let source = match reader(span.locale)
             .and_then(|source| model_status(source, span.locale).map(|here| (source, here)))
         {
@@ -1485,6 +1548,7 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
             Show::Live(&worker),
             &progress,
             &stop,
+            clear_gen,
         )
         .and_then(|()| {
             transcribe_ranges(
@@ -1495,20 +1559,31 @@ pub fn start(span: Span, next: Vec<Span>, playhead: f64) -> SharedJob {
                 Show::Batch(&worker),
                 &progress,
                 &stop,
+                clear_gen,
             )
         });
         match result {
             Ok(()) => {
-                let progress = progress.into_inner().unwrap_or_default();
-                finish(&span, source, &progress.lines);
-                set_phase(&worker, Phase::Ready);
+                if !stop() && clear_generation() == clear_gen {
+                    let progress = progress.into_inner().unwrap_or_default();
+                    finish(&span, source, &progress.lines);
+                    set_phase(&worker, Phase::Ready);
+                } else {
+                    return crate::packs::rest();
+                }
             }
             // Nobody is watching a stopped job.
             Err(message) if message == STOPPED => return crate::packs::rest(),
-            Err(message) => set_phase(&worker, Phase::Failed(message)),
+            Err(message) => {
+                set_phase(&worker, Phase::Failed(message));
+                return crate::packs::rest();
+            }
         }
         for span in next {
-            prefetch(span, &stop);
+            if stop() {
+                break;
+            }
+            prefetch(span, &stop, clear_gen);
         }
         crate::packs::rest();
     });
@@ -1530,6 +1605,7 @@ enum Show<'a> {
 /// Transcribes `ranges` of the span, saving every line to the chapter's
 /// progress file as it arrives. A streamed span is fetched a stretch at a
 /// time, the next stretch downloading while this one is transcribed.
+#[allow(clippy::too_many_arguments)]
 fn transcribe_ranges(
     span: &Span,
     source: Source,
@@ -1538,6 +1614,7 @@ fn transcribe_ranges(
     show: Show<'_>,
     progress: &Mutex<Progress>,
     stop: Stop,
+    clear_gen: u64,
 ) -> Result<(), String> {
     type PendingFetch = (
         Arc<std::sync::atomic::AtomicBool>,
@@ -1612,7 +1689,10 @@ fn transcribe_ranges(
             stop,
             matches!(show, Show::Hidden),
             |line| {
-                if let Ok(mut progress) = progress.lock() {
+                if !stop()
+                    && clear_generation() == clear_gen
+                    && let Ok(mut progress) = progress.lock()
+                {
                     progress.cover(from, line.end);
                     progress.add(line.clone());
                     save_progress(span, source, &progress);
@@ -1644,7 +1724,10 @@ fn transcribe_ranges(
             result = Err(message);
             break;
         }
-        if let Ok(mut progress) = progress.lock() {
+        if !stop()
+            && clear_generation() == clear_gen
+            && let Ok(mut progress) = progress.lock()
+        {
             progress.cover(from, to);
             save_progress(span, source, &progress);
         }
@@ -1655,18 +1738,24 @@ fn transcribe_ranges(
     result
 }
 
-fn prefetch(span: Span, stop: Stop) {
+fn prefetch(span: Span, stop: Stop, clear_gen: u64) {
+    if stop() || clear_generation() != clear_gen {
+        return;
+    }
     if cached(&span.key, &span.asin, span.locale, span.start_ms()).is_some() {
         return;
     }
     let Ok(source) = reader(span.locale) else {
         return;
     };
-    if model_status(source, span.locale) != Ok(true) {
+    if stop() || model_status(source, span.locale) != Ok(true) {
         return;
     }
     let context =
         crate::enrichment::resolve_context(&span.book, &span.key, &span.asin, span.locale);
+    if stop() || clear_generation() != clear_gen {
+        return;
+    }
     let progress = load_progress(&span, source);
     let ranges = progress.missing(span.start, span.end);
     let progress = Mutex::new(progress);
@@ -1678,8 +1767,11 @@ fn prefetch(span: Span, stop: Stop) {
         Show::Hidden,
         &progress,
         stop,
+        clear_gen,
     )
     .is_ok()
+        && !stop()
+        && clear_generation() == clear_gen
     {
         let progress = progress.into_inner().unwrap_or_default();
         finish(&span, source, &progress.lines);
@@ -1764,7 +1856,7 @@ fn save_progress(span: &Span, source: Source, progress: &Progress) {
     {
         // Written aside and moved into place, so a crash mid-write never
         // leaves a torn file that would lose everything saved before.
-        let temporary = path.with_extension("partial.tmp");
+        let temporary = path.with_extension("tmp");
         if std::fs::write(&temporary, bytes).is_ok() {
             let _ = std::fs::rename(temporary, path);
         }
@@ -1777,6 +1869,7 @@ fn finish(span: &Span, source: Source, lines: &[Line]) {
     if let Some(path) = progress_path(span, source) {
         let _ = std::fs::remove_file(path);
     }
+    bump_cache_version();
 }
 
 /// Whether `source` is here to read `locale`. `Err` when it cannot

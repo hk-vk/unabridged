@@ -896,6 +896,7 @@ impl Shell {
                 let toggle: Pick = Rc::new(move |shell: &mut Shell, cx: &mut Context<Shell>| {
                     shell.read_along_menu_open =
                         (shell.read_along_menu_open != Some(which)).then_some(which);
+                    shell.confirm_retranscribe_book = false;
                     cx.notify();
                 });
                 Choice {
@@ -991,32 +992,39 @@ impl Shell {
                     )
                 }));
             }
-            if shell
-                .read_along
-                .as_ref()
-                .is_some_and(|read| !read.locale.is_empty())
-            {
-                let all_done = shell.all_chapters_transcribed();
+            let can_transcribe = shell.read_along.as_ref().is_some_and(|read| {
+                !read.locale.is_empty()
+                    && !read.downloading
+                    && read.job.lock().is_ok_and(|job| {
+                        !matches!(
+                            job.phase,
+                            transcript::Phase::NeedsModel
+                                | transcript::Phase::Downloading(_)
+                                | transcript::Phase::Unsupported(_)
+                        )
+                    })
+            });
+            if can_transcribe {
+                let (done, total) = shell.chapter_transcription_counts();
+                let all_done = total > 0 && done >= total;
                 let streamed = shell.active_book_is_streamed();
-                let active_whole = shell
-                    .player
-                    .as_ref()
-                    .is_some_and(|p| shell.transcribe_whole_book_asin.as_ref() == Some(&p.asin));
-                rows.push(group(
-                    4,
-                    "Transcribe",
-                    if active_whole && !streamed {
-                        "Whole book"
-                    } else if all_done {
-                        "Book ready"
-                    } else {
-                        ""
-                    },
-                ));
+                let active_whole = !all_done
+                    && !streamed
+                    && shell.player.as_ref().is_some_and(|p| {
+                        shell.transcribe_whole_book_asin.as_ref() == Some(&p.asin)
+                    });
+                let status = if all_done {
+                    "Book ready".to_string()
+                } else if active_whole || (done > 0 && total > 1) {
+                    format!("{done} / {total}")
+                } else {
+                    String::new()
+                };
+                rows.push(group(4, "Transcribe", &status));
                 if shell.read_along_menu_open == Some(4) {
                     rows.push(Choice {
-                        label: "Re-transcribe this chapter".to_string(),
-                        detail: Some("From playhead".to_string()),
+                        label: "This chapter".to_string(),
+                        detail: Some("Re-transcribe".to_string()),
                         selected: false,
                         pick: Rc::new(|shell, cx| {
                             shell.read_along_menu_open = None;
@@ -1028,31 +1036,71 @@ impl Shell {
                         expand: None,
                         font_family: None,
                     });
-                    rows.push(Choice {
-                        label: if all_done {
-                            "Re-transcribe whole book".to_string()
-                        } else {
-                            "Transcribe whole book".to_string()
-                        },
-                        detail: Some(
-                            if streamed {
-                                "Next 2 chapters"
-                            } else {
-                                "Smart lookahead"
+                    if !streamed && total > 1 {
+                        if all_done {
+                            let toggle_confirm: Pick = Rc::new(|shell, cx| {
+                                shell.confirm_retranscribe_book = !shell.confirm_retranscribe_book;
+                                cx.notify();
+                            });
+                            rows.push(Choice {
+                                label: "Re-transcribe book".to_string(),
+                                detail: None,
+                                selected: false,
+                                pick: toggle_confirm.clone(),
+                                stepper: None,
+                                style: RowStyle::Disclosure,
+                                indent: 0,
+                                expand: Some((shell.confirm_retranscribe_book, toggle_confirm)),
+                                font_family: None,
+                            });
+                            if shell.confirm_retranscribe_book {
+                                rows.push(Choice {
+                                    label: "Clear all & re-transcribe".to_string(),
+                                    detail: None,
+                                    selected: false,
+                                    pick: Rc::new(|shell, cx| {
+                                        shell.read_along_menu_open = None;
+                                        shell.transcribe_whole_book(cx);
+                                    }),
+                                    stepper: None,
+                                    style: RowStyle::Quiet,
+                                    indent: 1,
+                                    expand: None,
+                                    font_family: None,
+                                });
                             }
-                            .to_string(),
-                        ),
-                        selected: false,
-                        pick: Rc::new(|shell, cx| {
-                            shell.read_along_menu_open = None;
-                            shell.transcribe_whole_book(cx);
-                        }),
-                        stepper: None,
-                        style: RowStyle::Quiet,
-                        indent: 0,
-                        expand: None,
-                        font_family: None,
-                    });
+                        } else if active_whole {
+                            rows.push(Choice {
+                                label: "Stop whole book".to_string(),
+                                detail: Some(format!("{done} / {total}")),
+                                selected: false,
+                                pick: Rc::new(|shell, cx| {
+                                    shell.read_along_menu_open = None;
+                                    shell.stop_transcribe_whole_book(cx);
+                                }),
+                                stepper: None,
+                                style: RowStyle::Quiet,
+                                indent: 0,
+                                expand: None,
+                                font_family: None,
+                            });
+                        } else {
+                            rows.push(Choice {
+                                label: "Whole book".to_string(),
+                                detail: Some("From playhead".to_string()),
+                                selected: false,
+                                pick: Rc::new(|shell, cx| {
+                                    shell.read_along_menu_open = None;
+                                    shell.transcribe_whole_book(cx);
+                                }),
+                                stepper: None,
+                                style: RowStyle::Quiet,
+                                indent: 0,
+                                expand: None,
+                                font_family: None,
+                            });
+                        }
+                    }
                 }
             }
             rows

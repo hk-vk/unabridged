@@ -181,10 +181,10 @@ private fun NameEnrichmentRow(chosen: NameEnrichment, onChoose: (NameEnrichment)
         Column(Modifier.padding(horizontal = 6.dp), Arrangement.spacedBy(2.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Book names & spelling", Type.button)
+                Text("Book names & spelling", Type.button, Modifier.weight(1f))
                 Text(
                     if (chosen == NameEnrichment.Online) "Recommended" else "Online recommended",
                     Type.caption,

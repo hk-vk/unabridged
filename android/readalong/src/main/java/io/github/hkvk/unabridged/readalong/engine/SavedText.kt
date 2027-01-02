@@ -60,22 +60,34 @@ internal class SavedText(private val file: File) {
 
     /**
      * Atomically removes saved pieces overlapping `[fromMs, toMs)` while preserving
-     * every other stretch of the book (for single-chapter re-transcription).
+     * every other stretch of the book (for single-chapter re-transcription), streaming
+     * line-by-line so long books never load all pieces into heap at once.
      */
     fun clearRange(fromMs: Long, toMs: Long) {
         if (!file.exists() || toMs <= fromMs) return
-        val kept = read().filter { it.toMs <= fromMs || it.fromMs >= toMs }
-        if (kept.isEmpty()) {
-            file.delete()
-            return
-        }
         val tmp = File(file.parentFile, "${file.name}.tmp")
+        var keptAny = false
         try {
             FileOutputStream(tmp).use { output ->
-                for (piece in kept) {
-                    output.write((json.encodeToString(piece) + "\n").encodeToByteArray())
+                file.useLines { lines ->
+                    for (line in lines) {
+                        val piece = try {
+                            json.decodeFromString<Piece>(line)
+                        } catch (_: SerializationException) {
+                            continue
+                        }
+                        if (piece.toMs <= fromMs || piece.fromMs >= toMs) {
+                            output.write((line + "\n").encodeToByteArray())
+                            keptAny = true
+                        }
+                    }
                 }
                 output.fd.sync()
+            }
+            if (!keptAny) {
+                tmp.delete()
+                file.delete()
+                return
             }
             try {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

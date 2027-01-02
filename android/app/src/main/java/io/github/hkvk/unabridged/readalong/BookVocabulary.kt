@@ -11,8 +11,10 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.IdentityHashMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -39,7 +41,7 @@ object BookVocabulary {
     private const val FAILURE_COOLDOWN_MS = 10 * 60_000L
 
     private val WHITESPACE = Regex("\\s+")
-    private val NON_ALNUM = Regex("[^\\p{L}\\p{N}]+")
+    private val TITLE_SPLIT = Regex("[\\s\\p{P}—–…·“”‘’«»।॥]+")
     private val CHAPTER_NUM = Regex("^(chapter|part|book|section|track|disc)\\s+[\\divxlcdm]+$")
     private val json = Json { ignoreUnknownKeys = true }
     private val failedLookups = ConcurrentHashMap<String, Long>()
@@ -89,6 +91,7 @@ object BookVocabulary {
     ): List<String>? {
         if (mode != NameEnrichment.Online) return null
         if (!allowOnlineLookup(book)) return null
+        if (language.code.lowercase().substringBefore('-').substringBefore('_') in UNSPACED_LANGS) return null
         val cooldownKey = "${book.id}:${language.code}"
         val failedAt = failedLookups[cooldownKey]
         if (failedAt != null && System.currentTimeMillis() - failedAt < FAILURE_COOLDOWN_MS) return null
@@ -182,12 +185,28 @@ object BookVocabulary {
     }
 
     /**
-     * Lightweight OOV-guarded phonetic spelling aligner for English.
-     * Preserves every word timestamp and is a no-op for non-English languages
-     * (Malayalam, Indic, CJK, Arabic, and accented European scripts).
+     * Stateful incremental phonetic aligner bound to a single `(terms, language)` pair.
+     * Caches aligned [TimedLine]s by object identity so appending 30-second pieces in
+     * whole-book mode stays O(new lines) instead of O(N²) over the whole book.
      */
-    fun align(text: TimedText, terms: List<String>, language: SpokenLanguage): TimedText {
-        if (terms.isEmpty() || text.lines.isEmpty() || !language.code.equals("en", ignoreCase = true)) return text
+    class Aligner internal constructor(
+        private val oneWord: List<Candidate>,
+        private val twoWord: List<Candidate>,
+    ) {
+        private val cache = IdentityHashMap<TimedLine, TimedLine>()
+        val isNoOp: Boolean get() = oneWord.isEmpty() && twoWord.isEmpty()
+
+        fun align(text: TimedText): TimedText {
+            if (isNoOp || text.lines.isEmpty()) return text
+            return text.mapLines { line -> cache.getOrPut(line) { alignLine(line, oneWord, twoWord) } }
+        }
+    }
+
+    /** Creates an incremental [Aligner] for [terms] and [language]. */
+    fun aligner(terms: List<String>, language: SpokenLanguage): Aligner {
+        if (terms.isEmpty() || !language.code.equals("en", ignoreCase = true)) {
+            return Aligner(emptyList(), emptyList())
+        }
         val oneWord = ArrayList<Candidate>()
         val twoWord = ArrayList<Candidate>()
         for (term in terms) {
@@ -199,14 +218,23 @@ object BookVocabulary {
             if (low.length < 5 || pk.length < 3) continue
             when (words.size) {
                 1 -> if (!isCommonWord(trimmed)) oneWord += Candidate(trimmed, pk, low)
-                2 -> if (!words.all(::isCommonWord)) twoWord += Candidate(trimmed, pk, low)
+                2 -> if (words[0].lowercase() !in LEADING_GLUE && !words.all(::isCommonWord)) {
+                    twoWord += Candidate(trimmed, pk, low)
+                }
             }
         }
-        if (oneWord.isEmpty() && twoWord.isEmpty()) return text
-        return text.mapLines { line -> alignLine(line, oneWord, twoWord) }
+        return Aligner(oneWord, twoWord)
     }
 
-    private data class Candidate(val term: String, val pk: String, val low: String)
+    /**
+     * Lightweight OOV-guarded phonetic spelling aligner for English.
+     * Preserves every word timestamp and is a no-op for non-English languages
+     * (Malayalam, Indic, CJK, Arabic, and accented European scripts).
+     */
+    fun align(text: TimedText, terms: List<String>, language: SpokenLanguage): TimedText =
+        aligner(terms, language).align(text)
+
+    internal data class Candidate(val term: String, val pk: String, val low: String)
 
     private fun alignLine(line: TimedLine, oneWord: List<Candidate>, twoWord: List<Candidate>): TimedLine {
         val src = line.words
@@ -275,10 +303,19 @@ object BookVocabulary {
         val low = alphaOnly(span)
         val pk = phoneticKey(span)
         if (pk.length < 4) return null
+        val spanHasCap = span.split(WHITESPACE).any { it.firstOrNull()?.isUpperCase() == true }
         var bestScore = 0f
         var best: String? = null
         for (c in candidates) {
-            if (low == c.low) return if (span != c.term) c.term else null
+            val termHasCap = c.term.split(WHITESPACE).any { it.firstOrNull()?.isUpperCase() == true }
+            if (low == c.low) {
+                return if (span != c.term && (spanHasCap || !termHasCap)) c.term else null
+            }
+            if (termHasCap && !spanHasCap) continue
+            if (c.low.startsWith(low) && c.low.length >= low.length + 2) continue
+            val minLen = minOf(low.length, c.low.length).toFloat()
+            val maxLen = maxOf(low.length, c.low.length).toFloat()
+            if (minLen / maxLen < 0.72f) continue
             val sc = 0.65f * editRatio(pk, c.pk) + 0.35f * editRatio(low, c.low)
             if (sc > bestScore) {
                 bestScore = sc
@@ -325,6 +362,7 @@ object BookVocabulary {
     private fun wikiSubdomain(langCode: String): String? {
         val lang = langCode.lowercase().substringBefore('-').substringBefore('_')
         if (lang == "yue") return "zh-yue"
+        if (lang == "nb" || lang == "no") return "no"
         return lang.takeIf { it.length in 2..3 && it.all { ch -> ch in 'a'..'z' } }
     }
 
@@ -363,7 +401,7 @@ object BookVocabulary {
         currentCoroutineContext().ensureActive()
         val remaining = (deadlineMs - System.currentTimeMillis()).toInt()
         if (remaining <= 150) return null
-        return runCatching {
+        return try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 connectTimeout = minOf(CONNECT_TIMEOUT_MS, remaining)
                 readTimeout = remaining
@@ -390,7 +428,11 @@ object BookVocabulary {
             } finally {
                 conn.disconnect()
             }
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private suspend fun wikipediaExtract(subdomain: String, title: String, author: String, deadlineMs: Long): String? {
@@ -402,7 +444,7 @@ object BookVocabulary {
         val searchUrl = "https://$subdomain.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&srsearch=${encode(query)}"
         val searchBody = httpGet(searchUrl, deadlineMs) ?: return null
         val pageTitle = firstMatchingWikiTitle(searchBody, title) ?: return null
-        val extractUrl = "https://$subdomain.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=4500&format=json&titles=${encode(pageTitle)}"
+        val extractUrl = "https://$subdomain.wikipedia.org/w/api.php?action=query&prop=extracts&redirects=1&explaintext=1&exchars=4500&format=json&titles=${encode(pageTitle)}"
         val extractBody = httpGet(extractUrl, deadlineMs) ?: return null
         return firstWikiExtract(extractBody)
     }
@@ -412,28 +454,32 @@ object BookVocabulary {
         val searchUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srlimit=3&format=json&srsearch=${encode(query)}"
         val searchBody = httpGet(searchUrl, deadlineMs) ?: return null
         val enTitle = firstMatchingWikiTitle(searchBody, title) ?: return null
-        val llUrl = "https://en.wikipedia.org/w/api.php?action=query&prop=langlinks&lllang=$targetSubdomain&format=json&titles=${encode(enTitle)}"
+        val llUrl = "https://en.wikipedia.org/w/api.php?action=query&prop=langlinks&redirects=1&lllang=$targetSubdomain&format=json&titles=${encode(enTitle)}"
         val llBody = httpGet(llUrl, deadlineMs) ?: return null
         val targetTitle = runCatching {
             val pages = json.parseToJsonElement(llBody).jsonObject["query"]?.jsonObject?.get("pages")?.jsonObject ?: return null
             pages.values.firstOrNull()?.jsonObject?.get("langlinks")?.jsonArray?.firstOrNull()?.jsonObject?.get("*")?.jsonPrimitive?.content
         }.getOrNull() ?: return null
-        val extractUrl = "https://$targetSubdomain.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exchars=4500&format=json&titles=${encode(targetTitle)}"
+        val extractUrl = "https://$targetSubdomain.wikipedia.org/w/api.php?action=query&prop=extracts&redirects=1&explaintext=1&exchars=4500&format=json&titles=${encode(targetTitle)}"
         val extractBody = httpGet(extractUrl, deadlineMs) ?: return null
         return firstWikiExtract(extractBody)
     }
 
+    internal fun titleMatchesHit(expectedTitle: String, candidate: String): Boolean {
+        val expectedWords = expectedTitle.lowercase()
+            .split(TITLE_SPLIT)
+            .filter { it.length >= 3 && it !in TITLE_STOPWORDS }
+        if (expectedWords.isEmpty()) return false
+        val required = if (expectedWords.size >= 3) 2 else 1
+        val low = candidate.lowercase()
+        return expectedWords.count { low.contains(it) } >= required
+    }
+
     private fun firstMatchingWikiTitle(body: String, expectedTitle: String): String? = runCatching {
         val hits = json.parseToJsonElement(body).jsonObject["query"]?.jsonObject?.get("search")?.jsonArray ?: return null
-        val expectedWords = expectedTitle.lowercase()
-            .split(NON_ALNUM)
-            .filter { it.length >= 3 && it !in TITLE_STOPWORDS }
-        if (expectedWords.isEmpty()) return null
-        val required = if (expectedWords.size >= 3) 2 else 1
         for (hit in hits) {
             val candidate = hit.jsonObject["title"]?.jsonPrimitive?.content ?: continue
-            val low = candidate.lowercase()
-            if (expectedWords.count { low.contains(it) } >= required) return candidate
+            if (titleMatchesHit(expectedTitle, candidate)) return candidate
         }
         null
     }.getOrNull()
@@ -445,7 +491,7 @@ object BookVocabulary {
 
     private suspend fun openLibraryTerms(title: String, author: String, deadlineMs: Long): List<String>? {
         val url = buildString {
-            append("https://openlibrary.org/search.json?limit=1&fields=person,place&title=")
+            append("https://openlibrary.org/search.json?limit=1&fields=title,person,place&title=")
             append(encode(title))
             if (author.isNotBlank()) {
                 append("&author=")
@@ -456,6 +502,8 @@ object BookVocabulary {
         return runCatching {
             val doc = json.parseToJsonElement(body).jsonObject["docs"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?: return emptyList()
+            val docTitle = doc["title"]?.jsonPrimitive?.content ?: return emptyList()
+            if (!titleMatchesHit(title, docTitle)) return emptyList()
             val out = ArrayList<String>()
             val seen = HashSet<String>()
             for (field in listOf("person", "place")) {
@@ -621,11 +669,19 @@ object BookVocabulary {
     }
 
     private fun isCommonWord(word: String): Boolean {
-        val low = alphaOnly(word)
-        return low.length < 4 || low in COMMON_WORDS
+        val letters = word.filter(Char::isLetter)
+        if (letters.isEmpty()) return true
+        val allAscii = letters.all { it in 'A'..'Z' || it in 'a'..'z' }
+        return if (allAscii) {
+            val low = letters.lowercase()
+            low.length < 4 || low in COMMON_WORDS
+        } else {
+            letters.length < 2
+        }
     }
 
     private val VOWELS = setOf('a', 'e', 'i', 'o', 'u')
+    private val LEADING_GLUE = setOf("the", "a", "an", "of", "in", "on", "to", "for", "from", "at", "by", "with")
     private val TITLE_STOPWORDS = setOf("the", "and", "for", "with", "from", "book", "novel", "volume")
     private val UNSPACED_LANGS = setOf("zh", "yue", "ja", "th", "km", "lo", "my")
 

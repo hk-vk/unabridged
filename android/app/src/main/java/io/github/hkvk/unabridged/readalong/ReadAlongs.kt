@@ -27,7 +27,9 @@ import io.github.hkvk.unabridged.readalong.engine.Rest
 import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.readalong.engine.TimedText
 import io.github.hkvk.unabridged.readalong.engine.choose
+import io.github.hkvk.unabridged.readalong.engine.isUsable
 import io.github.hkvk.unabridged.readalong.engine.offered
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,14 +38,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -109,7 +111,35 @@ class ReadAlongs(
     val models = engine.models
 
     private val tries = MutableStateFlow(0)
-    private val wholeBookIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _wholeBookIds = MutableStateFlow<Set<String>>(emptySet())
+    val wholeBookIds: StateFlow<Set<String>> = _wholeBookIds.asStateFlow()
+
+    private sealed interface ClearRequest {
+        val seq: Long
+        val bookId: String
+        val language: SpokenLanguage
+        val clearVocab: Boolean
+
+        data class Chapter(
+            override val seq: Long,
+            override val bookId: String,
+            val fromMs: Long,
+            val toMs: Long,
+            override val language: SpokenLanguage,
+            override val clearVocab: Boolean,
+        ) : ClearRequest
+
+        data class BookAll(
+            override val seq: Long,
+            override val bookId: String,
+            override val language: SpokenLanguage,
+            override val clearVocab: Boolean,
+        ) : ClearRequest
+    }
+
+    private val clearSeq = AtomicLong(0L)
+    private val lastHandledClearSeq = AtomicLong(0L)
+    private val pendingClear = MutableStateFlow<ClearRequest?>(null)
 
     /** Without a [language] it isn't known yet; [unsupportedLanguage] holds a non-blank language nothing here reads. */
     private data class Wanted(
@@ -119,6 +149,7 @@ class ReadAlongs(
         val tries: Int,
         val nameEnrichment: NameEnrichment = NameEnrichment.Online,
         val wholeBook: Boolean = false,
+        val clearSeq: Long = 0L,
         val unsupportedLanguage: String? = null,
     )
 
@@ -131,8 +162,8 @@ class ReadAlongs(
         audible.downloads.all,
         combine(abs.downloads, abs.books) { d, b -> d to b },
         combine(choices.languages, choices.nameEnrichment) { l, e -> l to e },
-        combine(tries, wholeBookIds) { t, w -> t to w },
-    ) { book, downloads, (absDownloads, absBooks), (languages, nameEnrichment), (tries, wholeBooks) ->
+        combine(tries, _wholeBookIds, pendingClear) { t, w, c -> Triple(t, w, c?.seq ?: 0L) },
+    ) { book, downloads, (absDownloads, absBooks), (languages, nameEnrichment), (tries, wholeBooks, clearSeq) ->
         if (book == null) return@combine null
         val isAudible = book.id.startsWith(AUDIBLE)
         val isAbs = isAbsBookId(book.id)
@@ -143,34 +174,50 @@ class ReadAlongs(
         val wholeBook = book.id in wholeBooks && !streamed
         val chosen = languages[book.id]
         if (chosen != null) {
-            return@combine Wanted(book, streamed, chosen, tries, nameEnrichment, wholeBook)
+            return@combine Wanted(book, streamed, chosen, tries, nameEnrichment, wholeBook, clearSeq)
         }
         if (isAbs) {
             val rawLang = absItemId?.let { id -> absBooks?.find { it.itemId == id }?.language }?.trim().orEmpty()
             if (rawLang.isEmpty()) {
-                return@combine Wanted(book, streamed, SpokenLanguage.English, tries, nameEnrichment, wholeBook)
+                return@combine Wanted(book, streamed, SpokenLanguage.English, tries, nameEnrichment, wholeBook, clearSeq)
             }
             val matched = SpokenLanguage.named(rawLang)
             return@combine if (matched != null) {
-                Wanted(book, streamed, matched, tries, nameEnrichment, wholeBook)
+                Wanted(book, streamed, matched, tries, nameEnrichment, wholeBook, clearSeq)
             } else {
-                Wanted(book, streamed, null, tries, nameEnrichment, wholeBook, unsupportedLanguage = languageLabel(rawLang))
+                Wanted(book, streamed, null, tries, nameEnrichment, wholeBook, clearSeq, unsupportedLanguage = languageLabel(rawLang))
             }
         }
-        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries, nameEnrichment, wholeBook)
+        Wanted(book, streamed, SpokenLanguage.English.takeIf { !isAudible }, tries, nameEnrichment, wholeBook, clearSeq)
     }.distinctUntilChanged().flatMapLatest { wanted ->
-        when {
-            wanted == null -> flowOf(GettingReady)
-            wanted.unsupportedLanguage != null -> flowOf(ReadAlongState.NotInLanguage(wanted.unsupportedLanguage))
-            wanted.language == null -> inItsLanguage(wanted)
-            else -> readOnceReady(wanted, wanted.language)
+        flow {
+            if (wanted == null) {
+                emit(GettingReady)
+                return@flow
+            }
+            val clear = pendingClear.value
+            if (clear != null && clear.bookId == wanted.book.id && lastHandledClearSeq.get() < clear.seq) {
+                when (clear) {
+                    is ClearRequest.Chapter -> engine.clearRange(clear.bookId, clear.fromMs, clear.toMs)
+                    is ClearRequest.BookAll -> engine.forget(clear.bookId)
+                }
+                if (clear.clearVocab) {
+                    withContext(Dispatchers.IO) { BookVocabulary.clearCache(appContext, clear.bookId, clear.language) }
+                }
+                lastHandledClearSeq.set(clear.seq)
+            }
+            when {
+                wanted.unsupportedLanguage != null -> emit(ReadAlongState.NotInLanguage(wanted.unsupportedLanguage))
+                wanted.language == null -> emitAll(inItsLanguage(wanted))
+                else -> emitAll(readOnceReady(wanted, wanted.language))
+            }
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(KEEP_GOING_MS, replayExpirationMillis = 0), GettingReady)
 
-    /** Starts over only when another model is to read, and not with each step of a download. */
+    /** Starts over only when another model is to read, and not with each step of a download or in-place update. */
     private fun readOnceReady(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> {
         val choices = models.choices(language)
-        return choices.map { now -> choose(now).takeIf { it.state == ModelState.Ready }?.model }.distinctUntilChanged().flatMapLatest { model ->
+        return choices.map { now -> choose(now).takeIf { it.state.isUsable }?.model }.distinctUntilChanged().flatMapLatest { model ->
             if (model != null) read(wanted, language) else readSaved(wanted, language, choices.map { ReadAlongState.NeedsSpeech(language, offered(it)) })
         }
     }
@@ -246,9 +293,31 @@ class ReadAlongs(
 
     fun tryAgain() = tries.update { it + 1 }
 
+    private fun resolvedLanguage(book: Book): SpokenLanguage {
+        choices.languages.value[book.id]?.let { return it }
+        if (isAbsBookId(book.id)) {
+            val itemId = parseAbsId(book.id)?.itemId
+            val raw = itemId?.let { id -> abs.books.value?.find { it.itemId == id }?.language }?.trim().orEmpty()
+            if (raw.isNotEmpty()) {
+                SpokenLanguage.named(raw)?.let { return it }
+            }
+        }
+        return SpokenLanguage.English
+    }
+
+    private fun isStreamedBook(book: Book): Boolean {
+        val isAudible = book.id.startsWith(AUDIBLE)
+        if (isAudible) return audible.downloads.all.value[book.id.removePrefix(AUDIBLE)] !is Download.Done
+        if (isAbsBookId(book.id)) {
+            val key = parseAbsId(book.id)?.downloadKey
+            return abs.downloads.value[key] !is AbsDownload.Done
+        }
+        return false
+    }
+
     /** Whether the current book already has its entire audio duration transcribed. */
-    fun isWholeBookTranscribed(book: Book): Boolean {
-        val text = (state.value as? ReadAlongState.Reading)?.text ?: return false
+    fun isWholeBookTranscribed(book: Book, current: ReadAlongState = state.value): Boolean {
+        val text = (current as? ReadAlongState.Reading)?.text ?: return false
         return book.durationMs > 0L && text.heardUntil(0L) >= book.durationMs - 2_000L
     }
 
@@ -260,51 +329,70 @@ class ReadAlongs(
         val chapter = book.chapters.getOrNull(now.chapterIndex)
         val fromMs = chapter?.startMs ?: ((posMs / 600_000L) * 600_000L)
         val toMs = chapter?.endMs ?: minOf(fromMs + 600_000L, book.durationMs.coerceAtLeast(fromMs + 1_000L))
-        val language = choices.languages.value[book.id] ?: SpokenLanguage.English
-        scope.launch {
-            engine.clearRange(book.id, fromMs, toMs)
-            if (choices.nameEnrichment.value == NameEnrichment.Online) {
-                BookVocabulary.clearCache(appContext, book.id, language)
-            }
-            tries.update { it + 1 }
-        }
+        val language = resolvedLanguage(book)
+        val clearVocab = choices.nameEnrichment.value == NameEnrichment.Online
+        engine.markStale(book.id)
+        pendingClear.value = ClearRequest.Chapter(
+            seq = clearSeq.incrementAndGet(),
+            bookId = book.id,
+            fromMs = fromMs,
+            toMs = toMs,
+            language = language,
+            clearVocab = clearVocab,
+        )
     }
 
     /**
      * Expands transcription smartly across the whole book from the current playhead.
      * Skips already-transcribed stretches unless the whole book is already transcribed,
      * in which case it clears and re-transcribes from the playhead (preserving language).
+     * No-op for streamed books so saved transcripts are never wiped when whole-book mode can't run.
      */
     fun transcribeWholeBook() {
         val book = playback.now.value?.book ?: return
+        if (isStreamedBook(book)) return
         val allDone = isWholeBookTranscribed(book)
-        val language = choices.languages.value[book.id] ?: SpokenLanguage.English
-        wholeBookIds.update { it + book.id }
-        scope.launch {
-            if (allDone) engine.forget(book.id)
-            if (choices.nameEnrichment.value == NameEnrichment.Online) {
-                BookVocabulary.clearCache(appContext, book.id, language)
+        val language = resolvedLanguage(book)
+        val clearVocab = choices.nameEnrichment.value == NameEnrichment.Online
+        _wholeBookIds.update { it + book.id }
+        if (allDone) {
+            engine.markStale(book.id)
+            pendingClear.value = ClearRequest.BookAll(
+                seq = clearSeq.incrementAndGet(),
+                bookId = book.id,
+                language = language,
+                clearVocab = clearVocab,
+            )
+        } else {
+            if (clearVocab) {
+                scope.launch(Dispatchers.IO) { BookVocabulary.clearCache(appContext, book.id, language) }
             }
             tries.update { it + 1 }
         }
     }
 
+    /** Stops background whole-book transcription and returns to normal lookahead. */
+    fun stopWholeBook(bookId: String) {
+        _wholeBookIds.update { it - bookId }
+    }
+
     /** Deletes what was written of a book. */
     fun forget(bookId: String) {
-        wholeBookIds.update { it - bookId }
+        _wholeBookIds.update { it - bookId }
         choices.forget(bookId)
         scope.launch { engine.forget(bookId) }
     }
 
-    private fun read(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> = flow {
+    private fun read(wanted: Wanted, language: SpokenLanguage): Flow<ReadAlongState> = channelFlow {
         val (book, streamed) = wanted
-        // Start immediately with local + cached terms (zero network block); enrich in parallel.
+        // Start immediately with local + cached terms (zero network block); enrich in parallel
+        // without cancelling `engine.follow` or unloading the speech model.
         val initialVocab = BookVocabulary.cachedTerms(appContext, book, language, wanted.nameEnrichment)
-        val vocabFlow = flow {
-            emit(initialVocab)
+        val vocabFlow = MutableStateFlow(initialVocab)
+        launch {
             BookVocabulary.enrichOnlineIfNeeded(appContext, book, language, wanted.nameEnrichment)
                 ?.takeIf { it != initialVocab }
-                ?.let { emit(it) }
+                ?.let { vocabFlow.value = it }
         }
         // Opening a stream costs data, so that waits until the listener plays the book.
         var played = !streamed
@@ -315,24 +403,36 @@ class ReadAlongs(
                 delay(LOOK_EVERY_MS)
             }
         }.flowOn(Dispatchers.Main.immediate)
-        // Run phonetic alignment off the main thread and only when `following` or `vocab` changes
-        // (never re-aligning on download ticks or play/pause toggles).
-        val alignedFollowing = vocabFlow.flatMapLatest { vocab ->
-            engine.follow(narrationOf(wanted, language, vocab), needsPhone) {
-                withContext(Dispatchers.Main.immediate) { playback.positionMs }
-            }.map { now -> now to BookVocabulary.align(now.text, vocab, language) }
+        // Run incremental phonetic alignment off the main thread (O(new lines) per piece).
+        var lastVocab = initialVocab
+        var aligner = BookVocabulary.aligner(initialVocab, language)
+        val following = engine.follow(narrationOf(wanted, language, initialVocab), needsPhone, vocabFlow) {
+            withContext(Dispatchers.Main.immediate) { playback.positionMs }
+        }
+        val alignedFollowing = combine(following, vocabFlow) { now, vocab ->
+            if (vocab !== lastVocab) {
+                lastVocab = vocab
+                aligner = BookVocabulary.aligner(vocab, language)
+            }
+            val aligned = aligner.align(now.text)
+            if (wanted.wholeBook && book.durationMs > 0L && aligned.heardUntil(0L) >= book.durationMs - 2_000L) {
+                _wholeBookIds.update { it - book.id }
+            }
+            now to aligned
         }.flowOn(Dispatchers.Default)
-        emitAll(
-            combine(alignedFollowing, playback.now.map { it?.playing == true }.distinctUntilChanged(), audible.downloads.all) { (now, aligned), playing, downloads ->
-                val problem = now.problem?.let(::audibleProblem)
-                if (streamed && aligned.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {
-                    ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
-                } else {
-                    val note = noteOn(now, waitsForPlay = !played && !playing)
-                    ReadAlongState.Reading(aligned, note, now.problem != null)
-                }
-            }.distinctUntilChanged(),
-        )
+        combine(
+            alignedFollowing,
+            playback.now.map { it?.playing == true }.distinctUntilChanged(),
+            audible.downloads.all,
+        ) { (now, aligned), playing, downloads ->
+            val problem = now.problem?.let(::audibleProblem)
+            if (streamed && aligned.lines.isEmpty() && (problem == Problem.NotAvailable || problem == Problem.Other)) {
+                ReadAlongState.NeedsBook(downloads[book.id.removePrefix(AUDIBLE)])
+            } else {
+                val note = noteOn(now, waitsForPlay = !played && !playing)
+                ReadAlongState.Reading(aligned, note, now.problem != null)
+            }
+        }.distinctUntilChanged().collect { send(it) }
     }
 }
 

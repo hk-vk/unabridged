@@ -137,7 +137,7 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
     let _guard = whisper::MODEL_IO
         .lock()
         .map_err(|_| anyhow::anyhow!("Model download lock failed"))?;
-    if path.metadata().is_ok_and(|m| m.len() == pack.unpacked) {
+    if is_valid_tzf(path) && path.metadata().is_ok_and(|m| m.len() == pack.unpacked) {
         progress(1.);
         return Ok(());
     }
@@ -166,14 +166,48 @@ fn download_from(url: &str, pack: &Pack, path: &Path, mut progress: impl FnMut(f
     let _ = std::fs::remove_file(&packed);
     if result.is_err() {
         let _ = std::fs::remove_file(&unpacked);
-    } else if loaded() == Some(pack.id)
-        && let Ok(mut reader) = READER.lock()
-    {
-        // Drop any cached reader for this pack so an in-place update loads the new file.
-        *reader = None;
-        set_loaded(None);
+    } else {
+        // Stop any active reader for this pack and drop it so an in-place update
+        // loads the new file without blocking on a long transcription pass.
+        unload_pack(pack.id)?;
+        crate::transcript::bump_cache_version();
     }
     Ok(result?)
+}
+
+fn unload_pack(pack_id: &'static str) -> Result<()> {
+    if loaded() != Some(pack_id) {
+        return Ok(());
+    }
+    struct Leaving(&'static str);
+    impl Drop for Leaving {
+        fn drop(&mut self) {
+            if let Ok(mut removing) = REMOVING.lock()
+                && let Some(at) = removing.iter().position(|id| *id == self.0)
+            {
+                removing.swap_remove(at);
+            }
+        }
+    }
+    REMOVING
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?
+        .push(pack_id);
+    let _leaving = Leaving(pack_id);
+    while loaded() == Some(pack_id) {
+        match READER.try_lock() {
+            Ok(mut reader) => {
+                if loaded() == Some(pack_id) {
+                    *reader = None;
+                    set_loaded(None);
+                }
+                break;
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            Err(TryLockError::Poisoned(_)) => bail!("Speech engine lock failed"),
+        }
+    }
+    Ok(())
 }
 
 fn loaded() -> Option<&'static str> {
@@ -202,40 +236,16 @@ pub fn remove(pack: &Pack) -> Result<()> {
 }
 
 fn remove_at(path: &Path, pack: &Pack) -> Result<()> {
-    struct Leaving(&'static str);
-    impl Drop for Leaving {
-        fn drop(&mut self) {
-            if let Ok(mut removing) = REMOVING.lock()
-                && let Some(at) = removing.iter().position(|id| *id == self.0)
-            {
-                removing.swap_remove(at);
-            }
-        }
-    }
-    REMOVING
-        .lock()
-        .map_err(|_| anyhow::anyhow!("Speech engine lock failed"))?
-        .push(pack.id);
-    let _leaving = Leaving(pack.id);
-    // What reads with this pack stops at its next word. A chapter another pack
-    // is reading goes on, and isn't waited for.
-    while loaded() == Some(pack.id) {
-        match READER.try_lock() {
-            Ok(mut reader) => {
-                *reader = None;
-                set_loaded(None);
-            }
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
-            Err(TryLockError::Poisoned(_)) => bail!("Speech engine lock failed"),
-        }
-    }
+    unload_pack(pack.id)?;
     let rev_tag = &pack.sha256[..pack.sha256.len().min(8)];
     let _ = std::fs::remove_file(path.with_extension("tzf.gz.part"));
     let _ = std::fs::remove_file(path.with_extension(format!("{rev_tag}.tzf.gz.part")));
-    match std::fs::remove_file(path) {
+    let res = match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
-    }
+    };
+    crate::transcript::bump_cache_version();
+    res
 }
 
 /// Transcribes a `range` of a file in seconds with `pack`, giving each
@@ -299,15 +309,21 @@ fn transcribe_with(
     // convert only the extracted proper-noun terms (not full English blurbs)
     // into Malayalam script so TinyASR's `ml` BPE encoder can bias them cleanly.
     if language == "ml" {
-        let ml_names: Vec<String> = context
-            .terms
+        let candidates = if context.whisper_terms.is_empty() {
+            &context.terms
+        } else {
+            &context.whisper_terms
+        };
+        // Push each transliterated term as its own source entry so TinyASR's
+        // phrase extractor does not create fake cross-comma bigrams at weight >= 1.8.
+        for term in candidates
             .iter()
             .filter(|t| t.chars().any(|c| c.is_ascii_alphabetic()))
-            .map(|t| crate::malayalam::from_manglish(t))
-            .filter(|t| !t.trim().is_empty())
-            .collect();
-        if !ml_names.is_empty() {
-            owned_sources.push((ml_names.join(", "), 2.5));
+        {
+            let ml = crate::malayalam::from_manglish(term);
+            if !ml.trim().is_empty() {
+                owned_sources.push((ml, 2.5));
+            }
         }
     }
     let source_refs: Vec<(&str, f32)> = owned_sources

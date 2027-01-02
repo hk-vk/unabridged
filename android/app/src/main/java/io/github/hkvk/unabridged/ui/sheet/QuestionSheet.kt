@@ -58,6 +58,15 @@ fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
     "Delete $name?", "Delete", "Frees $megabytes MB. The text it wrote stays, and you can download it again.", onYes = onYes,
 )
 
+fun retranscribeBook(title: String, onYes: () -> Unit) = Question(
+    "Re-transcribe whole book?",
+    "Re-transcribe book",
+    "Clears all saved read along text${if (title.isBlank()) "" else " for $title"} and starts fresh from where you are.",
+    "Keep text",
+    R.drawable.ic_delete,
+    onYes,
+)
+
 fun signOut(hasAbs: Boolean = false, onYes: () -> Unit) = Question(
     "Sign out of Audible?", "Sign out",
     if (hasAbs) "Your Audible books leave this app. Audiobookshelf books and files you added yourself stay."

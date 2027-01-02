@@ -27,7 +27,7 @@ pub struct Pack {
 pub static PACKS: &[Pack] = &[
     Pack {
         id: "en",
-        languages: &["en"],
+        languages: &["en-US", "en-CA", "en-GB", "en-AU"],
         bytes: 35_370_459,
         unpacked: 39_890_767,
         sha256: "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574",

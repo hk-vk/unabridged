@@ -2056,9 +2056,16 @@ impl Shell {
         let about = query_matches(query, WORDS);
         let mut packs: Vec<&'static speech::Pack> = speech::PACKS.iter().collect();
         packs.sort_by_key(|pack| crate::packs::title(pack, None));
+        let upgrading_from = self.pack_download.as_ref().and_then(|(dl, _)| {
+            packs
+                .iter()
+                .copied()
+                .find(|p| crate::packs::installed(p) && crate::packs::upgrade_for(p) == Some(*dl))
+        });
         let (here, rest): (Vec<_>, Vec<_>) = packs.into_iter().partition(|pack| {
             crate::packs::installed(pack)
-                || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack)
+                || (upgrading_from.is_none()
+                    && self.pack_download.as_ref().is_some_and(|(p, _)| p == pack))
         });
         let open = about && self.packs_open;
         let adding = open && self.all_packs_shown;

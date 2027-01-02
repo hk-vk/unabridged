@@ -91,5 +91,20 @@ class BookVocabularyTest {
         val deLine = TimedLine(listOf(TimedWord("Herr", 0, 200), TimedWord("Möller", 200, 500)))
         val deOut = BookVocabulary.align(TimedText.of(listOf(deLine), 1000), proseTerms, SpokenLanguage.German)
         assertEquals("Herr Möller", deOut.lines.first().text)
+
+        // Leading-article book titles and lowercase prose must never be corrupted.
+        val titleTerms = listOf("The Stand", "The Trial", "The Stranger", "The Castle", "The Outsider", "Dark Tower")
+        val trickyText = "He tried to stand up down the trail past the stronger man on the coastal road near the outside door of a dark tower."
+        val trickyLine = TimedLine(trickyText.split(' ').mapIndexed { idx, w -> TimedWord(w, idx * 200L, (idx + 1) * 200L) })
+        val trickyOut = BookVocabulary.align(TimedText.of(listOf(trickyLine), 6000), titleTerms, SpokenLanguage.English)
+        assertEquals(trickyText, trickyOut.lines.first().text)
+
+        // Indic titles with Virama conjuncts must match Wikipedia hits cleanly.
+        assertTrue(BookVocabulary.titleMatchesHit("പച്ച മഞ്ഞ ചുവപ്പ്", "പച്ച മഞ്ഞ ചുവപ്പ് (നോവൽ)"))
+        assertTrue(BookVocabulary.titleMatchesHit("धर्म", "धर्म"))
+
+        // Non-Latin surnames must not be classified as common English words.
+        val ruTerms = BookVocabulary.extractLocalTerms("Преступление и наказание", "Фёдор Достоевский", "", emptyList())
+        assertTrue(ruTerms.contains("Достоевский"))
     }
 }

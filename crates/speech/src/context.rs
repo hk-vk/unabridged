@@ -142,7 +142,7 @@ impl BookContext {
             .iter()
             .filter_map(|ch| clean_chapter_title(ch))
             .collect();
-        for ch in &meaningful_chapters {
+        for ch in meaningful_chapters.iter().take(64) {
             sources.push((ch.clone(), 1.7));
             extract_proper_nouns(ch, 1.8, true, &mut push_term);
         }
@@ -155,7 +155,9 @@ impl BookContext {
             .filter(|p| !is_review_blurb(p))
             .collect();
         if !clean_summary.is_empty() {
-            sources.push((clean_summary.join(" "), 1.1));
+            let joined = clean_summary.join(" ");
+            let capped: String = joined.chars().take(3000).collect();
+            sources.push((capped, 1.1));
             for para in &clean_summary {
                 extract_proper_nouns(para, 1.3, false, &mut push_term);
             }
@@ -196,7 +198,7 @@ impl BookContext {
         for term in &self.whisper_terms {
             let sep = if added == 0 { "" } else { ", " };
             if out.len() + sep.len() + term.len() + 1 > max_chars {
-                break;
+                continue;
             }
             out.push_str(sep);
             out.push_str(term);
@@ -402,11 +404,12 @@ fn extract_proper_nouns(
 }
 
 fn is_name_continuation(word: &str) -> bool {
-    let low = alpha_only(word);
-    if low.len() < 2 {
+    let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.len() < 2 {
         return false;
     }
-    if low.len() <= 3 {
+    if letters.iter().all(|c| c.is_ascii_alphabetic()) && letters.len() <= 3 {
+        let low: String = letters.iter().map(|c| c.to_ascii_lowercase()).collect();
         return !matches!(
             low.as_str(),
             "the" | "and" | "for" | "but" | "not" | "our" | "his" | "her" | "its" | "was" | "are"
@@ -512,17 +515,20 @@ pub fn align_line(
     let mut one_word: Vec<(&str, String, String)> = Vec::new();
     let mut two_word: Vec<(&str, String, String)> = Vec::new();
     for term in terms {
-        let count = term.split_whitespace().count();
+        let parts: Vec<&str> = term.split_whitespace().collect();
         let pk = phonetic_key(term);
         if pk.len() < 3 {
             continue;
         }
         let low = alpha_only(term);
-        if count == 1 {
+        if parts.len() == 1 {
             if low.len() >= 5 && !is_common_word(term) {
                 one_word.push((term.as_str(), pk, low));
             }
-        } else if count == 2 && !term.split_whitespace().all(is_common_word) {
+        } else if parts.len() == 2
+            && !is_leading_glue_word(parts[0])
+            && !parts.iter().copied().all(is_common_word)
+        {
             two_word.push((term.as_str(), pk, low));
         }
     }
@@ -531,6 +537,9 @@ pub fn align_line(
     }
 
     let orig_words: Vec<&str> = text.split_whitespace().collect();
+    if !word_times.is_empty() && word_times.len() != orig_words.len() {
+        return (text.to_owned(), word_times.to_vec());
+    }
     let has_times = word_times.len() == orig_words.len();
     let mut out_words: Vec<String> = Vec::with_capacity(orig_words.len());
     let mut out_times: Vec<(f64, f64)> = if has_times {
@@ -622,6 +631,13 @@ pub fn align_line(
     (out_words.join(" "), out_times)
 }
 
+fn is_leading_glue_word(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "the" | "a" | "an" | "of" | "in" | "on" | "to" | "for" | "from" | "at" | "by" | "with"
+    )
+}
+
 fn best_two_word<'a>(
     span: &str,
     candidates: &[(&'a str, String, String)],
@@ -632,11 +648,30 @@ fn best_two_word<'a>(
     if pk.len() < 4 {
         return None;
     }
+    let span_has_cap = span
+        .split_whitespace()
+        .any(|w| w.chars().next().is_some_and(char::is_uppercase));
     let mut best = (0.0f32, None::<&'a str>);
     for &(term, ref t_pk, ref t_low) in candidates {
+        let term_has_cap = term
+            .split_whitespace()
+            .any(|w| w.chars().next().is_some_and(char::is_uppercase));
         if low == *t_low {
-            // Exact match (maybe just casing difference): accept if casing differs.
-            return (span != term).then_some(term);
+            // Never force-capitalize an all-lowercase prose pair just because a title/name matches.
+            return (span != term && (span_has_cap || !term_has_cap)).then_some(term);
+        }
+        // Require at least one capitalized word in the transcript span for capitalized
+        // candidates so everyday lowercase prose is never overwritten.
+        if term_has_cap && !span_has_cap {
+            continue;
+        }
+        if t_low.starts_with(&low) && t_low.len() >= low.len() + 2 {
+            continue;
+        }
+        let min_len = low.len().min(t_low.len()) as f32;
+        let max_len = low.len().max(t_low.len()) as f32;
+        if min_len / max_len < 0.72 {
+            continue;
         }
         let sc = phonetic_similarity(&pk, &low, t_pk, t_low);
         if sc > best.0 {
@@ -853,8 +888,18 @@ fn is_common_word(word: &str) -> bool {
         .into_iter()
         .collect()
     });
-    let low = alpha_only(word);
-    low.len() < 4 || set.contains(low.as_str())
+    let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return true;
+    }
+    if letters.iter().all(|c| c.is_ascii_alphabetic()) {
+        let low: String = letters.iter().map(|c| c.to_ascii_lowercase()).collect();
+        low.len() < 4 || set.contains(low.as_str())
+    } else {
+        // Non-ASCII scripts (Cyrillic, Indic, Arabic, Greek, CJK, accented Latin) are never
+        // matched against the English stopword table; only drop 1-letter symbols/initials.
+        letters.len() < 2
+    }
 }
 
 #[cfg(test)]
@@ -975,5 +1020,47 @@ mod tests {
         let ml = "പച്ച മഞ്ഞ ചുവപ്പ് കോട്ടയം";
         let (unchanged, _) = align_line(ml, &[], &terms, "ml-IN");
         assert_eq!(unchanged, ml);
+
+        // Mismatched word_times must be preserved unchanged rather than wiped.
+        let mismatched = vec![(0.0, 1.0)];
+        let (kept, kept_times) = align_line("Abraham Virgiz paused", &mismatched, &terms, "en-US");
+        assert_eq!(kept, "Abraham Virgiz paused");
+        assert_eq!(kept_times, mismatched);
+    }
+
+    #[test]
+    fn leading_article_titles_and_lowercase_prose_are_not_corrupted() {
+        let terms: Vec<String> = [
+            "The Stand",
+            "The Trial",
+            "The Stranger",
+            "The Castle",
+            "The Outsider",
+            "Dark Tower",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let line = "He tried to stand up down the trail past the stronger man on the coastal road near the outside door of a dark tower.";
+        let (out, _) = align_line(line, &[], &terms, "en-US");
+        assert_eq!(out, line);
+    }
+
+    #[test]
+    fn non_latin_and_accented_names_populate_whisper_terms() {
+        let ru = BookContext::from_metadata(&BookMetadata {
+            title: "Преступление и наказание",
+            authors: &["Фёдор Достоевский".into()],
+            ..Default::default()
+        });
+        assert!(ru.whisper_terms.iter().any(|t| t == "Достоевский"), "{:?}", ru.whisper_terms);
+
+        let es = BookContext::from_metadata(&BookMetadata {
+            title: "Cien años de soledad",
+            authors: &["José García".into()],
+            ..Default::default()
+        });
+        assert!(es.terms.iter().any(|t| t == "José"), "{:?}", es.terms);
+        assert!(es.whisper_terms.iter().any(|t| t == "José García"), "{:?}", es.whisper_terms);
     }
 }

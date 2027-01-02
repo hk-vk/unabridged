@@ -49,6 +49,7 @@ internal fun keepAhead(
     time: TimeSource = TimeSource.Monotonic,
     longestMs: Long = PIECE_MS,
     wholeBook: Boolean = false,
+    isStale: () -> Boolean = { false },
 ): Flow<Following> = flow {
     // Stream JSONL straight into TimedPieces so raw HeardWords are never kept alongside broken lines.
     val pieces = saved.readBroken().sortedBy { it.fromMs }.toMutableList()
@@ -72,6 +73,7 @@ internal fun keepAhead(
         }
     }
     while (true) {
+        if (isStale()) return@flow
         val resting = rest()
         if (resting != null) scribe.pause()
         emit(Following(text, resting, problem))
@@ -103,6 +105,7 @@ internal fun keepAhead(
                 if (yieldedToPhone) scribe.pause()
                 continue
             }
+            if (isStale()) return@flow
             saved.add(piece)
             val broken = TimedPiece(piece.fromMs, piece.toMs, piece.lines)
             val atEnd = pieces.isEmpty() || pieces.last().fromMs <= broken.fromMs
