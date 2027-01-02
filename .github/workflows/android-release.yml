@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: android-release-${{ github.ref }}
@@ -32,8 +33,138 @@ env:
   PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
 jobs:
+  # On a tag push, check the tag format and release notes up front, and see
+  # whether a completed dry run on main for this exact commit already built and
+  # release-signed both APKs. Any mismatch or missing/expired artifact falls
+  # back cleanly to a full build.
+  prepare:
+    name: Prepare Android release
+    runs-on: ubuntu-latest
+    outputs:
+      reuse: ${{ steps.result.outputs.reuse }}
+      dry_run_id: ${{ steps.result.outputs.dry_run_id }}
+      version: ${{ steps.result.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Name the version
+        run: |
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if ! [[ "$TAG" =~ ^android-v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Android release tags must look like android-v0.1.0 (got $TAG)"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          if [ "$((10#$MINOR))" -ge 1000 ] || [ "$((10#$PATCH))" -ge 1000 ]; then
+            echo "::error::Minor and patch versions must be under 1000 (got $TAG)"
+            exit 1
+          fi
+          VERSION="$((10#$MAJOR)).$((10#$MINOR)).$((10#$PATCH))"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Make the tag for a dry run
+        if: env.PUBLISH != 'true'
+        run: git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git tag "$TAG"
+
+      - name: Check the release notes
+        run: tools/android-release-notes.sh "$TAG" > /dev/null
+
+      - name: Look for reusable dry-run APKs
+        id: result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          reuse=false
+          dry_run_id=""
+
+          if [ "$PUBLISH" != "true" ]; then
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            echo "dry_run_id=" >> "$GITHUB_OUTPUT"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets."
+            exit 1
+          fi
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          # Derive the expected release keystore certificate SHA-256 so a
+          # preview/debug dry-run APK can never be reused for a real release.
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$tmp/release.jks"
+          expected_cert="$(keytool -list -v -keystore "$tmp/release.jks" \
+            -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" \
+            | awk '/SHA-?256:/ {sub(/^.*SHA-?256:[[:space:]]*/, ""); gsub(/:/, ""); print tolower($0); exit}')"
+          rm -f "$tmp/release.jks"
+
+          apksigner="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -1 || true)"
+
+          if [ -n "$expected_cert" ] && [ -n "$apksigner" ]; then
+            candidates="$(gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/android-release.yml/runs?head_sha=${GITHUB_SHA}&branch=main&status=completed&per_page=20" \
+              --jq ".workflow_runs[] | select(.head_sha == \"${GITHUB_SHA}\" and .head_branch == \"main\" and (.event == \"workflow_dispatch\" or .event == \"push\") and .conclusion == \"success\" and (.id | tostring) != \"${GITHUB_RUN_ID}\") | .id" \
+              2>/dev/null || true)"
+
+            artifact_name="android-${VERSION}"
+            for run_id in $candidates; do
+              case "$run_id" in
+                ''|*[!0-9]*) continue ;;
+              esac
+
+              ok_job="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                --jq '[.jobs[] | select(.name == "Build & release Android APK" and .conclusion == "success")] | length' \
+                2>/dev/null || echo 0)"
+              if [ "$ok_job" = "0" ]; then
+                echo "Skipping dry run $run_id: Android build job did not succeed."
+                continue
+              fi
+
+              ok_art="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+                --jq "[.artifacts[] | select(.name == \"${artifact_name}\" and .expired == false)] | length" \
+                2>/dev/null || echo 0)"
+              if [ "$ok_art" = "0" ]; then
+                echo "Skipping dry run $run_id: artifact $artifact_name missing or expired."
+                continue
+              fi
+
+              rm -rf "$tmp/download"
+              if gh run download "$run_id" -R "$GITHUB_REPOSITORY" \
+                  -n "$artifact_name" -D "$tmp/download" 2>/dev/null; then
+                if tools/verify-android-artifacts.sh "$TAG" "$tmp/download" "$expected_cert" "$apksigner"; then
+                  reuse=true
+                  dry_run_id="$run_id"
+                  echo "Reusing verified Android dry-run APKs from run $dry_run_id."
+                  break
+                else
+                  echo "Dry run $run_id failed APK verification; checking older runs or rebuilding."
+                fi
+              fi
+            done
+          else
+            echo "Could not locate apksigner or keystore fingerprint; falling back to full build."
+          fi
+
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
+          echo "dry_run_id=$dry_run_id" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
   android:
     name: Build & release Android APK
+    needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -190,11 +321,41 @@ jobs:
           path: upload/
           retention-days: 14
 
+  publish:
+    name: Publish Android release
+    needs: [prepare, android]
+    if: |
+      always() &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.prepare.result == 'success' &&
+      (
+        (needs.prepare.outputs.reuse == 'true' && needs.android.result == 'skipped') ||
+        (needs.prepare.outputs.reuse != 'true' && needs.android.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse != 'true'
+        with:
+          name: android-${{ needs.prepare.outputs.version }}
+          path: upload
+
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse == 'true'
+        with:
+          run-id: ${{ needs.prepare.outputs.dry_run_id }}
+          github-token: ${{ github.token }}
+          name: android-${{ needs.prepare.outputs.version }}
+          path: upload
+
       - name: Publish Android release
-        if: env.PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat upload/notes.md >> "$GITHUB_STEP_SUMMARY"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --title "Unabridged for Android $VERSION" \
             --notes-file upload/notes.md \
@@ -208,7 +369,7 @@ jobs:
     # so the Android changelog tab and APK download link pick up the new
     # release without touching desktop releases.
     runs-on: ubuntu-latest
-    needs: android
+    needs: publish
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions: {}
     env:
