@@ -371,6 +371,8 @@ struct Shell {
     sign_in_manual: bool,
     /// The library is loading right after a sign-in, not a relaunch.
     connecting_after_sign_in: bool,
+    /// The keyring didn't take the sign-in: ask where to keep it.
+    ask_where_to_save_sign_in: bool,
     /// Audiobookshelf connection form is open (from Welcome, Switcher, or Settings).
     abs_connecting: bool,
     abs_address: Entity<InputState>,

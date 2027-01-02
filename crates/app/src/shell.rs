@@ -259,6 +259,7 @@ impl Shell {
             sign_in_address,
             sign_in_manual: false,
             connecting_after_sign_in: false,
+            ask_where_to_save_sign_in: false,
             abs_connecting: false,
             abs_address,
             abs_username,

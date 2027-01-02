@@ -6,7 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **Your sign-in is kept in the keyring on Linux.** With GNOME Keyring, KWallet or another Secret Service running, Unabridged keeps your Audible sign-in there instead of in a plain file, and moves an existing one over. Without a keyring nothing changes.
+- **Your sign-in is kept in the keyring on Linux.** With GNOME Keyring, KWallet or another Secret Service running, Unabridged keeps your Audible sign-in there instead of in a plain file, and moves an existing one over. If the keyring can’t be used, it tells you and asks before saving a new sign-in in a file.
 
 ## 0.6.3
 

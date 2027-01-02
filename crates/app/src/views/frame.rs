@@ -124,6 +124,67 @@ impl Shell {
         )
     }
 
+    /// Warns that the keyring didn't take the sign-in, and asks before it goes
+    /// into a file instead.
+    fn sign_in_place_question(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        use backend::SignInPlace;
+        if !self.ask_where_to_save_sign_in {
+            return None;
+        }
+        let message = "Your keyring couldn’t be used, so your Audible sign-in isn’t saved and ends when Unabridged closes. You can save it in a file, but it won’t be encrypted: any program you run could read it and use your account.";
+        let colors = &cx.theme().colors;
+        Some(
+            div()
+                .id("sign-in-place")
+                .debug_selector(|| "sign-in-place".into())
+                .role(Role::Alert)
+                .aria_label(message)
+                .mx(px(36.))
+                .mt(px(12.))
+                .px(px(16.))
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(colors.fill)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .type_style(ui::text::BODY)
+                        .text_color(colors.ink)
+                        .child(message),
+                )
+                .child(
+                    Button::new("sign-in-unsaved")
+                        .label("Don’t save")
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.choose_sign_in_place(None, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("sign-in-file")
+                        .label("Save in a file")
+                        .variant(ButtonVariant::Secondary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_sign_in_place(Some(SignInPlace::File), cx)
+                        })),
+                )
+                .child(
+                    Button::new("sign-in-keyring")
+                        .label("Try the keyring again")
+                        .variant(ButtonVariant::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.choose_sign_in_place(Some(SignInPlace::Keyring), cx)
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn notice_view(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
         let theme = cx.theme().clone();
         if matches!(self.account, Account::Ready(_)) {
@@ -643,6 +704,7 @@ impl Shell {
         let place_question = self
             .place_question(None, cx)
             .map(|question| question.mx(px(36.)).mt(px(12.)));
+        let sign_in_place_question = self.sign_in_place_question(cx);
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
@@ -771,6 +833,7 @@ impl Shell {
                         header
                     })
                     .children(download_panel)
+                    .children(sign_in_place_question)
                     .children(place_question)
                     .children(notice)
                     .child(if full_bleed {

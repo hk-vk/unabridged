@@ -405,7 +405,7 @@ impl Shell {
                 .child(loading_placeholders("Loading your library…", LoadingLayout::Shelves, cx)).into_any_element(),
             Account::SignedOut => base()
                 .child(sign_in_steps(0, cx))
-                .child(intro("Your Audible library, here", if cfg!(target_os = "macos") { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your Mac’s Keychain." } else if cfg!(target_os = "linux") { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your keyring, or in your private application data folder if there is none." } else { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your private application data folder." }))
+                .child(intro("Your Audible library, here", if cfg!(target_os = "macos") { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your Mac’s Keychain." } else if cfg!(target_os = "linux") { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your keyring. If it can’t be used, you’re asked before they go in a file." } else { "Choose your Audible store, then sign in with Amazon in your browser. Your device credentials are stored in your private application data folder." }))
                 .child(div().flex().flex_col().gap(px(8.))
                     .child(div().flex().items_center().gap(px(12.))
                         .child(div().w(px(220.)).child(
