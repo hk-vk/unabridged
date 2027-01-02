@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use reading_log::{
-    Choices, Config, Heard, HeardBook, LogError, ReadingLog, SignIn, Tracker, Vault,
+    Candidate, Choices, Config, Heard, HeardBook, LogError, ReadingLog, SignIn, Tracker, Vault,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::any;
@@ -508,13 +508,102 @@ async fn a_book_that_isnt_clear_waits_for_the_listener() {
     let candidate = candidates.await.unwrap().remove(0);
     assert_eq!(candidate.title, "Dune Messiah");
     assert_eq!(candidate.audio_seconds, Some(36_100));
-    let edition = candidate.edition_id.as_deref();
-    world
-        .log
-        .choose_match(Tracker::Hardcover, id, &candidate.book_id, edition);
+    world.log.choose_match(Tracker::Hardcover, id, &candidate);
     assert!(world.unmatched().is_empty());
     world.log.send(world.now()).await;
     assert_eq!(world.told()[0]["status_id"], 2);
+}
+
+/// Listens to `title` for two minutes, which is known to Hardcover as "Dune".
+async fn listen_to(world: &World, title: &str, finished: bool) {
+    let book = HeardBook {
+        title: title.into(),
+        ..dune()
+    };
+    for (position_ms, finished) in [(HOUR, false), (HOUR + 2 * MINUTE as u64, finished)] {
+        let heard = Heard {
+            position_ms,
+            finished,
+            settled: true,
+            at_ms: world.now(),
+            day: "2026-12-31".into(),
+        };
+        world.log.hear(book.clone(), &heard);
+        world.wait(2);
+    }
+    world.log.send(world.now()).await;
+}
+
+async fn choose_dune(world: &World) {
+    let id = "audible:B1";
+    let found = world
+        .log
+        .candidates(Tracker::Hardcover, id, None, world.now());
+    let found = found.await.unwrap().remove(0);
+    world.log.choose_match(Tracker::Hardcover, id, &found);
+    world.log.send(world.now()).await;
+}
+
+#[tokio::test]
+async fn the_end_of_a_part_is_not_the_end_of_the_book() {
+    for title in ["Dune: Part One", "Dune (1 of 2)"] {
+        // Even though Hardcover knows its number, as an edition of the whole book.
+        let world = World::new(hardcover(FOUND)).await;
+        world.connect_hardcover().await;
+        listen_to(&world, title, true).await;
+        assert!(world.told().is_empty(), "{title}");
+        assert_eq!(world.unmatched(), ["audible:B1"]);
+
+        choose_dune(&world).await;
+        let told = world.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["status_id"], 2);
+    }
+}
+
+#[tokio::test]
+async fn the_end_of_the_last_part_is_the_end_of_the_book() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    listen_to(&world, "Dune (2 of 2)", true).await;
+    choose_dune(&world).await;
+    assert_eq!(world.told()[0]["status_id"], 3);
+}
+
+#[tokio::test]
+async fn a_wrong_match_can_be_put_right_or_left_out() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.listen(HOUR).await;
+    assert_eq!(world.told()[0]["book_id"], 1);
+    let matched = || {
+        let trackers = world.log.state().trackers.into_iter();
+        trackers
+            .flat_map(|tracker| tracker.matched)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(matched()[0].id, "audible:B1");
+
+    let other = Candidate {
+        book_id: "2".into(),
+        edition_id: None,
+        title: "Dune Messiah".into(),
+        author: "Frank Herbert".into(),
+        audio_seconds: None,
+        pages: None,
+    };
+    world.site().entry = None;
+    world
+        .log
+        .choose_match(Tracker::Hardcover, "audible:B1", &other);
+    assert_eq!(matched()[0].their_title.as_deref(), Some("Dune Messiah"));
+    world.log.send(world.now()).await;
+    assert_eq!(world.told()[0]["book_id"], 2);
+
+    world.log.keep_private("audible:B1", true);
+    assert!(matched().is_empty());
+    world.listen(2 * HOUR).await;
+    assert!(world.told().is_empty());
 }
 
 #[tokio::test]

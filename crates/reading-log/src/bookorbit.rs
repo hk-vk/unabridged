@@ -71,13 +71,15 @@ impl BookOrbit {
         // The audiobook, when they have it as an ebook too.
         let audiobook = same.iter().find(|book| has_audio(book));
         let best = audiobook.or(same.first());
-        let id = best.and_then(|book| book["id"].as_i64());
-        Ok(id.map_or(Look::Missing, |id| {
-            Look::Found(Found {
-                book: id.to_string(),
+        let found = best.and_then(|book| {
+            Some(Found {
+                book: book["id"].as_i64()?.to_string(),
                 edition: None,
+                title: book["title"].as_str().map(str::to_owned),
+                whole: false,
             })
-        }))
+        });
+        Ok(found.map_or(Look::Missing, Look::Found))
     }
 
     /// Makes BookOrbit say what is wanted, unless the listener already set it to more.

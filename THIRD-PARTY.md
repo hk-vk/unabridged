@@ -17,6 +17,7 @@ includes or builds on the following, each under its own license.
 | [Lexend](https://github.com/googlefonts/lexend) | SIL OFL 1.1 | `assets/fonts/lexend` |
 | [IBM Plex Sans](https://github.com/IBM/plex) by IBM, Linux only | SIL OFL 1.1 | `assets/fonts/ibm-plex-sans` |
 | [Hugeicons](https://hugeicons.com) free set | MIT | `assets/icons` |
+| Logos of [Hardcover](https://hardcover.app), [Literal](https://literal.club), [NeoDB](https://neodb.net) and [BookOrbit](https://github.com/bookorbit/bookorbit) | Belong to each of them | `android/app/src/main/res/drawable*/logo_*`, to show which tracker is meant |
 | Rust crates listed in `Cargo.lock` | Their own licenses, mostly MIT and/or Apache-2.0 | Compiled into the app |
 | [whisper-rs](https://codeberg.org/tazz4843/whisper-rs) / [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Unlicense / MIT | Local speech inference |
 | [TinyASR](https://github.com/dkaraush/tinyasr) by Telegram | Apache-2.0 | Reading language packs; its source is in `crates/tinyasr`, on Android too |

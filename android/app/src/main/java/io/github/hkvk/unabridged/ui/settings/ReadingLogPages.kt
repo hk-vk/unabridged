@@ -5,14 +5,20 @@ import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,8 +28,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -40,6 +51,7 @@ import io.github.hkvk.unabridged.audible.BrowserSignIn
 import io.github.hkvk.unabridged.audible.Problem
 import io.github.hkvk.unabridged.audible.bridge.LogChoices
 import io.github.hkvk.unabridged.audible.bridge.LogState
+import io.github.hkvk.unabridged.audible.bridge.MatchedBook
 import io.github.hkvk.unabridged.audible.bridge.Tracker
 import io.github.hkvk.unabridged.audible.bridge.TrackerBook
 import io.github.hkvk.unabridged.audible.bridge.goodreadsList
@@ -47,8 +59,10 @@ import io.github.hkvk.unabridged.book.spokenTime
 import io.github.hkvk.unabridged.readinglog.shelfBooks
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
+import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.SolidButton
 import io.github.hkvk.unabridged.ui.kit.Text
+import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.disconnectTracker
 import java.io.IOException
@@ -58,7 +72,6 @@ import kotlinx.coroutines.withContext
 
 private const val NEODB = "neodb.social"
 private const val LIST_NAME = "unabridged-books.csv"
-
 val Tracker.title: String
     get() = when (this) {
         Tracker.HARDCOVER -> "Hardcover"
@@ -68,6 +81,19 @@ val Tracker.title: String
     }
 
 /** What a tracker is, for someone who doesn't know it. */
+@get:DrawableRes
+private val Tracker.logo: Int
+    get() = when (this) {
+        Tracker.HARDCOVER -> R.drawable.logo_hardcover
+        Tracker.LITERAL -> R.drawable.logo_literal
+        Tracker.NEO_DB -> R.drawable.logo_neodb
+        Tracker.BOOK_ORBIT -> R.drawable.logo_bookorbit
+    }
+
+/** Literal's logo has one color, which has to show on a dark page too. The others keep theirs. */
+private val Tracker.tint: Color?
+    @Composable get() = if (this == Tracker.LITERAL) LocalPageColors.current.ink else null
+
 private val Tracker.about: String
     get() = when (this) {
         Tracker.HARDCOVER -> "Book tracker at hardcover.app"
@@ -96,10 +122,38 @@ fun bookNote(book: TrackerBook): String {
     return listOfNotNull(book.author.ifBlank { null }, length).joinToString(" · ")
 }
 
+/** What [tracker] takes a book for, so a wrong one stands out. */
+fun matchNote(tracker: Tracker, book: MatchedBook): String =
+    book.theirTitle?.let { "“$it” on ${tracker.title}" } ?: "On ${tracker.title}"
+
 @Composable
 fun ReadingLogGroup(state: LogState, onOpen: () -> Unit) {
-    val label = if (state.trackers.any { it.user != null }) "Book trackers" else "Connect a book tracker"
-    SettingsGroup("Reading log", listOf({ SettingsRow(R.drawable.ic_bookmark, label, note = logNote(state), onClick = onOpen) }))
+    val connected = state.trackers.filter { it.user != null }.map { it.tracker }
+    val label = if (connected.isEmpty()) "Connect a book tracker" else "Book trackers"
+    SettingsGroup("Reading log", listOf({
+        RowFrame(R.drawable.ic_bookmark, label, logNote(state), null, Modifier.pressable(pressedScale = 0.98f, onClick = onOpen)) {
+            TrackerLogos(connected)
+            Icon(R.drawable.ic_chevron_down, LocalPageColors.current.soft, 16.dp, Modifier.rotate(-90f))
+        }
+    }))
+}
+
+/** The logo of [tracker] on a round ground of its own. */
+@Composable
+fun TrackerLogo(tracker: Tracker, modifier: Modifier = Modifier) =
+    Box(modifier.size(24.dp).background(LocalPageColors.current.raised, CircleShape), Alignment.Center) { Icon(tracker.logo, tracker.tint, 15.dp) }
+
+/** The logos of [trackers], each a little over the one before it. */
+@Composable
+private fun TrackerLogos(trackers: List<Tracker>) {
+    val colors = LocalPageColors.current
+    // The color the row has on the page, so each logo is cut out of the one under it.
+    val ground = colors.fill.compositeOver(colors.page)
+    Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
+        for (tracker in trackers) {
+            TrackerLogo(tracker, Modifier.background(ground, CircleShape).padding(2.dp))
+        }
+    }
 }
 
 @Composable
@@ -137,6 +191,15 @@ private suspend fun write(context: Context, to: Uri, text: String): Boolean = wi
     }
 }
 
+/** [end] says what a tap does, or that it is connected. */
+@Composable
+private fun TrackerRow(tracker: Tracker, note: String, @DrawableRes end: Int, onClick: () -> Unit) {
+    val colors = LocalPageColors.current
+    RowFrame(tracker.logo, tracker.title, note, null, Modifier.pressable(pressedScale = 0.98f, onClick = onClick), tracker.tint) {
+        Icon(end, if (end == R.drawable.ic_plus) colors.soft else colors.accent, 20.dp)
+    }
+}
+
 /** [titles] are of the books on the shelf, by ID. */
 @Composable
 fun ReadingLogPage(
@@ -161,13 +224,14 @@ fun ReadingLogPage(
         {
             val user = one.user
             when {
-                one.needsSignIn -> SettingsRow(R.drawable.ic_account, one.tracker.title, note = "Sign in again", onClick = { onConnect(one.tracker) })
-                user != null -> SettingsRow(R.drawable.ic_tick, one.tracker.title, note = "Connected as $user", onClick = { onDisconnect(one.tracker) })
-                else -> SettingsRow(R.drawable.ic_plus, one.tracker.title, note = one.tracker.about, onClick = { onConnect(one.tracker) })
+                one.needsSignIn -> TrackerRow(one.tracker, "Sign in again", R.drawable.ic_account) { onConnect(one.tracker) }
+                user != null -> TrackerRow(one.tracker, "Connected as $user", R.drawable.ic_tick) { onDisconnect(one.tracker) }
+                else -> TrackerRow(one.tracker, one.tracker.about, R.drawable.ic_plus) { onConnect(one.tracker) }
             }
         }
     })
     val connected = state.trackers.filter { it.user != null }
+    var allShown by rememberSaveable { mutableStateOf(false) }
     if (connected.isNotEmpty()) {
         val choices = state.choices
         SettingsGroup("What to send", listOf(
@@ -179,6 +243,17 @@ fun ReadingLogPage(
     if (unsure.isNotEmpty()) SettingsGroup("Which book is it?", unsure.map { (tracker, book) ->
         { SettingsRow(R.drawable.ic_search, book.title, note = "Not found for certain on ${tracker.title}", onClick = { onWhichBook(tracker, book.id) }) }
     })
+    // A book is on each tracker, and those stay together.
+    val logged = connected.flatMap { one -> one.matched.map { one.tracker to it } }.groupBy { it.second.id }.values
+    if (logged.isNotEmpty()) {
+        val rows = logged.flatten().map<Pair<Tracker, MatchedBook>, @Composable () -> Unit> { (tracker, book) ->
+            { SettingsRow(R.drawable.ic_library, book.title, note = matchNote(tracker, book), onClick = { onWhichBook(tracker, book.id) }) }
+        }
+        val all: @Composable () -> Unit = {
+            SettingsRow(R.drawable.ic_library, "Books you log", "${logged.size}", "Fix a wrong match, or stop logging a book") { allShown = !allShown }
+        }
+        SettingsGroup("Your books", if (allShown) listOf(all) + rows else listOf(all))
+    }
     if (state.privateBooks.isNotEmpty()) SettingsGroup("Books you don’t log", state.privateBooks.map { id ->
         { SettingsRow(R.drawable.ic_cancel, titles[id] ?: "A book that isn’t in your library now", note = "Tap to log it again", onClick = { onLogAgain(id) }) }
     })
@@ -263,6 +338,7 @@ fun ConnectTrackerPage(
                     keyboardType = if (isServer) KeyboardType.Uri else KeyboardType.Email,
                     imeAction = if (inBrowser) ImeAction.Done else ImeAction.Next,
                     onImeAction = { if (inBrowser) submit() else focus.moveFocus(FocusDirection.Down) },
+                    fills = if (isServer) null else ContentType.Username + ContentType.EmailAddress,
                 )
             }
             if (!inBrowser) {
@@ -274,6 +350,7 @@ fun ConnectTrackerPage(
                     keyboardType = KeyboardType.Password,
                     password = true,
                     onImeAction = ::submit,
+                    fills = if (isKey) null else ContentType.Password,
                 )
                 Text(
                     when {
@@ -297,7 +374,7 @@ fun ConnectTrackerPage(
 
 private fun howToConnect(tracker: Tracker) = when (tracker) {
     Tracker.HARDCOVER -> "You sign in on Hardcover’s own page. It lets Unabridged see and change your library there, but not your password."
-    Tracker.LITERAL -> "Literal has no sign-in page for apps, so you sign in here with your email and password."
+    Tracker.LITERAL -> "Literal has no sign-in page for apps, so you sign in here with your email and password. If you usually sign in another way, set a password on literal.club first."
     Tracker.NEO_DB -> "You sign in on your server’s own page. New books are shown to whoever you chose in your NeoDB settings."
     Tracker.BOOK_ORBIT -> "In BookOrbit, open Settings, then API keys, and make a key with read and write access. Books in your BookOrbit library then follow what you hear in Unabridged."
 }
@@ -324,7 +401,9 @@ internal fun WhichBookScreen(app: UnabridgedApp, motion: SettingsMotion, layer: 
     val tracker = Tracker.entries.find { it.name == code.substringBefore(' ') }
     val id = code.substringAfter(' ')
     val state by log.state.collectAsStateWithLifecycle()
-    val found = state?.trackers?.find { it.tracker == tracker }?.unmatched?.find { it.id == id }
+    val one = state?.trackers?.find { it.tracker == tracker }
+    val found = one?.unmatched?.find { it.id == id }?.let { TrackerBook("", null, it.title, it.author, it.lengthMs / 1000u, null) }
+        ?: one?.matched?.find { it.id == id }?.let { TrackerBook("", null, it.title, it.author, it.lengthMs / 1000u, null) }
     // Stays there while the page slides away, once the question is answered.
     var last by remember { mutableStateOf(found) }
     LaunchedEffect(found) { if (found != null) last = found }
@@ -332,9 +411,12 @@ internal fun WhichBookScreen(app: UnabridgedApp, motion: SettingsMotion, layer: 
     val book = found ?: last ?: return
     if (tracker == null) return
     WhichBookPage(
-        tracker, book.title, bookNote(TrackerBook("", null, book.title, book.author, book.lengthMs / 1000u, null)),
+        tracker, book.title, bookNote(book),
         onSearch = { log.candidates(tracker, id, it) },
-        onChoose = { log.chooseMatch(tracker, id, it) },
+        onChoose = {
+            log.chooseMatch(tracker, id, it)
+            motion.back()
+        },
         onKeepPrivate = { log.keepPrivate(id, true) },
         onBack = motion::back,
         inside,
@@ -358,7 +440,10 @@ fun WhichBookPage(
     var searched by rememberSaveable { mutableStateOf("") }
     var books by remember { mutableStateOf<List<TrackerBook>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
+    // BookOrbit only has the listener's own books, and finds them by itself.
+    val searches = tracker != Tracker.BOOK_ORBIT
     LaunchedEffect(searched) {
+        if (!searches) return@LaunchedEffect
         books = null
         problem = null
         try {
@@ -368,12 +453,12 @@ fun WhichBookPage(
         }
     }
     Column(Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(inside)) {
-        SettingsTitle("Which book is it?", onBack)
+        SettingsTitle(if (searches) "Which book is it?" else "Logged on ${tracker.title}", onBack)
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(4.dp)) {
             Text(title, Type.section)
             if (note.isNotEmpty()) Text(note, Type.body, color = soft)
         }
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
+        if (searches) Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
             InputField(words, { words = it }, "Search ${tracker.title}", KeyboardType.Text, onImeAction = { searched = words.trim() })
             val found = books
             val says = when {
@@ -389,7 +474,7 @@ fun WhichBookPage(
                 { SettingsRow(R.drawable.ic_library, book.title, note = bookNote(book).ifEmpty { null }, onClick = { onChoose(book) }) }
             })
         }
-        SettingsGroup("None of these?", listOf({
+        SettingsGroup(if (searches) "None of these?" else "Wrong book?", listOf({
             SettingsRow(R.drawable.ic_cancel, "Don’t log this book", note = "No tracker hears of it", onClick = onKeepPrivate)
         }))
     }

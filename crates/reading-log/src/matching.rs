@@ -23,7 +23,81 @@ pub(crate) fn same_book(
         // One of the two leaves the subtitle out.
         || words(main_title(title)) == theirs
         || ours == words(main_title(their_title));
-    same_title && shares_author(author, their_authors)
+    let their_part = part(their_title).or_else(|| their_subtitle.and_then(part));
+    same_title
+        && part(title).map(|part| part.number) == their_part.map(|part| part.number)
+        && shares_author(author, their_authors)
+}
+
+/// One of the parts that a long book is sold in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Part {
+    number: u32,
+    of: Option<u32>,
+}
+
+impl Part {
+    /// Whether the book ends with it. Without a count nobody knows, so then it doesn't.
+    pub(crate) fn is_last(self) -> bool {
+        self.of == Some(self.number)
+    }
+}
+
+/// The part that `title` says it is: "Part One", "Part 1 of 2" or "(1 of 2)".
+pub(crate) fn part(title: &str) -> Option<Part> {
+    let words: Vec<_> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let word = |at: usize| words.get(at).map(String::as_str);
+    let count = |at: usize| {
+        let of = word(at).filter(|word| *word == "of");
+        of.and_then(|_| number(word(at + 1)?))
+    };
+    let found = (0..words.len()).find_map(|at| {
+        if word(at) == Some("part") {
+            let number = number(word(at + 1)?)?;
+            return Some(Part {
+                number,
+                of: count(at + 2),
+            });
+        }
+        // "Book 1 of 5" is a whole book of a series.
+        let before = at.checked_sub(1).and_then(word);
+        if matches!(before, Some("book" | "volume" | "vol" | "novel")) {
+            return None;
+        }
+        let number = word(at)?.parse().ok()?;
+        let of = count(at + 1).filter(|of| (number..=99).contains(of))?;
+        Some(Part {
+            number,
+            of: Some(of),
+        })
+    });
+    found.filter(|part| part.number > 0 && part.of != Some(1))
+}
+
+fn number(word: &str) -> Option<u32> {
+    const NAMES: [(&str, &str); 10] = [
+        ("one", "i"),
+        ("two", "ii"),
+        ("three", "iii"),
+        ("four", "iv"),
+        ("five", "v"),
+        ("six", "vi"),
+        ("seven", "vii"),
+        ("eight", "viii"),
+        ("nine", "ix"),
+        ("ten", "x"),
+    ];
+    let named = NAMES
+        .iter()
+        .zip(1..)
+        .find(|((name, roman), _)| word == *name || word == *roman);
+    named
+        .map(|(_, number)| number)
+        .or_else(|| word.parse().ok())
 }
 
 /// The edition nearest in length to `length_ms`, if any comes close.
@@ -192,6 +266,43 @@ mod tests {
         ));
         assert!(!same(("Dune", ""), ("Dune", None), &["Frank Herbert"]));
         assert!(!same(("", "Frank Herbert"), ("", None), &["Frank Herbert"]));
+    }
+
+    #[test]
+    fn a_part_is_not_the_whole_book() {
+        let by = ["Frank Herbert"];
+        let ours = |title| (title, "Frank Herbert");
+        assert!(!same(ours("Dune: Part One"), ("Dune", None), &by));
+        assert!(!same(ours("Dune (1 of 2)"), ("Dune", None), &by));
+        assert!(!same(ours("Dune"), ("Dune: Part One", None), &by));
+        assert!(!same(ours("Dune (Part 1)"), ("Dune (Part 2)", None), &by));
+        assert!(same(ours("Dune (Part 1)"), ("Dune", Some("Part 1")), &by));
+        assert!(same(ours("Dune, Part 1"), ("Dune, Part 1", None), &by));
+    }
+
+    #[test]
+    fn parts_are_read_from_titles() {
+        let of = |number, of| Some(Part { number, of });
+        assert_eq!(part("Dune: Part One"), of(1, None));
+        assert_eq!(part("Dune, Part II"), of(2, None));
+        assert_eq!(part("Dune (Part 1 of 3)"), of(1, Some(3)));
+        assert_eq!(
+            part("The Way of Kings (2 of 5) [Dramatized Adaptation]"),
+            of(2, Some(5))
+        );
+        for whole in [
+            "Dune",
+            "1984",
+            "One of Us",
+            "Part of Your World",
+            "The Way of Kings: The Stormlight Archive, Book 1 of 5",
+            "11/22/63",
+        ] {
+            assert_eq!(part(whole), None, "{whole}");
+        }
+        assert!(part("Dune (2 of 2)").unwrap().is_last());
+        assert!(!part("Dune (1 of 2)").unwrap().is_last());
+        assert!(!part("Dune: Part Two").unwrap().is_last());
     }
 
     #[test]

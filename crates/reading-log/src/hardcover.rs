@@ -177,6 +177,8 @@ impl Hardcover {
         Ok(Look::Found(Found {
             book: hit.id.to_string(),
             edition: edition.map(|(id, _)| id.to_string()),
+            title: Some(hit.title.clone()),
+            whole: false,
         }))
     }
 
@@ -205,7 +207,7 @@ impl Hardcover {
             .ask(
                 token,
                 "query Editions($where: editions_bool_exp!) { editions(where: $where, limit: 10) \
-                 { id book_id reading_format_id book { canonical_id } } }",
+                 { id book_id reading_format_id book { title canonical_id } } }",
                 json!({ "where": { "_or": numbers } }),
             )
             .await?;
@@ -223,6 +225,8 @@ impl Hardcover {
                     Some(_) => None,
                     None => Some(edition["id"].as_i64()?.to_string()),
                 },
+                title: edition["book"]["title"].as_str().map(str::to_owned),
+                whole: false,
             })
         }))
     }

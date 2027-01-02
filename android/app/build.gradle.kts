@@ -58,7 +58,8 @@ android {
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
         buildConfigField("String", "HARDCOVER_CLIENT_ID", hardcoverClientId.asBuildConfigString())
         // Off until literal.club agrees to people signing in to it here with their password.
-        buildConfigField("boolean", "OFFER_LITERAL", "false")
+        // -PofferLiteral=true shows it in a build to try it with.
+        buildConfigField("boolean", "OFFER_LITERAL", (providers.gradleProperty("offerLiteral").orNull == "true").toString())
     }
 
     signingConfigs {

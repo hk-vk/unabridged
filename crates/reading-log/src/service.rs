@@ -45,6 +45,12 @@ pub(crate) struct User {
 pub(crate) struct Found {
     pub(crate) book: String,
     pub(crate) edition: Option<String>,
+    /// Its title there.
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    /// The listener has a part of it, and it is the whole book.
+    #[serde(default)]
+    pub(crate) whole: bool,
 }
 
 /// What came of looking for a book.
@@ -215,6 +221,8 @@ mod tests {
         let book = Found {
             book: "1".into(),
             edition: None,
+            title: None,
+            whole: false,
         };
         let want = |fraction, first, finished: Option<&'static str>, status| Want {
             book: &book,

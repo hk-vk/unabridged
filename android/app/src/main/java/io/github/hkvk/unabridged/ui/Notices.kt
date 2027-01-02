@@ -11,6 +11,8 @@ import io.github.hkvk.unabridged.importing.ImportState
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.ui.kit.Notice
 import io.github.hkvk.unabridged.ui.loading.rememberTakingLong
+import io.github.hkvk.unabridged.ui.settings.TrackerLogo
+import io.github.hkvk.unabridged.ui.settings.title
 import kotlinx.coroutines.delay
 
 private const val SHOWN_MS = 6_000L
@@ -40,9 +42,15 @@ fun Notices(app: UnabridgedApp, now: NowPlaying?, modifier: Modifier) {
     val notTaken = refused?.let { asin -> app.audible.library.find(asin) }
         ?.let { "Audible didn’t take your place in ${it.title}. It’s kept on this phone." }
     val absNotice by app.abs.notice.collectAsStateWithLifecycle()
-    val text = importing.inWords() ?: absNotice ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
+    val connected by app.readingLog.connected.collectAsStateWithLifecycle()
+    val text = connected?.let { "Connected to ${it.title}" } ?: importing.inWords() ?: absNotice ?: accountProblem?.takeUnless { saidOnPage }?.inWords() ?: now?.problem ?: notTaken
         ?: if (firstFetch) "Getting your Audible books. The first time can take a minute." else null
-    Notice(text, modifier)
+    Notice(text, modifier, connected?.let { { TrackerLogo(it) } })
+    LaunchedEffect(connected) {
+        if (connected == null) return@LaunchedEffect
+        delay(SHOWN_MS)
+        app.readingLog.connectedSeen()
+    }
     LaunchedEffect(absNotice) {
         if (absNotice == null) return@LaunchedEffect
         delay(SHOWN_MS)

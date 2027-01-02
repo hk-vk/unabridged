@@ -133,6 +133,23 @@ pub struct TrackerState {
     pub needs_sign_in: bool,
     /// Books it couldn't be told of, as it isn't clear which ones they are there.
     pub unmatched: Vec<Unmatched>,
+    /// Books it is told of, the one heard last first.
+    pub matched: Vec<Matched>,
+}
+
+/// A book that is logged on a tracker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matched {
+    /// The app's id for it.
+    pub id: String,
+    /// Its title.
+    pub title: String,
+    /// Its authors.
+    pub author: String,
+    /// How long it is.
+    pub length_ms: u64,
+    /// What the tracker calls it, when known.
+    pub their_title: Option<String>,
 }
 
 /// A book that wasn't found on a tracker with certainty.

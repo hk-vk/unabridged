@@ -40,8 +40,8 @@ fun Text(
 
 /** An icon that decorates something already named. */
 @Composable
-fun Icon(@DrawableRes id: Int, tint: Color, size: Dp = 24.dp, modifier: Modifier = Modifier) =
-    Image(painterResource(id), null, modifier.size(size), colorFilter = ColorFilter.tint(tint))
+fun Icon(@DrawableRes id: Int, tint: Color?, size: Dp = 24.dp, modifier: Modifier = Modifier) =
+    Image(painterResource(id), null, modifier.size(size), colorFilter = tint?.let { ColorFilter.tint(it) })
 
 @Composable
 fun IconButton(

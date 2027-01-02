@@ -83,15 +83,23 @@ fun SwitchRow(@DrawableRes icon: Int, label: String, on: Boolean, note: String? 
     RowFrame(icon, label, note, null, touch) { Switch(on) }
 }
 
-/** [value] moves under the label when large text leaves no room beside it. */
+/** [value] moves under the label when large text leaves no room beside it. Without a [tint], [icon] keeps its own colors. */
 @Composable
-fun RowFrame(@DrawableRes icon: Int, label: String, note: String?, value: String?, modifier: Modifier = Modifier, end: @Composable () -> Unit) = Row(
+fun RowFrame(
+    @DrawableRes icon: Int,
+    label: String,
+    note: String?,
+    value: String?,
+    modifier: Modifier = Modifier,
+    tint: Color? = LocalPageColors.current.accent,
+    end: @Composable () -> Unit,
+) = Row(
     modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
     Arrangement.spacedBy(14.dp),
     Alignment.CenterVertically,
 ) {
     val colors = LocalPageColors.current
-    Icon(icon, colors.accent, 22.dp)
+    Icon(icon, tint, 22.dp)
     FlowRow(Modifier.weight(1f), Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.padding(end = 10.dp)) {
             Text(label, Type.button)

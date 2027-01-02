@@ -27,9 +27,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -243,6 +246,8 @@ internal fun InputField(
     password: Boolean = false,
     imeAction: ImeAction = ImeAction.Done,
     onImeAction: () -> Unit = {},
+    /** What a password manager may fill in. */
+    fills: ContentType? = null,
 ) {
     val colors = LocalPageColors.current
     BasicTextField(
@@ -263,6 +268,7 @@ internal fun InputField(
             onDone = { onImeAction() },
         ),
         modifier = Modifier
+            .semantics { if (fills != null) contentType = fills }
             .fillMaxWidth()
             .background(colors.fill, RoundedCornerShape(16.dp))
             .padding(horizontal = 16.dp, vertical = 16.dp),

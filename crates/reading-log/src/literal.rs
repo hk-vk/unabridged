@@ -64,11 +64,14 @@ impl Literal {
     /// The book this is on Literal, when that is certain.
     pub(crate) async fn find(&self, token: &str, book: &HeardBook) -> Result<Look, LogError> {
         if let Some(isbn) = book.isbn.as_deref().and_then(plain_isbn) {
-            let query = format!("query {{ bookByIsbn(isbn: {}) {{ id }} }}", text(&isbn));
+            let query = format!(
+                "query {{ bookByIsbn(isbn: {}) {{ id title }} }}",
+                text(&isbn)
+            );
             match self.ask(token, &query).await {
                 Ok(data) => {
-                    if let Some(id) = data["bookByIsbn"]["id"].as_str() {
-                        return Ok(Look::Found(found(id)));
+                    if let Some(found) = found(&data["bookByIsbn"]) {
+                        return Ok(Look::Found(found));
                     }
                 }
                 // It doesn't have that edition.
@@ -84,9 +87,7 @@ impl Literal {
             let title = book["title"].as_str().unwrap_or_default();
             same_book(ours, (title, book["subtitle"].as_str()), &authors(book))
         });
-        Ok(Look::sure(
-            same.and_then(|book| book["id"].as_str()).map(found),
-        ))
+        Ok(Look::sure(same.and_then(found)))
     }
 
     /// Books that may be it, best first.
@@ -174,11 +175,13 @@ impl Literal {
     }
 }
 
-fn found(id: &str) -> Found {
-    Found {
-        book: id.to_owned(),
+fn found(book: &Value) -> Option<Found> {
+    Some(Found {
+        book: book["id"].as_str()?.to_owned(),
         edition: None,
-    }
+        title: book["title"].as_str().map(str::to_owned),
+        whole: false,
+    })
 }
 
 fn authors(book: &Value) -> Vec<String> {

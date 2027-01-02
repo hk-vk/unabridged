@@ -16,6 +16,7 @@ type Heard = reading_log::Heard;
 type LogState = reading_log::State;
 type TrackerState = reading_log::TrackerState;
 type UnmatchedBook = reading_log::Unmatched;
+type MatchedBook = reading_log::Matched;
 type TrackerBook = reading_log::Candidate;
 type ShelfBook = reading_log::ShelfBook;
 
@@ -71,6 +72,17 @@ pub struct TrackerState {
     pub user: Option<String>,
     pub needs_sign_in: bool,
     pub unmatched: Vec<UnmatchedBook>,
+    pub matched: Vec<MatchedBook>,
+}
+
+/// A book that is logged on a tracker.
+#[uniffi::remote(Record)]
+pub struct MatchedBook {
+    pub id: String,
+    pub title: String,
+    pub author: String,
+    pub length_ms: u64,
+    pub their_title: Option<String>,
 }
 
 /// A book that wasn't found on a tracker with certainty.
@@ -258,8 +270,7 @@ impl ReadingLog {
 
     /// Says which book on `tracker` the book `id` is.
     pub fn choose_match(&self, tracker: Tracker, id: String, book: TrackerBook) {
-        let edition = book.edition_id.as_deref();
-        self.0.choose_match(tracker, &id, &book.book_id, edition);
+        self.0.choose_match(tracker, &id, &book);
     }
 }
 

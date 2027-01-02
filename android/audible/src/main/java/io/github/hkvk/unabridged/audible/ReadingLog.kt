@@ -56,6 +56,7 @@ class ReadingLog(private val phone: Context, private val scope: CoroutineScope, 
 
     private val _state = MutableStateFlow<LogState?>(null)
     private val _browser = MutableStateFlow<BrowserSignIn?>(null)
+    private val _connected = MutableStateFlow<Tracker?>(null)
 
     /** There may be something to send. */
     private val news = Channel<Unit>(Channel.CONFLATED)
@@ -69,6 +70,13 @@ class ReadingLog(private val phone: Context, private val scope: CoroutineScope, 
 
     /** How the last sign-in in the browser ended, once it did. */
     val browser: StateFlow<BrowserSignIn?> = _browser.asStateFlow()
+
+    /** A tracker that was just connected, until [connectedSeen]. */
+    val connected: StateFlow<Tracker?> = _connected.asStateFlow()
+
+    fun connectedSeen() {
+        _connected.value = null
+    }
 
     init {
         scope.launch { keepTelling() }
@@ -114,7 +122,7 @@ class ReadingLog(private val phone: Context, private val scope: CoroutineScope, 
             _browser.value = try {
                 when (val tracker = asking { it.finish(address, System.currentTimeMillis()) }) {
                     null -> BrowserSignIn.SaidNo
-                    else -> BrowserSignIn.Connected(tracker)
+                    else -> BrowserSignIn.Connected(tracker).also { _connected.value = tracker }
                 }
             } catch (error: AudibleException) {
                 BrowserSignIn.Failed(error.problem)
@@ -123,10 +131,16 @@ class ReadingLog(private val phone: Context, private val scope: CoroutineScope, 
     }
 
     /** Signs in to Literal. The password goes there and isn't kept. */
-    suspend fun signInToLiteral(email: String, password: String) = asking { it.signInLiteral(email, password, System.currentTimeMillis()) }
+    suspend fun signInToLiteral(email: String, password: String) {
+        asking { it.signInLiteral(email, password, System.currentTimeMillis()) }
+        _connected.value = Tracker.LITERAL
+    }
 
     /** Connects BookOrbit with a key the listener made there. */
-    suspend fun connectBookOrbit(server: String, key: String) = asking { it.connectBookOrbit(server, key, System.currentTimeMillis()) }
+    suspend fun connectBookOrbit(server: String, key: String) {
+        asking { it.connectBookOrbit(server, key, System.currentTimeMillis()) }
+        _connected.value = Tracker.BOOK_ORBIT
+    }
 
     fun disconnect(tracker: Tracker) {
         scope.launch {

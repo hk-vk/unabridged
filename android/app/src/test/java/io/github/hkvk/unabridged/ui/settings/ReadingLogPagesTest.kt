@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.ui.settings
 
 import io.github.hkvk.unabridged.audible.bridge.LogChoices
 import io.github.hkvk.unabridged.audible.bridge.LogState
+import io.github.hkvk.unabridged.audible.bridge.MatchedBook
 import io.github.hkvk.unabridged.audible.bridge.Tracker
 import io.github.hkvk.unabridged.audible.bridge.TrackerBook
 import io.github.hkvk.unabridged.audible.bridge.TrackerState
@@ -16,8 +17,8 @@ class ReadingLogPagesTest {
 
     @Test
     fun `the settings say first what needs the listener`() {
-        val none = TrackerState(Tracker.HARDCOVER, null, false, emptyList())
-        val fine = TrackerState(Tracker.NEO_DB, "ada", false, emptyList())
+        val none = TrackerState(Tracker.HARDCOVER, null, false, emptyList(), emptyList())
+        val fine = TrackerState(Tracker.NEO_DB, "ada", false, emptyList(), emptyList())
         assertEquals("Keep your book tracker up to date as you listen", note(none))
         assertEquals("NeoDB", note(none, fine))
         assertEquals("1 book needs a look", note(fine.copy(unmatched = listOf(dune)), none.copy(user = "ada", unmatched = listOf(dune))))
@@ -29,5 +30,12 @@ class ReadingLogPagesTest {
         assertEquals("Frank Herbert · 21 hr 2 min", bookNote(TrackerBook("1", null, "Dune", "Frank Herbert", 75_720u, 600u)))
         assertEquals("Frank Herbert · 600 pages", bookNote(TrackerBook("1", null, "Dune", "Frank Herbert", null, 600u)))
         assertEquals("", bookNote(TrackerBook("1", null, "Dune", "", null, null)))
+    }
+
+    @Test
+    fun `a logged book says what the tracker takes it for`() {
+        val book = MatchedBook("dune", "Dune", "Frank Herbert", 1u, "Dune Messiah")
+        assertEquals("“Dune Messiah” on Hardcover", matchNote(Tracker.HARDCOVER, book))
+        assertEquals("On NeoDB", matchNote(Tracker.NEO_DB, book.copy(theirTitle = null)))
     }
 }

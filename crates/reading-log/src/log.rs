@@ -12,10 +12,10 @@ use crate::error::LogError;
 use crate::hardcover::{self, Hardcover};
 use crate::http;
 use crate::literal::Literal;
-use crate::matching::search_words;
+use crate::matching::{Part, part, search_words};
 use crate::model::{
-    Candidate, Choices, Config, Heard, HeardBook, SignIn, State, Tracker, TrackerState, Unmatched,
-    Vault,
+    Candidate, Choices, Config, Heard, HeardBook, Matched, SignIn, State, Tracker, TrackerState,
+    Unmatched, Vault,
 };
 use crate::neodb::{self, NeoDb};
 use crate::service::{Found, Look, Outcome, Pending, Session, User, Want};
@@ -96,8 +96,9 @@ struct Work {
     jobs: Vec<Job>,
     choices: Choices,
     user_id: i64,
-    /// [`Shared::changes`] when this was put together.
+    /// [`Shared::changes`] when this was put together, and [`Shared::picks`].
     change: u32,
+    picks: u32,
 }
 
 struct Job {
@@ -119,6 +120,8 @@ struct Shared {
     saved_ms: i64,
     /// Goes up when someone connects or disconnects, so work that began before can tell.
     changes: [u32; Tracker::ALL.len()],
+    /// Goes up when someone says which book it is, so what was said of another one doesn't count.
+    picks: u32,
     quiet_until_ms: [i64; Tracker::ALL.len()],
     failures: u32,
 }
@@ -166,6 +169,7 @@ impl ReadingLog {
                 saved,
                 saved_ms: 0,
                 changes: [0; Tracker::ALL.len()],
+                picks: 0,
                 quiet_until_ms: [0; Tracker::ALL.len()],
                 failures: 0,
             }),
@@ -187,6 +191,7 @@ impl ReadingLog {
                     user: None,
                     needs_sign_in: false,
                     unmatched: Vec::new(),
+                    matched: Vec::new(),
                 },
             });
         State {
@@ -442,21 +447,20 @@ impl ReadingLog {
         }
     }
 
-    /// Says which book on `tracker` the book `id` is.
-    pub fn choose_match(
-        &self,
-        tracker: Tracker,
-        id: &str,
-        book_id: &str,
-        edition_id: Option<&str>,
-    ) {
+    /// Says which book on `tracker` the book `id` is, also when it was taken for another one.
+    pub fn choose_match(&self, tracker: Tracker, id: &str, book: &Candidate) {
         let shared = &mut *self.shared();
+        shared.picks += 1;
+        let ours = shared.saved.books.get(id);
+        let ours = ours.and_then(|entry| part(&entry.book.title));
         let Some(account) = shared.saved.accounts.get_mut(&tracker) else {
             return;
         };
         let found = Found {
-            book: book_id.to_owned(),
-            edition: edition_id.map(str::to_owned),
+            book: book.book_id.clone(),
+            edition: book.edition_id.clone(),
+            title: Some(book.title.clone()),
+            whole: ours.is_some() && part(&book.title).is_none(),
         };
         account.sent.remove(id);
         account.matches.insert(id.to_owned(), Some(found));
@@ -502,14 +506,21 @@ impl ReadingLog {
         let Some(found) = found else {
             return Ok(None);
         };
+        // The end of one part is not the end of the book, and how far they are in it
+        // says nothing of the whole.
+        let goes_on = found.whole && !part(&entry.book.title).is_some_and(Part::is_last);
+        if goes_on && !entry.started() {
+            return Ok(Some(Outcome::LeftAlone));
+        }
+        let finished_day = entry.finished_day.as_deref();
         let want = Want {
             book: &found,
             started_day: entry.started().then_some(entry.first_day.as_str()),
-            finished_day: entry.finished_day.as_deref(),
+            finished_day: finished_day.filter(|_| !goes_on),
             fraction: entry.fraction(),
             at_ms: entry.heard_ms,
             status: work.choices.status,
-            progress: work.choices.progress,
+            progress: work.choices.progress && !found.whole,
             first: job.first,
         };
         let outcome = services.update(tracker, session, work.user_id, &want);
@@ -544,6 +555,7 @@ impl ReadingLog {
             choices: saved.choices.clone(),
             user_id: account.user_id,
             change: shared.changes[tracker as usize],
+            picks: shared.picks,
         }))
     }
 
@@ -736,6 +748,13 @@ impl Services {
         session: &Session,
         book: &HeardBook,
     ) -> Result<Look, LogError> {
+        // The number of a part can be that of an edition of the whole book.
+        let unnumbered = part(&book.title).map(|_| HeardBook {
+            isbn: None,
+            asin: None,
+            ..book.clone()
+        });
+        let book = unnumbered.as_ref().unwrap_or(book);
         match tracker {
             Tracker::Hardcover => self.hardcover()?.find(&session.token, book).await,
             Tracker::Literal => self.literal()?.find(&session.token, book).await,
@@ -764,10 +783,10 @@ impl Services {
 }
 
 impl Shared {
-    /// The account that `work` is for, unless they disconnected or made the
-    /// book private since.
+    /// The account that `work` is for, unless they disconnected, made the book
+    /// private or said which one it is since.
     fn current(&mut self, tracker: Tracker, work: &Work, id: &str) -> Option<&mut Account> {
-        let same = self.changes[tracker as usize] == work.change;
+        let same = self.changes[tracker as usize] == work.change && self.picks == work.picks;
         if !same || !self.saved.books.contains_key(id) {
             return None;
         }
@@ -862,6 +881,12 @@ impl Account {
 
     fn state(&self, tracker: Tracker, books: &BTreeMap<String, Entry>) -> TrackerState {
         let unsure = self.matches.iter().filter(|(_, found)| found.is_none());
+        let known = self.matches.iter().filter_map(|(id, found)| {
+            let (entry, found) = (books.get(id)?, found.as_ref()?);
+            Some((entry, found))
+        });
+        let mut known: Vec<_> = known.collect();
+        known.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.heard_ms));
         TrackerState {
             tracker,
             user: Some(self.user.clone()),
@@ -873,6 +898,16 @@ impl Account {
                     title: entry.book.title.clone(),
                     author: entry.book.author.clone(),
                     length_ms: entry.book.length_ms,
+                })
+                .collect(),
+            matched: known
+                .into_iter()
+                .map(|(entry, found)| Matched {
+                    id: entry.book.id.clone(),
+                    title: entry.book.title.clone(),
+                    author: entry.book.author.clone(),
+                    length_ms: entry.book.length_ms,
+                    their_title: found.title.clone(),
                 })
                 .collect(),
         }

@@ -279,6 +279,8 @@ fn found(book: &Value) -> Option<Found> {
     Some(Found {
         book: book["uuid"].as_str()?.to_owned(),
         edition: None,
+        title: book["title"].as_str().map(str::to_owned),
+        whole: false,
     })
 }
 
