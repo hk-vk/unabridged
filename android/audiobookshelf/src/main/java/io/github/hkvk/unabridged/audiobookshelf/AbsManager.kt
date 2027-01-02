@@ -561,12 +561,11 @@ class AbsManager(
         scope.launch(Dispatchers.IO) {
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
-            enqueuePlace(itemId, episodeId, positionMs, durationMs)
+            enqueuePlace(itemId, episodeId, positionMs, durationMs, now)
         }
     }
 
-    private fun enqueuePlace(itemId: String, episodeId: String?, positionMs: Long, durationMs: Long) {
-        val now = System.currentTimeMillis()
+    private fun enqueuePlace(itemId: String, episodeId: String?, positionMs: Long, durationMs: Long, now: Long) {
         enqueueSession(
             QueuedLocalSession(
                 id = UUID.randomUUID().toString(),
@@ -658,7 +657,7 @@ class AbsManager(
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
             // The server takes a book heard to its end as finished.
-            if (!syncing()) return@launch enqueuePlace(itemId, episodeId, if (finished) durationMs else positionMs, durationMs)
+            if (!syncing()) return@launch enqueuePlace(itemId, episodeId, if (finished) durationMs else positionMs, durationMs, now)
             try {
                 active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
             } catch (_: AbsException) {
