@@ -1780,10 +1780,9 @@ impl Shell {
                     .map(|author| author.name.clone())
                     .filter(|name| !name.trim().is_empty())
                     .collect();
-                // Allow online lookup for Audible/ABS catalog books, or for local files
-                // only when they carry explicit author metadata (never leaking untagged
-                // private filenames to external APIs).
-                let allow_online = !crate::local::is_local(&active.asin) || !authors.is_empty();
+                let is_local = crate::local::is_local(&active.asin);
+                let is_audible = !is_local && !crate::abs::is_abs(&active.asin);
+                let allow_online = !is_local || !authors.is_empty();
                 crate::enrichment::BookInfo {
                     title: product
                         .title
@@ -1804,6 +1803,7 @@ impl Shell {
                     chapters,
                     summary,
                     allow_online,
+                    is_audible,
                 }
             } else {
                 crate::enrichment::BookInfo {
@@ -1991,9 +1991,6 @@ impl Shell {
 
     /// Clears only the current chapter's cached transcript and re-transcribes from playhead.
     pub(crate) fn retranscribe_chapter(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = &self.player else {
-            return;
-        };
         let Some(locale) = self
             .read_along
             .as_ref()
@@ -2002,15 +1999,24 @@ impl Shell {
         else {
             return;
         };
-        let start = active
-            .whole_chapter_bounds()
-            .map(|(s, _)| s)
-            .unwrap_or_else(|| (active.player.position().max(0.) / 600.).floor() * 600.);
-        let start_ms = (start * 1000.) as u64;
-        let asin = active.asin.to_string();
-        transcript::clear_chapter(&active.account_key, &asin, locale, start_ms);
+        let Some((key, asin, start_ms)) = self.player.as_ref().map(|active| {
+            let start = active
+                .whole_chapter_bounds()
+                .map(|(s, _)| s)
+                .unwrap_or_else(|| (active.player.position().max(0.) / 600.).floor() * 600.);
+            (
+                active.account_key.clone(),
+                active.asin.to_string(),
+                (start * 1000.) as u64,
+            )
+        }) else {
+            return;
+        };
+        // Drop the current job first so any active worker sees `abandoned()` before we clear files.
+        self.read_along = None;
+        transcript::clear_chapter(&key, &asin, locale, start_ms);
         if crate::enrichment::mode() == crate::enrichment::Mode::Online {
-            crate::enrichment::clear_cached(&active.account_key, &asin, locale);
+            crate::enrichment::clear_cached(&key, &asin, locale);
         }
         self.retry_read_along(cx);
     }
@@ -2018,9 +2024,6 @@ impl Shell {
     /// Transcribes remaining (and outdated-pack) chapters in smart playhead-first order,
     /// or re-transcribes the whole book fresh if every chapter is already cached.
     pub(crate) fn transcribe_whole_book(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = &self.player else {
-            return;
-        };
         let Some(locale) = self
             .read_along
             .as_ref()
@@ -2030,9 +2033,18 @@ impl Shell {
             return;
         };
         let all_done = self.all_chapters_transcribed();
-        let key = active.account_key.clone();
-        let asin_str = active.asin.to_string();
-        self.transcribe_whole_book_asin = Some(active.asin.clone());
+        let Some((key, asin, asin_str)) = self.player.as_ref().map(|active| {
+            (
+                active.account_key.clone(),
+                active.asin.clone(),
+                active.asin.to_string(),
+            )
+        }) else {
+            return;
+        };
+        self.transcribe_whole_book_asin = Some(asin);
+        // Drop the current job first so any active worker stops before we clear files.
+        self.read_along = None;
         if all_done {
             transcript::clear_book(&key, &asin_str, locale);
         } else {

@@ -71,7 +71,8 @@ object BookVocabulary {
             } else {
                 emptyList()
             }
-            extractLocalTerms(book.title, book.author, book.narrator, chapters, extra)
+            val base = extractLocalTerms(book.title, book.author, book.narrator, chapters, extra)
+            withAudibleHint(base, book, language)
         }
     }
 
@@ -101,12 +102,18 @@ object BookVocabulary {
             val fetched = fetchOnlineTerms(book.title, book.author, language.code, deadlineMs)
             if (fetched != null) {
                 writeCache(cache, fetched)
-                extractLocalTerms(book.title, book.author, book.narrator, chapters, fetched)
+                withAudibleHint(extractLocalTerms(book.title, book.author, book.narrator, chapters, fetched), book, language)
             } else {
                 failedLookups[cooldownKey] = System.currentTimeMillis()
                 null
             }
         }
+    }
+
+    private fun withAudibleHint(terms: List<String>, book: Book, language: SpokenLanguage): List<String> {
+        if (!book.id.startsWith("audible:") || language == SpokenLanguage.English) return terms
+        if (terms.size >= MAX_TERMS || terms.any { it.equals("Audible", ignoreCase = true) }) return terms
+        return terms + "Audible"
     }
 
     private fun allowOnlineLookup(book: Book): Boolean {

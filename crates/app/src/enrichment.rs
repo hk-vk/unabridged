@@ -72,6 +72,9 @@ pub struct BookInfo {
     /// metadata). False for untagged local files so private filenames are never
     /// sent to external lookup APIs.
     pub allow_online: bool,
+    /// True for Audible-sourced audiobooks, which open with the English
+    /// "This is Audible" bumper even in non-English books.
+    pub is_audible: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -175,10 +178,10 @@ pub fn clear_cached(key: &str, asin: &str, locale: &str) {
 pub fn cached_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> BookContext {
     match mode() {
         Mode::Off => BookContext::default(),
-        Mode::Device => build_with(info, &[]),
+        Mode::Device => build_with(info, &[], locale),
         Mode::Online => {
             let extra = read_cached(key, asin, locale).unwrap_or_default();
-            build_with(info, &extra)
+            build_with(info, &extra, locale)
         }
     }
 }
@@ -190,7 +193,7 @@ pub fn needs_online_lookup(info: &BookInfo, key: &str, asin: &str, locale: &str)
         && !info.title.trim().is_empty()
         && !recently_failed(asin, locale)
         && read_cached(key, asin, locale).is_none()
-        && build_with(info, &[]).terms.len() < 24
+        && build_with(info, &[], locale).terms.len() < 24
 }
 
 /// Resolves a [`BookContext`] on a background worker thread, optionally performing
@@ -199,12 +202,12 @@ pub fn needs_online_lookup(info: &BookInfo, key: &str, asin: &str, locale: &str)
 pub fn resolve_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> BookContext {
     match mode() {
         Mode::Off => BookContext::default(),
-        Mode::Device => build_with(info, &[]),
+        Mode::Device => build_with(info, &[], locale),
         Mode::Online => {
             if let Some(extra) = read_cached(key, asin, locale) {
-                return build_with(info, &extra);
+                return build_with(info, &extra, locale);
             }
-            let local = build_with(info, &[]);
+            let local = build_with(info, &[], locale);
             // Skip network if untagged local file, recently failed this session, or
             // we already have plenty of distinct terms from the blurb/chapters.
             if !info.allow_online
@@ -217,7 +220,7 @@ pub fn resolve_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> 
             let author = info.authors.first().map(String::as_str).unwrap_or("");
             if let Some(fetched) = fetch_online_terms(&info.title, author, locale) {
                 write_cached(key, asin, locale, &fetched);
-                build_with(info, &fetched)
+                build_with(info, &fetched, locale)
             } else {
                 // Offline or transient network error: remember only in memory for this
                 // session so prefetch doesn't stall repeatedly, while still retrying
@@ -229,8 +232,8 @@ pub fn resolve_context(info: &BookInfo, key: &str, asin: &str, locale: &str) -> 
     }
 }
 
-fn build_with(info: &BookInfo, enriched_terms: &[String]) -> BookContext {
-    BookContext::from_metadata(&BookMetadata {
+fn build_with(info: &BookInfo, enriched_terms: &[String], locale: &str) -> BookContext {
+    let mut ctx = BookContext::from_metadata(&BookMetadata {
         title: &info.title,
         subtitle: &info.subtitle,
         series: &info.series,
@@ -239,7 +242,15 @@ fn build_with(info: &BookInfo, enriched_terms: &[String]) -> BookContext {
         chapters: &info.chapters,
         summary: &info.summary,
         enriched_terms,
-    })
+    });
+    // Audible books open with the English "This is Audible" bumper even in
+    // non-English recordings; give TinyASR packs a gentle hint so it doesn't
+    // transcribe "This is autibular".
+    let lang = locale.split(['-', '_']).next().unwrap_or(locale);
+    if info.is_audible && !lang.eq_ignore_ascii_case("en") {
+        ctx.sources.push(("Audible".into(), 1.4));
+    }
+    ctx
 }
 
 /// Fetches proper nouns / cast & place names for a book from Wikipedia (locale-aware)
