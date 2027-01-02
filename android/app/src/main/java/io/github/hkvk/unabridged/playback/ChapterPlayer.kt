@@ -9,18 +9,22 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import io.github.hkvk.unabridged.Settings
+import io.github.hkvk.unabridged.TrackButtons
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Covers
 
 /**
  * Shows a book to the system as a playlist of its chapters, whatever files it is
  * made of. That gives the media controls a chapter name, place and length. The
- * next and previous buttons of headphones and cars skip 30 seconds, as on desktop.
+ * next and previous buttons of headphones and cars skip or change chapter, as
+ * chosen in Settings.
  */
 class ChapterPlayer(
     private val exo: ExoPlayer,
     private val playback: Playback,
     private val covers: Covers,
+    private val settings: Settings,
 ) : ForwardingSimpleBasePlayer(exo) {
     private var listed: Pair<Book, List<MediaItemData>>? = null
 
@@ -43,11 +47,13 @@ class ChapterPlayer(
     }
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        val skip = skipOf(seekCommand)
-        if (skip != null) {
-            playback.skip(skip)
-        } else {
-            playback.now.value?.book?.chapters?.getOrNull(mediaItemIndex)?.let { chapter ->
+        val chapters = playback.now.value?.book?.chapters.orEmpty()
+        when (buttonMove(seekCommand, settings.trackButtons.value, chapters.size)) {
+            ButtonMove.Back -> playback.skip(-SKIP_MS)
+            ButtonMove.Forward -> playback.skip(SKIP_MS)
+            ButtonMove.PreviousChapter -> playback.previousChapter()
+            ButtonMove.NextChapter -> playback.nextChapter()
+            null -> chapters.getOrNull(mediaItemIndex)?.let { chapter ->
                 playback.jumpTo(chapter.startMs + if (positionMs == C.TIME_UNSET) 0 else positionMs)
             }
         }
@@ -82,11 +88,23 @@ class ChapterPlayer(
     }
 }
 
-/** How far a media button moves in the book. Null when [seekCommand] names a place to go to. */
-internal fun skipOf(seekCommand: Int): Long? = when (seekCommand) {
-    Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> -SKIP_MS
-    Player.COMMAND_SEEK_FORWARD, Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> SKIP_MS
-    else -> null
+internal enum class ButtonMove { Back, Forward, PreviousChapter, NextChapter }
+
+/**
+ * What a media button does in a book with [chapters]. Null when [seekCommand] names a place to go to.
+ * Without chapters to move between, next and previous always skip.
+ */
+internal fun buttonMove(seekCommand: Int, choice: TrackButtons, chapters: Int): ButtonMove? {
+    val byChapter = choice == TrackButtons.Chapter && chapters > 1
+    return when (seekCommand) {
+        Player.COMMAND_SEEK_BACK -> ButtonMove.Back
+        Player.COMMAND_SEEK_FORWARD -> ButtonMove.Forward
+        Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM ->
+            if (byChapter) ButtonMove.PreviousChapter else ButtonMove.Back
+        Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM ->
+            if (byChapter) ButtonMove.NextChapter else ButtonMove.Forward
+        else -> null
+    }
 }
 
 private val seekCommands = intArrayOf(

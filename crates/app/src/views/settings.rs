@@ -1,4 +1,4 @@
-//! Settings: structured by category (Appearance, Read along, Discord, Account,
+//! Settings: structured by category (Appearance, Playback, Read along, Discord, Account,
 //! Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
 use gpui_kit::{Role, Toggled};
@@ -11,6 +11,7 @@ use ui::components::{
 pub(crate) enum SettingsTab {
     #[default]
     Appearance,
+    Playback,
     ReadAlong,
     Discord,
     Account,
@@ -19,8 +20,9 @@ pub(crate) enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 6] = [
+    pub const ALL: [SettingsTab; 7] = [
         SettingsTab::Appearance,
+        SettingsTab::Playback,
         SettingsTab::ReadAlong,
         SettingsTab::Discord,
         SettingsTab::Account,
@@ -31,6 +33,7 @@ impl SettingsTab {
     pub const fn label(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "Appearance",
+            SettingsTab::Playback => "Playback",
             SettingsTab::ReadAlong => "Read along",
             SettingsTab::Discord => "Discord",
             SettingsTab::Account => "Account",
@@ -42,6 +45,7 @@ impl SettingsTab {
     pub const fn icon(self) -> Icon {
         match self {
             SettingsTab::Appearance => Icon::PaintBoard,
+            SettingsTab::Playback => Icon::Headphones,
             SettingsTab::ReadAlong => Icon::Subtitle,
             SettingsTab::Discord => Icon::Discord,
             SettingsTab::Account => Icon::UserCircle,
@@ -53,6 +57,7 @@ impl SettingsTab {
     pub const fn id(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "settings-tab-appearance",
+            SettingsTab::Playback => "settings-tab-playback",
             SettingsTab::ReadAlong => "settings-tab-read-along",
             SettingsTab::Discord => "settings-tab-discord",
             SettingsTab::Account => "settings-tab-account",
@@ -345,6 +350,9 @@ impl Shell {
             if let Some(el) = self.appearance_settings(&query, cx) {
                 matches.push(el);
             }
+            if let Some(el) = self.playback_settings(&query, cx) {
+                matches.push(el);
+            }
             if let Some(el) = self.read_along_settings(&query, window, cx) {
                 matches.push(el);
             }
@@ -494,6 +502,7 @@ impl Shell {
         for tab in self.available_settings_tabs() {
             let section = match tab {
                 SettingsTab::Appearance => self.appearance_settings("", cx),
+                SettingsTab::Playback => self.playback_settings("", cx),
                 SettingsTab::ReadAlong => self.read_along_settings("", window, cx),
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
                 SettingsTab::Account => self.account_settings(cx),
@@ -1026,6 +1035,61 @@ impl Shell {
             content,
             cx,
         ))
+    }
+
+    /// What next and previous on headphones and keyboards do.
+    fn playback_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if !query_matches(
+            query,
+            &[
+                "playback",
+                "headphones",
+                "earbuds",
+                "bluetooth",
+                "media keys",
+                "next and previous buttons",
+                "skip 30 seconds",
+                "change chapter",
+            ],
+        ) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let choices = backend::TrackButtons::ALL.into_iter().map(|choice| {
+            let selected = self.prefs.track_buttons == choice;
+            Button::new(format!("track-buttons-{}", choice.label()))
+                .label(choice.label())
+                .aria_label(format!("Next and previous buttons, {}", choice.label()))
+                .toggled(selected)
+                .variant(if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.prefs.track_buttons = choice;
+                    this.save_prefs(cx);
+                    cx.notify();
+                }))
+        });
+        let row = setting_row(
+            "Next and previous buttons".into(),
+            if cfg!(target_os = "macos") {
+                "On headphones and on your keyboard."
+            } else if cfg!(target_os = "windows") {
+                "On headphones, on your keyboard and in the Windows media controls."
+            } else {
+                "On headphones, on your keyboard and in your desktop’s media controls."
+            }
+            .into(),
+            div().flex().gap(px(8.)).children(choices),
+            &theme,
+        );
+        Some(settings_section(Icon::Headphones, "Playback", row, cx))
     }
 
     /// Unified Read along settings: display behaviour, speech recognition

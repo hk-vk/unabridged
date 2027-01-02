@@ -134,7 +134,7 @@ class Playback(
         .build()
 
     /** What the system sees: the same playback, one chapter at a time. */
-    val sessionPlayer = ChapterPlayer(exo, this, covers)
+    val sessionPlayer = ChapterPlayer(exo, this, covers, settings)
 
     private val _now = MutableStateFlow<NowPlaying?>(null)
     val now: StateFlow<NowPlaying?> = _now.asStateFlow()

@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class Appearance { Auto, Light, Dark }
 
+/** What next and previous on headphones and in cars do. */
+enum class TrackButtons(val label: String) { Skip("Skip 30 seconds"), Chapter("Change chapter") }
+
 /** Choices that outlive the app. */
 class Settings(private val context: Context) {
     private val saved = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -46,6 +49,11 @@ class Settings(private val context: Context) {
 
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
+
+    private val _trackButtons = MutableStateFlow(
+        TrackButtons.entries.find { it.name == saved.getString("trackButtons", null) } ?: TrackButtons.Skip,
+    )
+    val trackButtons: StateFlow<TrackButtons> = _trackButtons.asStateFlow()
 
     private val _libraryView = MutableStateFlow(
         LibraryView(
@@ -130,6 +138,11 @@ class Settings(private val context: Context) {
             remove("libraryFilter")
             putBoolean("libraryAsList", view.asList)
         }
+    }
+
+    fun setTrackButtons(choice: TrackButtons) {
+        _trackButtons.value = choice
+        saved.edit { putString("trackButtons", choice.name) }
     }
 
     fun setSpeed(speed: Float) {

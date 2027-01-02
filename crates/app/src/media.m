@@ -7,7 +7,7 @@
 
 typedef void (*ba_media_command_fn)(int32_t kind, double value);
 
-enum { BACommandPlay = 0, BACommandPause = 1, BACommandToggle = 2, BACommandSkip = 3, BACommandSeek = 4 };
+enum { BACommandPlay = 0, BACommandPause = 1, BACommandToggle = 2, BACommandSkip = 3, BACommandSeek = 4, BACommandNext = 5, BACommandPrevious = 6 };
 
 static ba_media_command_fn gOnCommand;
 
@@ -189,14 +189,14 @@ void ba_media_start(ba_media_command_fn on_command) {
         gOnCommand(BACommandSeek, ((MPChangePlaybackPositionCommandEvent *)event).positionTime);
         return MPRemoteCommandHandlerStatusSuccess;
     }];
-    // Media keys and the hardware next/previous buttons skip 30 seconds, as in
-    // the app; there are no tracks to move between.
+    // Media keys and the next/previous buttons of headphones skip or change
+    // chapter, as chosen in Settings.
     [center.nextTrackCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
-        gOnCommand(BACommandSkip, 30);
+        gOnCommand(BACommandNext, 0);
         return MPRemoteCommandHandlerStatusSuccess;
     }];
     [center.previousTrackCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event) {
-        gOnCommand(BACommandSkip, -30);
+        gOnCommand(BACommandPrevious, 0);
         return MPRemoteCommandHandlerStatusSuccess;
     }];
 }

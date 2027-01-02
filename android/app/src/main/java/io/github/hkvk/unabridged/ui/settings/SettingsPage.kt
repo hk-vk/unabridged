@@ -236,6 +236,10 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             AppearanceGroup(appearance, app.settings::setAppearance, icon, app.settings::setAppIcon, accent, app.settings::setAccent)
         }
         item {
+            val trackButtons by app.settings.trackButtons.collectAsStateWithLifecycle()
+            PlaybackGroup(trackButtons, app.settings::setTrackButtons)
+        }
+        item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
             ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, choices, sheet::ask))

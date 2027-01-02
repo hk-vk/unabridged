@@ -2505,6 +2505,28 @@ pub struct PlaybackPrefs {
     /// Which book source Home and Library show.
     #[serde(default)]
     pub source_filter: crate::library_view::SourceFilter,
+    /// What next and previous on headphones and keyboards do.
+    #[serde(default)]
+    pub track_buttons: TrackButtons,
+}
+
+/// What the next and previous buttons outside the app do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TrackButtons {
+    #[default]
+    Skip,
+    Chapter,
+}
+
+impl TrackButtons {
+    pub const ALL: [Self; 2] = [Self::Skip, Self::Chapter];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Skip => "Skip 30 seconds",
+            Self::Chapter => "Change chapter",
+        }
+    }
 }
 
 /// How good, and how big, new downloads are.

@@ -182,7 +182,7 @@ impl Root {
 }
 
 /// `org.mpris.MediaPlayer2.Player`: the book playing. Next and previous
-/// skip 30 seconds, as in the app.
+/// skip or change chapter, as chosen in Settings.
 struct Player {
     shared: SharedState,
 }
@@ -199,10 +199,10 @@ impl Player {
 #[interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     fn next(&self) {
-        super::send(Command::Skip(30.));
+        super::send(Command::Track { forward: true });
     }
     fn previous(&self) {
-        super::send(Command::Skip(-30.));
+        super::send(Command::Track { forward: false });
     }
     fn pause(&self) {
         super::send(Command::Pause);
