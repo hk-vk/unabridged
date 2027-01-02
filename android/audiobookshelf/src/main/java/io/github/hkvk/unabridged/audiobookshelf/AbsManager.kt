@@ -680,7 +680,12 @@ class AbsManager(
             // An undo right after its mark has to arrive after it.
             marksInTurn.getOrPut(absDownloadKey(itemId, episodeId)) { Mutex() }.withLock {
                 try {
-                    active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
+                    val send = suspend {
+                        active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
+                    }
+                    send()
+                    // Taking a finished mark back makes the server start the book over, whatever place came with it.
+                    if (!finished && positionMs > 0L) send()
                     // Or an earlier mark that couldn't be sent would undo this one.
                     enqueueSession(mark, onlyWaiting = true)
                 } catch (_: AbsException) {
