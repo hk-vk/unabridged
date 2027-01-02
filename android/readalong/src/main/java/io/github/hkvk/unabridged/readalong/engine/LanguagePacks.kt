@@ -8,9 +8,10 @@ import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage.*
  */
 internal object LanguagePacks {
     /** The commit of TinyASR's repository they come from. */
-    private const val REVISION = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
+    private const val REVISION = "17d480f8b9fba8cce6e46d91e4c66a339df0e00a"
 
     val all: List<SpeechModel> = listOf(
+        pack("en", 35_370_459, 39_890_767, "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574", English),
         pack("en-ru-uk", 33_400_935, 38_257_705, "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", English, Russian, Ukrainian),
         pack("am", 36_730_123, 41_182_851, "51a75b6df8bdc1b1d220015c5a9849499dfe63b8e1c59b7e9d4fa5777f6bb827", Amharic),
         pack("ar", 31_288_207, 47_732_701, "5fe1ead077de58c3ad899b9ca8f25bf64797872ca8f8a380d41a8ed927e8cbb4", Arabic),

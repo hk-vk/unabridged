@@ -25,6 +25,7 @@ import io.github.hkvk.unabridged.feedback.Answer
 import io.github.hkvk.unabridged.feedback.Conversation
 import io.github.hkvk.unabridged.feedback.Outcome
 import io.github.hkvk.unabridged.feedback.Sent
+import io.github.hkvk.unabridged.readalong.NameEnrichment
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
@@ -97,7 +98,23 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { SettingsTitle("Settings") {} }
         item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
         item { AppearanceGroup(appearance, { appearance = it }, Appearance.Auto, {}, Accent.Ember) {} }
-        item { ReadAlongGroup(look, { look = it }, {}, languageRows(madeUpSpeech, listOf(SpokenLanguage.Malayalam), { it.models.first() }, { _, _ -> }, {}, { _, _ -> })) }
+        item {
+            ReadAlongGroup(
+                look,
+                { look = it },
+                {},
+                NameEnrichment.Online,
+                {},
+                languageRows(
+                    madeUpSpeech,
+                    listOf(SpokenLanguage.Malayalam),
+                    { it.models.first() },
+                    onAdd = { _, _ -> },
+                    onGoOn = {},
+                    onDelete = { _, _ -> },
+                ),
+            )
+        }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }

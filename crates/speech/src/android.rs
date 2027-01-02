@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jni::JNIEnv;
-use jni::objects::{JClass, JFloatArray, JString};
+use jni::objects::{JClass, JFloatArray, JObjectArray, JString};
 use jni::sys::{jbyteArray, jint, jlong};
 
 struct Engine {
@@ -73,6 +73,7 @@ extern "system" fn Java_io_github_hkvk_unabridged_readalong_engine_PackTranscrib
     samples: JFloatArray,
     count: jint,
     language: JString,
+    vocabulary: JObjectArray,
 ) -> jbyteArray {
     guarded(&mut env, std::ptr::null_mut(), |env| {
         // SAFETY: the app closes an engine only after its last run.
@@ -82,7 +83,29 @@ extern "system" fn Java_io_github_hkvk_unabridged_readalong_engine_PackTranscrib
         let mut audio = vec![0f32; count.clamp(0, length) as usize];
         env.get_float_array_region(&samples, 0, &mut audio)
             .map_err(|e| e.to_string())?;
-        let rows = rows(engine, &audio, &language)?;
+        let mut terms = Vec::new();
+        if !vocabulary.is_null() {
+            let n = env
+                .get_array_length(&vocabulary)
+                .map_err(|e| e.to_string())?
+                .clamp(0, 128);
+            for i in 0..n {
+                let elem = env
+                    .get_object_array_element(&vocabulary, i)
+                    .map_err(|e| e.to_string())?;
+                let elem = env.auto_local(elem);
+                if elem.is_null() {
+                    continue;
+                }
+                let jstr: &JString = (&*elem).into();
+                let s = env.get_string(jstr).map_err(|e| e.to_string())?;
+                let term: String = s.into();
+                if !term.trim().is_empty() {
+                    terms.push(term);
+                }
+            }
+        }
+        let rows = rows(engine, &audio, &language, &terms)?;
         let bytes = env.byte_array_from_slice(rows.as_bytes());
         bytes
             .map(|array| array.into_raw())
@@ -90,8 +113,16 @@ extern "system" fn Java_io_github_hkvk_unabridged_readalong_engine_PackTranscrib
     })
 }
 
-fn rows(engine: &Engine, audio: &[f32], language: &str) -> Result<String, String> {
-    let mut reading = engine.reader.read(language)?;
+fn rows(
+    engine: &Engine,
+    audio: &[f32],
+    language: &str,
+    terms: &[String],
+) -> Result<String, String> {
+    // Pass each term as a separate source entry so TinyASR does not form fake
+    // cross-comma bigrams between unrelated names.
+    let sources: Vec<(&str, f32)> = terms.iter().map(|term| (term.as_str(), 2.0)).collect();
+    let mut reading = engine.reader.read_with_context(language, &sources, &[])?;
     let mut rows = String::with_capacity(4096);
     let mut steps = audio.chunks(STEP);
     loop {

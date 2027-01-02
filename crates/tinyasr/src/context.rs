@@ -336,7 +336,7 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
     };
 
     for &(text, src_weight) in sources {
-        if text.is_empty() || src_weight <= 0.0 {
+        if text.is_empty() || !src_weight.is_finite() || src_weight <= 0.0 {
             continue;
         }
         let is_title = src_weight >= 1.8;

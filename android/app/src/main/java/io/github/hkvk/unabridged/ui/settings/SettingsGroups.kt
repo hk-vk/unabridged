@@ -38,6 +38,7 @@ import io.github.hkvk.unabridged.TrackButtons
 import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.SoundQuality
+import io.github.hkvk.unabridged.readalong.NameEnrichment
 import io.github.hkvk.unabridged.readalong.READING_SIZES
 import io.github.hkvk.unabridged.readalong.ReadingLook
 import io.github.hkvk.unabridged.theme.Accent
@@ -166,7 +167,14 @@ fun PlaybackGroup(chosen: TrackButtons, onChoose: (TrackButtons) -> Unit) = Sett
 
 /** [speech] has the rows for the languages it reads. */
 @Composable
-fun ReadAlongGroup(look: ReadingLook, onLook: (ReadingLook) -> Unit, onFont: () -> Unit, speech: List<@Composable () -> Unit>) {
+fun ReadAlongGroup(
+    look: ReadingLook,
+    onLook: (ReadingLook) -> Unit,
+    onFont: () -> Unit,
+    nameEnrichment: NameEnrichment,
+    onNameEnrichment: (NameEnrichment) -> Unit,
+    speech: List<@Composable () -> Unit>,
+) {
     val rows = buildList<@Composable () -> Unit> {
         add {
             Column {
@@ -182,10 +190,42 @@ fun ReadAlongGroup(look: ReadingLook, onLook: (ReadingLook) -> Unit, onFont: () 
                 }
             }
         }
+        add { NameEnrichmentRow(nameEnrichment, onNameEnrichment) }
         addAll(speech)
     }
     SettingsGroup("Read along", rows)
 }
+
+@Composable
+private fun NameEnrichmentRow(chosen: NameEnrichment, onChoose: (NameEnrichment) -> Unit) =
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
+        val colors = LocalPageColors.current
+        Column(Modifier.padding(horizontal = 6.dp), Arrangement.spacedBy(2.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Book names & spelling", Type.button, Modifier.weight(1f))
+                Text(
+                    if (chosen == NameEnrichment.Online) "Recommended" else "Online recommended",
+                    Type.caption,
+                    color = if (chosen == NameEnrichment.Online) colors.accent else colors.soft,
+                )
+            }
+            val note = when (chosen) {
+                NameEnrichment.Off -> "Raw speech recognition only"
+                NameEnrichment.Device -> "Uses book details on this phone, never goes online"
+                NameEnrichment.Online -> "Looks up cast & place names once (~2 KB, cached); uses phone details when offline"
+            }
+            Text(note, Type.caption, color = colors.soft)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NameEnrichment.entries.forEach { choice ->
+                ChoiceButton(choice.label, choice == chosen, Modifier.weight(1f)) { onChoose(choice) }
+            }
+        }
+    }
 
 /** Shows the choices at work, so it is nothing for a screen reader. */
 @Composable

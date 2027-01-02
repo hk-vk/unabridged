@@ -30,6 +30,8 @@ class SpeechRowsTest {
         assertEquals("Malayalam", summed(mapOf(pack to ModelState.Ready), known))
         assertEquals("2 added", summed(mapOf(pack to ModelState.Ready, SpeechModel.English to ModelState.Ready), known))
         assertEquals("Adding Malayalam, 40%", summed(mapOf(pack to ModelState.Downloading(0.4f), SpeechModel.English to ModelState.Ready), known))
+        assertEquals("Updating Malayalam, 60%", summed(mapOf(pack to ModelState.Updating(0.6f)), known))
+        assertEquals("Malayalam · Update available", summed(mapOf(pack to ModelState.Ready), known, updates = 1))
         assertEquals("one that stopped isn't here", "None added", summed(mapOf(pack to ModelState.Missing(0.4f)), known))
     }
 }
