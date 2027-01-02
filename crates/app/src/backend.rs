@@ -881,7 +881,12 @@ pub fn set_all_finished(
             _ => set_finished(key, &asin, finished),
         };
         if let Some(millis) = place.filter(|_| crate::abs::is_abs(&asin)) {
-            result = result.and(crate::abs::sync_position(&asin, millis));
+            result = result.and(if syncs(&asin) {
+                crate::abs::sync_position(&asin, millis)
+            } else {
+                crate::abs::keep_position(&asin, millis);
+                Ok(())
+            });
         }
         results.push((asin, result));
     }

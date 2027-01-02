@@ -3078,10 +3078,22 @@ mod tests {
 
     #[test]
     fn without_sync_undoing_a_finish_goes_back_to_the_listed_place_here() {
-        let mut book = title("http://batch.local", "li-1", None);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (server, client) = server_turning_sync_off(&runtime, "never");
+        let requests = || {
+            let received = runtime.block_on(server.received_requests());
+            received.map_or(0, |requests| requests.len())
+        };
+        let connect = |client| {
+            let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            guard.client = client;
+        };
+        let mut book = title(&client.server_url(), "li-1", None);
         book.position_ms = 240_000;
         let asin = audible::Asin::new(&book.asin).unwrap();
         with_titles(SERVER_OFF, vec![book], Vec::new(), || {
+            connect(Some(client.clone()));
+            let asked = requests();
             let before = place(&asin);
             let mark = |place, finished| {
                 let books = vec![(asin.clone(), place)];
@@ -3091,7 +3103,9 @@ mod tests {
             mark(None, true);
             assert_eq!(waiting_place(), 600_000);
             mark(before, false);
+            connect(None);
             assert_eq!((place(&asin), waiting_place()), (Some(240_000), 240_000));
+            assert_eq!(requests(), asked, "asked the server without sync");
         });
     }
 
