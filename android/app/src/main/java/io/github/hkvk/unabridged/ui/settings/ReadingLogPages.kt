@@ -70,6 +70,7 @@ import io.github.hkvk.unabridged.ui.kit.pressable
 import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.disconnectTracker
 import java.io.IOException
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -210,7 +211,7 @@ internal fun ReadingLogScreen(app: UnabridgedApp, motion: SettingsMotion, sheet:
     val books = remember(shelf) { shelfBooks(shelf?.books.orEmpty()) }
     val file = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
         if (uri != null) scope.launch {
-            saved = if (write(context, uri, goodreadsList(books))) "Saved. Import it on the website of Goodreads or StoryGraph" else "It couldn’t be saved there"
+            saved = if (write(context, uri, goodreadsList(books, LocalDate.now().toString()))) "Saved. Import it on the website of Goodreads or StoryGraph" else "It couldn’t be saved there"
         }
     }
     ReadingLogPage(
