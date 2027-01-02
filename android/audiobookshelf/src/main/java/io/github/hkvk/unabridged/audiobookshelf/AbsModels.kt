@@ -325,6 +325,13 @@ internal fun AbsBookmark.toCached(): CachedAbsBookmark = CachedAbsBookmark(
     createdAtMs = createdAtMs,
 )
 
+/** How close to its end the server takes a book as finished. */
+private const val END_MS = 10_000L
+
+/** With a place kept here. A finished book heard again is in progress again, unless this is its end. */
+internal fun AbsBook.keptAt(positionMs: Long, durationMs: Long, now: Long): AbsBook =
+    copy(positionMs = positionMs, progressUpdatedAt = now, finished = finished && positionMs >= durationMs - END_MS)
+
 /** With the places and marks [ours] have, for when they aren't synced. A book new here hasn't been started. */
 internal fun List<AbsBook>.keepingProgress(ours: List<AbsBook>): List<AbsBook> {
     val here = ours.associateBy { it.id }

@@ -28,6 +28,7 @@ class PlaceSyncTest {
     private var answerLost = false
     private var time = 0L
     private var syncing = true
+    private var turnedOffWhileLooking = false
 
     /** The app as it starts, with what an earlier start left on the phone. */
     private fun start(): PlaceSync {
@@ -40,6 +41,7 @@ class PlaceSyncTest {
             dispatcher,
             look = { asins ->
                 fail()
+                if (turnedOffWhileLooking) syncing = false
                 asins.mapNotNull { asin -> there?.let { HeardPlace(asin, it.toULong(), 5) } }
             },
             send = { _, positionMs ->
@@ -98,6 +100,19 @@ class PlaceSyncTest {
         assertTrue(places.elsewhere.value.isEmpty())
         assertNull(places.follow(BOOK))
         assertTrue(start().elsewhere.value.isEmpty())
+    }
+
+    @Test
+    fun `turned off while Audible is answering, nothing is sent or offered`() {
+        turnedOffWhileLooking = true
+        start().listenTo(5 * MINUTE)
+        assertTrue(sent.isEmpty())
+        syncing = true
+        there = 50 * MINUTE
+        val places = start()
+        places.check(listOf(BOOK))
+        assertTrue(sent.isEmpty())
+        assertTrue(places.elsewhere.value.isEmpty())
     }
 
     @Test

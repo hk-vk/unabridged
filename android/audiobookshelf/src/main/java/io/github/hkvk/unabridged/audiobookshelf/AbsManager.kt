@@ -258,7 +258,8 @@ class AbsManager(
                 }
             }
             if (client !== active) return
-            val books = _books.updateAndGet { known -> if (synced) allItems else allItems.keepingProgress(known.orEmpty()) }
+            // Sync may have been turned off while the server was answering.
+            val books = _books.updateAndGet { known -> if (synced && syncing()) allItems else allItems.keepingProgress(known.orEmpty()) }
             saveBooksCache(books.orEmpty())
             // Hydrate only podcasts that have an active server-side episode not yet cached locally.
             val knownEpKeys = _episodes.value.values
@@ -284,7 +285,7 @@ class AbsManager(
                 }
             } else emptyList()
             if (client !== active) return
-            if (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty()) {
+            if (syncing() && (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty())) {
                 val updatedEpisodes = _episodes.updateAndGet { existing ->
                     val refreshed = existing.mapValues { (_, ep) ->
                         val p = ep.episodeId?.let { episodeProgressByKey[ep.itemId to it] }
@@ -556,7 +557,8 @@ class AbsManager(
      * turned on, without the time that was listened.
      */
     private fun keepPlace(itemId: String, episodeId: String?, positionMs: Long, durationMs: Long) {
-        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, positionMs, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, positionMs, now) { it.keptAt(positionMs, durationMs, now) }
         scope.launch(Dispatchers.IO) {
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
@@ -586,12 +588,12 @@ class AbsManager(
         episodeId: String?,
         positionMs: Long,
         now: Long,
+        change: (AbsBook) -> AbsBook = { it.copy(positionMs = positionMs, progressUpdatedAt = now) },
     ): Pair<List<AbsBook>?, Map<String, AbsBook>?> {
         val updatedBooks = if (episodeId == null) {
             _books.updateAndGet { list ->
                 list?.map {
-                    if (it.itemId == itemId) it.copy(positionMs = positionMs, progressUpdatedAt = now)
-                    else it
+                    if (it.itemId == itemId) change(it) else it
                 }
             }
         } else null
@@ -599,7 +601,7 @@ class AbsManager(
             _episodes.updateAndGet { map ->
                 map.mapValues { (_, ep) ->
                     if (ep.itemId == itemId && ep.episodeId == episodeId) {
-                        ep.copy(positionMs = positionMs, progressUpdatedAt = now)
+                        change(ep)
                     } else ep
                 }
             }
@@ -1007,12 +1009,13 @@ class AbsManager(
     }
 
     private suspend fun flushOfflineSessions(active: AbsClient) {
-        if (!syncing()) return
         val snapshot = synchronized(queueLock) { loadQueueLocked() }
         if (snapshot.isEmpty()) return
         // Track id -> flushed updatedAtMs so concurrently coalesced newer updates survive.
         val resolved = HashMap<String, Long>()
         for (entry in snapshot) {
+            // Sync may be turned off partway. The rest waits.
+            if (!syncing()) break
             try {
                 active.reportLocalSession(entry.toBridge())
                 resolved[entry.id] = entry.updatedAtMs
