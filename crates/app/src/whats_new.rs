@@ -89,16 +89,21 @@ fn parse(changelog: &str) -> Vec<Release> {
 }
 
 /// A bullet split into its headline, when it opens with a whole bold
-/// sentence, and the rest.
+/// sentence, and the rest. An emoji may follow the sentence.
 fn change(bullet: &str) -> Change {
     if let Some(rest) = bullet.strip_prefix("**")
         && let Some((title, body)) = rest.split_once("**")
-        && title.ends_with(['.', '!', '?'])
     {
-        return Change {
-            title: Some(title.trim_end_matches(['.', '!', '?']).to_string()),
-            body: marked(body.trim()),
-        };
+        let sentence = title.trim_end_matches(|c: char| {
+            c.is_whitespace() || !(c.is_ascii() || c.is_alphanumeric())
+        });
+        if sentence.ends_with(['.', '!', '?']) {
+            let emoji = &title[sentence.len()..];
+            return Change {
+                title: Some(sentence.trim_end_matches(['.', '!', '?']).to_string() + emoji),
+                body: marked(body.trim()),
+            };
+        }
     }
     Change {
         title: None,
@@ -185,6 +190,21 @@ mod tests {
         assert_eq!(change.body.plain, "The speed picker uses the regular font.");
         let code = &change.body.plain[change.body.marks[0].0.clone()];
         assert_eq!((code, change.body.marks[0].1), ("regular", Mark::Code));
+    }
+
+    #[test]
+    fn an_emoji_after_the_sentence_stays_in_the_headline() {
+        let change = change("**Better Read along. ✍️** Cleaner punctuation.");
+        assert_eq!(change.title.as_deref(), Some("Better Read along ✍️"));
+        assert_eq!(change.body.plain, "Cleaner punctuation.");
+    }
+
+    #[test]
+    fn every_change_in_the_newest_release_has_a_headline() {
+        let newest = RELEASES.first().unwrap();
+        for change in &newest.changes {
+            assert!(change.title.is_some(), "{}", change.body.plain);
+        }
     }
 
     #[test]
