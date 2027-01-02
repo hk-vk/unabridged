@@ -2,6 +2,14 @@
 
 What changed in each version of the Android app, in the form of the desktop app's CHANGELOG.md. The app shows the newest version's section.
 
+## 0.2.3
+
+- **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.
+- **Leave any book out.** Switch a book off in Your books, or choose Don’t log this book in its menu, and no tracker hears of it.
+- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites.
+- **Headphone buttons skip 30 seconds. 🎧** Next and previous used to jump a whole chapter. To keep that, choose Change chapter in Settings > Playback.
+- **Downloaded podcasts show as downloaded.** A podcast no longer stays under Not downloaded once you’ve downloaded an episode.
+
 ## 0.2.2
 
 - **Happy New Year! 🎉📚✨** Thank you for listening with Unabridged. Here’s what’s new.

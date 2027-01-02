@@ -7,7 +7,7 @@ members = ["crates/app", "crates/audible-android", "crates/audiobookshelf", "cra
 exclude = ["crates/audible", "crates/tinyasr"]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.6.3"
 edition = "2024"
 rust-version = "1.101"
 license = "GPL-3.0-only"
