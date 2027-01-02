@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui_kit::{
     App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Toggled, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    prelude::FluentBuilder as _, relative,
 };
 
 use gpui_kit::component::tooltip::Tooltip;
@@ -14,6 +14,7 @@ use super::focus::{AccessibleControlExt as _, field_focus_ring, window_focus_rin
 use crate::elevation::{Elevation, ElevationExt};
 use crate::icon::{Icon, icon};
 use crate::metrics::{radius, size};
+use crate::px;
 use crate::theme::{ActiveTheme, BookPalette};
 use crate::typography::{TypeStyle, TypographyExt, text};
 

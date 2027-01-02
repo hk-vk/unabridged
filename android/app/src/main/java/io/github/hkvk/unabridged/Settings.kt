@@ -15,6 +15,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class Appearance { Auto, Light, Dark }
 
+/** What next and previous on headphones and in cars do. */
+enum class TrackButtons(val label: String) { Skip("Skip 30 seconds"), Chapter("Change chapter") }
+
 /** Choices that outlive the app. */
 class Settings(private val context: Context) {
     private val saved = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -65,14 +68,32 @@ class Settings(private val context: Context) {
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
 
+    private val _trackButtons = MutableStateFlow(
+        TrackButtons.entries.find { it.name == saved.getString("trackButtons", null) } ?: TrackButtons.Skip,
+    )
+    val trackButtons: StateFlow<TrackButtons> = _trackButtons.asStateFlow()
+
     private val _libraryView = MutableStateFlow(
         LibraryView(
-            Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
-            Filter.entries.find { it.name == saved.getString("libraryFilter", null) } ?: Filter.All,
-            saved.getBoolean("libraryAsList", false),
+            sort = Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
+            filters = readSavedFilters(),
+            asList = saved.getBoolean("libraryAsList", false),
         ),
     )
     val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
+
+    private fun readSavedFilters(): Set<Filter> {
+        if (saved.contains("libraryFilters")) {
+            val raw = saved.getString("libraryFilters", "").orEmpty()
+            if (raw.isBlank()) return emptySet()
+            return raw.split(",")
+                .mapNotNull { name -> Filter.entries.find { it.name == name } }
+                .filter { it != Filter.All }
+                .toSet()
+        }
+        val legacy = Filter.entries.find { it.name == saved.getString("libraryFilter", null) }
+        return if (legacy != null && legacy != Filter.All) setOf(legacy) else emptySet()
+    }
 
     private val _sourceFilter = MutableStateFlow(
         saved.getString("sourceFilter", null)?.let { name -> BookSource.entries.find { it.name == name } },
@@ -131,9 +152,15 @@ class Settings(private val context: Context) {
         _libraryView.value = view
         saved.edit {
             putString("librarySort", view.sort.name)
-            putString("libraryFilter", view.filter.name)
+            putString("libraryFilters", view.activeFilters.joinToString(",") { it.name })
+            remove("libraryFilter")
             putBoolean("libraryAsList", view.asList)
         }
+    }
+
+    fun setTrackButtons(choice: TrackButtons) {
+        _trackButtons.value = choice
+        saved.edit { putString("trackButtons", choice.name) }
     }
 
     fun setSpeed(speed: Float) {

@@ -34,10 +34,10 @@ class ReadAlongEngine(
     private val extractors: ExtractorsFactory,
     private val sources: DataSource.Factory,
 ) {
-    val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope)
+    private val phone = Phone(context)
+    val models = SpeechModels(File(context.noBackupFilesDir, "speech"), scope, smallPhone = phone.isSmall)
 
     private val folder = File(context.filesDir, "readalong")
-    private val phone = Phone(context)
 
     /** Dedicated low-priority thread so Whisper/decode never leak low priority into Dispatchers.IO. */
     private val worker = Executors.newSingleThreadExecutor { task ->
@@ -53,15 +53,15 @@ class ReadAlongEngine(
      */
     fun follow(narration: Narration, needsPhone: Flow<Boolean>, place: suspend () -> Long): Flow<Following> = flow {
         Work(narration).use { work ->
-            val saved = savedText(narration)
+            val saved = savedText(narration, work.model)
             val lengths = narration.parts.map { it.lengthMs }
             // Streaming only fetches what will be played.
             val chapterStarts = if (narration.streamed) emptyList() else narration.chapterStarts
             val rest = {
                 phone.rest()
-                    ?: Rest.LowMemory.takeIf { phone.isLowMemory || (!work.holdsModel && !phone.hasRoomForModel()) }
+                    ?: Rest.LowMemory.takeIf { phone.isLowMemory || (!work.holdsModel && !phone.hasRoomFor(work.model)) }
             }
-            val longestMs = if (phone.isSmall && narration.language.model == SpeechModel.English) SHORT_PIECE_MS else PIECE_MS
+            val longestMs = if (phone.isSmall && work.model == SpeechModel.English) SHORT_PIECE_MS else PIECE_MS
             emitAll(
                 keepAhead(
                     saved, lengths, chapterStarts, rest, { phone.ahead(narration.streamed) }, place, needsPhone, work,
@@ -72,10 +72,14 @@ class ReadAlongEngine(
     }.distinctUntilChanged().flowOn(worker)
 
     /** The text written before. It takes no model to read. */
-    suspend fun saved(narration: Narration): TimedText = withContext(worker) { TimedText.ofBroken(savedText(narration).readBroken()) }
+    suspend fun saved(narration: Narration): TimedText = withContext(worker) { TimedText.ofBroken(savedText(narration, models.chosen(narration.language)).readBroken()) }
 
-    private fun savedText(narration: Narration) =
-        SavedText.of(folderOf(narration.id), "${narration.language}-${narration.language.model.id}", narration.lengthMs)
+    /** The text [model] wrote, or goes on with what another one wrote of the same recording. */
+    private fun savedText(narration: Narration, model: SpeechModel): SavedText {
+        val others = narration.language.models - model
+        val kinds = (listOf(model) + others).map { "${narration.language}-${it.id}" }
+        return SavedText.of(folderOf(narration.id), kinds, narration.lengthMs)
+    }
 
     /** Deletes what was written of a book. */
     suspend fun forget(id: String) {
@@ -86,6 +90,8 @@ class ReadAlongEngine(
 
     /** What is held in memory while there is something to do. */
     private inner class Work(private val narration: Narration) : Scribe, Closeable {
+        /** It stays the same for as long as it is followed: a new choice starts anew. */
+        val model = models.chosen(narration.language)
         private var transcriber: Transcriber? = null
         private var reader: AudioReader? = null
         private var readerPart = -1
@@ -97,9 +103,9 @@ class ReadAlongEngine(
             val used = if (next.open) quietestEnd(heard) else heard.size
             val toMs = if (used < heard.size) next.fromMs + used * 1000L / SPEECH_RATE else next.toMs
             if (used < SHORTEST || isSilent(heard, used)) return Piece(next.fromMs, toMs, emptyList())
-            val transcriber = transcriber ?: Transcriber.open(models.file(narration.language.model), THREADS).also { transcriber = it }
+            val transcriber = transcriber ?: Transcriber.open(model, models.file(model), THREADS).also { transcriber = it }
             val transcript = transcriber.transcribe(heard, narration.language, used)
-            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs))
+            return Piece(next.fromMs, toMs, transcript.wordsAt(next.fromMs), timesWords = transcript.words.isNotEmpty())
         }
 
         /** The model takes the most memory. An open book stays open, as finding the way around it again costs more. */

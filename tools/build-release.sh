@@ -36,7 +36,7 @@ tools/fetch-sparkle.sh
 # applies to proc-macro dylibs and broke them. The read along helper needs
 # macOS 26 and says so itself on older systems.
 # A preview's data folder (tools/install-preview.sh) must never reach a release.
-unset UNABRIDGED_DATA_FOLDER
+unset UNABRIDGED_DATA_FOLDER UNABRIDGED_OFFER_BOOKORBIT
 cargo build --release -p better-audible --target-dir "$root/target"
 
 # whisper.cpp must be built for macOS 14 (.cargo/config.toml), or Metal's
@@ -79,6 +79,8 @@ xcrun swiftc -O -target arm64-apple-macos26.0 crates/app/src/transcribe.swift \
 cp assets/macos/AppIcon.icns assets/macos/AppIcon-light.icns "$app/Contents/Resources/"
 # Sparkle's MIT license travels with the framework (see THIRD-PARTY.md).
 cp target/sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE"
+cp crates/tinyasr/LICENSE "$app/Contents/Resources/TinyASR-LICENSE"
+cp crates/speech/assets/SILERO-LICENSE "$app/Contents/Resources/Silero-LICENSE"
 
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 ditto target/sparkle/Sparkle.framework "$sparkle"

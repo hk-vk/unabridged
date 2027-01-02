@@ -78,7 +78,8 @@ impl Shell {
             });
         })
         .detach();
-        let subscriptions = vec![
+        let log_view = views::trackers::LogView::new(window, cx);
+        let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::Theme::sync_system_appearance(window.appearance(), cx);
                 sync_app_icon(window.appearance(), cx);
@@ -216,6 +217,7 @@ impl Shell {
                 },
             ),
         ];
+        subscriptions.extend(log_view.subscriptions(window, cx));
         let marketplaces = SearchableVec::new(
             Marketplace::ALL
                 .iter()
@@ -342,6 +344,11 @@ impl Shell {
             read_along: None,
             speech_model_busy: false,
             speech_model_progress: None,
+            speech_download: None,
+            pack_removing: None,
+            pack_download: None,
+            packs_open: false,
+            all_packs_shown: false,
             read_along_follow: Default::default(),
             mini_follow: Default::default(),
             mini_lyrics: false,
@@ -355,6 +362,12 @@ impl Shell {
             palettes: Default::default(),
             media: Default::default(),
             discord: Default::default(),
+            reading_log: trackers::Log::open()
+                .inspect_err(|error| eprintln!("Could not open the reading log: {error:#}"))
+                .ok(),
+            log_hearing: None,
+            log_done: None,
+            log_view,
             discord_sheet_open: false,
             discord_return_focus: None,
             discord_sheet_needs_focus: false,
@@ -370,6 +383,7 @@ impl Shell {
         shell.check_feedback_on_return(cx);
         // Closing the last window lets go of this view before the app quits.
         cx.on_release(|shell, _| {
+            shell.close_reading_log();
             shell.keep_own_place();
             crate::discord::shutdown();
         })
@@ -502,6 +516,7 @@ impl Shell {
                         this.sync_media(cx);
                         this.sync_discord();
                         this.tick_listening_span();
+                        this.tick_reading_log(cx);
                     })
                     .is_err()
                 {
@@ -780,7 +795,7 @@ impl Shell {
         };
         // The page counts as current once its top half has scrolled by.
         let mut current = top.item_ix;
-        if f32::from(top.offset_in_item) > page_height(current) / 2. {
+        if ui::scale::design(top.offset_in_item) > page_height(current) / 2. {
             current += 1;
         }
         let current = current.min(view.pages.len().saturating_sub(1));
@@ -806,7 +821,7 @@ impl Shell {
         let Some(view) = self.book_pdf.as_ref().filter(|view| !view.pages.is_empty()) else {
             return false;
         };
-        let screen = f32::from(view.list.viewport_bounds().size.height).max(200.);
+        let screen = ui::scale::design(view.list.viewport_bounds().size.height).max(200.);
         match key {
             "up" => view.list.scroll_by(px(-60.)),
             "down" => view.list.scroll_by(px(60.)),
@@ -828,7 +843,7 @@ impl Shell {
     /// of the page from its top left (held to the page's edges).
     fn pdf_point(&self, position: gpui_kit::Point<gpui_kit::Pixels>) -> Option<pdf::TextPoint> {
         let view = self.book_pdf.as_ref()?;
-        let width = pdf_page_width(view);
+        let width = f32::from(px(pdf_page_width(view)));
         let viewport = view.list.viewport_bounds();
         let mut best: Option<(f32, usize, f32, f32)> = None;
         for index in view.list.logical_scroll_top().item_ix..view.pages.len() {

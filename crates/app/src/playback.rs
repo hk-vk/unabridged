@@ -1681,7 +1681,8 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn ensure_read_along(&mut self, _cx: &mut Context<Self>) {
+    pub(crate) fn ensure_read_along(&mut self, cx: &mut Context<Self>) {
+        let downloaded = self.speech_downloaded(cx);
         let Some(active) = &self.player else {
             return;
         };
@@ -1698,13 +1699,6 @@ impl Shell {
             }
         };
         let start_ms = (start * 1000.) as u64;
-        let downloaded = self.read_along.as_ref().is_some_and(|read| {
-            read.downloading
-                && read
-                    .job
-                    .lock()
-                    .is_ok_and(|job| job.phase == transcript::Phase::Checking)
-        });
         let out_of_range = self.read_along.as_ref().is_some_and(|read| {
             read.asin == active.asin
                 && read.start_ms == start_ms
@@ -1811,20 +1805,67 @@ impl Shell {
             next.push(span(next_start, next_end));
             from = next_end.max(next_start + 0.5);
         }
+        let job = transcript::start(span(start, end), next, position);
+        // Speech on its way for this language goes on over the chapter's end,
+        // unless the next one is written already.
+        let coming = self
+            .speech_download
+            .as_ref()
+            .filter(|download| download.wanted && download.locale == locale)
+            .filter(|_| {
+                job.lock()
+                    .is_ok_and(|job| job.phase != transcript::Phase::Ready)
+            })
+            .map(|download| download.job.clone());
         self.read_along = Some(ReadAlong {
             asin: active.asin.clone(),
             start_ms,
             started_at: position,
             seek_generation: self.seek_generation,
             locale,
-            job: transcript::start(span(start, end), next, position),
-            downloading: false,
+            downloading: coming.is_some(),
+            job: coming.unwrap_or(job),
         });
         self.read_along_follow.reset();
         self.mini_follow.reset();
         self.transcript_match_cursor = None;
         self.transcript_search_scroll
             .set_offset(point(px(0.), px(0.)));
+    }
+
+    /// Uses the speech that was downloaded from here on, once it's here. Not
+    /// before: a choice that couldn't be added would hold for every other book
+    /// too. True when the open chapter waited for it.
+    pub(crate) fn speech_downloaded(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(download) = &self.speech_download else {
+            return false;
+        };
+        let here = match download.job.lock() {
+            Ok(job) if matches!(job.phase, transcript::Phase::Downloading(_)) => return false,
+            Ok(job) => job.phase == transcript::Phase::Checking,
+            Err(_) => false,
+        };
+        let (source, locale, wanted) = (download.source, download.locale, download.wanted);
+        self.speech_download = None;
+        if here && wanted {
+            self.set_read_along_engine(transcript::preference_for(source, locale), cx);
+        }
+        here && self.read_along.as_ref().is_some_and(|read| {
+            // A pack can be for the language of a book opened since, too.
+            read.downloading
+                || read
+                    .job
+                    .lock()
+                    .is_ok_and(|job| job.phase == transcript::Phase::NeedsModel)
+        })
+    }
+
+    /// Another engine was picked while speech was on its way: the later choice
+    /// is the one that counts.
+    pub(crate) fn outdate_speech_download(&mut self) {
+        if let Some(download) = &mut self.speech_download {
+            download.wanted = false;
+        }
     }
 
     /// Remembers which engine read along uses. True when it changed; the
@@ -1850,28 +1891,31 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if self.set_read_along_engine(preference, cx) {
+            self.outdate_speech_download();
             self.retry_read_along(cx);
         }
     }
 
-    /// Downloads the speech model, then transcribes the chapter.
-    /// Downloads `model` for read along where it uses Whisper, remembering
-    /// the choice (and deleting any other model) first.
-    pub(crate) fn download_whisper_model(
-        &mut self,
-        model: crate::whisper::Model,
-        cx: &mut Context<Self>,
-    ) {
-        self.prefs.speech_model = model;
-        self.save_prefs(cx);
-        crate::whisper::select(model);
-        self.download_speech_model(cx);
-    }
-
-    pub(crate) fn download_speech_model(&mut self, cx: &mut Context<Self>) {
+    /// Downloads the `source` the listener picked, then transcribes the
+    /// chapter with it.
+    pub(crate) fn add_speech(&mut self, source: transcript::Source, cx: &mut Context<Self>) {
+        let Some(locale) = self.read_along.as_ref().map(|read| read.locale) else {
+            return;
+        };
+        if let transcript::Source::Whisper(model) = source {
+            self.prefs.speech_model = model;
+            self.save_prefs(cx);
+            crate::whisper::select(model);
+        }
         if let Some(read) = &mut self.read_along {
-            transcript::install_model(read.locale, read.job.clone());
+            transcript::install(source, locale, read.job.clone());
             read.downloading = true;
+            self.speech_download = Some(crate::SpeechDownload {
+                source,
+                wanted: true,
+                locale,
+                job: read.job.clone(),
+            });
         }
         cx.notify();
     }
@@ -2210,7 +2254,7 @@ impl Follow {
 }
 
 fn whole_pixels(offset: gpui_kit::Pixels, scale: f32) -> gpui_kit::Pixels {
-    px((f32::from(offset) * scale).round() / scale)
+    gpui_kit::px((f32::from(offset) * scale).round() / scale)
 }
 
 impl Glide {
@@ -2223,6 +2267,17 @@ impl Glide {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glide_lands_where_it_was_sent_at_any_zoom() {
+        for zoom in [1., 1.5, 0.7] {
+            ui::scale::set_scale(zoom);
+            assert_eq!(
+                super::whole_pixels(gpui_kit::px(-1000.), 2.),
+                gpui_kit::px(-1000.)
+            );
+        }
+    }
+
     use super::*;
     use gpui_kit::{InputPreference, KeyContext, Keystroke};
 

@@ -87,7 +87,8 @@ class AccountBooks(
         val ready = try {
             about.await()
         } catch (error: IOException) {
-            throw AudibleException(Problem.NoSpace, error.message.orEmpty())
+            val problem = if (error.isOutOfSpace()) Problem.NoSpace else Problem.Other
+            throw AudibleException(problem, error.message.orEmpty())
         }
         logStream("ready for the player: ${SystemClock.elapsedRealtime() - asked} ms after the tap")
         val targetMs = atMs
@@ -138,4 +139,17 @@ class AccountBooks(
             book.placeInAccount(audio.lengthMs)?.let { places.startFrom(opened, it) }
         }
     }
+}
+
+private fun Throwable.isOutOfSpace(): Boolean {
+    var current: Throwable? = this
+    while (current != null) {
+        if (current is android.system.ErrnoException && current.errno == android.system.OsConstants.ENOSPC) return true
+        val msg = current.message
+        if (msg != null && (msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space left", ignoreCase = true))) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
 }

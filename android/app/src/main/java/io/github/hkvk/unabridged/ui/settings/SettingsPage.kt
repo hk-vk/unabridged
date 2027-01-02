@@ -127,6 +127,10 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
             else key(code) { ConversationPage(one, motion::back, { app.conversations.writeBack(one.code, it) }, inside) }
         }
         SettingsScreen.Licences -> Licences(app.assets, motion, inside)
+        SettingsScreen.ReadingLog -> ReadingLogScreen(app, motion, sheet, inside)
+        SettingsScreen.LoggedBooks -> LoggedBooksScreen(app, motion, inside)
+        SettingsScreen.Tracker -> TrackerScreen(app, motion, layer, inside)
+        SettingsScreen.WhichBook -> WhichBookScreen(app, motion, layer, inside)
     }
 }
 
@@ -242,15 +246,23 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             )
         }
         item {
+            val log by app.readingLog.state.collectAsStateWithLifecycle()
+            log?.let { ReadingLogGroup(it) { motion.open(SettingsScreen.ReadingLog) } }
+        }
+        item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()
             val accent by app.settings.accent.collectAsStateWithLifecycle()
             val icon by app.settings.appIcon.collectAsStateWithLifecycle()
             AppearanceGroup(appearance, app.settings::setAppearance, icon, app.settings::setAppIcon, accent, app.settings::setAccent)
         }
         item {
+            val trackButtons by app.settings.trackButtons.collectAsStateWithLifecycle()
+            PlaybackGroup(trackButtons, app.settings::setTrackButtons)
+        }
+        item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
-            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, sheet::ask))
+            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, choices, sheet::ask))
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()

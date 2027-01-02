@@ -64,10 +64,11 @@ You don't need an Audible account to use them.
 cover. Chapters, speeds from 0.75× to 2.5×, a sleep timer and bookmarks.
 
 **Read along.** An on-device transcript follows the narration line by line.
-Click a line you missed to jump back to it. macOS 26 uses Apple’s built-in
-speech recognition. macOS 14 and 15, and languages it doesn’t handle, use an
-open Whisper model you download once: most accurate (575 MB) or smaller
-(265 MB). Transcription stays on your device.
+Click a line you missed to jump back to it. It reads more than 70 languages and
+picks the engine for each book: Apple’s built-in speech recognition where that
+is best (macOS 26), and otherwise a language pack of 30 to 40 MB that you
+download once. Whisper models are there too, for those who prefer them.
+Transcription stays on your device.
 
 **Your reading font.** Six reading fonts are built in, or use any font on your
 computer, one from Google Fonts, or a font file.
@@ -178,7 +179,7 @@ in-app after that.
 
 Unabridged talks to Amazon and Audible, or your own Audiobookshelf server, for
 your books. Apart from that it only checks GitHub for updates, downloads a
-speech model from Hugging Face if read along uses Whisper, and, when you choose
+speech model from GitHub or Hugging Face when you ask read along to, and, when you choose
 Send Feedback in Settings, sends your message to the Unabridged website, which
 files it in a private GitHub repository. After that it checks the website for
 replies, using a random code that came back with your message; what you sent and
@@ -186,6 +187,14 @@ the replies are kept on your device. If an audiobook file you add has no cover, 
 one. If you add a read along font by name or link, it's downloaded once from
 Google Fonts or the address you gave. There are no analytics. Your sign-in
 stays on your device, and read along transcribes on your device too.
+
+The reading log is off until you connect a book tracker in Settings. From then on
+that tracker hears the title of each book you listen to, how far you are and when
+you finish. Its sign-in stays on your device: encrypted on your phone, and on a
+computer in a file in your own user folder. You can choose what is sent and switch
+single books off, and Disconnect ends it. Literal has no sign-in page for apps, so
+you type its password into Unabridged, which sends it only to Literal and doesn't
+keep it.
 
 Discord sharing is off until you turn it on in Settings. While it's on, Discord
 gets the title, author, cover, chapter and progress of the book you're playing,

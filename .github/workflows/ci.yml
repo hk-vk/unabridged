@@ -232,4 +232,4 @@ jobs:
           ./gradlew
           -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
           -Pabi=armeabi-v7a
-          :audible:buildReleaseBridge :audiobookshelf:buildReleaseAbsBridge :readalong:externalNativeBuildRelease
+          :audible:buildReleaseBridge :audiobookshelf:buildReleaseAbsBridge :readalong:externalNativeBuildRelease :readalong:buildReleaseSpeechLibrary

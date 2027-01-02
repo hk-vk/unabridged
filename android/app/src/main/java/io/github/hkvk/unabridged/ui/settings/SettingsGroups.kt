@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.hkvk.unabridged.Appearance
 import io.github.hkvk.unabridged.R
+import io.github.hkvk.unabridged.TrackButtons
 import io.github.hkvk.unabridged.UpdateState
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.SoundQuality
@@ -150,7 +151,20 @@ private fun LightOrDark(label: String, chosen: Appearance, onChoose: (Appearance
         }
     }
 
-/** [speech] has a row for each speech model on this phone. */
+@Composable
+fun PlaybackGroup(chosen: TrackButtons, onChoose: (TrackButtons) -> Unit) = SettingsGroup("Playback", listOf {
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp), Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 6.dp)) {
+            Text("Headphone buttons", Type.button)
+            Text("Next and previous, on headphones and in the car", Type.caption, color = LocalPageColors.current.soft)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TrackButtons.entries.forEach { choice -> ChoiceButton(choice.label, choice == chosen, Modifier.weight(1f)) { onChoose(choice) } }
+        }
+    }
+})
+
+/** [speech] has the rows for the languages it reads. */
 @Composable
 fun ReadAlongGroup(look: ReadingLook, onLook: (ReadingLook) -> Unit, onFont: () -> Unit, speech: List<@Composable () -> Unit>) {
     val rows = buildList<@Composable () -> Unit> {

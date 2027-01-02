@@ -563,7 +563,7 @@ struct Glide {
 
 impl ShelfScroll {
     pub(crate) fn at(&self) -> f32 {
-        -f32::from(self.handle.offset().x)
+        -ui::scale::design(self.handle.offset().x)
     }
 
     fn set(&self, x: f32) {

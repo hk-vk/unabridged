@@ -71,6 +71,9 @@ class BookActions(
         app.shelf.value?.books?.find { it.id == book.bookId }?.let(::showMore)
     }
 
+    /** Lets every book tracker hear of a book, or none. */
+    fun log(bookId: String, logged: Boolean) = app.readingLog.keepPrivate(bookId, !logged)
+
     /** Keeps a book off the listener's Discord profile, or lets it be shown there. */
     fun hideOnDiscord(bookId: String, hidden: Boolean) {
         val choices = app.discord.sharing.value?.choices ?: return
@@ -246,7 +249,9 @@ class BookActions(
 
     fun chooseView() = stage.sheet.show(Sheet.View)
 
-    fun showAllBooks() = app.settings.setLibraryView(app.settings.libraryView.value.copy(filter = Filter.All))
+    fun showAllBooks() = app.settings.setLibraryView(app.settings.libraryView.value.clearFilters())
+
+    fun removeFilter(filter: Filter) = app.settings.setLibraryView(app.settings.libraryView.value.without(filter))
 
     fun openSettings() = stage.settings.open()
 

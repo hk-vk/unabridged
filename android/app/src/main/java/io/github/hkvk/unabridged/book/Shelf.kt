@@ -64,6 +64,15 @@ data class Shelf(
     }
 }
 
+/** Adds what the known podcast [episodes] tell: which are in progress, and which podcasts have one on this phone. */
+fun Shelf.withEpisodes(episodes: Collection<Listing>): Shelf {
+    val kept = episodes.filter { it.onPhone }.mapNotNullTo(HashSet()) { it.parentId }
+    return copy(
+        books = if (kept.isEmpty()) books else books.map { if (it.id in kept) it.copy(hasEpisodeOnPhone = true) else it },
+        inProgressEpisodes = episodes.filter { it.inProgress && !it.finished },
+    )
+}
+
 /** Puts the books on this phone together with the [account]'s. One that is in both is shown once, as it is on the phone. */
 fun shelf(
     onPhone: List<Book>,

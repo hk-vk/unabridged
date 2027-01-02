@@ -33,7 +33,7 @@ internal fun breakLines(words: List<HeardWord>): List<TimedLine> {
     var start = 0
     for (index in words.indices) {
         val sentence = words.subList(start, index + 1)
-        if (index == words.lastIndex || ending(words[index].text) in SENTENCE_ENDS && lengthOf(sentence) >= SHORTEST) {
+        if (index == words.lastIndex || ending(words[index].text) in SENTENCE_ENDS && !isTitle(words[index].text) && lengthOf(sentence) >= SHORTEST) {
             breakUp(sentence, lines)
             start = index + 1
         }
@@ -59,6 +59,7 @@ private fun breakUp(words: List<HeardWord>, into: MutableList<TimedLine>, opens:
 
 /** How natural it is to start a new line between two words. */
 private fun breakQuality(before: HeardWord, after: HeardWord): Double {
+    if (isTitle(before.text)) return -0.4
     val punctuation = when (ending(before.text)) {
         '.', '!', '?', '…' -> 1.0
         ';', ':', '—', '–' -> 0.9
@@ -72,6 +73,13 @@ private fun breakQuality(before: HeardWord, after: HeardWord): Double {
 }
 
 private fun lengthOf(words: List<HeardWord>) = words.sumOf { it.text.length } + words.size - 1
+
+private val TITLES = setOf(
+    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Rev.", "Gen.", "Capt.", "Lt.", "Sgt.", "Mme.", "Mlle.", "Hr.", "Fr.", "Sr.", "Sra.", "Dra.",
+)
+
+/** Whether [word] is a title before a name, whose full stop ends nothing: "Mr. Bennet". */
+private fun isTitle(word: String) = word.trimStart('"', '\'', '“', '‘', '«', '(', '[') in TITLES
 
 /** The last character of [word], looking inside closing quotes and brackets. */
 internal fun ending(word: String): Char = word.trimEnd('"', '\'', '”', '’', ')', ']').lastOrNull() ?: ' '

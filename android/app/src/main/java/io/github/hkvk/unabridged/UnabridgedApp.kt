@@ -13,6 +13,8 @@ import io.github.hkvk.unabridged.account.asinOf
 import io.github.hkvk.unabridged.audible.Account
 import io.github.hkvk.unabridged.audible.Audible
 import io.github.hkvk.unabridged.audible.Discord
+import io.github.hkvk.unabridged.audible.ReadingLog
+import io.github.hkvk.unabridged.audible.bridge.HeardBook
 import io.github.hkvk.unabridged.audible.bridge.Listening
 import io.github.hkvk.unabridged.audible.storePage
 import io.github.hkvk.unabridged.audiobookshelf.AbsManager
@@ -27,6 +29,7 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
+import io.github.hkvk.unabridged.book.withEpisodes
 import io.github.hkvk.unabridged.discord.listeningTo
 import io.github.hkvk.unabridged.discord.shareListening
 import io.github.hkvk.unabridged.feedback.Conversations
@@ -36,6 +39,8 @@ import io.github.hkvk.unabridged.importing.Importer
 import io.github.hkvk.unabridged.playback.NowPlaying
 import io.github.hkvk.unabridged.playback.Playback
 import io.github.hkvk.unabridged.readalong.ReadAlongs
+import io.github.hkvk.unabridged.readinglog.heardBook
+import io.github.hkvk.unabridged.readinglog.logListening
 import io.github.hkvk.unabridged.sleepalert.LiveUpdateAccess
 import io.github.hkvk.unabridged.sleepalert.SleepAlert
 import java.io.File
@@ -89,10 +94,7 @@ class UnabridgedApp : Application() {
      */
     val shelf: StateFlow<Shelf?> by lazy {
         combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
-            onPhone?.let {
-                val base = shelf(it, places, account(places), absList(places))
-                base.copy(inProgressEpisodes = eps.values.filter { ep -> ep.inProgress && !ep.finished })
-            }
+            onPhone?.let { shelf(it, places, account(places), absList(places)).withEpisodes(eps.values) }
         }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 
@@ -153,6 +155,8 @@ class UnabridgedApp : Application() {
 
     val discord by lazy { Discord(this, scope) }
 
+    val readingLog by lazy { ReadingLog(this, scope, bookOrbit = BuildConfig.OFFER_BOOKORBIT) }
+
     val readAlong by lazy { ReadAlongs(this, audible, abs, playback, scope) }
 
     val updates by lazy { AppUpdate(this, scope) }
@@ -170,6 +174,11 @@ class UnabridgedApp : Application() {
         absBooks.mergeBookmarksInto(bookmarks)
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
+        scope.launch {
+            logListening(playback.now, playback::positionMs) { now, positionMs, settled ->
+                heard(now.book.id, now.book.title, now.book.author, now.book.durationMs)?.let { readingLog.hear(it, positionMs, settled = settled) }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -210,9 +219,21 @@ class UnabridgedApp : Application() {
         if (on) abs.refresh() else absBooks.forgetElsewhere()
     }
 
+    /** A book as the reading log hears of it. Null for a podcast. */
+    private fun heard(id: String, title: String, author: String, lengthMs: Long): HeardBook? =
+        heardBook(id, title, author, lengthMs, audible.library.findById(id), abs.books.value?.find { it.id == id } ?: abs.episodes.value[id])
+
     /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */
     fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
         if (finished) places.finish(id, lengthMs) else places.startOver(id)
+        if (!finished) readingLog.unfinish(id)
+        if (finished) {
+            // The player's own copy, as nothing keeps the shelf up to date while the app is in the background.
+            val book = playback.now.value?.book?.takeIf { it.id == id }
+            val title = book?.title ?: findListing(id)?.title
+            val author = book?.author ?: findListing(id)?.author
+            if (title != null && author != null) heard(id, title, author, lengthMs)?.let { readingLog.hear(it, lengthMs, finished = true, settled = true) }
+        }
         asinOf(id)?.let { audible.library.setFinished(it, finished) }
         if (isAbsBookId(id)) absBooks.setFinished(id, if (finished) lengthMs else 0L, lengthMs, finished)
     }

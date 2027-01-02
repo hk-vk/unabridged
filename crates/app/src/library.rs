@@ -133,6 +133,8 @@ impl Shell {
         let already = matches!(&self.account, Account::Ready(library)
             if library.find(&asin).is_some_and(crate::books::book_finished));
         if already {
+            // Their trackers may not know it yet.
+            self.log_finished(&asin);
             if let Some(done) = &mut self.completed {
                 done.synced = Some(true);
             }
@@ -162,6 +164,11 @@ impl Shell {
             _ if crate::local::is_local(&asin) || crate::abs::is_abs(&asin) => String::new(),
             _ => return,
         };
+        if finished {
+            self.log_finished(&asin);
+        } else {
+            self.log_unfinished(&asin);
+        }
         self.keep_episode(&asin, cx);
         cx.notify();
         let asin_for_result = asin.clone();

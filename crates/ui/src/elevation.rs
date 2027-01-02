@@ -22,11 +22,11 @@
 //! of highlight shows beneath the ring at any scale.
 
 use gpui_kit::{
-    AbsoluteLength, Background, BoxShadow, Hsla, Styled, Window, linear_color_stop,
-    linear_gradient, px,
+    AbsoluteLength, Background, BoxShadow, Hsla, Styled, Window, linear_color_stop, linear_gradient,
 };
 
 use crate::color::{hex, mix, with_alpha};
+use crate::px;
 use crate::theme::{Appearance, BookPalette, Theme};
 use crate::tokens::mono;
 

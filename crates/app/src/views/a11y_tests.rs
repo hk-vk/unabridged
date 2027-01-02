@@ -696,6 +696,43 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     press_key(cx, "enter");
     assert!(!shell.read_with(cx, |s, _| s.font_picker_open));
 
+    // Read along with nothing to read the book with: every option can be drawn.
+    for locale in ["en-US", "ml-IN", "ca-ES"] {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                let read = shell.read_along.as_mut().unwrap();
+                read.locale = locale;
+                read.job.lock().unwrap().phase = transcript::Phase::NeedsModel;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    // A pack on its way when another engine is picked: it's waited for, but the
+    // later choice stays.
+    let before = transcript::preference();
+    shell.update(cx, |shell, cx| {
+        let on_its_way = |phase| crate::SpeechDownload {
+            source: transcript::Source::Pack(speech::packs_for("en").next().unwrap()),
+            wanted: true,
+            locale: "en-US",
+            job: transcript::empty(phase),
+        };
+        shell.speech_download = Some(on_its_way(transcript::Phase::Downloading(0.5)));
+        assert!(!shell.speech_downloaded(cx));
+        shell.outdate_speech_download();
+        let job = shell.speech_download.as_ref().unwrap().job.clone();
+        job.lock().unwrap().phase = transcript::Phase::Checking;
+        assert!(shell.speech_downloaded(cx), "the open chapter needs it");
+        assert!(shell.speech_download.is_none());
+        // One that failed is forgotten, and changes nothing either.
+        shell.speech_download = Some(on_its_way(transcript::Phase::Failed("Offline".into())));
+        assert!(!shell.speech_downloaded(cx));
+        assert!(shell.speech_download.is_none());
+    });
+    assert_eq!(transcript::preference(), before);
+
     // 3. Settings page: jump to Read along, cycle every Settings tab, search, and open Discord Customize modal.
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| shell.open_read_along_font_settings(cx));
@@ -713,7 +750,27 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         });
     }
 
-    for q in ["font", "discord", "whisper", "zzzz-no-match", ""] {
+    // The language packs start closed, list every one once asked for, and are found by a language's name.
+    assert!(shell.read_with(cx, |s, _| !s.packs_open && !s.all_packs_shown));
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.packs_open = true;
+            shell.all_packs_shown = true;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    for q in [
+        "malayalam",
+        "headphones",
+        "language packs",
+        "font",
+        "discord",
+        "hardcover",
+        "whisper",
+        "zzzz-no-match",
+        "",
+    ] {
         cx.update(|window, cx| {
             let input = shell.read(cx).settings_search.clone();
             input.update(cx, |field, cx| field.set_value(q, window, cx));
@@ -844,6 +901,41 @@ fn play_without_a_main_window(cx: &mut TestAppContext) -> (Entity<Shell>, &mut T
     });
     cx.run_until_parked();
     (shell, cx)
+}
+
+#[gpui::test]
+fn next_and_previous_outside_the_app_skip_or_change_chapter(cx: &mut TestAppContext) {
+    let (shell, cx) = play_without_a_main_window(cx);
+    // Chapters of five minutes, in a book of twenty.
+    let chapter = |index: u64| audible::models::Chapter {
+        title: format!("Chapter {}", index + 1),
+        start_offset_ms: index * 300_000,
+        length_ms: 300_000,
+        chapters: Vec::new(),
+    };
+    let press = |cx: &mut TestAppContext, forward| {
+        shell.update(cx, |shell, cx| {
+            shell.seek_fraction(0.3, cx);
+            shell.run_media_command(media::Command::Track { forward }, cx);
+            shell.player.as_ref().unwrap().player.position().round()
+        })
+    };
+    let choose = |cx: &mut TestAppContext, choice| {
+        shell.update(cx, |shell, _| shell.prefs.track_buttons = choice);
+    };
+
+    choose(cx, backend::TrackButtons::Chapter);
+    assert_eq!(press(cx, true), 390., "a book without chapters");
+
+    shell.update(cx, |shell, _| {
+        shell.player.as_mut().unwrap().chapters = (0..4).map(chapter).collect();
+    });
+    assert_eq!(press(cx, true), 600.);
+    assert_eq!(press(cx, false), 300.);
+
+    choose(cx, backend::TrackButtons::Skip);
+    assert_eq!(press(cx, true), 390.);
+    assert_eq!(press(cx, false), 330.);
 }
 
 /// Windows and Linux quit the app when its last window closes, so the mini
@@ -1487,4 +1579,196 @@ fn newer_books_wait_while_explore_is_being_looked_through(cx: &mut TestAppContex
         shell.load_explore(cx);
         assert_eq!(shown(shell), "LATEST");
     });
+}
+
+#[gpui::test]
+fn a_pdf_page_fits_its_area_and_finds_the_character_clicked_at_any_zoom(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_resize(size(gpui_kit::px(1000.), gpui_kit::px(800.)));
+    for zoom in [1., 1.5, 0.7] {
+        ui::scale::set_scale(zoom);
+        shell.update(cx, |shell, cx| {
+            // Ten rows of ten characters, filling a square page.
+            let text = (0..100)
+                .map(|at| {
+                    let (row, column) = ((at / 10) as f32, (at % 10) as f32);
+                    pdf::Glyph('a', [column / 10., row / 10., 0.1, 0.1])
+                })
+                .collect();
+            shell.book_pdf = Some(BookPdf {
+                asin: audible::Asin::new("LOCALBOOK1").unwrap(),
+                title: "Dune".into(),
+                file: None,
+                pages: vec![pdf::Page {
+                    path: "/nonexistent.png".into(),
+                    width: 1000,
+                    height: 1000,
+                }],
+                list: gpui_kit::ListState::new(1, gpui_kit::ListAlignment::Top, px(600.)),
+                page: Default::default(),
+                error: None,
+                zoom: 1.,
+                sharp: None,
+                sharp_requested: false,
+                area_width: Default::default(),
+                text: std::rc::Rc::new(vec![text]),
+                selection: None,
+                selecting: None,
+            });
+            shell.page = Page::BookPdf;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let (item, area, page) = shell.read_with(cx, |shell, _| {
+            let view = shell.book_pdf.as_ref().unwrap();
+            (
+                view.list.bounds_for_item(0).unwrap(),
+                view.list.viewport_bounds().size.width,
+                px(crate::shell::pdf_page_width(view)),
+            )
+        });
+        assert!(page <= area, "at {zoom} the page is {page:?} in {area:?}");
+        let corner = point(item.origin.x + (item.size.width - page) / 2., item.origin.y);
+        shell.update(cx, |shell, cx| {
+            shell.pdf_press(corner + point(page * 0.25, page * 0.25), 1, cx)
+        });
+        let clicked = shell.read_with(cx, |shell, _| shell.book_pdf.as_ref().unwrap().selection);
+        assert_eq!(clicked.unwrap().0.index, 22, "at {zoom}");
+    }
+}
+
+#[gpui::test]
+fn the_interface_zooms_from_the_keyboard_while_search_has_focus(cx: &mut TestAppContext) {
+    let (shell, cx) = open_library(cx);
+    cx.update(|_, cx| cx.set_global(MainShell(shell.downgrade())));
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let search = shell.read(cx).library_search.clone();
+        window.focus(&gpui_kit::Focusable::focus_handle(&search, cx), cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.dispatch_action(ReadAlongLarger);
+    assert_eq!(ui::scale::scale(), 1.1);
+    cx.dispatch_action(ResetZoom);
+    assert_eq!(ui::scale::scale(), 1.);
+}
+
+#[gpui::test]
+fn a_tracker_connects_from_settings_and_hears_of_a_finished_book(cx: &mut TestAppContext) {
+    use reading_log::Tracker;
+    use views::trackers::{Sheet, Stage};
+
+    let world = crate::trackers::tests::World::new();
+    let (shell, cx) = open_library(cx);
+    cx.cx.executor().allow_parking();
+    shell.update(cx, |shell, _| {
+        shell.reading_log = Some(world.log.clone());
+        shell.page = Page::Settings;
+    });
+    let at_trackers = |shell: &Shell| matches!(shell.log_view.sheet, Some(Sheet::Trackers));
+    let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asks = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| match &shell.log_view.sheet {
+            Some(Sheet::Connect { stage, problem, .. }) => {
+                (matches!(stage, Stage::Asking), problem.is_some())
+            }
+            _ => panic!("nothing is being connected"),
+        })
+    };
+
+    // Every tracker asks for what it needs, and Escape closes the question.
+    for tracker in Tracker::ALL {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_tracker(tracker, window, cx));
+        });
+        draw(cx);
+        assert_eq!(asks(cx), (true, false));
+        if matches!(tracker, Tracker::Literal | Tracker::BookOrbit) {
+            press_key(cx, "enter");
+            assert_eq!(asks(cx), (true, true), "nothing was typed");
+        }
+        press_key(cx, "escape");
+        assert!(shell.read_with(cx, |shell, _| at_trackers(shell)));
+        draw(cx);
+        press_key(cx, "escape");
+        assert!(shell.read_with(cx, |shell, _| shell.log_view.sheet.is_none()));
+    }
+
+    // Hardcover opens in the browser, and the answer from there goes back to the trackers.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_tracker(Tracker::Hardcover, window, cx);
+            shell.connect_tracker(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let page = cx.opened_url().expect("the page opened");
+    let state = page
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    world.browse(&page, &format!("code=yes&state={state}"));
+    // The browser can have its page a moment before the app hears of it.
+    for _ in 0..200 {
+        shell.update(cx, |shell, cx| shell.tick_reading_log(cx));
+        if shell.read_with(cx, |shell, _| at_trackers(shell)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shell.read_with(cx, |shell, _| {
+        assert!(at_trackers(shell));
+        let said = shell.download_notice.as_deref();
+        assert_eq!(said, Some("Connected to Hardcover."));
+    });
+
+    // Marking a book as finished tells Hardcover, which has it as 3, Read.
+    let dune = audible::Asin::new("LOCALBOOK1").unwrap();
+    shell.update(cx, |shell, cx| shell.set_finished(dune.clone(), true, cx));
+    assert_eq!(world.statuses(1), [3]);
+    shell.read_with(cx, |shell, _| assert_eq!(shell.shelf_books().len(), 1));
+
+    // It is listed once, and can be called a different book or not logged at all.
+    for _ in 0..100 {
+        if !world.log.state().books.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(world.log.state().books.len(), 1);
+    shell.update(cx, |shell, _| shell.log_view.sheet = Some(Sheet::Books));
+    draw(cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.ask_which_book(Tracker::Hardcover, "LOCALBOOK1".into(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    shell.read_with(cx, |shell, _| match &shell.log_view.sheet {
+        Some(Sheet::WhichBook {
+            found: Some(Ok(books)),
+            ..
+        }) => assert_eq!(books[0].title, "Dune"),
+        _ => panic!("nothing was found"),
+    });
+    press_key(cx, "escape");
+    let at_books = |shell: &Shell| matches!(shell.log_view.sheet, Some(Sheet::Books));
+    assert!(shell.read_with(cx, |shell, _| at_books(shell)));
+
+    // One switch keeps it from every tracker, and the book stays in the list.
+    shell.update(cx, |shell, cx| {
+        assert_eq!(shell.is_logged(&dune), Some(true));
+        shell.log_book("LOCALBOOK1", false, cx);
+        assert_eq!(shell.is_logged(&dune), Some(false));
+    });
+    draw(cx);
+    assert_eq!(world.log.state().books.len(), 1);
 }

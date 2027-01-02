@@ -38,6 +38,8 @@ fun BookSheet(
     hasPdf: Boolean,
     /** Whether Discord never shows it, or null when nothing is shared there. */
     hiddenOnDiscord: Boolean?,
+    /** Whether book trackers hear of it, or null when there is none to tell. */
+    isLogged: Boolean?,
     actions: BookActions,
 ) = SheetHost(
     state,
@@ -67,6 +69,10 @@ fun BookSheet(
         FinishedRow(isFinished, colors) {
             state.hide()
             actions.markFinished(book.id, it)
+        }
+        LoggedRow(isLogged, colors) {
+            state.hide()
+            actions.log(book.id, it)
         }
         if (hasPdf) {
             ActionRow(R.drawable.ic_library, "Companion PDF", null, colors) {

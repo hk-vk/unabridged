@@ -16,6 +16,7 @@ mod library_view;
 mod local;
 mod malayalam;
 mod media;
+mod packs;
 mod paths;
 mod pdf;
 mod phrases;
@@ -31,6 +32,7 @@ mod streaming;
 mod sync;
 #[cfg(debug_assertions)]
 mod tour;
+mod trackers;
 mod transcript;
 mod views;
 mod whats_new;
@@ -53,7 +55,7 @@ use gpui_kit::{
     },
     div, linear_color_stop, linear_gradient, point,
     prelude::FluentBuilder as _,
-    px, relative, size,
+    relative, size,
 };
 use ui::{
     ActiveTheme, Elevation, ElevationExt, Icon, TypographyExt,
@@ -62,6 +64,7 @@ use ui::{
         IconButton, Scrubber, ScrubberColors, SearchField, SectionHeader, SegmentedProgress,
         SidebarHeader, SidebarItem, TextField, Toolbar,
     },
+    px,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,6 +234,16 @@ struct ReadAlong {
     job: transcript::SharedJob,
     /// A model download is running; transcribe once it finishes.
     downloading: bool,
+}
+
+/// Speech the listener picked in read along, on its way.
+struct SpeechDownload {
+    source: transcript::Source,
+    /// Read along goes on with it once it's here. Not when the listener has
+    /// picked another engine since.
+    wanted: bool,
+    locale: &'static str,
+    job: transcript::SharedJob,
 }
 
 /// One on-screen copy of the transcript (Now Playing or the mini player):
@@ -496,9 +509,21 @@ struct Shell {
     /// The What's new sheet is open.
     whats_new_open: bool,
     read_along: Option<ReadAlong>,
+    speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.
     speech_model_progress: Option<std::sync::Arc<std::sync::atomic::AtomicU32>>,
+    /// The language pack being removed in Settings.
+    pack_removing: Option<&'static speech::Pack>,
+    /// The language pack Settings is downloading, with its progress as above.
+    pack_download: Option<(
+        &'static speech::Pack,
+        std::sync::Arc<std::sync::atomic::AtomicU32>,
+    )>,
+    /// Settings shows the downloaded language packs, under Languages.
+    packs_open: bool,
+    /// It also lists every other one, to add.
+    all_packs_shown: bool,
     /// The transcript on Now Playing.
     read_along_follow: Follow,
     /// The transcript in the expanded mini player.
@@ -521,6 +546,12 @@ struct Shell {
     media: media::Published,
     /// What Discord Rich Presence was last sent.
     discord: discord::Published,
+    /// Tells the listener's book trackers what they listen to, unless it can't be opened.
+    reading_log: Option<std::sync::Arc<trackers::Log>>,
+    log_hearing: Option<trackers::Hearing>,
+    /// A book that was marked as finished and may still play.
+    log_done: Option<audible::Asin>,
+    log_view: views::trackers::LogView,
     /// The Discord Customize sheet is open.
     discord_sheet_open: bool,
     /// Focus to restore when the Discord Customize sheet closes.
@@ -597,11 +628,11 @@ gpui_kit::actions!(
         FocusSearch,
         /// Opens the command-palette Read along font picker (⌘⇧F).
         OpenFontPicker,
-        /// Larger read along text (⌘+).
+        /// Larger read along text on Now Playing, or larger interface zoom elsewhere (⌘+).
         ReadAlongLarger,
-        /// Smaller read along text (⌘−).
+        /// Smaller read along text on Now Playing, or smaller interface zoom elsewhere (⌘−).
         ReadAlongSmaller,
-        /// Back to the fitted size, in the PDF view (⌘0).
+        /// Resets the PDF zoom on a PDF page, or the interface zoom elsewhere (⌘0).
         ResetZoom,
         /// Copies the text selected in the PDF view (⌘C).
         CopyPdfText,
@@ -707,6 +738,52 @@ fn set_menus(cx: &mut gpui_kit::App) {
         Menu::new("Unabridged").items([MenuItem::action("Quit Unabridged", Quit)]),
         Menu::new("File").items([MenuItem::action("Add Audiobooks…", AddAudiobooks)]),
     ]);
+}
+
+/// Whether the active window is showing the PDF reader.
+fn pdf_in_front(cx: &gpui_kit::App) -> bool {
+    let active = cx.active_window();
+    cx.try_global::<MainShell>()
+        .and_then(|main| main.0.upgrade())
+        .is_some_and(|shell| {
+            let shell = shell.read(cx);
+            shell.page == Page::BookPdf && active.is_some() && shell.main_window == active
+        })
+}
+
+/// Zooms the whole interface one step in (`steps > 0`), out (`steps < 0`), or
+/// back to the design size (`steps == 0`), and remembers the factor.
+fn zoom_app(steps: i8, cx: &mut gpui_kit::App) {
+    let before = ui::scale::scale();
+    let zoom = if steps > 0 {
+        ui::scale::zoom_in()
+    } else if steps < 0 {
+        ui::scale::zoom_out()
+    } else {
+        ui::scale::reset()
+    };
+    backend::save_zoom(zoom);
+    // The mini player can't be resized by hand, so its window follows. Found
+    // later, because the main window is being updated when it asks for this.
+    if zoom != before {
+        cx.defer(move |cx| {
+            let Some(mini) = cx
+                .try_global::<MainShell>()
+                .and_then(|main| main.0.upgrade())
+                .and_then(|shell| shell.read(cx).mini_window)
+            else {
+                return;
+            };
+            let _ = mini.update(cx, |_, window, _| {
+                let now = window.bounds().size;
+                window.resize(size(
+                    now.width * (zoom / before),
+                    now.height * (zoom / before),
+                ));
+            });
+        });
+    }
+    cx.refresh_windows();
 }
 
 /// Runs `action` when the main window shows the companion PDF; otherwise
@@ -869,6 +946,9 @@ pub(crate) fn sync_app_icon(system: gpui_kit::WindowAppearance, cx: &gpui_kit::A
 
 fn main() {
     whisper::prepare_environment();
+    if let Some(zoom) = backend::load_zoom() {
+        ui::scale::set_scale(zoom);
+    }
     if let Ok(folder) = paths::support() {
         discord::keep_in(folder);
     }
@@ -930,15 +1010,29 @@ fn main() {
                 });
             }
         });
-        // The PDF's shortcuts, wherever focus is; other pages pass them on.
+        // The PDF's shortcuts, wherever focus is; other pages zoom the app.
         cx.on_action(|_: &CopyPdfText, cx| on_pdf(cx, |shell, cx| shell.copy_pdf_text(cx)));
         cx.on_action(|_: &SelectAllPdf, cx| on_pdf(cx, |shell, cx| shell.select_all_pdf(cx)));
-        cx.on_action(|_: &ResetZoom, cx| on_pdf(cx, |shell, cx| shell.zoom_pdf(1., cx)));
+        cx.on_action(|_: &ResetZoom, cx| {
+            if pdf_in_front(cx) {
+                on_pdf(cx, |shell, cx| shell.zoom_pdf(1., cx));
+            } else {
+                zoom_app(0, cx);
+            }
+        });
         cx.on_action(|_: &ReadAlongLarger, cx| {
-            on_pdf(cx, |shell, cx| shell.step_pdf_zoom(true, cx))
+            if pdf_in_front(cx) {
+                on_pdf(cx, |shell, cx| shell.step_pdf_zoom(true, cx));
+            } else {
+                zoom_app(1, cx);
+            }
         });
         cx.on_action(|_: &ReadAlongSmaller, cx| {
-            on_pdf(cx, |shell, cx| shell.step_pdf_zoom(false, cx))
+            if pdf_in_front(cx) {
+                on_pdf(cx, |shell, cx| shell.step_pdf_zoom(false, cx));
+            } else {
+                zoom_app(-1, cx);
+            }
         });
         cx.on_action(|_: &DockTogglePlayback, cx| {
             run_main_playback_command(media::Command::Toggle, cx)
@@ -958,6 +1052,7 @@ fn main() {
             }
             async {
                 whisper::shutdown();
+                packs::shutdown();
                 #[cfg(not(target_os = "macos"))]
                 self_update::install_on_quit();
             }

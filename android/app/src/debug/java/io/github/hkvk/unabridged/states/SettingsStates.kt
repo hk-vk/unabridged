@@ -26,7 +26,9 @@ import io.github.hkvk.unabridged.feedback.Conversation
 import io.github.hkvk.unabridged.feedback.Outcome
 import io.github.hkvk.unabridged.feedback.Sent
 import io.github.hkvk.unabridged.readalong.ReadingLook
+import io.github.hkvk.unabridged.readalong.engine.ModelState
 import io.github.hkvk.unabridged.readalong.engine.SpeechModel
+import io.github.hkvk.unabridged.readalong.engine.SpokenLanguage
 import io.github.hkvk.unabridged.theme.Accent
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.settings.AboutGroup
@@ -43,7 +45,7 @@ import io.github.hkvk.unabridged.ui.settings.ReadAlongGroup
 import io.github.hkvk.unabridged.ui.settings.SettingsTitle
 import io.github.hkvk.unabridged.ui.settings.WhatsNewPage
 import io.github.hkvk.unabridged.ui.settings.YourFeedbackPage
-import io.github.hkvk.unabridged.ui.settings.speechRow
+import io.github.hkvk.unabridged.ui.settings.languageRows
 import io.github.hkvk.unabridged.ui.settings.summed
 import io.github.hkvk.unabridged.ui.sheet.DiscordSheet
 import io.github.hkvk.unabridged.ui.sheet.QualitySheet
@@ -80,6 +82,10 @@ val settingsStates: Map<String, @Composable () -> Unit> = mapOf(
     "conversation" to { ConversationPage(madeUpFeedback[0], {}, { null }, inside) },
 )
 
+private val madeUpSpeech = SpeechModel.all.associateWith { model ->
+    if (SpokenLanguage.Malayalam in model.languages) ModelState.Ready else ModelState.Missing()
+}
+
 @Composable
 private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false) {
     var appearance by remember { mutableStateOf(Appearance.Auto) }
@@ -91,7 +97,7 @@ private fun MadeUpSettings(account: Account, signedOutByAudible: Boolean = false
         item { SettingsTitle("Settings") {} }
         item { AccountGroup(account, signedOutByAudible, {}, {}, {}) }
         item { AppearanceGroup(appearance, { appearance = it }, Appearance.Auto, {}, Accent.Ember) {} }
-        item { ReadAlongGroup(look, { look = it }, {}, listOf(speechRow(SpeechModel.English) {})) }
+        item { ReadAlongGroup(look, { look = it }, {}, languageRows(madeUpSpeech, listOf(SpokenLanguage.Malayalam), { it.models.first() }, { _, _ -> }, {}, { _, _ -> })) }
         item { DownloadsGroup(wifiOnly, { wifiOnly = it }, SoundQuality.High, {}, summed(kept, context)) {} }
         item { NotificationsGroup(sleepTimer) { sleepTimer = !sleepTimer } }
         item { DiscordGroup(madeUpSharing, false, {}, {}, {}) }

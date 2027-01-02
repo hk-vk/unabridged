@@ -132,6 +132,11 @@ pub(crate) enum Command {
     Toggle,
     /// Seconds of the book to move, back when negative.
     Skip(f64),
+    /// The next button, or the previous one: skips or changes chapter, as
+    /// chosen in Settings.
+    Track {
+        forward: bool,
+    },
     /// Listening seconds into the timeline the system shows: the chapter
     /// playing, or the whole book without chapters.
     SeekTo(f64),
@@ -264,6 +269,17 @@ impl Shell {
             Command::Pause if playing => self.toggle_playback(cx),
             Command::Toggle => self.toggle_playback(cx),
             Command::Skip(seconds) => self.skip(seconds, cx),
+            Command::Track { forward } => {
+                // Without chapters to move between, the buttons still skip.
+                let chapters = self
+                    .player
+                    .as_ref()
+                    .is_some_and(|active| active.chapters.len() > 1);
+                match self.prefs.track_buttons {
+                    backend::TrackButtons::Chapter if chapters => self.step_chapter(forward, cx),
+                    _ => self.skip(if forward { 30. } else { -30. }, cx),
+                }
+            }
             Command::SeekTo(seconds) => {
                 let Some(active) = &self.player else { return };
                 let duration = active.player.duration();

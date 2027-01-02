@@ -29,6 +29,8 @@ extern "C" fn on_command(kind: i32, value: f64) {
         2 => Command::Toggle,
         3 => Command::Skip(value),
         4 => Command::SeekTo(value),
+        5 => Command::Track { forward: true },
+        6 => Command::Track { forward: false },
         _ => return,
     };
     super::send(command);

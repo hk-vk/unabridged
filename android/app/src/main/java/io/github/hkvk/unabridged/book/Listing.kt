@@ -35,6 +35,8 @@ data class Listing(
     /** The same book on the listener's Audiobookshelf server, for those that come from there. */
     val absBook: AbsBook? = null,
     val absDownload: AbsDownload? = null,
+    /** For a podcast, whether any of its episodes has been downloaded. */
+    val hasEpisodeOnPhone: Boolean = false,
 ) {
     val source: BookSource
         get() = when {
@@ -48,6 +50,14 @@ data class Listing(
 
     val finished: Boolean get() = place?.finished == true
     val inProgress: Boolean get() = positionMs > 0
+
+    /** Whether this book's audio is stored locally on this phone (either a local file or a finished download). A podcast is once an episode is. */
+    val onPhone: Boolean
+        get() = book != null || download is Download.Done || absDownload is AbsDownload.Done || hasEpisodeOnPhone
+
+    /** Whether this remote (Audible or Audiobookshelf) book has been downloaded to this phone. */
+    val isDownloaded: Boolean
+        get() = source != BookSource.Local && onPhone
 
     /** Whether this is a podcast show whose episodes are opened and played one by one. */
     val hasEpisodes: Boolean

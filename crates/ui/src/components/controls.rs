@@ -9,7 +9,6 @@ use gpui_kit::{
     component::input::{Input, InputState},
     div,
     prelude::FluentBuilder as _,
-    px,
 };
 
 use super::button::{ClickHandler, PRESSED_OPACITY};
@@ -18,6 +17,7 @@ use super::focus::{AccessibleControlExt as _, focus_ring_shadows, window_focus_r
 use crate::elevation::{Elevation, ElevationExt};
 use crate::icon::{Icon, icon};
 use crate::metrics::{concentric, icon as icon_size, radius, size};
+use crate::px;
 use crate::theme::ActiveTheme;
 use crate::typography::{TypographyExt, text};
 

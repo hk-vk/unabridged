@@ -8,6 +8,21 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 - **Choose what syncs, on desktop and Android.** A new Sync section in Settings has a switch each for Audible and Audiobookshelf. Turn one off and your place, finished marks, bookmarks and listening time stay on this device, so people sharing an account don’t move each other’s books. Everything still syncs unless you turn it off.
 
+## 0.6.3
+
+- **Keep a reading log. 📚** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. It’s off until you connect.
+- **Leave any book out.** Switch a book off in Your books, or choose Don’t log this book in its menu, and no tracker hears of it.
+- **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites. Goodreads can miss a book or pick the wrong one, so look over your shelves afterwards.
+- **Choose what next and previous do. 🎧** Skip 30 seconds or change chapter from your headphones and keyboard. Pick one in Settings > Playback.
+
+## 0.6.2
+
+- **Happy New Year! 🎉📚✨** Thank you for listening with Unabridged. Here’s what’s new.
+- **Read along in 73 languages. 🌍** Arabic, Greek, Malayalam, Vietnamese, Persian, Hindi and Bengali are some of the new ones. Each word lights up as it’s spoken, and most languages need a small download of 30 to 40 MB.
+- **Add languages in Settings.** Open Settings > Read along > Languages to add or remove one.
+- **Zoom the whole app. 🔍** Press Ctrl and + or − (⌘ on a Mac), or use the buttons in Settings > Appearance > Interface size. Your size is remembered.
+- **Returned books leave your library.** Books you’ve returned to Audible no longer show up and fail to play.
+
 ## 0.6.1
 
 - **Podcast episodes on desktop and Android.** Opening a podcast from Audible or Audiobookshelf now lists its episodes, newest or oldest first (with episode search on desktop). Stream or download any episode, and each one keeps its own place and finished mark.

@@ -455,7 +455,7 @@ impl Shell {
                 .child(
                     gpui_kit::canvas(
                         move |bounds, _, cx| {
-                            let width = f32::from(bounds.size.width);
+                            let width = ui::scale::design(bounds.size.width);
                             if (measured.replace(width) - width).abs() > 0.5 {
                                 let _ = shell.update(cx, |this, cx| {
                                     if let Some(view) = &this.book_pdf {

@@ -21,12 +21,12 @@ fun signingValue(property: String, env: String): String? =
 val appVersionName: String =
     providers.gradleProperty("versionName").orNull
         ?: providers.environmentVariable("UNABRIDGED_VERSION_NAME").orNull?.takeIf { it.isNotBlank() }
-        ?: "0.2.1"
+        ?: "0.2.3"
 
 val appVersionCode: Int =
     (providers.gradleProperty("versionCode").orNull
         ?: providers.environmentVariable("UNABRIDGED_VERSION_CODE").orNull)?.toIntOrNull()
-        ?: 2001
+        ?: 2003
 
 val defaultUpdateFeed = "https://api.github.com/repos/hk-vk/unabridged/releases?per_page=100"
 val localUpdateFeed = providers.gradleProperty("updateFeed").orNull?.takeIf { it.isNotBlank() } ?: defaultUpdateFeed
@@ -49,6 +49,8 @@ android {
         ndk { abiFilters += phoneAbi }
         buildConfigField("String", "UPDATE_FEED", defaultUpdateFeed.asBuildConfigString())
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
+        // Off until books in BookOrbit can be played here too. -PofferBookOrbit=true shows it in a build to try it with.
+        buildConfigField("boolean", "OFFER_BOOKORBIT", (providers.gradleProperty("offerBookOrbit").orNull == "true").toString())
     }
 
     signingConfigs {

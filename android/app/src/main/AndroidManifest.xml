@@ -23,7 +23,18 @@
             android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|density"
             android:exported="true"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize">
+            <!-- Where a book tracker's sign-in page comes back to. See the reading-log crate. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="unabridged" />
+                <data android:host="hardcover" />
+                <data android:host="neodb" />
+                <data android:path="/callback" />
+            </intent-filter>
+        </activity>
 
         <!-- One of these is on at a time, for the icon the listener chose. See AppIcon.kt. -->
         <activity-alias

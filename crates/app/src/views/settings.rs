@@ -1,5 +1,5 @@
-//! Settings: structured by category (Appearance, Read along, Discord, Account,
-//! Sync, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
+//! Settings: structured by category (Appearance, Playback, Read along, Discord, Reading
+//! log, Account, Sync, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
 use crate::sync::Connection;
 use gpui_kit::{Role, Toggled};
@@ -12,8 +12,10 @@ use ui::components::{
 pub(crate) enum SettingsTab {
     #[default]
     Appearance,
+    Playback,
     ReadAlong,
     Discord,
+    ReadingLog,
     Account,
     Sync,
     Storage,
@@ -21,10 +23,12 @@ pub(crate) enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 7] = [
+    pub const ALL: [SettingsTab; 9] = [
         SettingsTab::Appearance,
+        SettingsTab::Playback,
         SettingsTab::ReadAlong,
         SettingsTab::Discord,
+        SettingsTab::ReadingLog,
         SettingsTab::Account,
         SettingsTab::Sync,
         SettingsTab::Storage,
@@ -34,8 +38,10 @@ impl SettingsTab {
     pub const fn label(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "Appearance",
+            SettingsTab::Playback => "Playback",
             SettingsTab::ReadAlong => "Read along",
             SettingsTab::Discord => "Discord",
+            SettingsTab::ReadingLog => "Reading log",
             SettingsTab::Account => "Account",
             SettingsTab::Sync => "Sync",
             SettingsTab::Storage => "Storage",
@@ -46,8 +52,10 @@ impl SettingsTab {
     pub const fn icon(self) -> Icon {
         match self {
             SettingsTab::Appearance => Icon::PaintBoard,
+            SettingsTab::Playback => Icon::Headphones,
             SettingsTab::ReadAlong => Icon::Subtitle,
             SettingsTab::Discord => Icon::Discord,
+            SettingsTab::ReadingLog => Icon::Bookmark,
             SettingsTab::Account => Icon::UserCircle,
             SettingsTab::Sync => Icon::Refresh,
             SettingsTab::Storage => Icon::HardDrive,
@@ -58,8 +66,10 @@ impl SettingsTab {
     pub const fn id(self) -> &'static str {
         match self {
             SettingsTab::Appearance => "settings-tab-appearance",
+            SettingsTab::Playback => "settings-tab-playback",
             SettingsTab::ReadAlong => "settings-tab-read-along",
             SettingsTab::Discord => "settings-tab-discord",
+            SettingsTab::ReadingLog => "settings-tab-reading-log",
             SettingsTab::Account => "settings-tab-account",
             SettingsTab::Sync => "settings-tab-sync",
             SettingsTab::Storage => "settings-tab-storage",
@@ -101,7 +111,10 @@ fn active_index_for_scroll(tops: &[f32], at_bottom: bool) -> usize {
 }
 
 /// Joins rows with a 1px hairline divider between adjacent items.
-fn stack_rows(rows: Vec<gpui_kit::AnyElement>, hairline: gpui_kit::Hsla) -> gpui_kit::Div {
+pub(super) fn stack_rows(
+    rows: Vec<gpui_kit::AnyElement>,
+    hairline: gpui_kit::Hsla,
+) -> gpui_kit::Div {
     let mut column = div().flex().flex_col().gap(px(16.));
     for (idx, row) in rows.into_iter().enumerate() {
         if idx > 0 {
@@ -334,6 +347,7 @@ impl Shell {
                 SettingsTab::Account => has_account,
                 SettingsTab::Sync => !self.sync_connections().is_empty(),
                 SettingsTab::Storage => has_storage,
+                SettingsTab::ReadingLog => self.reading_log.is_some(),
                 _ => true,
             })
             .collect()
@@ -350,6 +364,9 @@ impl Shell {
         if !query.is_empty() {
             let mut matches: Vec<gpui_kit::AnyElement> = Vec::new();
             if let Some(el) = self.appearance_settings(&query, cx) {
+                matches.push(el);
+            }
+            if let Some(el) = self.playback_settings(&query, cx) {
                 matches.push(el);
             }
             if let Some(el) = self.read_along_settings(&query, window, cx) {
@@ -373,6 +390,27 @@ impl Shell {
                 ],
             ) {
                 matches.push(self.discord_settings(cx));
+            }
+            if query_matches(
+                &query,
+                &[
+                    "reading log",
+                    "book tracker",
+                    "hardcover",
+                    "literal",
+                    "neodb",
+                    "bookorbit",
+                    "goodreads",
+                    "storygraph",
+                    "progress",
+                    "connect",
+                    "sync",
+                    "import",
+                    "export",
+                ],
+            ) && let Some(el) = self.reading_log_settings(cx)
+            {
+                matches.push(el);
             }
             if query_matches(
                 &query,
@@ -523,8 +561,10 @@ impl Shell {
         for tab in self.available_settings_tabs() {
             let section = match tab {
                 SettingsTab::Appearance => self.appearance_settings("", cx),
+                SettingsTab::Playback => self.playback_settings("", cx),
                 SettingsTab::ReadAlong => self.read_along_settings("", window, cx),
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
+                SettingsTab::ReadingLog => self.reading_log_settings(cx),
                 SettingsTab::Account => self.account_settings(cx),
                 SettingsTab::Sync => self.sync_settings(cx),
                 SettingsTab::Storage => self.storage_settings("", cx),
@@ -544,7 +584,7 @@ impl Shell {
                 .map(|i| {
                     self.settings_scroll
                         .bounds_for_item(i)
-                        .map(|item| f32::from(item.origin.y + offset_y - viewport.origin.y))
+                        .map(|item| ui::scale::design(item.origin.y + offset_y - viewport.origin.y))
                 })
                 .collect();
             tops.map(|tops| sections[active_index_for_scroll(&tops, at_bottom)].0)
@@ -738,6 +778,101 @@ impl Shell {
                     "Mode".into(),
                     "Choose light, dark, or match your system.".into(),
                     div().flex().gap(px(8.)).children(modes),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
+        if query_matches(
+            query,
+            &[
+                "appearance",
+                "interface",
+                "size",
+                "zoom",
+                "scale",
+                "larger",
+                "smaller",
+                "bigger",
+                "text",
+            ],
+        ) {
+            let zoom = ui::scale::scale();
+            let ring = window_focus_ring(cx);
+            let step =
+                |id: &'static str, label: &'static str, icon: Icon, steps: i8, limit: f32| {
+                    let disabled = zoom == limit;
+                    div()
+                        .id(id)
+                        .size(px(ui::metrics::size::BUTTON))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(ui::metrics::radius::BUTTON))
+                        .accessible_control(Role::Button, label, ring, None, None)
+                        .child(ui::icon(icon).size(px(12.)).text_color(if disabled {
+                            theme.colors.ink_secondary.opacity(0.4)
+                        } else {
+                            theme.colors.ink
+                        }))
+                        .when(!disabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|style| style.bg(theme.colors.fill))
+                                .active(|style| style.opacity(0.72))
+                                .on_click(move |_, _, cx| crate::zoom_app(steps, cx))
+                        })
+                };
+            let stepper = div()
+                .flex()
+                .items_center()
+                .rounded(px(ui::metrics::radius::BUTTON))
+                .border_1()
+                .border_color(theme.colors.border)
+                .child(step(
+                    "interface-smaller",
+                    "Smaller interface",
+                    Icon::Minus,
+                    -1,
+                    ui::scale::MIN,
+                ))
+                .child(
+                    div()
+                        .w(px(46.))
+                        .text_center()
+                        .type_style(ui::text::BODY_MEDIUM.tabular())
+                        .child(format!("{:.0}%", zoom * 100.)),
+                )
+                .child(step(
+                    "interface-larger",
+                    "Larger interface",
+                    Icon::Plus,
+                    1,
+                    ui::scale::MAX,
+                ));
+            let reset = (zoom != 1.).then(|| {
+                IconButton::new("interface-reset", Icon::Reset, 14.)
+                    .hit_area(30.)
+                    .color(theme.colors.ink_secondary)
+                    .hover_fill(theme.colors.fill)
+                    .tooltip("Back to 100%")
+                    .on_click(|_, _, cx| crate::zoom_app(0, cx))
+            });
+            rows.push(
+                setting_row(
+                    "Interface size".into(),
+                    if cfg!(target_os = "macos") {
+                        "Make everything in the app larger or smaller. ⌘+ and ⌘− work too."
+                    } else {
+                        "Make everything in the app larger or smaller. Ctrl and + or − work too."
+                    }
+                    .into(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .children(reset)
+                        .child(stepper),
                     &theme,
                 )
                 .into_any_element(),
@@ -961,6 +1096,61 @@ impl Shell {
             content,
             cx,
         ))
+    }
+
+    /// What next and previous on headphones and keyboards do.
+    fn playback_settings(
+        &self,
+        query: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if !query_matches(
+            query,
+            &[
+                "playback",
+                "headphones",
+                "earbuds",
+                "bluetooth",
+                "media keys",
+                "next and previous buttons",
+                "skip 30 seconds",
+                "change chapter",
+            ],
+        ) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let choices = backend::TrackButtons::ALL.into_iter().map(|choice| {
+            let selected = self.prefs.track_buttons == choice;
+            Button::new(format!("track-buttons-{}", choice.label()))
+                .label(choice.label())
+                .aria_label(format!("Next and previous buttons, {}", choice.label()))
+                .toggled(selected)
+                .variant(if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.prefs.track_buttons = choice;
+                    this.save_prefs(cx);
+                    cx.notify();
+                }))
+        });
+        let row = setting_row(
+            "Next and previous buttons".into(),
+            if cfg!(target_os = "macos") {
+                "On headphones and on your keyboard."
+            } else if cfg!(target_os = "windows") {
+                "On headphones, on your keyboard and in the Windows media controls."
+            } else {
+                "On headphones, on your keyboard and in your desktop’s media controls."
+            }
+            .into(),
+            div().flex().gap(px(8.)).children(choices),
+            &theme,
+        );
+        Some(settings_section(Icon::Headphones, "Playback", row, cx))
     }
 
     /// Unified Read along settings: display behaviour, speech recognition
@@ -1614,34 +1804,37 @@ impl Shell {
                 })
         };
 
-        if apple
-            && query_matches(
-                query,
-                &[
-                    "read along",
-                    "speech",
-                    "recognition",
-                    "engine",
-                    "apple",
-                    "whisper",
-                    "transcript",
-                    "model",
-                    "automatic",
-                    "accurate",
-                    "fast",
-                ],
-            )
-        {
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "speech",
+                "recognition",
+                "engine",
+                "apple",
+                "whisper",
+                "transcript",
+                "model",
+                "automatic",
+                "accurate",
+                "fast",
+                "language packs",
+            ],
+        ) {
             let locale = self.read_along.as_ref().map(|read| read.locale);
-            let apple_offered = preference == Preference::Apple
-                || locale
-                    .filter(|locale| !locale.is_empty())
-                    .is_none_or(|locale| crate::transcript::apple_known(locale) != Some(false));
+            let apple_offered = apple
+                && (preference == Preference::Apple
+                    || locale
+                        .filter(|locale| !locale.is_empty())
+                        .is_none_or(|locale| {
+                            crate::transcript::apple_known(locale) != Some(false)
+                        }));
             let engine_button = |preference_choice: Preference, label: &'static str| {
                 Button::new(match preference_choice {
                     Preference::Automatic => "settings-engine-automatic",
                     Preference::Apple => "settings-engine-apple",
                     Preference::Whisper => "settings-engine-whisper",
+                    Preference::Packs => "settings-engine-packs",
                 })
                 .label(label)
                 .toggled(preference == preference_choice)
@@ -1660,6 +1853,7 @@ impl Shell {
             if apple_offered {
                 buttons.push(engine_button(Preference::Apple, "Apple"));
             }
+            buttons.push(engine_button(Preference::Packs, "Language packs"));
             buttons.extend(crate::whisper::Model::choices().into_iter().map(|model| {
                 let label = if crate::whisper::installed(model) {
                     format!("Whisper {}", model.label())
@@ -1684,11 +1878,17 @@ impl Shell {
                 }))
             }));
             let caption = match preference {
+                Preference::Automatic if apple => {
+                    "Picks for each book. Your Mac’s built-in speech recognition where it’s best, and a small language pack for other languages."
+                }
                 Preference::Automatic => {
-                    "Uses your Mac’s built-in speech recognition, and Whisper for languages it doesn’t know."
+                    "Picks for each book: what this computer already has for its language, or else a small language pack."
                 }
                 Preference::Apple => {
-                    "Your Mac’s built-in speech recognition. Books in languages it doesn’t know use Whisper."
+                    "Your Mac’s built-in speech recognition. Books in languages it doesn’t know use a language pack."
+                }
+                Preference::Packs => {
+                    "A small download for each language that runs on any computer and lights each word as it’s spoken."
                 }
                 Preference::Whisper => {
                     "Whisper, an open speech model, for every book. Fast runs smoothly on most computers; Most accurate is better with accents and names."
@@ -1790,54 +1990,11 @@ impl Shell {
                     })
                     .detach();
                 }));
-            let mut model_row = div().flex().flex_col().gap(px(14.)).child(setting_row(
-                "Whisper speech model".into(),
-                caption,
-                action,
-                &theme,
-            ));
-            if !apple {
-                let model_buttons = crate::whisper::Model::choices()
-                    .into_iter()
-                    .map(|model| {
-                        model_button(model, model.choice_label(), current == model).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if this.speech_model_busy || crate::whisper::selected() == model {
-                                    return;
-                                }
-                                this.choose_speech_model(model, cx);
-                                cx.notify();
-                            }),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                model_row = model_row.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(10.))
-                        .children(model_buttons),
-                );
-            }
+            let model_row = setting_row("Whisper speech model".into(), caption, action, &theme);
             rows.push(model_row.into_any_element());
-        } else if !apple
-            && query_matches(
-                query,
-                &["read along", "whisper", "speech", "model", "transcript"],
-            )
-        {
-            rows.push(
-                setting_row(
-                    "Speech model".into(),
-                    device_copy(
-                        "Not downloaded yet. Open Read along while listening to download an on-device Whisper model onto this Mac.",
-                    ),
-                    div(),
-                    &theme,
-                )
-                .into_any_element(),
-            );
         }
+
+        rows.extend(self.language_pack_rows(query, &theme, cx));
 
         if rows.is_empty() {
             return None;
@@ -1846,11 +2003,208 @@ impl Shell {
         Some(settings_section(Icon::Subtitle, "Read along", content, cx))
     }
 
+    /// One closed row for read along's languages. It opens to the packs on
+    /// this computer, and from there to every other one.
+    fn language_pack_rows(
+        &self,
+        query: &str,
+        theme: &ui::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        const WORDS: &[&str] = &[
+            "read along",
+            "language packs",
+            "languages",
+            "speech",
+            "model",
+            "download",
+            "remove",
+            "transcript",
+        ];
+        // Searching for a language finds its pack, downloaded or not.
+        let named = |pack: &speech::Pack| !query.is_empty() && query_matches(query, &pack.names());
+        let about = query_matches(query, WORDS);
+        let mut packs: Vec<&'static speech::Pack> = speech::PACKS.iter().collect();
+        packs.sort_by_key(|pack| crate::packs::title(pack, None));
+        let (here, rest): (Vec<_>, Vec<_>) = packs.into_iter().partition(|pack| {
+            crate::packs::installed(pack)
+                || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack)
+        });
+        let open = about && self.packs_open;
+        let adding = open && self.all_packs_shown;
+        let pack_row = |pack: &'static speech::Pack| {
+            let title = crate::packs::title(pack, None);
+            let size = format!("{} MB", pack.megabytes());
+            let progress = self.pack_download.as_ref().filter(|(p, _)| *p == pack);
+            let removing = self.pack_removing == Some(pack);
+            let caption = match progress {
+                _ if removing => "Removing…".into(),
+                Some((_, progress)) => {
+                    let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
+                    format!("Downloading… {:.0}%", done * 100.)
+                }
+                None => size,
+            };
+            // Packs come one at a time.
+            let waits = self.pack_download.is_some() && !crate::packs::installed(pack);
+            let button = if waits || removing {
+                div().into_any_element()
+            } else if crate::packs::installed(pack) {
+                Button::new(format!("settings-remove-pack-{}", pack.id))
+                    .label("Remove")
+                    .aria_label(format!("Remove {title}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)))
+                    .into_any_element()
+            } else {
+                Button::new(format!("settings-add-pack-{}", pack.id))
+                    .label("Add")
+                    .aria_label(format!("Add {title}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_pack(pack, cx)))
+                    .into_any_element()
+            };
+            setting_row(title, caption, button, theme).into_any_element()
+        };
+        let mut rows = Vec::new();
+        if about {
+            let caption = match &self.pack_download {
+                Some((pack, progress)) => {
+                    let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
+                    format!(
+                        "Adding {}… {:.0}%",
+                        crate::packs::title(pack, None),
+                        done * 100.
+                    )
+                }
+                None => crate::packs::summed(&here),
+            };
+            let toggle = Button::new("settings-show-languages")
+                .label(if open { "Close" } else { "Change" })
+                .aria_label(if open {
+                    "Close languages"
+                } else {
+                    "Change languages"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.packs_open = !open;
+                    this.all_packs_shown = false;
+                    cx.notify();
+                }));
+            rows.push(setting_row("Languages".into(), caption, toggle, theme).into_any_element());
+        }
+        rows.extend(here.into_iter().filter(|p| open || named(p)).map(&pack_row));
+        if open {
+            let toggle = Button::new("settings-show-language-packs")
+                .label(if adding { "Show fewer" } else { "Show all" })
+                .aria_label(if adding {
+                    "Show fewer languages"
+                } else {
+                    "Show all languages to add"
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.all_packs_shown = !adding;
+                    cx.notify();
+                }));
+            rows.push(
+                setting_row(
+                    "Add a language".into(),
+                    device_copy(
+                        "Read along offers the right one when you open a book. Add one here to have it ready on this Mac.",
+                    ),
+                    toggle,
+                    theme,
+                )
+                .into_any_element(),
+            );
+        }
+        rows.extend(
+            rest.into_iter()
+                .filter(|p| adding || named(p))
+                .map(&pack_row),
+        );
+        rows
+    }
+
+    /// Downloads a language pack from Settings, one at a time.
+    fn add_pack(&mut self, pack: &'static speech::Pack, cx: &mut Context<Self>) {
+        if self.pack_download.is_some() {
+            return;
+        }
+        let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.pack_download = Some((pack, progress.clone()));
+        cx.notify();
+        // Redraws the percentage while the download runs.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(300))
+                    .await;
+                let busy = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.pack_download.is_some()
+                });
+                if !busy.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::packs::download(pack, |fraction| {
+                        progress.store(fraction.to_bits(), std::sync::atomic::Ordering::Relaxed)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pack_download = None;
+                match result {
+                    Ok(()) => this.pack_changed(pack, cx),
+                    Err(error) => this.download_notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_pack(&mut self, pack: &'static speech::Pack, cx: &mut Context<Self>) {
+        if self.pack_removing.is_some() {
+            return;
+        }
+        self.pack_removing = Some(pack);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::packs::remove(pack) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.pack_removing = None;
+                if let Err(error) = result {
+                    this.download_notice = Some(error.to_string());
+                }
+                // Also when it's still there, as reading with it has stopped.
+                this.pack_changed(pack, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the open chapter again if the pack is for its language.
+    fn pack_changed(&mut self, pack: &speech::Pack, cx: &mut Context<Self>) {
+        let reads = |read: &crate::ReadAlong| pack.code(read.locale).is_some();
+        if self.read_along.as_ref().is_some_and(reads) {
+            self.retry_read_along(cx);
+        }
+    }
+
     /// Switches read along to Whisper with `model`, downloading it first if
     /// it isn't on this Mac.
     fn use_whisper_model(&mut self, model: crate::whisper::Model, cx: &mut Context<Self>) {
+        self.outdate_speech_download();
         let switched = self.set_read_along_engine(crate::transcript::Preference::Whisper, cx);
-        if crate::whisper::selected() != model {
+        if crate::whisper::selected() != model || !crate::whisper::installed(model) {
             self.choose_speech_model(model, cx);
         } else if switched {
             self.retry_read_along(cx);
@@ -2687,7 +3041,7 @@ static COFFEE: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
     });
 
 /// A label with a caption on the left and an action on the right.
-fn setting_row(
+pub(super) fn setting_row(
     title: String,
     caption: String,
     action: impl IntoElement,
