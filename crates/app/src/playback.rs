@@ -251,7 +251,7 @@ impl Shell {
     /// Says when a place can't be saved, once rather than on every save, and
     /// takes the message back when saving works again. Being offline isn't
     /// worth a message: the place is kept here and sent later.
-    fn report_place(
+    pub(crate) fn report_place(
         &mut self,
         asin: &audible::Asin,
         title: &str,
@@ -402,7 +402,7 @@ impl Shell {
     /// Saves the exact place in the listener's own file before quitting,
     /// which the regular save can be 30 seconds behind. An Audible book's
     /// place needs the network, and one kept only here could later win over
-    /// newer listening on a phone.
+    /// newer listening on a phone, unless its sync is off.
     pub(crate) fn keep_own_place(&mut self) {
         self.finish_listening_span(None);
         if let Some(active) = &self.player
@@ -410,7 +410,10 @@ impl Shell {
             && !active.player.failed()
         {
             let millis = (active.player.position().max(0.) * 1000.) as u64;
-            if crate::local::is_local(&active.asin) {
+            let only_here = crate::local::is_local(&active.asin)
+                || (!crate::abs::is_abs(&active.asin)
+                    && !crate::sync::is_on(crate::sync::Connection::Audible));
+            if only_here {
                 let version = backend::register_save(&active.asin);
                 let _ = backend::save_position(&active.account_key, &active.asin, millis, version);
             } else if crate::abs::is_abs(&active.asin) {
@@ -941,11 +944,10 @@ impl Shell {
                 .await;
             let Some(found) = found else { return };
             let _ = this.update(cx, |this, cx| {
-                let Some(active) = this
-                    .player
-                    .as_ref()
-                    .filter(|active| active.asin == asin && active.player.is_ready())
-                else {
+                // Sync may have been turned off while the answer was on its way.
+                let Some(active) = this.player.as_ref().filter(|active| {
+                    active.asin == asin && active.player.is_ready() && backend::syncs(&asin)
+                }) else {
                     return;
                 };
                 let untouched = !found.both_moved
@@ -966,9 +968,12 @@ impl Shell {
 
     /// Asks which place to keep when the open book has moved both here and on
     /// another device. Until there's an answer, Audible keeps the other one.
+    /// Without sync there is no other device, even if a save sent before it was
+    /// turned off found one.
     fn ask_which_place(&mut self, asin: &audible::Asin, millis: u64, cx: &mut Context<Self>) {
         if let Some(active) = &self.player
             && active.asin == *asin
+            && backend::syncs(asin)
             && !backend::place_is_seen(&active.account_key, asin, millis)
         {
             self.place_elsewhere = Some((asin.clone(), millis));

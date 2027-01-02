@@ -30,6 +30,7 @@ mod releases;
 mod self_update;
 mod shell;
 mod streaming;
+mod sync;
 #[cfg(debug_assertions)]
 mod tour;
 mod trackers;
@@ -1075,6 +1076,7 @@ fn main() {
         .detach();
         set_menus(cx);
         let prefs = backend::load_playback();
+        sync::choose(prefs.sync);
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);
         enrichment::set_mode(prefs.read_along_enrichment);

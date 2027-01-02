@@ -27,6 +27,8 @@ class PlaceSyncTest {
     private var sendProblem: Problem? = null
     private var answerLost = false
     private var time = 0L
+    private var syncing = true
+    private var turnedOffWhileLooking = false
 
     /** The app as it starts, with what an earlier start left on the phone. */
     private fun start(): PlaceSync {
@@ -39,6 +41,7 @@ class PlaceSyncTest {
             dispatcher,
             look = { asins ->
                 fail()
+                if (turnedOffWhileLooking) syncing = false
                 asins.mapNotNull { asin -> there?.let { HeardPlace(asin, it.toULong(), 5) } }
             },
             send = { _, positionMs ->
@@ -50,6 +53,7 @@ class PlaceSyncTest {
             },
             refused = { refused += it },
             clock = { time },
+            syncing = { syncing },
         )
     }
 
@@ -63,6 +67,65 @@ class PlaceSyncTest {
     fun `a place goes to Audible`() {
         start().listenTo(5 * MINUTE)
         assertEquals(listOf(5 * MINUTE), sent)
+    }
+
+    @Test
+    fun `without sync a place stays here, and goes out once sync is on`() {
+        syncing = false
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        places.flush(BOOK)
+        places.listenTo(9 * MINUTE)
+        assertTrue(sent.isEmpty())
+        assertNull(there)
+        // Still so after the app was closed.
+        val later = start()
+        later.wake()
+        assertTrue(sent.isEmpty())
+        syncing = true
+        later.wake()
+        assertEquals(listOf(9 * MINUTE), sent)
+    }
+
+    @Test
+    fun `without sync another device's place is neither followed nor asked about`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        there = 50 * MINUTE
+        places.check(listOf(BOOK))
+        assertEquals(50 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        syncing = false
+        places.forgetElsewhere()
+        places.check(listOf(BOOK))
+        assertTrue(places.elsewhere.value.isEmpty())
+        assertNull(places.follow(BOOK))
+        assertTrue(start().elsewhere.value.isEmpty())
+    }
+
+    @Test
+    fun `turned off while Audible is answering, nothing is sent or offered`() {
+        turnedOffWhileLooking = true
+        start().listenTo(5 * MINUTE)
+        assertTrue(sent.isEmpty())
+        syncing = true
+        there = 50 * MINUTE
+        val places = start()
+        places.check(listOf(BOOK))
+        assertTrue(sent.isEmpty())
+        assertTrue(places.elsewhere.value.isEmpty())
+    }
+
+    @Test
+    fun `turned on again, a place moved on both sides is asked about and not replaced`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        syncing = false
+        places.listenTo(20 * MINUTE)
+        there = 50 * MINUTE
+        syncing = true
+        places.wake()
+        assertEquals(listOf(5 * MINUTE), sent)
+        assertEquals(true, places.elsewhere.value[BOOK]?.bothMoved)
     }
 
     @Test
@@ -268,6 +331,20 @@ class PlaceSyncTest {
         assertTrue(places.elsewhere.value.isEmpty())
         assertEquals(listOf(0L), sent)
         assertEquals(0L, there)
+    }
+
+    @Test
+    fun `a book reset without sync doesn't replace where another device got to since`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        syncing = false
+        places.reset(BOOK)
+        there = 90 * MINUTE
+        syncing = true
+        places.askAgain()
+        places.wake()
+        assertEquals(90 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        assertEquals(listOf(5 * MINUTE), sent)
     }
 
     @Test

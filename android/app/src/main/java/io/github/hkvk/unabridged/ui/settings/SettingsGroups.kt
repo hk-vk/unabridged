@@ -73,6 +73,28 @@ fun AccountGroup(account: Account, signedOutByAudible: Boolean, onSignIn: () -> 
     SettingsGroup(null, rows)
 }
 
+/** A switch for each connected library, or nothing without one. [audible] and [abs] are null when not connected. */
+@Composable
+fun SyncGroup(audible: Boolean?, onAudible: (Boolean) -> Unit, abs: Boolean?, onAbs: (Boolean) -> Unit) {
+    val rows = buildList<@Composable () -> Unit> {
+        if (audible != null) add {
+            SwitchRow(R.drawable.ic_headphones, "Audible", audible, syncNote("Audible", audible, "Your place, finished books and listening time")) {
+                onAudible(!audible)
+            }
+        }
+        if (abs != null) add {
+            SwitchRow(R.drawable.ic_audiobookshelf, "Audiobookshelf", abs, syncNote("Audiobookshelf", abs, "Your place, finished books, bookmarks and listening time")) {
+                onAbs(!abs)
+            }
+        }
+    }
+    if (rows.isNotEmpty()) SettingsGroup("Sync", rows)
+}
+
+private fun syncNote(name: String, on: Boolean, shared: String) =
+    if (on) "$shared are shared with your other devices"
+    else "Off. Listening stays on this phone, and nothing changes on $name"
+
 @Composable
 private fun Who(account: Account.SignedIn) = Row(
     Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 16.dp, vertical = 9.dp).semantics(mergeDescendants = true) {},

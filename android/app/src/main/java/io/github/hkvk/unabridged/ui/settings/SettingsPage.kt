@@ -234,6 +234,18 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             SettingsGroup("Audiobookshelf", rows)
         }
         item {
+            val account by app.audible.account.collectAsStateWithLifecycle()
+            val absAccount by app.abs.account.collectAsStateWithLifecycle()
+            val audibleSync by app.settings.audibleSync.collectAsStateWithLifecycle()
+            val absSync by app.settings.absSync.collectAsStateWithLifecycle()
+            SyncGroup(
+                audibleSync.takeIf { account is io.github.hkvk.unabridged.audible.Account.SignedIn },
+                app::setAudibleSync,
+                absSync.takeIf { absAccount is AbsAccount.Connected },
+                app::setAbsSync,
+            )
+        }
+        item {
             val log by app.readingLog.state.collectAsStateWithLifecycle()
             log?.let { ReadingLogGroup(it) { motion.open(SettingsScreen.ReadingLog) } }
         }

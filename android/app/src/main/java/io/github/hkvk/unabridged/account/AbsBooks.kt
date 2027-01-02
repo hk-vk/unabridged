@@ -113,7 +113,8 @@ class AbsBooks(
         val ref = parseAbsId(book.id) ?: return null
         val here = places.all.value[book.id]
         val absBook = abs.find(ref.itemId, ref.episodeId)
-        val sessionPos = activeSessions[ref.downloadKey]?.lastPositionMs ?: 0L
+        // The session starts at the server's place, which may be someone else's.
+        val sessionPos = if (!abs.isSyncing) 0L else activeSessions[ref.downloadKey]?.lastPositionMs ?: 0L
         val remotePos = maxOf(absBook?.positionMs ?: 0L, sessionPos)
         val remoteUpdated = absBook?.progressUpdatedAt ?: 0L
         if (absBook?.finished == true) {
@@ -194,10 +195,12 @@ class AbsBooks(
 
     /** Checks the server's current progress for [bookId] and flags a conflict if another device moved. */
     fun checkRemote(bookId: String) {
+        if (!abs.isSyncing) return
         val ref = parseAbsId(bookId) ?: return
         scope.launch {
             val remote = abs.itemProgress(ref.itemId, ref.episodeId) ?: return@launch
             val remotePos = remote.positionMs.toLong()
+            if (!abs.isSyncing) return@launch
             if (remotePos <= 0L) return@launch
             val here = places.all.value[bookId]
             val herePos = here?.positionMs ?: 0L
@@ -208,6 +211,21 @@ class AbsBooks(
                 }
             }
         }
+    }
+
+    /** When sync was last turned on. What was heard before isn't the server's to count. */
+    @Volatile
+    private var syncingSince = 0L
+
+    /** Counts listening from now, after sync was turned on. */
+    fun restartListeningTime() {
+        syncingSince = System.currentTimeMillis()
+        activeSessions.values.forEach { it.lastSyncAtMs = syncingSince }
+    }
+
+    /** Sync was turned off: there is no other device to follow or ask about. */
+    fun forgetElsewhere() {
+        _elsewhere.value = emptyMap()
     }
 
     /** Returns another device's place for [bookId] if it can be followed automatically (only remote moved), clearing it. */
@@ -244,7 +262,7 @@ class AbsBooks(
     ) {
         val ref = parseAbsId(bookId) ?: return
         // Audiobookshelf expects real wall-clock seconds listened, not speed-multiplied audio seconds.
-        val listenedSecs = ((endAtMs - startAtMs).coerceAtLeast(0L) / 1000L)
+        val listenedSecs = ((endAtMs - maxOf(startAtMs, syncingSince)).coerceAtLeast(0L) / 1000L)
         if (listenedSecs <= 0L && endPositionMs == startPositionMs) return
         val session = activeSessions[ref.downloadKey]
         if (session != null) {

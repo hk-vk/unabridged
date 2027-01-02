@@ -2683,7 +2683,11 @@ mod tests {
                 .unwrap();
         player.set_volume(0.);
         player.set_rate(2.);
-        player.play().unwrap();
+        // Linux can read as far as the failure before it's ready, and refuses to play until then.
+        assert!(
+            wait_until(10., || player.play().is_ok()),
+            "never became ready"
+        );
         // AVPlayer would wait forever after the failed read; what loaded still plays.
         assert!(
             wait_until(10., || player.position() > 3.),

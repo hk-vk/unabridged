@@ -46,7 +46,6 @@ private const val BOOKS_CACHE_FILENAME = "abs_books_cache.json"
 private const val EPISODES_CACHE_FILENAME = "abs_episodes_cache.json"
 private const val BOOKMARKS_CACHE_FILENAME = "abs_bookmarks_cache.json"
 private const val DOWNLOAD_DIR = "abs_downloads"
-private const val MAX_OFFLINE_QUEUE = 100
 
 /**
  * Coordinates the Audiobookshelf client, encrypted token vault, library list,
@@ -55,6 +54,8 @@ private const val MAX_OFFLINE_QUEUE = 100
 class AbsManager(
     private val context: Context,
     private val scope: CoroutineScope,
+    /** While this is false, listening stays on this phone and the server's progress is left alone. */
+    private val syncing: () -> Boolean = { true },
     private val wifiOnlyDownloads: () -> Boolean = { true },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -99,6 +100,8 @@ class AbsManager(
             restore()
         }
     }
+
+    val isSyncing: Boolean get() = syncing()
 
     fun showNotice(message: String) {
         _notice.value = message
@@ -197,12 +200,15 @@ class AbsManager(
                 libsDeferred.await() to stateDeferred.await()
             }
             if (client !== active) return
-            val (episodeProgress, bookProgress) = state.progress.partition { it.episodeId != null }
+            val synced = syncing()
+            val (episodeProgress, bookProgress) = state.progress.filter { synced }.partition { it.episodeId != null }
             val progressById = bookProgress.associateBy { it.itemId }
             val episodeProgressByKey = episodeProgress.associateBy { it.itemId to it.episodeId!! }
             val bookmarksByItem = state.bookmarks.groupBy { it.itemId }
-            _bookmarks.value = bookmarksByItem
-            saveBookmarksCache(bookmarksByItem)
+            if (synced) {
+                _bookmarks.value = bookmarksByItem
+                saveBookmarksCache(bookmarksByItem)
+            }
 
             val rawItems = coroutineScope {
                 libs.map { lib -> async { active.items(lib.id) } }.awaitAll().flatten()
@@ -251,8 +257,9 @@ class AbsManager(
                 }
             }
             if (client !== active) return
-            _books.value = allItems
-            saveBooksCache(allItems)
+            // Sync may have been turned off while the server was answering.
+            val books = _books.updateAndGet { known -> if (synced && syncing()) allItems else allItems.keepingProgress(known.orEmpty()) }
+            saveBooksCache(books.orEmpty())
             // Hydrate only podcasts that have an active server-side episode not yet cached locally.
             val knownEpKeys = _episodes.value.values
                 .mapNotNullTo(HashSet()) { ep -> ep.episodeId?.let { ep.itemId to it } }
@@ -277,7 +284,7 @@ class AbsManager(
                 }
             } else emptyList()
             if (client !== active) return
-            if (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty()) {
+            if (syncing() && (episodeProgressByKey.isNotEmpty() || hydrated.isNotEmpty())) {
                 val updatedEpisodes = _episodes.updateAndGet { existing ->
                     val refreshed = existing.mapValues { (_, ep) ->
                         val p = ep.episodeId?.let { episodeProgressByKey[ep.itemId to it] }
@@ -319,9 +326,8 @@ class AbsManager(
             itemDeferred.await() to stateDeferred.await()
         }
         if (client !== active) throw AbsException.Unauthorized("signed out")
-        val progressByEp = state?.progress.orEmpty()
-            .filter { it.itemId == podcast.itemId && it.episodeId != null }
-            .associateBy { it.episodeId!! }
+        val synced = syncing()
+        val progressByEp = state?.progress.orEmpty().inEpisodesOf(podcast.itemId, synced)
         val serverUrl = active.serverUrl()
         val rawMapped = full.episodes
             .map { ep -> ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id]) }
@@ -333,7 +339,7 @@ class AbsManager(
                 val prev = existing[fresh.id]
                 val kept = when {
                     prev == null -> fresh
-                    state == null || prev.progressUpdatedAt > fresh.progressUpdatedAt -> fresh.copy(
+                    !synced || state == null || prev.progressUpdatedAt > fresh.progressUpdatedAt -> fresh.copy(
                         positionMs = prev.positionMs,
                         finished = prev.finished,
                         progressUpdatedAt = prev.progressUpdatedAt,
@@ -419,6 +425,7 @@ class AbsManager(
         onSessionExpired: () -> Unit = {},
     ) {
         val active = client ?: return
+        if (!syncing()) return keepPlace(itemId, episodeId, currentTimeMs, durationMs)
         val now = System.currentTimeMillis()
         val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, currentTimeMs, now)
         scope.launch(Dispatchers.IO) {
@@ -491,6 +498,8 @@ class AbsManager(
         scope.launch(Dispatchers.IO) {
             cached?.first?.let(::saveBooksCache)
             cached?.second?.let { saveEpisodesCache(it.values.toList()) }
+            // Closing a session saves its place. The server drops one that is left open.
+            if (!syncing()) return@launch
             try {
                 active.closeSession(
                     sessionId,
@@ -513,6 +522,7 @@ class AbsManager(
         timeListenedSecs: Long,
         startedAtMs: Long,
     ) {
+        if (!syncing()) return keepPlace(itemId, episodeId, currentTimeMs, durationMs)
         val now = System.currentTimeMillis()
         val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, currentTimeMs, now)
         val entry = QueuedLocalSession(
@@ -541,17 +551,47 @@ class AbsManager(
         }
     }
 
+    /**
+     * Keeps a place on this phone while the server isn't synced. It waits in the offline queue for when sync is
+     * turned on, without the time that was listened.
+     */
+    private fun keepPlace(itemId: String, episodeId: String?, positionMs: Long, durationMs: Long) {
+        val now = System.currentTimeMillis()
+        val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, positionMs, now) { it.keptAt(positionMs, durationMs, now) }
+        scope.launch(Dispatchers.IO) {
+            updatedBooks?.let(::saveBooksCache)
+            updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
+            enqueuePlace(itemId, episodeId, positionMs, durationMs, now)
+        }
+    }
+
+    private fun enqueuePlace(itemId: String, episodeId: String?, positionMs: Long, durationMs: Long, now: Long) {
+        enqueueSession(
+            QueuedLocalSession(
+                id = UUID.randomUUID().toString(),
+                itemId = itemId,
+                episodeId = episodeId,
+                durationMs = durationMs,
+                currentTimeMs = positionMs,
+                timeListenedSecs = 0L,
+                startTimeMs = positionMs,
+                startedAtMs = now,
+                updatedAtMs = now,
+            ),
+        )
+    }
+
     private fun cacheLocalProgress(
         itemId: String,
         episodeId: String?,
         positionMs: Long,
         now: Long,
+        change: (AbsBook) -> AbsBook = { it.copy(positionMs = positionMs, progressUpdatedAt = now) },
     ): Pair<List<AbsBook>?, Map<String, AbsBook>?> {
         val updatedBooks = if (episodeId == null) {
             _books.updateAndGet { list ->
                 list?.map {
-                    if (it.itemId == itemId) it.copy(positionMs = positionMs, progressUpdatedAt = now)
-                    else it
+                    if (it.itemId == itemId) change(it) else it
                 }
             }
         } else null
@@ -559,7 +599,7 @@ class AbsManager(
             _episodes.updateAndGet { map ->
                 map.mapValues { (_, ep) ->
                     if (ep.itemId == itemId && ep.episodeId == episodeId) {
-                        ep.copy(positionMs = positionMs, progressUpdatedAt = now)
+                        change(ep)
                     } else ep
                 }
             }
@@ -570,6 +610,7 @@ class AbsManager(
     /** Updates progress directly via `PATCH /api/me/progress/:id/:episodeId?` (used when user chooses "Stay here"). */
     fun setProgress(itemId: String, episodeId: String? = null, positionMs: Long, durationMs: Long) {
         val active = client ?: return
+        if (!syncing()) return keepPlace(itemId, episodeId, positionMs, durationMs)
         val now = System.currentTimeMillis()
         val (updatedBooks, updatedEpisodes) = cacheLocalProgress(itemId, episodeId, positionMs, now)
         scope.launch(Dispatchers.IO) {
@@ -615,6 +656,8 @@ class AbsManager(
         scope.launch(Dispatchers.IO) {
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
+            // The server takes a book heard to its end as finished.
+            if (!syncing()) return@launch enqueuePlace(itemId, episodeId, if (finished) durationMs else positionMs, durationMs, now)
             try {
                 active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
             } catch (_: AbsException) {
@@ -639,6 +682,7 @@ class AbsManager(
 
     /** Mirrors a new bookmark to the Audiobookshelf server (best-effort). */
     fun createBookmark(itemId: String, timeMs: Long, title: String) {
+        if (!syncing()) return
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
@@ -650,6 +694,10 @@ class AbsManager(
 
     /** Mirrors a bookmark deletion to the Audiobookshelf server (best-effort). */
     fun deleteBookmark(itemId: String, timeMs: Long) {
+        // Dropped from the saved copy at once, or that would put it back, and for good while sync is off.
+        val left = _bookmarks.updateAndGet { it.without(itemId, timeMs) }
+        scope.launch(Dispatchers.IO) { saveBookmarksCache(left) }
+        if (!syncing()) return
         val active = client ?: return
         scope.launch(Dispatchers.IO) {
             try {
@@ -951,9 +999,6 @@ class AbsManager(
             } else {
                 queue.add(entry)
             }
-            while (queue.size > MAX_OFFLINE_QUEUE) {
-                queue.removeAt(0)
-            }
             saveQueueLocked(queue)
         }
     }
@@ -964,6 +1009,8 @@ class AbsManager(
         // Track id -> flushed updatedAtMs so concurrently coalesced newer updates survive.
         val resolved = HashMap<String, Long>()
         for (entry in snapshot) {
+            // Sync may be turned off partway. The rest waits.
+            if (!syncing()) break
             try {
                 active.reportLocalSession(entry.toBridge())
                 resolved[entry.id] = entry.updatedAtMs

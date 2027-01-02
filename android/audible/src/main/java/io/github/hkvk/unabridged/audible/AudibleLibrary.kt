@@ -125,7 +125,11 @@ class AudibleLibrary internal constructor(
                     }
                 }
             }
-            val books = (missingRecent + fetched).keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
+            val known = _books.value.orEmpty()
+            val books = (missingRecent + fetched).let { all ->
+                if (listening.syncing) all.keepingMarks(marks + listening.waitingMarks.keys + heldRecent, known)
+                else all.keepingProgress(known)
+            }
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
             val startedAsins = books.filter { it.progress > 0 && !it.finished }.map { it.asin } +
@@ -134,7 +138,7 @@ class AudibleLibrary internal constructor(
             // Check newest episodes of owned podcast shows (throttled, cancellable) so episodes
             // started on another device show up in Continue Listening without flooding the API.
             val shows = books.filter { it.hasEpisodes }.take(10)
-            val shouldCheckPodcasts = shows.isNotEmpty() &&
+            val shouldCheckPodcasts = listening.syncing && shows.isNotEmpty() &&
                 (podcastsCheckedAt == null || now - podcastsCheckedAt!! >= PODCAST_CHECK_EVERY_MS)
             if (shouldCheckPodcasts) {
                 podcastsCheckedAt = now
@@ -228,7 +232,7 @@ class AudibleLibrary internal constructor(
         }
         val existing = _episodes.value
         val items = fetched
-            .keepingMarks(waiting.keys + heldRecent, existing.values.toList())
+            .let { if (listening.syncing) it.keepingMarks(waiting.keys + heldRecent, existing.values.toList()) else it.keepingProgress(existing.values) }
             .applyingWaitingMarks(waiting)
         _episodes.update { current -> current + items.associateBy { it.asin } }
         var addedKept = false

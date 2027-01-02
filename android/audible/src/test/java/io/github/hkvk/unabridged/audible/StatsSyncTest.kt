@@ -17,11 +17,12 @@ class StatsSyncTest {
 
     private val sent = mutableListOf<List<ListeningSpan>>()
     private var problem: Problem? = null
+    private var syncing = true
 
     private fun start(): StatsSync {
         val dispatcher = UnconfinedTestDispatcher()
         val file = SavedJson(folder.root.resolve("stats.json"), Shelf.statsSerializer)
-        return StatsSync(file, CoroutineScope(dispatcher), dispatcher) { batch ->
+        return StatsSync(file, CoroutineScope(dispatcher), dispatcher, { syncing }) { batch ->
             problem?.let { throw AudibleException(it, "") }
             sent += batch
         }
@@ -39,6 +40,20 @@ class StatsSyncTest {
         online = true,
         speed = 1.25f,
     )
+
+    @Test
+    fun `without sync listening is never recorded, and what waited goes out later`() {
+        problem = Problem.Offline
+        val stats = start()
+        stats.record(span(10_000L, 130_000L))
+        problem = null
+        syncing = false
+        stats.record(span(200_000L, 400_000L))
+        assertTrue(sent.isEmpty())
+        syncing = true
+        stats.wake()
+        assertEquals(listOf(10_000L), sent.flatten().map { it.startAtMs })
+    }
 
     @Test
     fun `ignores very short accidental play-pause blips`() {

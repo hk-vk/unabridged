@@ -1,6 +1,7 @@
 //! Settings: structured by category (Appearance, Playback, Read along, Discord, Reading
-//! log, Account, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
+//! log, Account, Sync, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
+use crate::sync::Connection;
 use gpui_kit::{Role, Toggled};
 use ui::components::{
     AccessibleControlExt as _, NavDirection, Switch, nav_handles, window_focus_ring,
@@ -16,18 +17,20 @@ pub(crate) enum SettingsTab {
     Discord,
     ReadingLog,
     Account,
+    Sync,
     Storage,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [
+    pub const ALL: [SettingsTab; 9] = [
         SettingsTab::Appearance,
         SettingsTab::Playback,
         SettingsTab::ReadAlong,
         SettingsTab::Discord,
         SettingsTab::ReadingLog,
         SettingsTab::Account,
+        SettingsTab::Sync,
         SettingsTab::Storage,
         SettingsTab::About,
     ];
@@ -40,6 +43,7 @@ impl SettingsTab {
             SettingsTab::Discord => "Discord",
             SettingsTab::ReadingLog => "Reading log",
             SettingsTab::Account => "Account",
+            SettingsTab::Sync => "Sync",
             SettingsTab::Storage => "Storage",
             SettingsTab::About => "About",
         }
@@ -53,6 +57,7 @@ impl SettingsTab {
             SettingsTab::Discord => Icon::Discord,
             SettingsTab::ReadingLog => Icon::Bookmark,
             SettingsTab::Account => Icon::UserCircle,
+            SettingsTab::Sync => Icon::Refresh,
             SettingsTab::Storage => Icon::HardDrive,
             SettingsTab::About => Icon::Settings,
         }
@@ -66,6 +71,7 @@ impl SettingsTab {
             SettingsTab::Discord => "settings-tab-discord",
             SettingsTab::ReadingLog => "settings-tab-reading-log",
             SettingsTab::Account => "settings-tab-account",
+            SettingsTab::Sync => "settings-tab-sync",
             SettingsTab::Storage => "settings-tab-storage",
             SettingsTab::About => "settings-tab-about",
         }
@@ -332,13 +338,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn available_settings_tabs(&self) -> Vec<SettingsTab> {
+    pub(crate) fn available_settings_tabs(&self) -> Vec<SettingsTab> {
         let has_account = matches!(self.account, Account::Ready(_));
         let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files() || self.abs_connection.is_some());
         SettingsTab::ALL
             .into_iter()
             .filter(|tab| match tab {
                 SettingsTab::Account => has_account,
+                SettingsTab::Sync => !self.sync_connections().is_empty(),
                 SettingsTab::Storage => has_storage,
                 SettingsTab::ReadingLog => self.reading_log.is_some(),
                 _ => true,
@@ -424,6 +431,28 @@ impl Shell {
                     "sync",
                 ],
             ) && let Some(el) = self.account_settings(cx)
+            {
+                matches.push(el);
+            }
+            if query_matches(
+                &query,
+                &[
+                    "sync",
+                    "audible",
+                    "audiobookshelf",
+                    "abs",
+                    "progress",
+                    "place",
+                    "position",
+                    "finished",
+                    "bookmarks",
+                    "statistics",
+                    "stats",
+                    "devices",
+                    "family",
+                    "share",
+                ],
+            ) && let Some(el) = self.sync_settings(cx)
             {
                 matches.push(el);
             }
@@ -537,6 +566,7 @@ impl Shell {
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
                 SettingsTab::ReadingLog => self.reading_log_settings(cx),
                 SettingsTab::Account => self.account_settings(cx),
+                SettingsTab::Sync => self.sync_settings(cx),
                 SettingsTab::Storage => self.storage_settings("", cx),
                 SettingsTab::About => self.about_settings("", cx),
             };
@@ -2383,8 +2413,10 @@ impl Shell {
         } else {
             let status = if library.offline {
                 device_copy("Offline. Showing the library saved on this Mac.")
-            } else {
+            } else if self.prefs.sync.audible {
                 "Connected. Progress syncs with your other devices.".into()
+            } else {
+                device_copy("Connected. Progress stays on this Mac.")
             };
             let marketplace = library.marketplace.clone();
             let actions = div()
@@ -2515,6 +2547,94 @@ impl Shell {
             Icon::UserCircle,
             "Account",
             stack_rows(vec![audible_row, abs_row], theme.colors.hairline),
+            cx,
+        ))
+    }
+
+    /// The connected libraries that also keep the listener's progress.
+    fn sync_connections(&self) -> Vec<Connection> {
+        let audible = matches!(&self.account, Account::Ready(library) if !library.is_own_files());
+        [
+            audible.then_some(Connection::Audible),
+            self.abs_connection
+                .is_some()
+                .then_some(Connection::Audiobookshelf),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Turns one connection's sync on or off. On again, it catches up at once.
+    pub(crate) fn set_sync(&mut self, connection: Connection, on: bool, cx: &mut Context<Self>) {
+        // What was heard so far goes by the choice it was heard under.
+        self.finish_listening_span(None);
+        self.prefs.sync.set(connection, on);
+        crate::sync::choose(self.prefs.sync);
+        self.save_prefs(cx);
+        if on {
+            match connection {
+                Connection::Audible => {
+                    self.library_fetched = None;
+                    self.refresh_library(cx);
+                }
+                // On its own, as it can be reached when Audible can't.
+                Connection::Audiobookshelf => {
+                    crate::abs::restart_listening_time();
+                    self.abs_refresh(cx);
+                }
+            }
+        } else {
+            // There is no other device to choose between any more.
+            self.place_elsewhere
+                .take_if(|(asin, _)| Connection::of(asin) == Some(connection));
+        }
+        cx.notify();
+    }
+
+    /// A switch for each connection, all on to begin with.
+    fn sync_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let connections = self.sync_connections();
+        if connections.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let rows = connections
+            .into_iter()
+            .map(|connection| {
+                let on = self.prefs.sync.is_on(connection);
+                let name = connection.name();
+                let caption = match (connection, on) {
+                    (Connection::Audible, true) => {
+                        "Your place, finished books and listening time are shared with your other devices.".to_owned()
+                    }
+                    (Connection::Audiobookshelf, true) => {
+                        "Your place, finished books, bookmarks and listening time are shared with your other devices.".to_owned()
+                    }
+                    (_, false) => device_copy(&format!(
+                        "Off. Listening stays on this Mac, and nothing changes on {name}. You can still stream and download."
+                    )),
+                };
+                let weak = cx.entity().downgrade();
+                let switch = Switch::new(
+                    match connection {
+                        Connection::Audible => "sync-audible",
+                        Connection::Audiobookshelf => "sync-audiobookshelf",
+                    },
+                    on,
+                )
+                .aria_label(format!("Sync with {name}"))
+                .aria_description(caption.clone())
+                .on_toggle(move |on, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_sync(connection, on, cx));
+                });
+                setting_row(name.into(), caption, switch, &theme).into_any_element()
+            })
+            .collect();
+        Some(settings_section(
+            Icon::Refresh,
+            "Sync",
+            stack_rows(rows, theme.colors.hairline),
             cx,
         ))
     }

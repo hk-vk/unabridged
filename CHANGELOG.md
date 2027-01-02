@@ -6,6 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
+- **Choose what syncs, on desktop and Android.** A new Sync section in Settings has a switch each for Audible and Audiobookshelf. Turn one off and your place, finished marks, bookmarks and listening time stay on this device, so people sharing an account don’t move each other’s books. Everything still syncs unless you turn it off.
 - **Sharper Read along, with better punctuation and a dedicated English pack. ✍️** Upgraded the on-device language packs for cleaner punctuation and capitalization, added a dedicated 36 MB English pack with ~25% fewer mistakes, and let existing packs update in place without losing offline access.
 - **Character and place names spelled right.** Read along now uses your book’s title, authors, chapters and blurb—plus an optional, cached lookup for cast and place names—so uncommon names come out right. Choose Off, On device, or Online in Settings > Read along > Book names & spelling.
 - **Re-transcribe a chapter or a whole book.** Open the Text (Aa) menu in Read along > Transcribe to redo the current chapter from where you are, or transcribe every missing chapter of a downloaded book in the background, playhead first.

@@ -5,6 +5,7 @@
 //! digits from SHA-256 of server URL + item id) so the library, shelves,
 //! search, bookmarks, player, and read along treat it like any other book.
 
+use crate::sync::Connection;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -468,6 +469,12 @@ pub fn book_meta(asin: &audible::Asin) -> Option<AbsBookMeta> {
     })
 }
 
+/// Whether listening is shared with the server. A streaming session left open
+/// on it is closed only when it is: closing one saves a place.
+fn is_synced() -> bool {
+    crate::sync::is_on(Connection::Audiobookshelf)
+}
+
 fn active_client() -> anyhow::Result<Arc<AbsClient>> {
     ensure_loaded();
     state()
@@ -546,8 +553,9 @@ pub fn sign_out() -> anyhow::Result<()> {
         let _ = vault.delete();
     }
     if let Some(client) = client {
+        let synced = is_synced();
         abs_spawn(async move {
-            for (sid, pos, dur) in sessions {
+            for (sid, pos, dur) in sessions.into_iter().filter(|_| synced) {
                 let _ = client.clone().close_session(sid, pos, 0, dur).await;
             }
             let _ = client.sign_out().await;
@@ -575,6 +583,9 @@ pub fn close_session(asin: &audible::Asin, position_ms: Option<u64>) -> bool {
             book.position_ms = pos;
             book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
         });
+    }
+    if !is_synced() {
+        return false;
     }
     let pos = position_ms.unwrap_or(record.position_ms);
     let elapsed_secs = active.last_sync_at.elapsed().as_secs().min(3600);
@@ -606,7 +617,7 @@ pub fn close_all_sessions(active_asin: Option<(&audible::Asin, u64)>) -> bool {
             .collect();
         (guard.client.clone(), list)
     };
-    if let Some(client) = client {
+    if let Some(client) = client.filter(|_| is_synced()) {
         for (sid, pos, elapsed, dur) in remaining {
             let _ = block_on(client.clone().close_session(sid, pos, elapsed, dur));
         }
@@ -620,8 +631,13 @@ pub fn refresh() -> anyhow::Result<()> {
     let Ok(client) = active_client() else {
         return Ok(());
     };
-    flush_offline_sessions(&client);
+    refresh_from(&client)
+}
 
+fn refresh_from(client: &Arc<AbsClient>) -> anyhow::Result<()> {
+    flush_offline_sessions(client);
+
+    let synced = is_synced();
     // Snapshot previous cached books so unchanged items skip N+1 expanded fetches.
     let previous: HashMap<String, AbsBookRecord> = {
         let guard = state().lock().unwrap_or_else(PoisonError::into_inner);
@@ -638,6 +654,7 @@ pub fn refresh() -> anyhow::Result<()> {
         let (episode_progress, progress): (Vec<_>, Vec<_>) = user
             .progress
             .into_iter()
+            .filter(|_| synced)
             .partition(|p| p.episode_id.is_some());
         let progress_by_id: HashMap<String, AbsMediaProgress> = progress
             .into_iter()
@@ -776,10 +793,19 @@ pub fn refresh() -> anyhow::Result<()> {
     })?;
 
     match fetched {
-        Ok((server_url, records, episode_progress, hydrated_episodes, bookmarks)) => {
-            save_records(books_cache_path(), &records);
-            merge_server_bookmarks(&server_url, &bookmarks);
+        Ok((server_url, mut records, mut episode_progress, mut hydrated_episodes, bookmarks)) => {
+            // Sync may have been turned off while the server was answering.
+            let synced = synced && is_synced();
+            if synced {
+                merge_server_bookmarks(&server_url, &bookmarks);
+            }
             let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            if !synced {
+                keep_own_progress(&mut records, &guard.books);
+                episode_progress.clear();
+                hydrated_episodes.clear();
+            }
+            save_records(books_cache_path(), &records);
             let book_ids: HashSet<String> = records.iter().map(|b| b.item_id.clone()).collect();
             guard.books = records;
             guard.offline = false;
@@ -819,6 +845,17 @@ pub fn refresh() -> anyhow::Result<()> {
             Err(anyhow::anyhow!("Offline: {reason}"))
         }
         Err(other) => Err(other.into()),
+    }
+}
+
+/// Gives freshly fetched books the places and finished marks they have here.
+fn keep_own_progress(fetched: &mut [AbsBookRecord], ours: &[AbsBookRecord]) {
+    let ours: HashMap<&str, &AbsBookRecord> = ours.iter().map(|b| (b.asin.as_str(), b)).collect();
+    for book in fetched {
+        let own = ours.get(book.asin.as_str());
+        book.position_ms = own.map_or(0, |own| own.position_ms);
+        book.finished = own.is_some_and(|own| own.finished);
+        book.progress_updated_at_ms = own.map_or(0, |own| own.progress_updated_at_ms);
     }
 }
 
@@ -879,8 +916,10 @@ fn fetch_episodes(show: &AbsBookRecord) -> anyhow::Result<()> {
         .into_iter()
         .map(|episode| record_from_episode(show, episode))
         .collect();
-    for episode in &mut fresh {
-        apply_episode_progress(episode, &user.progress);
+    if is_synced() {
+        for episode in &mut fresh {
+            apply_episode_progress(episode, &user.progress);
+        }
     }
     let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
     let prev_by_asin: HashMap<String, (u64, bool, i64)> = guard
@@ -971,6 +1010,9 @@ fn merge_server_bookmarks(server_url: &str, bookmarks: &[audiobookshelf::AbsBook
 
 /// Mirrors a bookmark addition or deletion to the Audiobookshelf server (best-effort).
 pub fn sync_bookmark(asin: &audible::Asin, position_ms: u64, add: bool) {
+    if !is_synced() {
+        return;
+    }
     let Some(record) = find_record(asin) else {
         return;
     };
@@ -1699,7 +1741,7 @@ pub fn open_stream(asin: &audible::Asin, start_secs: f64) -> anyhow::Result<AbsP
         .unwrap_or_else(PoisonError::into_inner)
         .active_sessions
         .remove(&record.asin);
-    if let Some(prev) = prior {
+    if let Some(prev) = prior.filter(|_| is_synced()) {
         let elapsed = prev.last_sync_at.elapsed().as_secs().min(3600);
         let close_client = client.clone();
         let pos = record.position_ms;
@@ -2606,6 +2648,65 @@ pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
         .map(|p| p.position_ms))
 }
 
+/// The place the library shows for a book, without asking the server.
+pub fn listed_position(asin: &audible::Asin) -> Option<u64> {
+    find_record(asin)
+        .filter(|record| !record.finished)
+        .map(|record| record.position_ms)
+        .filter(|millis| *millis > 0)
+}
+
+/// Whether `millis` is close enough to the end for the server to take the book
+/// as finished.
+fn is_end(millis: u64, duration_ms: u64) -> bool {
+    duration_ms > 0 && millis + 10_000 >= duration_ms
+}
+
+/// Keeps a place here while the server isn't synced. It waits with the offline
+/// listening, without its time, for when sync is turned on.
+pub fn keep_position(asin: &audible::Asin, millis: u64) {
+    // The last save of a book just marked as finished isn't hearing it again.
+    if find_record(asin)
+        .is_some_and(|book| book.finished && book.position_ms.abs_diff(millis) < 1_000)
+    {
+        return;
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let Some(record) = update_record(asin, |book| {
+        book.position_ms = millis;
+        // A finished book heard again is in progress again.
+        book.finished &= is_end(millis, book.duration_ms);
+        book.progress_updated_at_ms = now_ms;
+    }) else {
+        return;
+    };
+    enqueue_offline_session(place_only(record, millis, now_ms));
+}
+
+/// Counts listening from now in the open sessions, as what was heard while sync
+/// was off isn't the server's to count.
+pub fn restart_listening_time() {
+    let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+    for active in guard.active_sessions.values_mut() {
+        active.last_sync_at = std::time::Instant::now();
+    }
+}
+
+/// A queued place with no listening time.
+fn place_only(record: AbsBookRecord, millis: u64, now_ms: i64) -> QueuedOfflineSession {
+    QueuedOfflineSession {
+        id: format!("desktop-{}-{now_ms}", record.item_id),
+        item_id: record.item_id,
+        episode_id: record.episode_id,
+        duration_ms: record.duration_ms,
+        current_time_ms: millis,
+        time_listened_secs: 0,
+        start_time_ms: millis,
+        started_at_ms: now_ms,
+        updated_at_ms: now_ms,
+    }
+}
+
 /// Sends an updated playback position to Audiobookshelf (using active session
 /// sync with real wall-clock elapsed time when streaming, or direct progress
 /// otherwise). Queues an offline session if the server cannot be reached.
@@ -2690,12 +2791,30 @@ pub fn sync_position(asin: &audible::Asin, millis: u64) -> anyhow::Result<()> {
 /// Marks an Audiobookshelf book finished or unfinished on the server and cache.
 pub fn set_finished(asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
     let record = find_record(asin).ok_or_else(|| anyhow::anyhow!("Book not found"))?;
+    let synced = is_synced();
     let pos = if finished { record.duration_ms } else { 0 };
     update_record(asin, |book| {
         book.finished = finished;
-        book.position_ms = if finished { 0 } else { book.position_ms };
+        // Without sync the place stays, for when the mark is taken back.
+        book.position_ms = if finished && synced {
+            0
+        } else {
+            book.position_ms
+        };
         book.progress_updated_at_ms = chrono::Utc::now().timestamp_millis();
     });
+    if !synced {
+        if finished {
+            // The server takes a book heard to its end as finished.
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            enqueue_offline_session(place_only(record, pos, now_ms));
+        } else {
+            let kept = crate::backend::abs_place(asin).unwrap_or(record.position_ms);
+            let at_end = is_end(kept, record.duration_ms);
+            keep_position(asin, if at_end { 0 } else { kept });
+        }
+        return Ok(());
+    }
     let client = active_client()?;
     block_on(client.set_progress(
         record.item_id,
@@ -2755,10 +2874,6 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
     } else {
         queue.push(entry);
     }
-    if queue.len() > 100 {
-        let drop = queue.len() - 100;
-        queue.drain(..drop);
-    }
     save_offline_queue(&queue);
 }
 
@@ -2776,6 +2891,10 @@ fn flush_offline_sessions(client: &Arc<AbsClient>) {
     // Track id -> flushed updated_at_ms so a concurrently coalesced newer update survives.
     let mut resolved: HashMap<String, i64> = HashMap::new();
     for entry in &snapshot {
+        // Sync may be turned off partway. The rest waits.
+        if !is_synced() {
+            break;
+        }
         let outcome = block_on(client.clone().report_local_session(AbsSessionLocal {
             id: entry.id.clone(),
             item_id: entry.item_id.clone(),
@@ -2857,6 +2976,255 @@ mod tests {
         assert_eq!(uti_for_mime("audio/mp4"), "com.apple.m4a-audio");
         assert_eq!(uti_for_mime("audio/x-m4b"), "com.apple.m4a-audio");
         assert_eq!(uti_for_mime("audio/flac"), "org.xiph.flac");
+    }
+
+    const SERVER_OFF: crate::sync::Prefs = crate::sync::Prefs {
+        audible: true,
+        audiobookshelf: false,
+    };
+
+    /// A ten-minute book on `server`, or an episode of it.
+    fn title(server: &str, item_id: &str, episode_id: Option<&str>) -> AbsBookRecord {
+        let asin = match episode_id {
+            Some(episode) => episode_asin(server, item_id, episode),
+            None => make_asin(server, item_id),
+        };
+        serde_json::from_value(serde_json::json!({
+            "asin": asin, "server_url": server, "item_id": item_id, "episode_id": episode_id,
+            "library_id": "lib-1", "title": "A book", "author": "", "narrator": "",
+            "duration_ms": 600_000, "added_at_ms": 0, "updated_at_ms": 0, "size_bytes": 0,
+            "has_cover": false,
+        }))
+        .unwrap()
+    }
+
+    /// Runs `test` with these titles known here and `prefs` in force.
+    fn with_titles(
+        prefs: crate::sync::Prefs,
+        books: Vec<AbsBookRecord>,
+        episodes: Vec<AbsBookRecord>,
+        test: impl FnOnce(),
+    ) {
+        let hold = |books, episodes| {
+            let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            guard.loaded_from_disk = true;
+            guard.books = books;
+            guard.episodes = episodes;
+            drop(guard);
+            save_offline_queue(&[]);
+        };
+        crate::sync::with_choice(prefs, || {
+            hold(books, episodes);
+            test();
+            hold(Vec::new(), Vec::new());
+        });
+    }
+
+    fn listen_to(asin: &audible::Asin, millis: u64) {
+        let version = crate::backend::register_save(asin);
+        crate::backend::save_position(ABS_ACCOUNT_KEY, asin, millis, version).unwrap();
+    }
+
+    /// The place waiting for the server in the only title listened to.
+    fn waiting_place() -> u64 {
+        let queue = load_offline_queue();
+        assert_eq!(queue.len(), 1);
+        queue[0].current_time_ms
+    }
+
+    #[test]
+    fn without_sync_a_finished_book_heard_again_keeps_its_place() {
+        let server = "http://again.local";
+        let (book, episode) = (
+            title(server, "li-1", None),
+            title(server, "pod-1", Some("ep-1")),
+        );
+        let asins = [&book, &episode].map(|title| audible::Asin::new(&title.asin).unwrap());
+        with_titles(SERVER_OFF, vec![book], vec![episode], || {
+            for asin in &asins {
+                set_finished(asin, true).unwrap();
+                // The last save as it ends doesn't take the mark back.
+                listen_to(asin, 595_000);
+                assert!(find_record(asin).unwrap().finished);
+
+                listen_to(asin, 60_000);
+                let record = find_record(asin).unwrap();
+                assert_eq!((record.position_ms, record.finished), (60_000, false));
+            }
+        });
+    }
+
+    #[test]
+    fn without_sync_the_last_save_of_a_finished_book_keeps_its_mark() {
+        let book = title("http://open.local", "li-1", None);
+        let asin = audible::Asin::new(&book.asin).unwrap();
+        with_titles(SERVER_OFF, vec![book], Vec::new(), || {
+            listen_to(&asin, 120_000);
+            set_finished(&asin, true).unwrap();
+            listen_to(&asin, 120_400);
+            assert!(find_record(&asin).unwrap().finished);
+            assert_eq!(waiting_place(), 600_000);
+        });
+    }
+
+    #[test]
+    fn without_sync_a_whole_library_can_wait_as_finished() {
+        let books: Vec<_> = (0..150)
+            .map(|book| title("http://all.local", &format!("li-{book}"), None))
+            .collect();
+        let asins: Vec<_> = books
+            .iter()
+            .map(|book| audible::Asin::new(&book.asin).unwrap())
+            .collect();
+        with_titles(SERVER_OFF, books, Vec::new(), || {
+            for asin in &asins {
+                set_finished(asin, true).unwrap();
+            }
+            assert_eq!(load_offline_queue().len(), 150);
+        });
+    }
+
+    #[test]
+    fn without_sync_taking_a_finished_mark_back_keeps_the_place() {
+        let server = "http://undo.local";
+        let mut unopened = title(server, "li-2", None);
+        unopened.position_ms = 240_000;
+        let books = vec![title(server, "li-1", None), unopened];
+        let [opened, unopened] =
+            [&books[0], &books[1]].map(|book| audible::Asin::new(&book.asin).unwrap());
+        with_titles(SERVER_OFF, books, Vec::new(), || {
+            let mark_and_undo = |asin| {
+                set_finished(asin, true).unwrap();
+                assert_eq!(waiting_place(), 600_000);
+                set_finished(asin, false).unwrap();
+            };
+            listen_to(&opened, 120_000);
+            mark_and_undo(&opened);
+            assert_eq!(waiting_place(), 120_000);
+            // Heard to its end, it starts over.
+            listen_to(&opened, 595_000);
+            mark_and_undo(&opened);
+            assert_eq!(waiting_place(), 0);
+
+            // Only the server's place from before sync was turned off.
+            save_offline_queue(&[]);
+            mark_and_undo(&unopened);
+            assert_eq!(waiting_place(), 240_000);
+        });
+    }
+
+    #[derive(Default)]
+    struct MemoryVault(Mutex<Option<Vec<u8>>>);
+
+    impl AbsVault for MemoryVault {
+        fn load(&self) -> Result<Option<Vec<u8>>, AbsVaultError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn save(&self, secret: Vec<u8>) -> Result<(), AbsVaultError> {
+            *self.0.lock().unwrap() = Some(secret);
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), AbsVaultError> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+
+    /// A server with one book and one podcast episode, both halfway through and
+    /// bookmarked. Sync is turned off as it answers a request for `off_at`.
+    fn server_turning_sync_off(
+        runtime: &tokio::runtime::Runtime,
+        off_at: &'static str,
+    ) -> (wiremock::MockServer, Arc<AbsClient>) {
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
+        runtime.block_on(async {
+            let server = MockServer::start().await;
+            let answer = move |request: &Request| {
+                let path = request.url.path();
+                if path == off_at {
+                    crate::sync::choose(SERVER_OFF);
+                }
+                let body = match path {
+                    "/login" => serde_json::json!({
+                        "user": { "id": "u1", "username": "maya", "accessToken": "tok" }
+                    }),
+                    "/api/me" => serde_json::json!({
+                        "id": "u1", "username": "maya",
+                        "mediaProgress": [
+                            { "libraryItemId": "li-1", "currentTime": 300, "duration": 600, "lastUpdate": 9_000_000_000_000_i64 },
+                            { "libraryItemId": "pod-1", "episodeId": "ep-1", "currentTime": 300, "duration": 600, "lastUpdate": 9_000_000_000_000_i64 },
+                        ],
+                        "bookmarks": [{ "libraryItemId": "li-1", "time": 42 }],
+                    }),
+                    "/api/libraries" => serde_json::json!({
+                        "libraries": [{ "id": "lib-1", "name": "Audiobooks" }]
+                    }),
+                    "/api/libraries/lib-1/items" => serde_json::json!({
+                        "results": [
+                            { "id": "li-1", "libraryId": "lib-1", "media": { "duration": 600, "numChapters": 0 } },
+                            { "id": "pod-1", "libraryId": "lib-1", "mediaType": "podcast", "media": {} },
+                        ]
+                    }),
+                    _ => serde_json::json!({}),
+                };
+                ResponseTemplate::new(200).set_body_json(body)
+            };
+            Mock::given(any()).respond_with(answer).mount(&server).await;
+            let vault = Arc::new(MemoryVault::default());
+            let client = sign_in_abs(server.uri(), "maya".into(), "pw".into(), vault)
+                .await
+                .unwrap();
+            (server, client)
+        })
+    }
+
+    #[test]
+    fn a_refresh_leaves_places_alone_once_sync_is_off() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        // The second server can get the address of the first, and so its bookmarks.
+        for (off_at, expected) in [("/api/libraries/lib-1/items", 60_000), ("never", 300_000)] {
+            let (_server, client) = server_turning_sync_off(&runtime, off_at);
+            let url = client.server_url();
+            let mut titles = [
+                title(&url, "li-1", None),
+                title(&url, "pod-1", Some("ep-1")),
+            ];
+            for title in &mut titles {
+                title.position_ms = 60_000;
+                title.progress_updated_at_ms = 1;
+            }
+            let asins = [&titles[0], &titles[1]].map(|t| audible::Asin::new(&t.asin).unwrap());
+            let [book, episode] = titles;
+            with_titles(Default::default(), vec![book], vec![episode], || {
+                refresh_from(&client).unwrap();
+                for asin in &asins {
+                    assert_eq!(find_record(asin).unwrap().position_ms, expected);
+                }
+                let bookmarks = crate::backend::bookmarks(ABS_ACCOUNT_KEY, &asins[..1]).unwrap();
+                assert_eq!(bookmarks.is_empty(), expected == 60_000);
+            });
+        }
+    }
+
+    #[test]
+    fn waiting_listening_stops_going_out_once_sync_is_off() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (server, client) = server_turning_sync_off(&runtime, "/api/session/local");
+        with_titles(Default::default(), Vec::new(), Vec::new(), || {
+            let url = client.server_url();
+            for item in ["li-1", "li-2"] {
+                enqueue_offline_session(place_only(title(&url, item, None), 60_000, 1));
+            }
+            flush_offline_sessions(&client);
+            let asked = runtime.block_on(server.received_requests()).unwrap();
+            let sent = asked
+                .iter()
+                .filter(|request| request.url.path() == "/api/session/local");
+            assert_eq!(sent.count(), 1);
+            let waiting = load_offline_queue();
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(waiting[0].item_id, "li-2");
+        });
     }
 
     #[test]
