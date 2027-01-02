@@ -529,6 +529,46 @@ fn each_connection_has_its_own_sync_switch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_save_that_ends_after_sync_is_off_asks_nothing(cx: &mut TestAppContext) {
+    init_test_ui(cx);
+    let asin = audible::Asin::new("B0INFLIGHT").unwrap();
+    let (shell, cx) = cx.add_window_view(|window, cx| {
+        let mut shell = Shell::new(window, cx);
+        shell.player = Some(ActivePlayer {
+            asin: asin.clone(),
+            account_key: "e".repeat(64),
+            title: "A book".into(),
+            player: playback::PlayerSlot::loading(5.0, 1200.0, 1.0, 1.0),
+            was_playing: false,
+            chapters: Vec::new(),
+            outline: Vec::new(),
+            chapters_loading: false,
+            stream: None,
+            abs_stream: None,
+            abs_multi: None,
+            abs_track_index: 0,
+            abs_switching_track: false,
+            streaming: true,
+            stall: None,
+        });
+        shell
+    });
+    for (audible, asked) in [(false, None), (true, Some((asin.clone(), 60_000)))] {
+        let prefs = crate::sync::Prefs {
+            audible,
+            audiobookshelf: true,
+        };
+        crate::sync::with_choice(prefs, || {
+            shell.update(cx, |shell, cx| {
+                let found = Ok(backend::PlaceSync::Elsewhere(60_000));
+                shell.report_place(&asin, "A book", found, cx);
+                assert_eq!(shell.place_elsewhere, asked);
+            });
+        });
+    }
+}
+
+#[gpui::test]
 fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
     cx: &mut TestAppContext,
 ) {

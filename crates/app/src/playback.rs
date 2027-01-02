@@ -251,7 +251,7 @@ impl Shell {
     /// Says when a place can't be saved, once rather than on every save, and
     /// takes the message back when saving works again. Being offline isn't
     /// worth a message: the place is kept here and sent later.
-    fn report_place(
+    pub(crate) fn report_place(
         &mut self,
         asin: &audible::Asin,
         title: &str,
@@ -966,9 +966,12 @@ impl Shell {
 
     /// Asks which place to keep when the open book has moved both here and on
     /// another device. Until there's an answer, Audible keeps the other one.
+    /// Without sync there is no other device, even if a save sent before it was
+    /// turned off found one.
     fn ask_which_place(&mut self, asin: &audible::Asin, millis: u64, cx: &mut Context<Self>) {
         if let Some(active) = &self.player
             && active.asin == *asin
+            && backend::syncs(asin)
             && !backend::place_is_seen(&active.account_key, asin, millis)
         {
             self.place_elsewhere = Some((asin.clone(), millis));
