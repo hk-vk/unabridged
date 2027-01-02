@@ -34,7 +34,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -96,6 +98,9 @@ class AbsManager(
 
     /** Many books can be asked for at once. The rest wait, rather than share the line. */
     private val downloadTurns = Semaphore(2)
+
+    /** By [absDownloadKey]. */
+    private val marksInTurn = ConcurrentHashMap<String, Mutex>()
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -618,23 +623,26 @@ class AbsManager(
         scope.launch(Dispatchers.IO) {
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
-            try {
-                active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
-            } catch (_: AbsException) {
-                if (finished) {
-                    enqueueSession(
-                        QueuedLocalSession(
-                            id = UUID.randomUUID().toString(),
-                            itemId = itemId,
-                            episodeId = episodeId,
-                            durationMs = durationMs,
-                            currentTimeMs = durationMs,
-                            timeListenedSecs = 0L,
-                            startTimeMs = positionMs,
-                            startedAtMs = now,
-                            updatedAtMs = now,
-                        ),
-                    )
+            // The server takes a book heard to its end as finished.
+            val mark = QueuedLocalSession(
+                id = UUID.randomUUID().toString(),
+                itemId = itemId,
+                episodeId = episodeId,
+                durationMs = durationMs,
+                currentTimeMs = if (finished) durationMs else positionMs,
+                timeListenedSecs = 0L,
+                startTimeMs = positionMs,
+                startedAtMs = now,
+                updatedAtMs = now,
+            )
+            // An undo right after its mark has to arrive after it.
+            marksInTurn.getOrPut(absDownloadKey(itemId, episodeId)) { Mutex() }.withLock {
+                try {
+                    active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
+                    // Or an earlier mark that couldn't be sent would undo this one.
+                    enqueueSession(mark, onlyWaiting = true)
+                } catch (_: AbsException) {
+                    enqueueSession(mark)
                 }
             }
         }
@@ -943,21 +951,9 @@ class AbsManager(
         }
     }
 
-    private fun enqueueSession(entry: QueuedLocalSession) {
+    private fun enqueueSession(entry: QueuedLocalSession, onlyWaiting: Boolean = false) {
         synchronized(queueLock) {
-            val queue = loadQueueLocked().toMutableList()
-            val idx = queue.indexOfLast { it.itemId == entry.itemId && it.episodeId == entry.episodeId }
-            if (idx >= 0) {
-                val existing = queue[idx]
-                queue[idx] = existing.copy(
-                    currentTimeMs = entry.currentTimeMs,
-                    timeListenedSecs = existing.timeListenedSecs + entry.timeListenedSecs,
-                    updatedAtMs = entry.updatedAtMs,
-                    durationMs = if (entry.durationMs > 0L) entry.durationMs else existing.durationMs,
-                )
-            } else {
-                queue.add(entry)
-            }
+            val queue = loadQueueLocked().adding(entry, onlyWaiting).toMutableList()
             while (queue.size > MAX_OFFLINE_QUEUE) {
                 queue.removeAt(0)
             }

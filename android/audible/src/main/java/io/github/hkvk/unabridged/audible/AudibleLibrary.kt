@@ -262,12 +262,15 @@ class AudibleLibrary internal constructor(
     fun findById(id: String): AudibleBook? =
         _books.value?.find { it.id == id } ?: _episodes.value.values.find { it.id == id }
 
-    /** Marks a book or podcast episode finished or not, here at once and on Audible when it can be reached. */
-    fun setFinished(asin: String, finished: Boolean) {
+    /**
+     * Marks a book or podcast episode finished or not, here at once and on Audible when it can be reached.
+     * One that isn't finished goes back to its beginning, unless it [keepsPlace].
+     */
+    fun setFinished(asin: String, finished: Boolean, keepsPlace: Boolean = false) {
         val shelf = shelf ?: return
         val now = System.currentTimeMillis()
         recentMarks[asin] = finished to now
-        listening.mark(asin, finished)
+        listening.mark(asin, finished, keepsPlace)
         _books.update { all -> all?.map { if (it.asin == asin) it.copy(finished = finished, markedAt = now) else it } }
         var episodeUpdated = false
         _episodes.update { all ->

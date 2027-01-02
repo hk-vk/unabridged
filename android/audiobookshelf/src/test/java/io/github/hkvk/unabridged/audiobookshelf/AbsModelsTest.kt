@@ -28,6 +28,25 @@ class AbsModelsTest {
         assertTrue('/' !in epRef!!.downloadKey)
     }
 
+    private fun waiting(atMs: Long, updatedAt: Long, listened: Long = 0, item: String = "li_1") =
+        QueuedLocalSession("$item-$updatedAt", item, null, 600, atMs, listened, atMs, updatedAt, updatedAt)
+
+    @Test
+    fun undoneMarkWinsOverTheMarkThatFailsAfterIt() {
+        val listened = listOf(waiting(200, updatedAt = 1, listened = 30))
+        for (order in listOf(listOf(waiting(600, 2), waiting(200, 3)), listOf(waiting(200, 3), waiting(600, 2)))) {
+            val queue = order.fold(listened) { queue, entry -> queue.adding(entry) }
+            assertEquals(listOf(Triple(200L, 30L, 3L)), queue.map { Triple(it.currentTimeMs, it.timeListenedSecs, it.updatedAtMs) })
+        }
+    }
+
+    @Test
+    fun sentMarkCorrectsAWaitingOneAndAddsNone() {
+        val queue = listOf(waiting(600, 2)).adding(waiting(200, 3), onlyWaiting = true)
+        assertEquals(listOf(200L), queue.map { it.currentTimeMs })
+        assertEquals(queue, queue.adding(waiting(50, 4, item = "li_2"), onlyWaiting = true))
+    }
+
     @Test
     fun rejectsNonAbsIds() {
         assertNull(parseAbsId("audible:B001"))

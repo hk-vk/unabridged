@@ -41,7 +41,7 @@ impl Shell {
                 books
                     .iter()
                     .enumerate()
-                    .map(|(index, item)| self.book_row(library, item, index, &handles, cx)),
+                    .map(|(index, item)| self.book_row(library, item, index, &handles, false, cx)),
             )
         };
         div()
