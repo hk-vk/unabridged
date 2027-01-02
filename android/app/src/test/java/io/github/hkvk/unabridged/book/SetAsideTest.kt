@@ -39,10 +39,9 @@ class SetAsideTest {
         setAside().run {
             remove("one")
             remove("two")
-            hide("two")
-            hide("three")
+            hide(listOf("two", "three", "four"))
             bringBack("one")
-            showAgain("three")
+            showAgain(listOf("three", "four"))
         }
         assertEquals(SetAside(removed = setOf("two"), hidden = setOf("two")), setAside().all.value)
         setAside().forget("two")

@@ -30,9 +30,9 @@ class SetAsideBooks(
 
     fun bringBack(id: String) = change { it.copy(removed = it.removed - id) }
 
-    fun hide(id: String) = change { it.copy(hidden = it.hidden + id) }
+    fun hide(ids: Collection<String>) = change { it.copy(hidden = it.hidden + ids) }
 
-    fun showAgain(id: String) = change { it.copy(hidden = it.hidden - id) }
+    fun showAgain(ids: Collection<String>) = change { it.copy(hidden = it.hidden - ids) }
 
     fun forget(id: String) = change { SetAside(it.removed - id, it.hidden - id) }
 

@@ -121,7 +121,7 @@ fun Pages(
         else Ambience(remember(shelf) { shelf.cards.map { it.id } }) { cards.currentPage + cards.currentPageOffsetFraction }
     }
     val density = LocalDensity.current.density
-    val fold = remember(stage, density) { DockFold(stage.dock, density) }
+    val fold = remember(stage, density) { DockFold(stage.dock, density) { !stage.selecting.on } }
     val haptics = LocalHapticFeedback.current
     val pull = remember(stage, density, actions) {
         PullToRefresh(PULL_DP * density, { stage.dock.tab != Tab.Explore && !stage.dock.searching }) {
@@ -136,7 +136,7 @@ fun Pages(
             HomePage(shelf, whyEmpty, now, speed, edges, state.home, cards, colorsBehind, actions, showsRefresh, sourceLabel, showSourceBadges)
         }
         Showing(1, at) {
-            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, showsRefresh, sourceLabel, absOfflineHost, showSourceBadges)
+            LibraryPage(shelf, whyEmpty, libraryView, speed, edges, state.library, colorsBehind, actions, stage.selecting, showsRefresh, sourceLabel, absOfflineHost, showSourceBadges)
         }
         Showing(2, at) { Exploring(app, stage.explore, edges, colorsBehind, actions) }
         Showing(3, at) { SearchPage(shelf, whyEmpty, query, rememberStoreSearch(app, query), edges, colorsBehind, actions, showsRefresh, sourceLabel, showSourceBadges) }

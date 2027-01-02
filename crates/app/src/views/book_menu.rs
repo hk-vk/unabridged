@@ -142,6 +142,23 @@ impl Shell {
                 Box::new(move |this, cx| this.open_book(asin.clone(), cx)),
             ));
         }
+        if self.can_select()
+            && self
+                .library_books(library)
+                .iter()
+                .any(|item| item.asin == asin)
+        {
+            let asin = asin.clone();
+            rows.push((
+                if self.is_selected(&asin) {
+                    "Deselect"
+                } else {
+                    "Select"
+                },
+                Icon::Tick,
+                Box::new(move |this, cx| this.select_book(&asin, false, cx)),
+            ));
+        }
         if !is_podcast_show {
             let asin = asin.clone();
             rows.push((

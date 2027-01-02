@@ -26,6 +26,7 @@ import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
 import io.github.hkvk.unabridged.book.SetAside
 import io.github.hkvk.unabridged.book.SetAsideBooks
@@ -230,6 +231,18 @@ class UnabridgedApp : Application() {
         }
         asinOf(id)?.let { audible.library.setFinished(it, finished) }
         if (isAbsBookId(id)) absBooks.setFinished(id, if (finished) lengthMs else 0L, lengthMs, finished)
+    }
+
+    /** Takes back that a book was marked finished, and gives it the place it had [before]. */
+    fun undoFinished(id: String, lengthMs: Long, before: Place?) {
+        val positionMs = before?.positionMs ?: 0L
+        places.restore(id, before)
+        readingLog.unfinish(id)
+        asinOf(id)?.let {
+            audible.library.setFinished(it, false)
+            if (positionMs > 0) audible.listening.heard(it, positionMs, now = true)
+        }
+        if (isAbsBookId(id)) absBooks.setFinished(id, positionMs, lengthMs, false)
     }
 
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */

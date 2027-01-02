@@ -44,6 +44,8 @@ fun BookSheet(
     continues: Boolean,
     /** Whether it is hidden from the library, or null for an episode, which goes with its podcast. */
     isHidden: Boolean?,
+    /** Whether it is in the library behind the sheet, where several can be picked. */
+    canSelect: Boolean,
     actions: BookActions,
 ) = SheetHost(
     state,
@@ -65,6 +67,12 @@ fun BookSheet(
                 }
             } else {
                 PlayRow(state, book, colors, actions)
+            }
+        }
+        if (canSelect) {
+            ActionRow(R.drawable.ic_finished, "Select", "Pick more books to hide, finish or download together", colors) {
+                state.hide()
+                actions.select(book)
             }
         }
         if (book.hasEpisodes) {

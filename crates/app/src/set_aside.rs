@@ -121,29 +121,46 @@ impl Shell {
         hidden: bool,
         cx: &mut Context<Self>,
     ) {
+        self.hide_books(vec![(asin, title.to_owned())], hidden, cx);
+    }
+
+    /// Hides books, given with their titles, or shows them again. Undo takes back all of it.
+    pub(crate) fn hide_books(
+        &mut self,
+        books: Vec<(audible::Asin, String)>,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Account::Ready(library) = &self.account else {
             return;
         };
         let key = library.account_key.clone();
-        self.set_hidden(&key, &asin, hidden, cx);
-        let message = if hidden {
-            format!("{title} is hidden")
-        } else {
-            format!("{title} is back in your library")
+        let message = match (&books[..], hidden) {
+            ([], _) => return,
+            ([(_, title)], true) => format!("{title} is hidden"),
+            ([(_, title)], false) => format!("{title} is back in your library"),
+            (books, true) => format!("{} books hidden", books.len()),
+            (books, false) => format!("{} books are back in your library", books.len()),
         };
+        let asins: Vec<_> = books.into_iter().map(|(asin, _)| asin).collect();
+        self.set_hidden(&key, &asins, hidden, cx);
         self.offer_undo(message, cx, move |shell, cx| {
-            shell.set_hidden(&key, &asin, !hidden, cx)
+            shell.set_hidden(&key, &asins, !hidden, cx)
         });
     }
 
     fn set_hidden(
         &mut self,
         key: &str,
-        asin: &audible::Asin,
+        asins: &[audible::Asin],
         hidden: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.prefs.set_aside.set_hidden(key, asin, hidden) {
+        let mut changed = false;
+        for asin in asins {
+            changed |= self.prefs.set_aside.set_hidden(key, asin, hidden);
+        }
+        if !changed {
             return;
         }
         // With nothing left to show, the Hidden filter goes.
@@ -161,7 +178,7 @@ impl Shell {
     /// library. Added again, it's a new book.
     pub(crate) fn forget_own_book(&mut self, asin: &audible::Asin, cx: &mut Context<Self>) {
         self.return_to_listening("", asin, cx);
-        self.set_hidden("", asin, false, cx);
+        self.set_hidden("", std::slice::from_ref(asin), false, cx);
     }
 }
 

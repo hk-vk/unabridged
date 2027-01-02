@@ -43,6 +43,9 @@ class Places(
         if ((_all.value[book.id]?.updatedAt ?: 0L) == 0L) put(book.id, place)
     }
 
+    /** Puts back the place a book had [before] it was marked finished. */
+    fun restore(id: String, before: Place?) = if (before == null) forget(id) else put(id, before)
+
     fun forget(id: String) = change { it - id }
 
     private fun put(id: String, place: Place) = change { it + (id to place) }

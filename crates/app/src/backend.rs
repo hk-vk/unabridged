@@ -781,6 +781,39 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
     Ok(())
 }
 
+/// Marks several books one after another, each going back to its place in milliseconds
+/// if it has one here. Marks made meanwhile, such as an undo, wait for these.
+pub fn set_all_finished(
+    key: &str,
+    books: Vec<(audible::Asin, Option<u64>)>,
+    finished: bool,
+) -> Vec<(audible::Asin, anyhow::Result<()>)> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Kept first, so a refresh halfway through doesn't take the later ones back.
+    let on_audible =
+        |asin: &audible::Asin| !crate::local::is_local(asin) && !crate::abs::is_abs(asin);
+    if books.len() > 1 && books.iter().any(|(asin, _)| on_audible(asin)) {
+        let _ = update_pending_finished(key, |pending| {
+            for (asin, _) in books.iter().filter(|(asin, _)| on_audible(asin)) {
+                pending.insert(asin.to_string(), finished);
+            }
+        });
+    }
+    books
+        .into_iter()
+        .map(|(asin, place)| {
+            let mut result = set_finished(key, &asin, finished);
+            if let Some(millis) = place.filter(|_| crate::abs::is_abs(&asin)) {
+                result = result.and(crate::abs::sync_position(&asin, millis));
+            }
+            (asin, result)
+        })
+        .collect()
+}
+
 /// Maximum offline listening segments kept on disk per account.
 const MAX_PENDING_STATS: usize = 200;
 

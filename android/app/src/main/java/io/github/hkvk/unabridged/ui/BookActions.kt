@@ -26,6 +26,7 @@ import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsException
 import io.github.hkvk.unabridged.book.Book
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.player.DOCKED
 import io.github.hkvk.unabridged.ui.settings.SettingsScreen
@@ -33,6 +34,7 @@ import io.github.hkvk.unabridged.ui.sheet.Sheet
 import io.github.hkvk.unabridged.ui.sheet.markFinished
 import io.github.hkvk.unabridged.ui.sheet.removeAllDownloads
 import io.github.hkvk.unabridged.ui.sheet.removeDownload
+import io.github.hkvk.unabridged.ui.sheet.removeDownloads
 import io.github.hkvk.unabridged.ui.sheet.removeFromLibrary
 
 /** Some file managers don't know M4B and call it plain data. */
@@ -95,22 +97,38 @@ class BookActions(
         undoable = Undoable("Removed. Play it to bring it back.") { app.setAside.bringBack(id) }
     }
 
-    /** Hides a book from the library. Search still finds it. */
-    fun hide(listing: Listing) {
-        app.setAside.hide(listing.id)
-        undoable = Undoable("${listing.title} is hidden") { bringOutOfHiding(listing.id) }
+    /** Starts picking several books in the library, with this one first. */
+    fun select(listing: Listing) {
+        stage.dock.setShrunk(false)
+        stage.selecting.start(listing.id)
     }
 
-    fun showAgain(listing: Listing) {
-        bringOutOfHiding(listing.id)
-        undoable = Undoable("${listing.title} is back in your library") { app.setAside.hide(listing.id) }
+    fun hide(listing: Listing) = hide(listOf(listing))
+
+    /** Hides books from the library. Search still finds them. */
+    fun hide(books: List<Listing>) {
+        val ids = books.map { it.id }
+        stage.selecting.stop()
+        app.setAside.hide(ids)
+        undoable = Undoable(books.singleOrNull()?.let { "${it.title} is hidden" } ?: "${books.size} books hidden") { bringOutOfHiding(ids) }
+    }
+
+    fun showAgain(listing: Listing) = showAgain(listOf(listing))
+
+    fun showAgain(books: List<Listing>) {
+        val ids = books.map { it.id }
+        stage.selecting.stop()
+        bringOutOfHiding(ids)
+        undoable = Undoable(
+            books.singleOrNull()?.let { "${it.title} is back in your library" } ?: "${books.size} books are back in your library",
+        ) { app.setAside.hide(ids) }
     }
 
     /** With no other hidden book to show, the library goes back to the rest. */
-    private fun bringOutOfHiding(id: String) {
+    private fun bringOutOfHiding(ids: List<String>) {
         val hidden = app.shelf.value?.fromSource(app.settings.sourceFilter.value)?.hidden.orEmpty()
-        if (hidden.all { it.id == id } && Filter.Hidden in app.settings.libraryView.value.filters) removeFilter(Filter.Hidden)
-        app.setAside.showAgain(id)
+        if (hidden.all { it.id in ids } && Filter.Hidden in app.settings.libraryView.value.filters) removeFilter(Filter.Hidden)
+        app.setAside.showAgain(ids)
     }
 
     /** Opens the library at the hidden books. */
@@ -223,6 +241,25 @@ class BookActions(
         else mark(listing, finished)
     }
 
+    /** Marks several books without asking, as Undo gives each its place back. */
+    fun markFinished(books: List<Listing>, finished: Boolean) {
+        val before = books.map { book ->
+            val place = book.place
+            book to if (isOpen(book.id)) Place(app.playback.positionMs, place?.updatedAt ?: 0, place?.finished == true) else place
+        }
+        stage.selecting.stop()
+        books.forEach { mark(it, finished) }
+        val what = books.singleOrNull()?.title ?: "${books.size} books"
+        undoable = Undoable("$what marked as ${if (finished) "finished" else "unfinished"}") {
+            before.forEach { (book, place) -> if (finished) undoFinished(book, place) else mark(book, true) }
+        }
+    }
+
+    private fun undoFinished(listing: Listing, place: Place?) {
+        app.undoFinished(listing.id, listing.lengthMs, place)
+        if (isOpen(listing.id)) app.playback.jumpTo(place?.positionMs ?: 0)
+    }
+
     private fun mark(listing: Listing, finished: Boolean) {
         val isOpen = isOpen(listing.id)
         if (finished) stage.player.go(DOCKED)
@@ -241,6 +278,20 @@ class BookActions(
 
     fun download(listing: Listing) {
         askToNotify()
+        startDownload(listing)
+    }
+
+    /** Downloads several books. Undo stops them, and keeps what an earlier try had of one. */
+    fun download(books: List<Listing>) {
+        stage.selecting.stop()
+        askToNotify()
+        books.forEach(::startDownload)
+        undoable = Undoable("Downloading ${books.singleOrNull()?.title ?: "${books.size} books"}") {
+            books.forEach { if (it.download is Download.Paused || it.absDownload is AbsDownload.Paused) pauseDownload(it) else removeDownload(it) }
+        }
+    }
+
+    private fun startDownload(listing: Listing) {
         listing.audible?.let {
             if (it.parentAsin != null) app.audible.library.keepEpisode(it)
             app.audible.downloads.start(it)
@@ -278,6 +329,14 @@ class BookActions(
             else removeFromLibrary(listing.title) { away() },
         )
     }
+
+    fun askToRemoveDownloads(books: List<Listing>) = stage.sheet.ask(
+        removeDownloads(books.size) {
+            stage.selecting.stop()
+            if (books.any { isOpen(it.id) }) stage.player.go(DOCKED)
+            books.forEach(::removeDownload)
+        },
+    )
 
     fun askToRemoveAllDownloads() = stage.sheet.ask(
         removeAllDownloads {

@@ -8,12 +8,12 @@ import kotlin.math.abs
 private const val CLEAR_DISTANCE = 24f
 
 /** Folds the dock away as a page scrolls down, and brings it back on the way up or at the top. */
-class DockFold(private val dock: DockMotion, density: Float) : NestedScrollConnection {
+class DockFold(private val dock: DockMotion, density: Float, private val folds: () -> Boolean) : NestedScrollConnection {
     private val rule = FoldRule(CLEAR_DISTANCE * density)
 
     override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-        val folds = if (available.y > 0) false else rule.scrolled(-consumed.y)
-        if (folds != null) dock.setShrunk(folds)
+        val shrinks = if (available.y > 0) false else rule.scrolled(-consumed.y)
+        if (shrinks != null && folds()) dock.setShrunk(shrinks)
         return Offset.Zero
     }
 }

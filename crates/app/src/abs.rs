@@ -2606,6 +2606,15 @@ pub fn remote_position(asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
         .map(|p| p.position_ms))
 }
 
+/// The place of an unfinished Audiobookshelf book, if it was started.
+pub fn place(asin: &audible::Asin) -> Option<u64> {
+    if !is_abs(asin) {
+        return None;
+    }
+    let record = find_record(asin)?;
+    (!record.finished && record.position_ms > 0).then_some(record.position_ms)
+}
+
 /// Sends an updated playback position to Audiobookshelf (using active session
 /// sync with real wall-clock elapsed time when streaming, or direct progress
 /// otherwise). Queues an offline session if the server cannot be reached.

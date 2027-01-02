@@ -47,8 +47,9 @@ impl Shell {
                 .aria_label(message.clone())
                 .absolute()
                 .right(px(24.))
-                // Clear of the player.
-                .bottom(px(if self.player.is_some() { 96. } else { 24. }))
+                // Clear of the player, and of what's offered for the selected books.
+                .bottom(px(if self.player.is_some() { 96. } else { 24. }
+                    + if self.selecting() { 60. } else { 0. }))
                 .max_w(px(420.))
                 .pl(px(16.))
                 .pr(px(10.))

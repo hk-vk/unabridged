@@ -174,6 +174,12 @@ impl Shell {
                 .unwrap_or(audible::DownloadEvent::Licensing);
             let (stage, detail, fraction) = download_display(event);
             let title = download.title.clone();
+            let waiting = self.downloads_waiting.books.len();
+            let detail = if waiting > 0 {
+                format!("{detail} · {waiting} more waiting")
+            } else {
+                detail
+            };
             let mut track = div()
                 .w_full()
                 .h(px(4.))
@@ -224,6 +230,15 @@ impl Shell {
                                         .child(detail),
                                 ),
                         )
+                        .children((waiting > 0).then(|| {
+                            IconButton::new("stop-waiting-downloads", Icon::Cancel, 14.)
+                                .hit_area(28.)
+                                .hover_fill(theme.colors.fill)
+                                .tooltip("Don’t download the rest")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.stop_waiting_downloads(cx);
+                                }))
+                        }))
                         .child(
                             IconButton::new("view-downloads", Icon::ChevronRight, 16.)
                                 .hit_area(28.)
@@ -623,6 +638,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        if !self.can_select() {
+            self.selection = None;
+        }
         if self.page == Page::NowPlaying && self.player.is_some() {
             let player = self.player_view(window, cx);
             return div()
@@ -645,6 +663,7 @@ impl Shell {
         let notice = self.notice_view(cx);
         let download_panel = self.download_panel(cx);
         let bar = self.floating_bar(window, cx);
+        let selection_bar = self.selection_bar(window, cx);
         let book_menu = self.book_menu_view(window, cx);
         // One message in the corner at a time.
         let corner = self.undo_message(cx).or_else(|| self.completed_popup(cx));
@@ -716,6 +735,7 @@ impl Shell {
             .child(self.sidebar(window, cx))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -785,10 +805,11 @@ impl Shell {
                             .track_scroll(self.content_scroll())
                             .px(px(36.))
                             .pt(px(32.))
-                            .pb(px(36.))
+                            .pb(px(if selection_bar.is_some() { 88. } else { 36. }))
                             .child(content)
                     })
-                    .children(bar),
+                    .children(bar)
+                    .children(selection_bar),
             )
             .children(corner)
             .children(book_menu)

@@ -23,6 +23,7 @@ pub(crate) mod mini_player;
 pub(crate) mod player;
 mod podcast;
 mod releases;
+pub(crate) mod selecting;
 pub(crate) mod settings;
 pub(crate) mod trackers;
 pub(crate) mod undo;

@@ -35,9 +35,13 @@ class Stage(scope: CoroutineScope, val settings: SettingsMotion) {
     val sheet = SheetState(scope)
     val bookPage = BookPageMotion(scope)
     val explore = ExploreState()
+    val selecting = Selecting()
 
     /** What is typed in the dock's search. */
     val query = TextFieldState()
+
+    /** Whether the library is the page that shows, under whatever lies over it. */
+    val atLibrary: Boolean get() = dock.tab == Tab.Library && !dock.searching && !bookPage.isOpen
 
     /** Whether something lies over the pages and the book page. */
     val covered: Boolean get() = player.stage != DOCKED || sheet.isUp || settings.isOpen
@@ -56,6 +60,7 @@ fun BackSteps(stage: Stage) {
     BackHandler(dock.tab != Tab.Home && !dock.searching) { dock.choose(Tab.Home) }
     BackHandler(dock.tab == Tab.Explore && !dock.searching && stage.explore.shelf != null) { stage.explore.closeShelf() }
     BackHandler(dock.searching) { dock.choose(dock.tab) }
+    BackHandler(stage.selecting.on) { stage.selecting.stop() }
     FollowBack(stage.bookPage.isOpen, stage.bookPage::leanBack, stage.bookPage::close, stage.bookPage::stay)
     FollowBack(stage.player.stage != DOCKED, stage.player::leanBack, stage.player::back, stage.player::stay)
     BackHandler(stage.player.searching) { stage.player.searching = false }

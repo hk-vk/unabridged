@@ -53,13 +53,11 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Every book, below the hero and Still listening, with its filters and order.
-    fn all_books(
-        &self,
-        library: &backend::Library,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui_kit::AnyElement {
+    /// The books Library lists below its shelves, with its filters and order.
+    pub(super) fn library_books<'a>(
+        &'a self,
+        library: &'a backend::Library,
+    ) -> Vec<&'a audible::models::LibraryItem> {
         let filters = &self.library_filters;
         let downloads: std::collections::HashSet<_> = if filters.need_downloads() {
             backend::downloaded_books(&library.account_key)
@@ -86,6 +84,17 @@ impl Shell {
             })
             .collect();
         self.prefs.library_view.sort.arrange(library, &mut books);
+        books
+    }
+
+    /// Every book, below the hero and Still listening, with its filters and order.
+    fn all_books(
+        &self,
+        library: &backend::Library,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let books = self.library_books(library);
         let menu = nav_handles("library-filter-trigger", 1, window, cx)[0].clone();
         let header = SectionHeader::new("all-books", "All books")
             .detail(model::format::plural(books.len() as u64, "book"))
@@ -101,7 +110,7 @@ impl Shell {
                 .py(px(30.))
                 .text_center()
                 .child(super::copy(
-                    if filters.is_empty() {
+                    if self.library_filters.is_empty() {
                         "All your books are hidden".into()
                     } else {
                         "No books match these filters".into()

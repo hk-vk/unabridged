@@ -408,6 +408,8 @@ struct Shell {
     releases: releases::Releases,
     /// Which books Library lists, until the app quits.
     library_filters: library_view::Filters,
+    /// The books picked in Library, while it's selecting.
+    selection: Option<views::selecting::Selection>,
     /// Where each page is scrolled to, by [`Page`], so going back returns to
     /// the same place.
     scrolls: [gpui_kit::ScrollHandle; Page::Settings as usize + 1],
@@ -440,6 +442,7 @@ struct Shell {
     /// The last change to a list that can still be undone.
     undo: Option<views::undo::Undo>,
     download: Option<ActiveDownload>,
+    downloads_waiting: library::DownloadsWaiting,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.
     library_fetched: Option<std::time::Instant>,

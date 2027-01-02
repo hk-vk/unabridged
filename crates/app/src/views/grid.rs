@@ -451,7 +451,19 @@ impl Shell {
         }
         let card_a11y_label = a11y_parts.join(", ");
         let group: gpui_kit::SharedString = format!("{id}-card-{asin}").into();
+        // The shelves above the list open their books even while it's selecting.
+        let selectable = id == "grid" && self.can_select();
+        let selecting = selectable && self.selecting();
+        let selected = selectable && self.is_selected(&asin);
+        let circle = selectable.then(|| {
+            div()
+                .absolute()
+                .top(px(8.))
+                .right(px(34.))
+                .child(self.select_circle(&asin, &name, group.clone(), cx))
+        });
         let key = match play {
+            _ if selecting => None,
             Some(PlayButton::Always(key)) => Some(key),
             Some(PlayButton::InProgress(key)) => in_progress.then_some(key),
             None => None,
@@ -530,12 +542,17 @@ impl Shell {
             .id(format!("{id}-{asin}"))
             .rounded(px(ui::metrics::radius::COVER))
             .accessible_control(
-                Role::Button,
+                if selecting {
+                    Role::CheckBox
+                } else {
+                    Role::Button
+                },
                 card_a11y_label,
                 ring,
                 None,
                 nav.handles.get(nav.index),
             )
+            .when(selecting, |card| card.aria_toggled(selected.into()))
             .arrow_nav(nav.handles.clone(), nav.index, nav.direction, false);
         let open_button =
             views::book_menu::on_right_click(card, asin.clone(), cx)
@@ -543,12 +560,19 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|style| style.opacity(0.86))
                 .active(|style| style.opacity(0.72))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        if !selectable || !this.click_selects(&open_asin, event.modifiers(), cx) {
+                            this.open_book(open_asin.clone(), cx);
+                        }
+                    }),
+                )
                 .flex()
                 .flex_col()
                 .child(
                     div()
                         .relative()
+                        .when(selected, |el| el.opacity(0.72))
                         .child(cover)
                         // Progress on the cover itself: a white bar on
                         // a dark strip reads on any cover colour.
@@ -597,6 +621,7 @@ impl Shell {
             .flex_none()
             .child(open_button)
             .children(your_file)
+            .children(circle)
             .children(resume)
             .into_any_element()
     }

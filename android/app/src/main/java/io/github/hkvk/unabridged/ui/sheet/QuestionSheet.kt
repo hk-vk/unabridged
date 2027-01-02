@@ -40,6 +40,11 @@ fun removeDownload(title: String, arrived: Boolean, fromAbs: Boolean = false, on
     onYes = onYes,
 )
 
+fun removeDownloads(count: Int, onYes: () -> Unit) = Question(
+    if (count == 1) "Remove this download?" else "Remove $count downloads?", if (count == 1) "Remove download" else "Remove $count downloads",
+    "The books stay in your library, with your places and bookmarks", "Keep them", onYes = onYes,
+)
+
 fun removeAllDownloads(onYes: () -> Unit) = Question(
     "Remove all downloads?", "Remove all", "The books stay in your library, with your places and bookmarks", "Keep them", onYes = onYes,
 )

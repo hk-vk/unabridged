@@ -10,6 +10,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 - **Mix filters.** Show just the books you haven’t started, are partway through, haven’t finished or have finished, and only the downloaded ones or the rest. On desktop they work together now, as on Android, and Android gets **Unfinished**.
 - **Tidy what you’re listening to.** Choose **Remove from Still listening** in a book’s menu, or **Remove from Continue listening** on Android. Your place is kept, and the book comes back when you play it.
 - **Hide books.** Choose **Hide from library** in a book’s menu. Search still finds it, and the end of your library leads to your hidden books.
+- **Do it for several books at once.** Choose **Select** in a book’s menu (press and hold the book on Android), pick more, then download, finish or hide them together. Undo takes the whole lot back.
 
 ## 0.6.3
 

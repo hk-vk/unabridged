@@ -23,11 +23,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.kyant.backdrop.Backdrop
 import io.github.hkvk.unabridged.R
 import io.github.hkvk.unabridged.book.Filter
@@ -38,10 +40,13 @@ import io.github.hkvk.unabridged.book.primarySeries
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 import io.github.hkvk.unabridged.ui.BookActions
+import io.github.hkvk.unabridged.ui.Selecting
+import io.github.hkvk.unabridged.ui.SelectingHeader
 import io.github.hkvk.unabridged.ui.kit.Icon
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.TextButton
 import io.github.hkvk.unabridged.ui.kit.pressable
+import io.github.hkvk.unabridged.ui.kit.silentWhen
 import io.github.hkvk.unabridged.ui.loading.LibrarySkeleton
 
 @Composable
@@ -54,6 +59,7 @@ fun LibraryPage(
     grid: LazyGridState,
     glassBehind: Backdrop,
     actions: BookActions,
+    selecting: Selecting,
     refreshing: Boolean,
     sourceLabel: String? = null,
     absOfflineHost: String? = null,
@@ -64,6 +70,10 @@ fun LibraryPage(
     val wide: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
     val hasBooks = shelf.books.isNotEmpty()
     val hidden = Filter.Hidden in view.filters
+    if (selecting.on) {
+        val shown = remember(sections) { sections.flatMap { it.books } }
+        SelectingHeader(selecting, shown, glassBehind, Modifier.padding(top = (edges.top + 14).dp).zIndex(1f))
+    }
     LazyVerticalGrid(
         GridCells.Adaptive(130.dp),
         Modifier.fillMaxSize(),
@@ -73,7 +83,7 @@ fun LibraryPage(
         verticalArrangement = Arrangement.spacedBy(if (view.asList) 0.dp else 18.dp),
     ) {
         item(key = "header", span = wide) {
-            Box(Modifier.acrossPadding(20)) {
+            Box(Modifier.acrossPadding(20).silentWhen(selecting.on).graphicsLayer { alpha = if (selecting.on) 0f else 1f }) {
                 PageHeader(
                     "Library", glassBehind, actions::openSourceSwitcher,
                     if (hasBooks) actions::addBooks else null,
@@ -128,14 +138,14 @@ fun LibraryPage(
             if (view.asList) {
                 items(section.books, key = { it.id }, span = { wide() }) { book ->
                     Row(Modifier.animateItem().acrossPadding(20), verticalAlignment = Alignment.CenterVertically) {
-                        BookRow(book, actions, Modifier.weight(1f), libraryNote(book, speed, section.isSeries), showSource = showSourceBadges)
+                        BookRow(book, actions, Modifier.weight(1f), libraryNote(book, speed, section.isSeries), showSource = showSourceBadges, selecting)
                         if (hidden) ShowAgain(book, actions, Modifier.padding(end = 20.dp))
                     }
                 }
             } else {
                 items(section.books, key = { it.id }) { book ->
                     Column(Modifier.animateItem(), Arrangement.spacedBy(8.dp)) {
-                        BookTile(book, libraryNote(book, speed, section.isSeries), actions, showSourceBadge = showSourceBadges)
+                        BookTile(book, libraryNote(book, speed, section.isSeries), actions, showSourceBadge = showSourceBadges, selecting = selecting)
                         if (hidden) ShowAgain(book, actions, Modifier.fillMaxWidth())
                     }
                 }

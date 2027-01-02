@@ -628,7 +628,19 @@ impl Shell {
             format!("Mark {title} as finished")
         };
         let play_label = format!("Play {title}");
+        let selectable = self.can_select();
+        let selecting = self.selecting();
+        let selected = self.is_selected(&asin);
+        // Over the cover.
+        let circle = selectable.then(|| {
+            div()
+                .absolute()
+                .left(px(21.))
+                .top(px(19.))
+                .child(self.select_circle(&asin, &title, group.clone(), cx))
+        });
         div()
+            .debug_selector(|| format!("row-{asin}"))
             .flex()
             .items_center()
             .group(group.clone())
@@ -638,6 +650,7 @@ impl Shell {
             .px(px(10.))
             .h(px(ROW_HEIGHT))
             .rounded(px(10.))
+            .when(selected, |row| row.bg(theme_fill))
             .hover(move |style| style.bg(row_hover))
             // Between the titles, clear of the covers.
             .child(
@@ -655,12 +668,17 @@ impl Shell {
                         .id(open_id)
                         .rounded(px(8.))
                         .accessible_control(
-                            Role::Button,
+                            if selecting {
+                                Role::CheckBox
+                            } else {
+                                Role::Button
+                            },
                             row_a11y_label,
                             ring,
                             None,
                             handles.get(index),
                         )
+                        .when(selecting, |row| row.aria_toggled(selected.into()))
                         .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
                     asin.clone(),
                     cx,
@@ -672,7 +690,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        if !selectable || !this.click_selects(&open_asin, event.modifiers(), cx) {
+                            this.open_book(open_asin.clone(), cx);
+                        }
+                    }),
+                )
                 .child(image)
                 .child(
                     div()
@@ -702,7 +726,8 @@ impl Shell {
                 self.lists_hidden()
                     .then(|| self.show_again_button(item, index, handles, cx)),
             )
-            .child({
+            .children(circle)
+            .children((!selecting).then(|| {
                 let is_podcast_show = podcasts::has_episodes(item);
                 div()
                     .flex()
@@ -775,7 +800,7 @@ impl Shell {
                                 )
                             })),
                     )
-            })
+            }))
             .into_any_element()
     }
 }

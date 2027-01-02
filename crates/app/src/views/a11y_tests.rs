@@ -1459,6 +1459,159 @@ fn a_hidden_book_leaves_every_list_until_it_is_shown_again(cx: &mut TestAppConte
     assert_eq!(listed(cx, &asins), ["LOCALREAD4"]);
 }
 
+/// Clicks the book `asin` in Library's grid with `modifiers` held.
+fn click_book(cx: &mut VisualTestContext, asin: &str, modifiers: gpui_kit::Modifiers) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let card = cx.debug_bounds(format!("grid-{asin}").leak()).unwrap();
+    let at = card.origin + point(px(20.), px(20.));
+    cx.simulate_click(at, modifiers);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn command() -> gpui_kit::Modifiers {
+    if cfg!(target_os = "macos") {
+        gpui_kit::Modifiers::command()
+    } else {
+        gpui_kit::Modifiers::control()
+    }
+}
+
+/// Four books no other test hides or finishes, all on screen.
+fn open_four_books<'a>(
+    cx: &'a mut TestAppContext,
+    asins: [&'static str; 4],
+) -> (Entity<Shell>, &'a mut VisualTestContext) {
+    let (shell, cx) = open_library(cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_resize(gpui_kit::size(px(1200.), px(1400.)));
+    shell.update(cx, |shell, cx| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items = asins.map(|asin| sample_local_item(asin, asin)).to_vec();
+        }
+        shell.prefs.library_view = Default::default();
+        shell.prefs.set_aside = Default::default();
+        cx.notify();
+    });
+    (shell, cx)
+}
+
+#[gpui::test]
+fn several_books_are_picked_by_clicking_and_escape_lets_them_go(cx: &mut TestAppContext) {
+    let asins = ["LOCALPICK1", "LOCALPICK2", "LOCALPICK3", "LOCALPICK4"];
+    let (shell, cx) = open_four_books(cx, asins);
+    let picked = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| {
+            asins.map(|asin| shell.is_selected(&audible::Asin::new(asin).unwrap()))
+        })
+    };
+    let has = |cx: &mut VisualTestContext, label: &str| labels(cx).iter().any(|one| one == label);
+
+    // Command-click starts, then a plain click adds and drops, and Shift takes what's between.
+    click_book(cx, asins[0], command());
+    assert_eq!(picked(cx), [true, false, false, false]);
+    assert!(has(cx, "1 selected"));
+    click_book(cx, asins[1], Default::default());
+    click_book(cx, asins[1], Default::default());
+    assert_eq!(picked(cx), [true, false, false, false]);
+    click_book(cx, asins[3], gpui_kit::Modifiers::shift());
+    assert_eq!(picked(cx), [true, true, true, true]);
+    assert!(shell.read_with(cx, |shell, _| shell.page == Page::Library));
+
+    // A menu open above the page takes the first Escape.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let book = audible::Asin::new(asins[0]).unwrap();
+            shell.open_book_menu(book, point(px(300.), px(200.)), window, cx);
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    press_key(cx, "escape");
+    assert!(shell.read_with(cx, |shell, _| shell.selecting()));
+    press_key(cx, "escape");
+    assert_eq!(picked(cx), [false; 4]);
+
+    // The circle does the same without a key, and dropping the last one ends it.
+    let circle = cx.debug_bounds("select-LOCALPICK3").unwrap();
+    cx.simulate_click(circle.center(), Default::default());
+    assert_eq!(picked(cx), [false, false, true, false]);
+    click_book(cx, asins[2], Default::default());
+    assert!(shell.read_with(cx, |shell, _| !shell.selecting()));
+
+    // Another page, and it's over.
+    assert!(pick_from_menu(&shell, cx, asins[1], "Select"));
+    assert!(shell.read_with(cx, |shell, _| shell.selecting()));
+    shell.update(cx, |shell, cx| {
+        shell.page = Page::Progress;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    shell.update(cx, |shell, _| shell.page = Page::Library);
+    assert_eq!(picked(cx), [false; 4]);
+
+    // A plain click opens the book again.
+    click_book(cx, asins[1], Default::default());
+    assert!(shell.read_with(cx, |shell, _| shell.page == Page::Book));
+}
+
+#[gpui::test]
+fn picked_books_are_hidden_and_finished_together_and_undo_takes_all_back(cx: &mut TestAppContext) {
+    let asins = ["LOCALMANY1", "LOCALMANY2", "LOCALMANY3", "LOCALMANY4"];
+    let (shell, cx) = open_four_books(cx, asins);
+    let has = |cx: &mut VisualTestContext, label: &str| labels(cx).iter().any(|one| one == label);
+    let finished = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| match &shell.account {
+            Account::Ready(library) => library.items.iter().filter(|i| book_finished(i)).count(),
+            _ => 0,
+        })
+    };
+
+    click_book(cx, asins[1], command());
+    click_book(cx, asins[2], Default::default());
+    tab_to(cx, "Hide");
+    press_key(cx, "enter");
+    assert!(has(cx, "2 books hidden"));
+    assert!(shell.read_with(cx, |shell, _| !shell.selecting()));
+    assert_eq!(listed(cx, &asins), [asins[0], asins[3]]);
+    tab_to(cx, "Undo");
+    press_key(cx, "enter");
+    assert_eq!(listed(cx, &asins), asins);
+
+    // Select all takes what the filters show, and Show again is there for hidden books.
+    click_book(cx, asins[0], command());
+    click_book(cx, asins[1], Default::default());
+    tab_to(cx, "Hide");
+    press_key(cx, "enter");
+    shell.update(cx, |shell, cx| {
+        shell.toggle_filter(library_view::Filter::Hidden, cx)
+    });
+    click_book(cx, asins[0], command());
+    tab_to(cx, "Select all");
+    press_key(cx, "enter");
+    assert!(has(cx, "2 selected") && has(cx, "Clear") && !has(cx, "Hide"));
+    tab_to(cx, "Show again");
+    press_key(cx, "enter");
+    assert!(has(cx, "2 books are back in your library"));
+    assert_eq!(listed(cx, &asins), asins);
+
+    // One of them is finished already, so only the others change and come back.
+    shell.update(cx, |shell, _| {
+        if let Account::Ready(library) = &mut shell.account {
+            library.items[3].is_finished = Some(true);
+        }
+    });
+    click_book(cx, asins[3], command());
+    assert!(has(cx, "Mark as unfinished"));
+    tab_to(cx, "Select all");
+    press_key(cx, "enter");
+    tab_to(cx, "Mark as finished");
+    press_key(cx, "enter");
+    assert!(has(cx, "3 books marked as finished"));
+    assert_eq!(finished(cx), 4);
+    tab_to(cx, "Undo");
+    press_key(cx, "enter");
+    assert_eq!(finished(cx), 1);
+}
+
 /// The line that leads to hidden books is below the whole library, so the page has
 /// to go back up for them.
 #[gpui::test]
