@@ -679,17 +679,20 @@ class AbsManager(
             if (!syncing()) return@launch enqueueSession(mark)
             // An undo right after its mark has to arrive after it.
             marksInTurn.getOrPut(absDownloadKey(itemId, episodeId)) { Mutex() }.withLock {
+                var startedOver = false
                 try {
                     val send = suspend {
                         active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
                     }
                     send()
                     // Taking a finished mark back makes the server start the book over, whatever place came with it.
-                    if (!finished && positionMs > 0L) send()
+                    startedOver = !finished && positionMs > 0L
+                    if (startedOver) send()
                     // Or an earlier mark that couldn't be sent would undo this one.
                     enqueueSession(mark, onlyWaiting = true)
                 } catch (_: AbsException) {
-                    enqueueSession(mark)
+                    // The server skips a place older than its own, and it has just started the book over.
+                    enqueueSession(if (startedOver) mark.copy(updatedAtMs = System.currentTimeMillis()) else mark)
                 }
             }
         }

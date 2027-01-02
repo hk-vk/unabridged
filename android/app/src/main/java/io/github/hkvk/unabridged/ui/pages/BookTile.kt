@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.ui.pages
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,10 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,6 +37,7 @@ import io.github.hkvk.unabridged.ui.BookActions
 import io.github.hkvk.unabridged.ui.Selecting
 import io.github.hkvk.unabridged.ui.kit.BookCover
 import io.github.hkvk.unabridged.ui.kit.Icon
+import io.github.hkvk.unabridged.ui.kit.SoftOut
 import io.github.hkvk.unabridged.ui.kit.Text
 import io.github.hkvk.unabridged.ui.kit.pressable
 import kotlin.math.roundToLong
@@ -71,15 +75,16 @@ fun CoverTile(
     picked: Boolean? = null,
 ) = Column(modifier.pressable(role = roleOf(picked), onLongClick = onLongClick, onClick = onClick).ticked(picked)) {
     Box(Modifier.fillMaxWidth()) {
-        BookCover(id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f).alpha(if (picked == true) 0.72f else 1f))
-        if (source != null) {
+        val scale by animateFloatAsState(if (picked == true) 0.94f else 1f, tween(160, easing = SoftOut), label = "picked")
+        BookCover(id, 16.dp, Modifier.fillMaxWidth().aspectRatio(1f).graphicsLayer { scaleX = scale; scaleY = scale })
+        if (source != null && picked == null) {
             SourceBadge(
                 source,
                 Modifier.align(Alignment.TopEnd).padding(8.dp),
             )
         }
         if (picked != null) {
-            PickCircle(picked, Color(0x6B000000), Color.White.copy(alpha = 0.85f), Modifier.align(Alignment.BottomEnd).padding(8.dp))
+            PickCircle(picked, Color(0x40000000), Color.White, Modifier.align(Alignment.BottomEnd).padding(10.dp))
         } else if (downloaded) {
             DownloadedBadge(
                 Modifier.align(Alignment.BottomEnd).padding(8.dp),
@@ -99,12 +104,12 @@ private fun Modifier.ticked(picked: Boolean?) = if (picked == null) this else se
 private fun PickCircle(picked: Boolean, fill: Color, edge: Color, modifier: Modifier = Modifier) {
     val colors = LocalPageColors.current
     Box(
-        modifier.size(28.dp)
-            .background(if (picked) colors.ink else fill, CircleShape)
-            .border(if (picked) 2.dp else 1.5.dp, if (picked) colors.page else edge, CircleShape),
+        modifier.size(22.dp)
+            .background(if (picked) colors.accent else fill, CircleShape)
+            .border(1.5.dp, if (picked) colors.accent else edge, CircleShape),
         Alignment.Center,
     ) {
-        if (picked) Icon(R.drawable.ic_tick, colors.page, 16.dp)
+        if (picked) Icon(R.drawable.ic_tick, colors.page, 13.dp)
     }
 }
 
