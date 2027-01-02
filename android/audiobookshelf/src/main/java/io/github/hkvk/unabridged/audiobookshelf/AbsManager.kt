@@ -327,9 +327,7 @@ class AbsManager(
         }
         if (client !== active) throw AbsException.Unauthorized("signed out")
         val synced = syncing()
-        val progressByEp = state?.progress.orEmpty()
-            .filter { it.itemId == podcast.itemId && it.episodeId != null }
-            .associateBy { it.episodeId!! }
+        val progressByEp = state?.progress.orEmpty().inEpisodesOf(podcast.itemId, synced)
         val serverUrl = active.serverUrl()
         val rawMapped = full.episodes
             .map { ep -> ep.toAbsBook(podcast, serverUrl, progressByEp[ep.id]) }
@@ -696,6 +694,9 @@ class AbsManager(
 
     /** Mirrors a bookmark deletion to the Audiobookshelf server (best-effort). */
     fun deleteBookmark(itemId: String, timeMs: Long) {
+        // Dropped from the saved copy at once, or that would put it back, and for good while sync is off.
+        val left = _bookmarks.updateAndGet { it.without(itemId, timeMs) }
+        scope.launch(Dispatchers.IO) { saveBookmarksCache(left) }
         if (!syncing()) return
         val active = client ?: return
         scope.launch(Dispatchers.IO) {

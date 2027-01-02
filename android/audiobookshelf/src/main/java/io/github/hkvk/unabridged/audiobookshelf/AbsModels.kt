@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.audiobookshelf
 
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsMediaProgress
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSeries
 import java.net.URI
 import kotlinx.serialization.Serializable
@@ -336,3 +337,11 @@ internal fun List<AbsBook>.keepingProgress(ours: List<AbsBook>): List<AbsBook> {
         )
     }
 }
+
+/** The server's progress in a podcast's episodes, by episode. None while it isn't synced: it may be someone else's. */
+internal fun List<AbsMediaProgress>.inEpisodesOf(itemId: String, synced: Boolean): Map<String, AbsMediaProgress> =
+    if (!synced) emptyMap() else filter { it.itemId == itemId && it.episodeId != null }.associateBy { it.episodeId!! }
+
+/** Without the bookmark at [timeMs] in [itemId]. */
+internal fun Map<String, List<AbsBookmark>>.without(itemId: String, timeMs: Long): Map<String, List<AbsBookmark>> =
+    mapValues { (id, marks) -> if (id == itemId) marks.filterNot { it.timeMs.toLong() == timeMs } else marks }

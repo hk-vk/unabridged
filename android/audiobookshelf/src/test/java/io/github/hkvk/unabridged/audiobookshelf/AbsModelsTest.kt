@@ -1,5 +1,7 @@
 package io.github.hkvk.unabridged.audiobookshelf
 
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsMediaProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -26,6 +28,23 @@ class AbsModelsTest {
         // Episode IDs must be filename-safe (no path separators).
         assertTrue('/' !in episodeId)
         assertTrue('/' !in epRef!!.downloadKey)
+    }
+
+    @Test
+    fun anUnsyncedPodcastTakesNoPlacesFromTheServer() {
+        val heard = AbsMediaProgress(
+            itemId = "li_show", episodeId = "ep_1", durationMs = 60_000uL, positionMs = 30_000uL, finished = false, updatedAtMs = 5L,
+            finishedAtMs = null,
+        )
+        assertEquals(mapOf("ep_1" to heard), listOf(heard).inEpisodesOf("li_show", synced = true))
+        assertTrue(listOf(heard).inEpisodesOf("li_show", synced = false).isEmpty())
+    }
+
+    @Test
+    fun aDeletedBookmarkLeavesTheSavedCopy() {
+        fun mark(item: String, at: Long) = AbsBookmark(itemId = item, timeMs = at.toULong(), title = "", createdAtMs = 0L)
+        val saved = mapOf("a" to listOf(mark("a", 1), mark("a", 2)), "b" to listOf(mark("b", 1)))
+        assertEquals(mapOf("a" to listOf(mark("a", 2)), "b" to listOf(mark("b", 1))), saved.without("a", 1))
     }
 
     @Test
