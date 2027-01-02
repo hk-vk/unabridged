@@ -500,11 +500,14 @@ fn picker(
 
 /// A popover with its own contents, opened from `trigger`, that stays open while
 /// they are used. `content` gets the handle to focus when it opens.
+/// `trigger_focus` lets something else put the focus back on the trigger.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn panel(
     id: &'static str,
     width: f32,
     trigger: impl IntoElement,
     trigger_label: impl Into<SharedString>,
+    trigger_focus: Option<gpui_kit::FocusHandle>,
     content: impl Fn(
         &gpui_kit::Entity<Shell>,
         PickerColors,
@@ -532,7 +535,8 @@ pub(super) fn panel(
             MenuTrigger::new(format!("{id}-trigger"), trigger)
                 .rounded(ui::metrics::radius::FIELD)
                 .aria_label(trigger_label)
-                .focus_ring_color(colors.focus_ring),
+                .focus_ring_color(colors.focus_ring)
+                .when_some(trigger_focus, MenuTrigger::focus_handle),
         )
         .w(px(width))
         .p(px(6.))
@@ -559,7 +563,7 @@ fn wall_clock_in(after: std::time::Duration) -> String {
 }
 
 /// A small caption above the rows.
-fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
+pub(super) fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
     div()
         .px(px(10.))
         .pt(px(6.))
@@ -568,6 +572,30 @@ fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
         .text_color(colors.muted)
         .child(text)
         .into_any_element()
+}
+
+/// The button that opens a picker above a list of books.
+pub(super) fn picker_trigger(label: String, window: &Window, cx: &gpui_kit::App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    div()
+        .h(px(ui::metrics::size::TOOLBAR_BUTTON))
+        .pl(px(11.))
+        .pr(px(9.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(ui::metrics::radius::CHIP))
+        .elevation(Elevation::Chip, theme, window)
+        .type_style(ui::text::CAPTION_MEDIUM)
+        .text_color(theme.colors.ink)
+        .whitespace_nowrap()
+        .child(label)
+        .child(
+            ui::icon(Icon::ChevronDown)
+                .size(px(13.))
+                .text_color(theme.colors.ink_secondary),
+        )
 }
 
 /// One row of [`Shell::option_picker`]: its label, whether it's the choice
@@ -595,26 +623,7 @@ impl Shell {
             .find(|option| option.selected)
             .map(|option| option.label)
             .unwrap_or_default();
-        let theme = cx.theme();
-        let trigger = div()
-            .h(px(ui::metrics::size::TOOLBAR_BUTTON))
-            .pl(px(11.))
-            .pr(px(9.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(ui::metrics::radius::CHIP))
-            .elevation(Elevation::Chip, theme, window)
-            .type_style(ui::text::CAPTION_MEDIUM)
-            .text_color(theme.colors.ink)
-            .whitespace_nowrap()
-            .child(current.clone())
-            .child(
-                ui::icon(Icon::ChevronDown)
-                    .size(px(13.))
-                    .text_color(theme.colors.ink_secondary),
-            );
+        let trigger = picker_trigger(current.clone(), window, cx);
         let choices: Choices = Rc::new(move |shell: &Shell| {
             options(shell)
                 .into_iter()
@@ -896,6 +905,7 @@ impl Shell {
                 let toggle: Pick = Rc::new(move |shell: &mut Shell, cx: &mut Context<Shell>| {
                     shell.read_along_menu_open =
                         (shell.read_along_menu_open != Some(which)).then_some(which);
+                    shell.confirm_retranscribe_book = false;
                     cx.notify();
                 });
                 Choice {
@@ -990,6 +1000,117 @@ impl Shell {
                         Rc::new(move |shell, cx| shell.set_read_along_ahead(ahead, cx)),
                     )
                 }));
+            }
+            let can_transcribe = shell.read_along.as_ref().is_some_and(|read| {
+                !read.locale.is_empty()
+                    && !read.downloading
+                    && read.job.lock().is_ok_and(|job| {
+                        !matches!(
+                            job.phase,
+                            transcript::Phase::NeedsModel
+                                | transcript::Phase::Downloading(_)
+                                | transcript::Phase::Unsupported(_)
+                        )
+                    })
+            });
+            if can_transcribe {
+                let (done, total) = shell.chapter_transcription_counts();
+                let all_done = total > 0 && done >= total;
+                let streamed = shell.active_book_is_streamed();
+                let active_whole = !all_done
+                    && !streamed
+                    && shell.player.as_ref().is_some_and(|p| {
+                        shell.transcribe_whole_book_asin.as_ref() == Some(&p.asin)
+                    });
+                let status = if all_done {
+                    "Book ready".to_string()
+                } else if active_whole || (done > 0 && total > 1) {
+                    format!("{done} / {total}")
+                } else {
+                    String::new()
+                };
+                rows.push(group(4, "Transcribe", &status));
+                if shell.read_along_menu_open == Some(4) {
+                    rows.push(Choice {
+                        label: "This chapter".to_string(),
+                        detail: Some("Re-transcribe".to_string()),
+                        selected: false,
+                        pick: Rc::new(|shell, cx| {
+                            shell.read_along_menu_open = None;
+                            shell.retranscribe_chapter(cx);
+                        }),
+                        stepper: None,
+                        style: RowStyle::Quiet,
+                        indent: 0,
+                        expand: None,
+                        font_family: None,
+                    });
+                    if !streamed && total > 1 {
+                        if all_done {
+                            let toggle_confirm: Pick = Rc::new(|shell, cx| {
+                                shell.confirm_retranscribe_book = !shell.confirm_retranscribe_book;
+                                cx.notify();
+                            });
+                            rows.push(Choice {
+                                label: "Re-transcribe book".to_string(),
+                                detail: None,
+                                selected: false,
+                                pick: toggle_confirm.clone(),
+                                stepper: None,
+                                style: RowStyle::Disclosure,
+                                indent: 0,
+                                expand: Some((shell.confirm_retranscribe_book, toggle_confirm)),
+                                font_family: None,
+                            });
+                            if shell.confirm_retranscribe_book {
+                                rows.push(Choice {
+                                    label: "Clear all & re-transcribe".to_string(),
+                                    detail: None,
+                                    selected: false,
+                                    pick: Rc::new(|shell, cx| {
+                                        shell.read_along_menu_open = None;
+                                        shell.transcribe_whole_book(cx);
+                                    }),
+                                    stepper: None,
+                                    style: RowStyle::Quiet,
+                                    indent: 1,
+                                    expand: None,
+                                    font_family: None,
+                                });
+                            }
+                        } else if active_whole {
+                            rows.push(Choice {
+                                label: "Stop whole book".to_string(),
+                                detail: Some(format!("{done} / {total}")),
+                                selected: false,
+                                pick: Rc::new(|shell, cx| {
+                                    shell.read_along_menu_open = None;
+                                    shell.stop_transcribe_whole_book(cx);
+                                }),
+                                stepper: None,
+                                style: RowStyle::Quiet,
+                                indent: 0,
+                                expand: None,
+                                font_family: None,
+                            });
+                        } else {
+                            rows.push(Choice {
+                                label: "Whole book".to_string(),
+                                detail: Some("From playhead".to_string()),
+                                selected: false,
+                                pick: Rc::new(|shell, cx| {
+                                    shell.read_along_menu_open = None;
+                                    shell.transcribe_whole_book(cx);
+                                }),
+                                stepper: None,
+                                style: RowStyle::Quiet,
+                                indent: 0,
+                                expand: None,
+                                font_family: None,
+                            });
+                        }
+                    }
+                }
             }
             rows
         });

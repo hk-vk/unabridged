@@ -140,6 +140,23 @@ pub(crate) fn book_progress(item: &audible::models::LibraryItem) -> Option<f64> 
         .map(|value| value.clamp(0., 100.))
 }
 
+/// Gives freshly fetched books the progress and finished marks `ours` have, in
+/// place of the server's, for a library that isn't synced. A book new here
+/// hasn't been started, whoever else on the account has heard it.
+pub(crate) fn keep_own_progress(
+    fetched: &mut [audible::models::LibraryItem],
+    ours: &[audible::models::LibraryItem],
+) {
+    let ours: std::collections::HashMap<_, _> =
+        ours.iter().map(|item| (&item.asin, item)).collect();
+    for item in fetched {
+        let own = ours.get(&item.asin);
+        item.percent_complete = own.and_then(|own| own.percent_complete);
+        item.is_finished = own.and_then(|own| own.is_finished);
+        item.listening_status = own.and_then(|own| own.listening_status.clone());
+    }
+}
+
 /// Puts a listening place into the item's percent and time left, so every
 /// view shows where the listener is on this Mac rather than Audible's last
 /// figure. `length_ms` is the book's exact length when known (the player's);
@@ -612,6 +629,32 @@ mod progress_tests {
             },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_unsynced_library_keeps_its_own_progress() {
+        let book = |asin: &str, percent, finished| {
+            let mut book = item(600, percent, 0);
+            book.product.asin = audible::Asin::new(asin).unwrap();
+            set_book_finished(&mut book, finished);
+            book
+        };
+        let ours = [
+            book("B00000000A", 20., false),
+            book("B00000000B", 60., true),
+        ];
+        // Someone else on the account finished one, restarted another and
+        // is halfway through a book that is new here.
+        let mut fetched = [
+            book("B00000000A", 100., true),
+            book("B00000000B", 5., false),
+            book("B00000000C", 50., false),
+        ];
+        keep_own_progress(&mut fetched, &ours);
+        let seen = fetched
+            .each_ref()
+            .map(|b| (book_progress(b), book_finished(b)));
+        assert_eq!(seen, [(Some(20.), false), (Some(60.), true), (None, false)]);
     }
 
     #[test]

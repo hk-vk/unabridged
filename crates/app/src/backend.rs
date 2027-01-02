@@ -1,5 +1,6 @@
 //! Account and library operations, run away from GPUI's main thread.
 
+use crate::sync::Connection;
 pub use audible::api::podcast::{EpisodeCursor, EpisodeOrder};
 use audible::{
     Audible, AudibleClient, auth::LoginSession, credentials::CredentialStore, models::LibraryItem,
@@ -528,21 +529,25 @@ fn account_directory(key: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(crate::paths::support()?.join("Accounts").join(key))
 }
 
-/// Where a book's place or bookmarks are kept: with the account, or for the
-/// listener's own files, apart from any account.
-fn record_path(
-    key: &str,
-    folder: &str,
-    asin: &audible::Asin,
-) -> anyhow::Result<std::path::PathBuf> {
-    let key = if crate::local::is_local(asin) {
+/// Whose records of a book these are: the account's, or for the listener's own
+/// files, no account's.
+pub(crate) fn record_key<'a>(key: &'a str, asin: &audible::Asin) -> &'a str {
+    if crate::local::is_local(asin) {
         OWN_FILES_KEY
     } else if crate::abs::is_abs(asin) {
         crate::abs::ABS_ACCOUNT_KEY
     } else {
         key
-    };
-    Ok(account_directory(key)?
+    }
+}
+
+/// Where a book's place or bookmarks are kept.
+fn record_path(
+    key: &str,
+    folder: &str,
+    asin: &audible::Asin,
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(record_key(key, asin))?
         .join(folder)
         .join(format!("{asin}.json")))
 }
@@ -598,6 +603,12 @@ pub(crate) fn write_json(
     std::fs::write(&temporary, serde_json::to_vec(value)?)?;
     std::fs::rename(temporary, path)?;
     Ok(())
+}
+
+/// The library as it was last saved here for an account.
+fn saved_library(key: &str) -> Option<Library> {
+    let bytes = std::fs::read(account_directory(key).ok()?.join("library.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Held while an account's saved library changes.
@@ -709,22 +720,34 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 offline: false,
                 listened: Default::default(),
             };
-            library.listened = audible_listened(rt, client, &library.items);
-            let finished_marks = fetch_finished_marks(rt, client);
-            apply_finished_marks(&mut library.items, &finished_marks);
+            let synced = crate::sync::is_on(Connection::Audible);
+            let mut finished_marks = Default::default();
+            if synced {
+                library.listened = audible_listened(rt, client, &library.items);
+                finished_marks = fetch_finished_marks(rt, client);
+                apply_finished_marks(&mut library.items, &finished_marks);
+            } else {
+                let ours = saved_library(&library.account_key);
+                crate::books::keep_own_progress(
+                    &mut library.items,
+                    ours.as_ref().map_or(&[], |ours| &ours.items),
+                );
+            }
             // Before they are sent below: a mark Audible takes is no longer
             // pending, and the list read above doesn't have it yet.
             apply_pending_finished(&mut library);
             remember_account(&library.account_key);
             let mut kept = kept_episodes(&library.account_key);
-            discover_in_progress_audible_episodes(
-                rt,
-                client,
-                &library.items,
-                &finished_marks,
-                &mut kept,
-                &mut library.listened,
-            );
+            if synced {
+                discover_in_progress_audible_episodes(
+                    rt,
+                    client,
+                    &library.items,
+                    &finished_marks,
+                    &mut kept,
+                    &mut library.listened,
+                );
+            }
             apply_finished_marks(&mut kept, &finished_marks);
             // Write library.json after podcast discovery so episode `listened`
             // timestamps are persisted for instant cold-start ordering, merging
@@ -764,7 +787,12 @@ fn fetch_library(rt: &tokio::runtime::Runtime, client: &Audible) -> anyhow::Resu
                 kept = on_disk;
             }
             let started = library.items.iter().cloned().chain(kept.iter().cloned());
-            send_pending_positions(rt, client, &library.account_key, started);
+            send_pending_positions(
+                &library.account_key,
+                started,
+                |asins| rt.block_on(client.last_positions(asins)),
+                |asin, millis| rt.block_on(client.set_last_position(asin, millis)),
+            );
             let _ = crate::abs::refresh();
             crate::local::merge(&mut library.items);
             crate::abs::merge(&mut library);
@@ -923,7 +951,7 @@ fn deliver_finished(
 /// Sends the marks that failed to send earlier (offline, say), away from the
 /// library's own loading.
 fn send_pending_finished_in_background(key: &str) {
-    if pending_finished(key).is_empty() {
+    if !crate::sync::is_on(Connection::Audible) || pending_finished(key).is_empty() {
         return;
     }
     let key = key.to_owned();
@@ -963,6 +991,10 @@ fn send_pending_finished(
         {
             continue;
         }
+        // Sync may be turned off partway. The rest waits.
+        if !crate::sync::is_on(Connection::Audible) {
+            return;
+        }
         match deliver_finished(key, &asin, finished, || send(&parsed, finished)) {
             Ok(()) => {}
             Err(error) if mark_refused(&error) => {}
@@ -980,19 +1012,16 @@ fn send_pending_finished(
 
 /// Marks a book finished or unfinished on Audible. The mark is kept on this
 /// Mac first, so it holds through a refresh and is sent again later if
-/// Audible can't be reached now.
-pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
+/// Audible can't be reached now, or once its sync is turned on.
+fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
     if crate::local::is_local(asin) {
         return crate::local::set_finished(asin, finished);
     }
     if crate::abs::is_abs(asin) {
         return crate::abs::set_finished(asin, finished);
     }
-    update_pending_finished(key, |pending| {
-        pending.insert(asin.to_string(), finished);
-    })?;
-    if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
-        unsaved.remove(asin.as_ref());
+    if !crate::sync::is_on(Connection::Audible) {
+        return Ok(());
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1004,6 +1033,93 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
         rt.block_on(client.set_finished(asin, finished))
     })?;
     Ok(())
+}
+
+/// Keeps the marks of the Audible books here until they're sent.
+fn keep_marks<'a>(
+    key: &str,
+    asins: impl Iterator<Item = &'a audible::Asin>,
+    finished: bool,
+) -> anyhow::Result<()> {
+    let asins: Vec<_> = asins
+        .filter(|asin| !crate::local::is_local(asin) && !crate::abs::is_abs(asin))
+        .map(ToString::to_string)
+        .collect();
+    if asins.is_empty() {
+        return Ok(());
+    }
+    if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
+        for asin in &asins {
+            unsaved.remove(asin.as_str());
+        }
+    }
+    update_pending_finished(key, |pending| {
+        pending.extend(asins.into_iter().map(|asin| (asin, finished)));
+    })
+}
+
+/// Which request last marked each book, as a mark still waiting its turn gives way to a later one.
+static LAST_MARKED: std::sync::Mutex<(u64, std::collections::BTreeMap<String, u64>)> =
+    std::sync::Mutex::new((0, std::collections::BTreeMap::new()));
+
+fn claim_marks<'a>(asins: impl Iterator<Item = &'a audible::Asin>) -> u64 {
+    let mut last = LAST_MARKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.0 += 1;
+    let request = last.0;
+    last.1.extend(asins.map(|asin| (asin.to_string(), request)));
+    request
+}
+
+fn still_wanted(asin: &audible::Asin, request: u64) -> bool {
+    let last = LAST_MARKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.1.get(asin.as_ref()) == Some(&request)
+}
+
+static MARKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks books one after another, each going back to its place in milliseconds if it
+/// has one here. A later request, such as an undo, takes its books over from this one,
+/// and they are left out of the results.
+pub fn set_all_finished(
+    key: &str,
+    mut books: Vec<(audible::Asin, Option<u64>)>,
+    finished: bool,
+) -> Vec<(audible::Asin, anyhow::Result<()>)> {
+    // Audible's are slow to confirm and already kept here, so the others don't wait for them.
+    books.sort_by_key(|(asin, _)| !crate::local::is_local(asin) && !crate::abs::is_abs(asin));
+    let request = claim_marks(books.iter().map(|(asin, _)| asin));
+    // Before its turn, so they hold through a refresh and a quit.
+    let kept = keep_marks(key, books.iter().map(|(asin, _)| asin), finished)
+        .map_err(|error| error.to_string());
+    let _turn = MARKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut results = Vec::new();
+    for (asin, place) in books {
+        if !still_wanted(&asin, request) {
+            continue;
+        }
+        let mut result = match &kept {
+            Err(error) if !crate::local::is_local(&asin) && !crate::abs::is_abs(&asin) => {
+                Err(anyhow::anyhow!("{error}"))
+            }
+            _ => set_finished(key, &asin, finished),
+        };
+        if let Some(millis) = place.filter(|_| crate::abs::is_abs(&asin)) {
+            result = result.and(if syncs(&asin) {
+                crate::abs::sync_position(&asin, millis)
+            } else {
+                crate::abs::keep_position(&asin, millis);
+                Ok(())
+            });
+        }
+        results.push((asin, result));
+    }
+    results
 }
 
 /// Maximum offline listening segments kept on disk per account.
@@ -1086,8 +1202,11 @@ fn stats_permanently_refused(error: &audible::Error) -> bool {
 
 /// Queues a completed listening segment on disk and flushes pending segments
 /// to Audible in the background so listening counts toward daily minutes and streaks.
+/// Nothing is kept while Audible's sync is off, so it can't be counted later.
 pub fn record_listening(key: &str, event: audible::api::stats::ListeningEvent) {
-    if crate::local::is_local(&event.asin) || crate::abs::is_abs(&event.asin) {
+    if Connection::of(&event.asin) != Some(Connection::Audible)
+        || !crate::sync::is_on(Connection::Audible)
+    {
         return;
     }
     if update_pending_stats(key, |pending| pending.push(event)).is_ok() {
@@ -1096,7 +1215,7 @@ pub fn record_listening(key: &str, event: audible::api::stats::ListeningEvent) {
 }
 
 fn send_pending_stats_in_background(key: &str) {
-    if pending_stats(key).is_empty() {
+    if !crate::sync::is_on(Connection::Audible) || pending_stats(key).is_empty() {
         return;
     }
     let key = key.to_owned();
@@ -1105,7 +1224,7 @@ fn send_pending_stats_in_background(key: &str) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let batch = pending_stats(&key);
-        if batch.is_empty() {
+        if batch.is_empty() || !crate::sync::is_on(Connection::Audible) {
             return;
         }
         let result = (|| -> audible::Result<()> {
@@ -1474,7 +1593,12 @@ pub fn episodes(
             listened,
         }
     } else {
-        audible_episodes(podcast, order, after)?
+        let mut found = audible_episodes(podcast, order, after)?;
+        if !crate::sync::is_on(Connection::Audible) {
+            crate::books::keep_own_progress(&mut found.items, &kept_episodes(key));
+            found.listened.clear();
+        }
+        found
     };
     let pending = pending_finished(key);
     for item in &mut found.items {
@@ -1881,6 +2005,11 @@ fn kept_position(key: &str, asin: &audible::Asin) -> Option<(SavedPosition, i64)
     Some((saved, at.as_secs() as i64))
 }
 
+/// The place kept here in an Audiobookshelf book.
+pub(crate) fn abs_place(asin: &audible::Asin) -> Option<u64> {
+    local_position(crate::abs::ABS_ACCOUNT_KEY, asin).map(|place| place.millis)
+}
+
 /// Audible's place for a book, giving up after `patience`.
 fn audible_position(
     asin: &audible::Asin,
@@ -1913,10 +2042,37 @@ async fn place_of(
         .map(|title| title.last_position_heard))
 }
 
+/// Whether a book's place is shared with the listener's other devices.
+pub fn syncs(asin: &audible::Asin) -> bool {
+    Connection::of(asin).is_some_and(crate::sync::is_on)
+}
+
+/// The place the library shows for a book never opened here: what its server
+/// last said before its sync was turned off.
+fn listed_position(key: &str, asin: &audible::Asin) -> Option<u64> {
+    if crate::abs::is_abs(asin) {
+        return crate::abs::listed_position(asin);
+    }
+    let library = saved_library(key).map(|library| library.items);
+    let item = library
+        .into_iter()
+        .flatten()
+        .chain(kept_episodes(key))
+        .find(|item| item.asin == *asin)?;
+    let length = u64::from(item.product.runtime_length_min?) * 60_000;
+    let percent = crate::books::book_progress(&item)?;
+    Some((length as f64 * percent / 100.) as u64).filter(|millis| *millis > 0)
+}
+
 /// Where to start a book: the latest place, from here or another device.
 pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> {
     if crate::local::is_local(asin) {
         return Ok(local_position(key, asin).map(|place| place.millis));
+    }
+    if !syncs(asin) {
+        return Ok(local_position(key, asin)
+            .map(|place| place.millis)
+            .or_else(|| listed_position(key, asin)));
     }
     if crate::abs::is_abs(asin) {
         let kept = kept_position(key, asin);
@@ -1936,7 +2092,7 @@ pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> 
         };
         return Ok(Some(start));
     }
-    let kept = kept_position(key, asin);
+    let kept = local_position(key, asin);
     // With a place to fall back on, a slow connection isn't worth waiting for.
     let patience = std::time::Duration::from_secs(if kept.is_some() { 8 } else { 120 });
     let audible = match audible_position(asin, patience) {
@@ -1944,20 +2100,21 @@ pub fn position(key: &str, asin: &audible::Asin) -> anyhow::Result<Option<u64>> 
         audible => audible.ok().flatten(),
     };
     let Some(there) = audible.as_ref().and_then(|place| place.position()) else {
-        return Ok(kept.map(|(saved, _)| saved.millis));
+        return Ok(kept.map(|saved| saved.millis));
     };
-    let start = match &kept {
-        Some((saved, _)) if !moved_elsewhere(key, asin, Some(saved), there) => saved.millis,
-        // Both moved, and this one later: saving it asks which to keep.
-        Some((saved, saved_at)) if saved.pending && !is_after(audible.as_ref(), *saved_at) => {
-            saved.millis
-        }
+    Ok(Some(start_from(key, asin, kept.as_ref(), there)))
+}
+
+/// Where to start a book Audible has at `there`: on from another device, unless
+/// the book moved here too. Then saving the place here asks which to keep.
+fn start_from(key: &str, asin: &audible::Asin, kept: Option<&SavedPosition>, there: u64) -> u64 {
+    match kept {
+        Some(saved) if saved.pending || !moved_elsewhere(key, asin, kept, there) => saved.millis,
         _ => {
             place_seen(key, asin, there);
             there
         }
-    };
-    Ok(Some(start))
+    }
 }
 
 /// Where another device has got to since a book was last heard here.
@@ -1969,7 +2126,7 @@ pub struct Elsewhere {
 }
 
 pub fn position_elsewhere(key: &str, asin: &audible::Asin) -> Option<Elsewhere> {
-    if crate::local::is_local(asin) {
+    if !syncs(asin) {
         return None;
     }
     if crate::abs::is_abs(asin) {
@@ -2045,14 +2202,6 @@ fn moved_elsewhere(
     !place_is_seen(key, asin, there) && saved.and_then(SavedPosition::agreed) != Some(there)
 }
 
-/// Whether Audible got its place after `saved_at` (Unix seconds here).
-fn is_after(audible: Option<&audible::models::LastPositionHeard>, saved_at: i64) -> bool {
-    audible
-        .and_then(|place| place.last_updated.as_deref())
-        .and_then(parse_audible_time)
-        .is_some_and(|updated| updated > saved_at)
-}
-
 /// Places are sent to Audible one at a time.
 static SAVE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Held only while a place's file changes, so keeping a place never waits
@@ -2076,8 +2225,8 @@ pub fn register_save(asin: &audible::Asin) -> u64 {
 pub enum PlaceSync {
     /// Audible has it (or, for the listener's own file, it's saved here).
     Synced,
-    /// Kept here and sent later: Audible can't be reached or is busy, or a
-    /// newer place is already on its way.
+    /// Kept here and sent later: Audible can't be reached or is busy, its sync
+    /// is off, or a newer place is already on its way.
     Waiting,
     /// Kept here, but Audible turned it down, and why.
     Refused(String),
@@ -2177,13 +2326,17 @@ fn note_sent(
 }
 
 /// Sends the places Audible couldn't take when they were saved (offline,
-/// say), unless the book was listened to on another device since.
+/// say), unless the book was listened to on another device since. Those wait
+/// until the book is opened, when the listener can say which to keep.
 fn send_pending_positions(
-    rt: &tokio::runtime::Runtime,
-    client: &Audible,
     key: &str,
     items: impl Iterator<Item = LibraryItem>,
+    look: impl FnOnce(&[audible::Asin]) -> audible::Result<Vec<audible::models::TitlePosition>>,
+    mut send: impl FnMut(&audible::Asin, u64) -> audible::Result<()>,
 ) {
+    if !crate::sync::is_on(Connection::Audible) {
+        return;
+    }
     let asins: Vec<_> = items
         .map(|item| item.asin.clone())
         .filter(|asin| local_position(key, asin).is_some_and(|place| place.pending))
@@ -2191,13 +2344,17 @@ fn send_pending_positions(
     if asins.is_empty() {
         return;
     }
-    let Ok(titles) = rt.block_on(client.last_positions(&asins)) else {
+    let Ok(titles) = look(&asins) else {
         return;
     };
     for asin in &asins {
         let Ok(_serial) = SAVE_SERIAL.lock() else {
             return;
         };
+        // Sync may be turned off partway. The rest waits.
+        if !crate::sync::is_on(Connection::Audible) {
+            return;
+        }
         // Playing the book may have sent it by now.
         let Some((saved, saved_at)) = kept_position(key, asin).filter(|(place, _)| place.pending)
         else {
@@ -2206,25 +2363,18 @@ fn send_pending_positions(
         let Ok(path) = position_path(key, asin) else {
             continue;
         };
-        let audible = titles
+        if titles
             .iter()
             .find(|title| title.asin == *asin)
-            .map(|title| &title.last_position_heard);
-        if audible
-            .and_then(|place| place.position())
+            .and_then(|title| title.last_position_heard.position())
             .is_some_and(|there| moved_elsewhere(key, asin, Some(&saved), there))
         {
-            // Both moved. A later place here waits until the book is opened,
-            // when the listener can say which to keep.
-            if !is_after(audible, saved_at) {
-                continue;
-            }
-        } else {
-            match rt.block_on(client.set_last_position(asin, saved.millis)) {
-                Ok(()) => place_seen(key, asin, saved.millis),
-                Err(error) if error.is_transient() => return,
-                Err(_) => continue,
-            }
+            continue;
+        }
+        match send(asin, saved.millis) {
+            Ok(()) => place_seen(key, asin, saved.millis),
+            Err(error) if error.is_transient() => return,
+            Err(_) => continue,
         }
         let Ok(_files) = PLACE_FILES.lock() else {
             return;
@@ -2283,6 +2433,10 @@ pub fn save_position(
     if crate::abs::is_abs(asin) {
         let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
         let send = || {
+            if !syncs(asin) {
+                crate::abs::keep_position(asin, millis);
+                return Ok(PlaceSync::Waiting);
+            }
             let saved = local_position(key, asin);
             let there = crate::abs::remote_position(asin).ok().flatten();
             if let Some(there) = unseen_place(key, asin, saved.as_ref(), millis, there) {
@@ -2296,6 +2450,9 @@ pub fn save_position(
     }
     let agreed = || last_seen(key, asin).or_else(|| local_position(key, asin)?.agreed());
     let send = || {
+        if !syncs(asin) {
+            return Ok(PlaceSync::Waiting);
+        }
         let saved = local_position(key, asin);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -2724,6 +2881,9 @@ pub struct PlaybackPrefs {
     /// Which engine read along transcribes with: Automatic, Apple or Whisper.
     #[serde(default)]
     pub read_along_engine: crate::transcript::Preference,
+    /// How read along learns character and place names for a book.
+    #[serde(default)]
+    pub read_along_enrichment: crate::enrichment::Mode,
     /// macOS: the Dock icon shows the cover and progress of the book loaded.
     #[serde(default)]
     pub dock_cover: bool,
@@ -2733,6 +2893,9 @@ pub struct PlaybackPrefs {
     /// Chose to use only their own files, without an Audible account.
     #[serde(default)]
     pub own_files: bool,
+    /// Which connections share listening with the listener's other devices.
+    #[serde(default)]
+    pub sync: crate::sync::Prefs,
     /// Discord Rich Presence sharing and display preferences.
     #[serde(default)]
     pub discord: crate::discord::Prefs,
@@ -2745,6 +2908,9 @@ pub struct PlaybackPrefs {
     /// What next and previous on headphones and keyboards do.
     #[serde(default)]
     pub track_buttons: TrackButtons,
+    /// Books taken off the listening list.
+    #[serde(default)]
+    pub set_aside: crate::set_aside::SetAside,
 }
 
 /// What the next and previous buttons outside the app do.
@@ -3287,6 +3453,33 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_is_kept_at_once_and_takes_over_from_marks_still_waiting() {
+        let key = "f4".repeat(32);
+        let asin = audible::Asin::new("B0UNDOALL1").unwrap();
+        let books = || vec![(asin.clone(), None)];
+        std::thread::scope(|scope| {
+            let busy = MARKING.lock().unwrap();
+            let wait_until = |finished| {
+                while pending_finished(&key).get(asin.as_ref()) != Some(&finished) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let marks = scope.spawn(|| set_all_finished(&key, books(), true));
+            wait_until(true);
+            let undo = scope.spawn(|| set_all_finished(&key, books(), false));
+            // Here already, though the marks before it aren't done.
+            wait_until(false);
+            // And neither is sent once the book is marked again.
+            claim_marks([&asin].into_iter());
+            drop(busy);
+            assert!(marks.join().unwrap().is_empty());
+            assert!(undo.join().unwrap().is_empty());
+        });
+        assert_eq!(pending_finished(&key).get(asin.as_ref()), Some(&false));
+        let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
+    }
+
+    #[test]
     fn a_saved_mark_is_there_when_the_app_opens_offline() {
         let key = "f3".repeat(32);
         let path = account_directory(&key).unwrap().join("library.json");
@@ -3320,6 +3513,10 @@ mod tests {
 
     #[test]
     fn waiting_marks_are_not_sent_forever() {
+        crate::sync::with_choice(Default::default(), check_waiting_marks);
+    }
+
+    fn check_waiting_marks() {
         let key = "f2".repeat(32);
         update_pending_finished(&key, |pending| {
             pending.insert("B00000REFU".into(), true);
@@ -3831,6 +4028,174 @@ mod tests {
         let old = register_appearance_write();
         let _new = register_appearance_write();
         assert!(save_appearance(ui::ThemeSettings::default(), old).is_ok());
+    }
+
+    #[test]
+    fn without_sync_places_and_marks_stay_here_and_wait() {
+        let key = "c".repeat(64);
+        let asin = audible::Asin::new("B0UNSYNCED").unwrap();
+        let off = crate::sync::Prefs {
+            audible: false,
+            audiobookshelf: true,
+        };
+        crate::sync::with_choice(off, || {
+            // Nobody is signed in, so anything that asked Audible would fail.
+            let save = |millis| save_position(&key, &asin, millis, register_save(&asin)).unwrap();
+            assert_eq!(save(61_000), PlaceSync::Waiting);
+            assert_eq!(save(95_000), PlaceSync::Waiting);
+            assert_eq!(position(&key, &asin).unwrap(), Some(95_000));
+            assert_eq!(position_elsewhere(&key, &asin), None);
+            assert!(local_position(&key, &asin).unwrap().pending);
+
+            let marked = set_all_finished(&key, vec![(asin.clone(), None)], true);
+            assert!(marked[0].1.is_ok());
+            assert_eq!(pending_finished(&key).get(asin.as_ref()), Some(&true));
+
+            record_listening(
+                &key,
+                audible::api::stats::ListeningEvent {
+                    asin: asin.clone(),
+                    start_timestamp: "2026-12-30T10:00:00.000Z".into(),
+                    end_timestamp: "2026-12-30T10:10:00.000Z".into(),
+                    start_position_ms: 0,
+                    end_position_ms: 600_000,
+                    length_ms: 3_600_000,
+                    local_timezone: "UTC".into(),
+                    streaming: false,
+                    online: true,
+                    narration_speed: 1.,
+                },
+            );
+            assert!(pending_stats(&key).is_empty());
+        });
+        std::fs::remove_dir_all(account_directory(&key).unwrap()).unwrap();
+    }
+
+    const AUDIBLE_OFF: crate::sync::Prefs = crate::sync::Prefs {
+        audible: false,
+        audiobookshelf: true,
+    };
+
+    /// Keeps a place that Audible hasn't taken, last agreed at `sent`.
+    fn keep_pending(key: &str, asin: &audible::Asin, millis: u64, sent: u64) {
+        let saved = SavedPosition {
+            millis,
+            pending: true,
+            sent: Some(sent),
+        };
+        write_json(&position_path(key, asin).unwrap(), &saved).unwrap();
+    }
+
+    #[test]
+    fn a_book_moved_on_both_sides_waits_for_an_answer() {
+        let key = "1a".repeat(32);
+        let asin = audible::Asin::new("B0BOTHMOVE").unwrap();
+        keep_pending(&key, &asin, 300_000, 100_000);
+        // Another device moved it since, however much later that was.
+        let titles: Vec<audible::models::TitlePosition> = vec![
+            serde_json::from_value(serde_json::json!({
+                "asin": asin.as_ref(),
+                "last_position_heard": {
+                    "position_ms": 900_000,
+                    "last_updated": "2099-01-01T00:00:00.000Z",
+                    "status": "Exists",
+                },
+            }))
+            .unwrap(),
+        ];
+        crate::sync::with_choice(Default::default(), || {
+            let items = [book(asin.as_ref(), 10.)].into_iter();
+            send_pending_positions(
+                &key,
+                items,
+                |_| Ok(titles),
+                |_, _| panic!("sent over the other device's place"),
+            );
+        });
+        let saved = local_position(&key, &asin).unwrap();
+        assert!(saved.pending);
+        // It opens where it was here, and the next save asks.
+        assert_eq!(start_from(&key, &asin, Some(&saved), 900_000), 300_000);
+        assert_eq!(
+            unseen_place(&key, &asin, Some(&saved), 300_000, Some(900_000)),
+            Some(900_000)
+        );
+        // A book that only moved elsewhere goes on from there.
+        let sent = SavedPosition {
+            millis: 300_000,
+            pending: false,
+            sent: None,
+        };
+        assert_eq!(start_from(&key, &asin, Some(&sent), 900_000), 900_000);
+        std::fs::remove_dir_all(account_directory(&key).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_batch_stops_when_sync_is_turned_off_partway() {
+        let key = "1b".repeat(32);
+        let asins = ["B0000PART1", "B0000PART2"];
+        crate::sync::with_choice(Default::default(), || {
+            for asin in asins {
+                keep_pending(&key, &audible::Asin::new(asin).unwrap(), 300_000, 100_000);
+            }
+            let mut sent = Vec::new();
+            send_pending_positions(
+                &key,
+                asins.into_iter().map(|asin| book(asin, 10.)),
+                |_| Ok(Vec::new()),
+                |asin, _| {
+                    sent.push(asin.to_string());
+                    crate::sync::choose(AUDIBLE_OFF);
+                    Ok(())
+                },
+            );
+            assert_eq!(sent, asins[..1]);
+
+            crate::sync::choose(Default::default());
+            update_pending_finished(&key, |pending| {
+                pending.extend(asins.map(|asin| (asin.to_owned(), true)));
+            })
+            .unwrap();
+            let mut sent = Vec::new();
+            send_pending_finished(&key, |asin, _| {
+                sent.push(asin.to_string());
+                crate::sync::choose(AUDIBLE_OFF);
+                Ok(())
+            });
+            assert_eq!(sent, asins[..1]);
+            let waiting: Vec<_> = pending_finished(&key).into_keys().collect();
+            assert_eq!(waiting, asins[1..]);
+        });
+        std::fs::remove_dir_all(account_directory(&key).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn without_sync_an_unopened_book_starts_where_the_library_shows_it() {
+        let key = "d".repeat(64);
+        let asin = audible::Asin::new("B0NEVEROPEN").unwrap();
+        let mut library = own_files();
+        library.account_key = key.clone();
+        library.items = vec![
+            serde_json::from_value(serde_json::json!({
+                "asin": asin.as_ref(),
+                "runtime_length_min": 100,
+                "percent_complete": 25.0,
+            }))
+            .unwrap(),
+        ];
+        write_json(
+            &account_directory(&key).unwrap().join("library.json"),
+            &library,
+        )
+        .unwrap();
+        let off = crate::sync::Prefs {
+            audible: false,
+            audiobookshelf: true,
+        };
+        crate::sync::with_choice(off, || {
+            assert_eq!(position(&key, &asin).unwrap(), Some(25 * 60_000));
+        });
+        std::fs::remove_dir_all(account_directory(&key).unwrap()).unwrap();
     }
 
     #[test]

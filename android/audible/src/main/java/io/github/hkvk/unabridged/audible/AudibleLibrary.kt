@@ -125,7 +125,11 @@ class AudibleLibrary internal constructor(
                     }
                 }
             }
-            val books = (missingRecent + fetched).keepingMarks(marks + listening.waitingMarks.keys + heldRecent, _books.value.orEmpty())
+            val known = _books.value.orEmpty()
+            val books = (missingRecent + fetched).let { all ->
+                if (listening.syncing) all.keepingMarks(marks + listening.waitingMarks.keys + heldRecent, known)
+                else all.keepingProgress(known)
+            }
             _books.value = books
             withContext(Dispatchers.IO) { shelf.library.write(books) }
             val startedAsins = books.filter { it.progress > 0 && !it.finished }.map { it.asin } +
@@ -134,7 +138,7 @@ class AudibleLibrary internal constructor(
             // Check newest episodes of owned podcast shows (throttled, cancellable) so episodes
             // started on another device show up in Continue Listening without flooding the API.
             val shows = books.filter { it.hasEpisodes }.take(10)
-            val shouldCheckPodcasts = shows.isNotEmpty() &&
+            val shouldCheckPodcasts = listening.syncing && shows.isNotEmpty() &&
                 (podcastsCheckedAt == null || now - podcastsCheckedAt!! >= PODCAST_CHECK_EVERY_MS)
             if (shouldCheckPodcasts) {
                 podcastsCheckedAt = now
@@ -228,7 +232,7 @@ class AudibleLibrary internal constructor(
         }
         val existing = _episodes.value
         val items = fetched
-            .keepingMarks(waiting.keys + heldRecent, existing.values.toList())
+            .let { if (listening.syncing) it.keepingMarks(waiting.keys + heldRecent, existing.values.toList()) else it.keepingProgress(existing.values) }
             .applyingWaitingMarks(waiting)
         _episodes.update { current -> current + items.associateBy { it.asin } }
         var addedKept = false
@@ -262,12 +266,15 @@ class AudibleLibrary internal constructor(
     fun findById(id: String): AudibleBook? =
         _books.value?.find { it.id == id } ?: _episodes.value.values.find { it.id == id }
 
-    /** Marks a book or podcast episode finished or not, here at once and on Audible when it can be reached. */
-    fun setFinished(asin: String, finished: Boolean) {
+    /**
+     * Marks a book or podcast episode finished or not, here at once and on Audible when it can be reached.
+     * One that isn't finished goes back to its beginning, unless it [keepsPlace].
+     */
+    fun setFinished(asin: String, finished: Boolean, keepsPlace: Boolean = false) {
         val shelf = shelf ?: return
         val now = System.currentTimeMillis()
         recentMarks[asin] = finished to now
-        listening.mark(asin, finished)
+        listening.mark(asin, finished, keepsPlace)
         _books.update { all -> all?.map { if (it.asin == asin) it.copy(finished = finished, markedAt = now) else it } }
         var episodeUpdated = false
         _episodes.update { all ->

@@ -7,11 +7,13 @@
 
 #[cfg(target_os = "android")]
 mod android;
+pub mod context;
 mod packs;
 
 use std::io::Read;
 use std::path::Path;
 
+pub use context::{BookContext, BookMetadata, align_line};
 pub use packs::{PACKS, Pack, REVISION};
 
 /// The audio rate everything here takes: 16 kHz mono.
@@ -115,14 +117,38 @@ impl Reader {
 
     /// Starts on a stretch of audio in one of the pack's languages.
     pub fn read(&self, language: &str) -> Result<Reading<'_>, String> {
-        tinyasr::Transcription::new(&self.models, language, tinyasr::DEFAULT_BEAM).map(|heard| {
-            Reading {
-                heard,
-                gate: Gate::default(),
-                samples: 0,
-                finished: false,
-            }
-        })
+        self.read_with_context(language, &[], &[])
+    }
+
+    /// Starts on a stretch of audio in one of the pack's languages, biasing
+    /// beam search toward rare words in `sources` `(text, weight)` or explicit
+    /// `phrases`.
+    pub fn read_with_context(
+        &self,
+        language: &str,
+        sources: &[(&str, f32)],
+        phrases: &[&str],
+    ) -> Result<Reading<'_>, String> {
+        tinyasr::Transcription::new(&self.models, language, tinyasr::DEFAULT_BEAM).map(
+            |mut heard| {
+                if !sources.is_empty() {
+                    heard.set_context(sources, 0.0);
+                } else if !phrases.is_empty() {
+                    heard.set_context_phrases(phrases, 0.0);
+                }
+                let english = language
+                    .split(['-', '_'])
+                    .next()
+                    .is_some_and(|code| code.eq_ignore_ascii_case("en"));
+                Reading {
+                    heard,
+                    gate: Gate::default(),
+                    samples: 0,
+                    finished: false,
+                    english,
+                }
+            },
+        )
     }
 }
 
@@ -132,6 +158,7 @@ pub struct Reading<'a> {
     gate: Gate,
     samples: usize,
     finished: bool,
+    english: bool,
 }
 
 impl Reading<'_> {
@@ -150,8 +177,10 @@ impl Reading<'_> {
     /// The next words, usually a sentence or a few. `None` until there is
     /// more audio, or at the end.
     pub fn words(&mut self) -> Option<Vec<Word>> {
+        let english = self.english;
         for heard in self.heard.by_ref() {
-            let words = self.gate.pass(whole_words(heard));
+            let mut words = self.gate.pass(whole_words(heard));
+            normalize_english_quotes(english, &mut words);
             if !words.is_empty() {
                 return Some(words);
             }
@@ -159,7 +188,20 @@ impl Reading<'_> {
         if !self.finished {
             return None;
         }
-        self.gate.end(self.samples as f64 / f64::from(RATE))
+        let mut words = self.gate.end(self.samples as f64 / f64::from(RATE))?;
+        normalize_english_quotes(english, &mut words);
+        Some(words)
+    }
+}
+
+fn normalize_english_quotes(english: bool, words: &mut [Word]) {
+    if !english {
+        return;
+    }
+    for word in words {
+        if word.text.contains(['«', '»']) {
+            word.text = word.text.replace(['«', '»'], "\"");
+        }
     }
 }
 
@@ -326,7 +368,8 @@ mod tests {
         let first = |language: &str| packs_for(language).next().map(|pack| pack.id);
         assert_eq!(first("ml-IN"), Some("ta-te-kn-ml"));
         assert_eq!(first("hi"), Some("hi-mr-ur"));
-        assert_eq!(first("en-GB"), Some("en-ru-uk"));
+        assert_eq!(first("en-GB"), Some("en"));
+        assert_eq!(first("ru"), Some("en-ru-uk"));
         assert_eq!(first("no"), Some("nl-sv-no-da-is-af"));
         assert_eq!(first("ca-ES"), None);
         // Malay and Malayalam, Kannada and Kashmiri: close, but not the same.
@@ -337,6 +380,10 @@ mod tests {
     #[test]
     fn a_pack_knows_its_own_code_for_a_language() {
         let code = |language: &str| packs_for(language).next().and_then(|p| p.code(language));
+        assert_eq!(code("en"), Some("en-US"));
+        assert_eq!(code("en-GB"), Some("en-GB"));
+        assert_eq!(code("en-AU"), Some("en-AU"));
+        assert_eq!(code("en-NZ"), Some("en-US"));
         assert_eq!(code("zh-CN"), Some("zh-Hans"));
         assert_eq!(code("zh-TW"), Some("zh-Hant"));
         assert_eq!(code("yue-CN"), Some("yue"));

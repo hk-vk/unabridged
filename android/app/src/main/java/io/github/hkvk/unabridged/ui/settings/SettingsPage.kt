@@ -234,6 +234,18 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
             SettingsGroup("Audiobookshelf", rows)
         }
         item {
+            val account by app.audible.account.collectAsStateWithLifecycle()
+            val absAccount by app.abs.account.collectAsStateWithLifecycle()
+            val audibleSync by app.settings.audibleSync.collectAsStateWithLifecycle()
+            val absSync by app.settings.absSync.collectAsStateWithLifecycle()
+            SyncGroup(
+                audibleSync.takeIf { account is io.github.hkvk.unabridged.audible.Account.SignedIn },
+                app::setAudibleSync,
+                absSync.takeIf { absAccount is AbsAccount.Connected },
+                app::setAbsSync,
+            )
+        }
+        item {
             val log by app.readingLog.state.collectAsStateWithLifecycle()
             log?.let { ReadingLogGroup(it) { motion.open(SettingsScreen.ReadingLog) } }
         }
@@ -250,7 +262,21 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
         item {
             val choices = app.readAlong.choices
             val look by choices.look.collectAsStateWithLifecycle()
-            ReadAlongGroup(look, choices::setLook, { sheet.show(Sheet.Reading) }, speechRows(app.readAlong.models, choices, sheet::ask))
+            val nameEnrichment by choices.nameEnrichment.collectAsStateWithLifecycle()
+            val absBooks by app.abs.books.collectAsStateWithLifecycle()
+            val absLanguages = remember(absBooks) {
+                absBooks.orEmpty().mapNotNull { book ->
+                    book.language?.takeIf { it.isNotBlank() }?.let(io.github.hkvk.unabridged.readalong.engine.SpokenLanguage::named)
+                }
+            }
+            ReadAlongGroup(
+                look,
+                choices::setLook,
+                { sheet.show(Sheet.Reading) },
+                nameEnrichment,
+                choices::setNameEnrichment,
+                speechRows(app.readAlong.models, choices, sheet::ask, absLanguages),
+            )
         }
         item {
             val wifiOnly by app.downloadChoices.wifiOnly.collectAsStateWithLifecycle()

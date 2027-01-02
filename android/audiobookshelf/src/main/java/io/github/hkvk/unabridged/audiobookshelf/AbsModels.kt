@@ -2,6 +2,7 @@ package io.github.hkvk.unabridged.audiobookshelf
 
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsBookmark
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsChapter
+import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsMediaProgress
 import io.github.hkvk.unabridged.audiobookshelf.bridge.AbsSeries
 import java.net.URI
 import kotlinx.serialization.Serializable
@@ -155,6 +156,25 @@ data class QueuedLocalSession(
     val startedAtMs: Long,
     val updatedAtMs: Long,
 )
+
+/**
+ * With [entry] added. A book waits once, at the place it was at last, whichever order places come in.
+ * With [onlyWaiting], a book that isn't waiting stays that way.
+ */
+internal fun List<QueuedLocalSession>.adding(entry: QueuedLocalSession, onlyWaiting: Boolean = false): List<QueuedLocalSession> {
+    val at = indexOfLast { it.itemId == entry.itemId && it.episodeId == entry.episodeId }
+    if (at < 0) return if (onlyWaiting) this else this + entry
+    val waiting = this[at]
+    // Finishing the open book also saves where it stopped, maybe in the same millisecond. The end wins.
+    val latest = maxOf(waiting, entry, compareBy({ it.updatedAtMs }, { it.currentTimeMs }))
+    val merged = waiting.copy(
+        currentTimeMs = latest.currentTimeMs,
+        timeListenedSecs = waiting.timeListenedSecs + entry.timeListenedSecs,
+        updatedAtMs = latest.updatedAtMs,
+        durationMs = if (entry.durationMs > 0L) entry.durationMs else waiting.durationMs,
+    )
+    return toMutableList().also { it[at] = merged }
+}
 
 @Serializable
 internal data class CachedAbsSeries(
@@ -323,3 +343,31 @@ internal fun AbsBookmark.toCached(): CachedAbsBookmark = CachedAbsBookmark(
     title = title,
     createdAtMs = createdAtMs,
 )
+
+/** How close to its end the server takes a book as finished. */
+private const val END_MS = 10_000L
+
+/** With a place kept here. A finished book heard again is in progress again, unless this is its end. */
+internal fun AbsBook.keptAt(positionMs: Long, durationMs: Long, now: Long): AbsBook =
+    copy(positionMs = positionMs, progressUpdatedAt = now, finished = finished && positionMs >= durationMs - END_MS)
+
+/** With the places and marks [ours] have, for when they aren't synced. A book new here hasn't been started. */
+internal fun List<AbsBook>.keepingProgress(ours: List<AbsBook>): List<AbsBook> {
+    val here = ours.associateBy { it.id }
+    return map { book ->
+        val own = here[book.id]
+        book.copy(
+            positionMs = own?.positionMs ?: 0L,
+            finished = own?.finished ?: false,
+            progressUpdatedAt = own?.progressUpdatedAt ?: 0L,
+        )
+    }
+}
+
+/** The server's progress in a podcast's episodes, by episode. None while it isn't synced: it may be someone else's. */
+internal fun List<AbsMediaProgress>.inEpisodesOf(itemId: String, synced: Boolean): Map<String, AbsMediaProgress> =
+    if (!synced) emptyMap() else filter { it.itemId == itemId && it.episodeId != null }.associateBy { it.episodeId!! }
+
+/** Without the bookmark at [timeMs] in [itemId]. */
+internal fun Map<String, List<AbsBookmark>>.without(itemId: String, timeMs: Long): Map<String, List<AbsBookmark>> =
+    mapValues { (id, marks) -> if (id == itemId) marks.filterNot { it.timeMs.toLong() == timeMs } else marks }

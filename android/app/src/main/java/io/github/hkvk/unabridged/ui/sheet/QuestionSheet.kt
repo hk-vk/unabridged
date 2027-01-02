@@ -40,6 +40,11 @@ fun removeDownload(title: String, arrived: Boolean, fromAbs: Boolean = false, on
     onYes = onYes,
 )
 
+fun removeDownloads(count: Int, onYes: () -> Unit) = Question(
+    if (count == 1) "Remove this download?" else "Remove $count downloads?", if (count == 1) "Remove download" else "Remove $count downloads",
+    "The books stay in your library, with your places and bookmarks", "Keep them", onYes = onYes,
+)
+
 fun removeAllDownloads(onYes: () -> Unit) = Question(
     "Remove all downloads?", "Remove all", "The books stay in your library, with your places and bookmarks", "Keep them", onYes = onYes,
 )
@@ -56,6 +61,15 @@ fun markFinished(title: String, percent: Int, onYes: () -> Unit) = Question(
 
 fun deleteSpeech(name: String, megabytes: Long, onYes: () -> Unit) = Question(
     "Delete $name?", "Delete", "Frees $megabytes MB. The text it wrote stays, and you can download it again.", onYes = onYes,
+)
+
+fun retranscribeBook(title: String, onYes: () -> Unit) = Question(
+    "Re-transcribe whole book?",
+    "Re-transcribe book",
+    "Clears all saved read along text${if (title.isBlank()) "" else " for $title"} and starts fresh from where you are.",
+    "Keep text",
+    R.drawable.ic_delete,
+    onYes,
 )
 
 fun signOut(hasAbs: Boolean = false, onYes: () -> Unit) = Question(

@@ -1,12 +1,26 @@
 //! Library lists: bookmarks, authors and series, and the filtered book lists
 //! (On this Mac, Finished, search results, an author or series).
-use crate::library_view::Filter;
 use crate::*;
 use gpui_kit::Role;
 use ui::components::{AccessibleControlExt as _, NavDirection, nav_handles, window_focus_ring};
 
 /// A book in a list.
 const ROW_HEIGHT: f32 = 64.;
+
+/// Where bookmarks are kept, on an empty page or above the list. `abs_sync` is
+/// whether Audiobookshelf syncs, or `None` when it isn't connected.
+fn bookmarks_note(abs_sync: Option<bool>, empty: bool) -> String {
+    device_copy(match (abs_sync, empty) {
+        (Some(true), true) => "Audiobookshelf bookmarks sync with your server.",
+        (Some(true), false) => "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
+        (Some(false), true) => "Bookmarks stay on this Mac while Audiobookshelf sync is off.",
+        (Some(false), false) => {
+            "Saved on this Mac · Audiobookshelf bookmarks stay here while its sync is off"
+        }
+        (None, true) => "Bookmarks are stored on this Mac.",
+        (None, false) => "Saved on this Mac",
+    })
+}
 
 impl Shell {
     pub(crate) fn bookmarks_view(
@@ -24,6 +38,10 @@ impl Shell {
         if self.bookmarks_loading {
             return loading_placeholders("Loading bookmarks…", super::LoadingLayout::Bookmarks, cx);
         }
+        let abs_sync = self
+            .abs_connection
+            .as_ref()
+            .map(|_| self.prefs.sync.audiobookshelf);
         let source_filter = self.prefs.source_filter;
         let entries: Vec<_> = self
             .bookmarks
@@ -37,18 +55,12 @@ impl Shell {
             })
             .collect();
         if entries.is_empty() {
-            let empty_copy = if self.abs_connection.is_some() {
-                device_copy(
-                    "Save a moment from the player and find it here. Audiobookshelf bookmarks sync with your server.",
-                )
-            } else {
-                device_copy(
-                    "Save a moment from the player and find it here. Bookmarks are stored on this Mac.",
-                )
-            };
             return base()
                 .child(heading("No bookmarks yet"))
-                .child(copy(empty_copy))
+                .child(copy(format!(
+                    "Save a moment from the player and find it here. {}",
+                    bookmarks_note(abs_sync, true)
+                )))
                 .into_any_element();
         }
         let handles = nav_handles("bookmarks-nav", entries.len(), window, cx);
@@ -56,15 +68,12 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().type_style(ui::text::BODY).text_color(color).child(
-                if self.abs_connection.is_some() {
-                    device_copy(
-                        "Saved on this Mac · Audiobookshelf bookmarks sync with your server",
-                    )
-                } else {
-                    device_copy("Saved on this Mac")
-                },
-            ))
+            .child(
+                div()
+                    .type_style(ui::text::BODY)
+                    .text_color(color)
+                    .child(bookmarks_note(abs_sync, false)),
+            )
             .children(
                 entries
                     .into_iter()
@@ -180,6 +189,7 @@ impl Shell {
             .items
             .iter()
             .filter(|item| self.prefs.source_filter.keeps(item))
+            .filter(|item| !self.prefs.set_aside.hides(&library.account_key, item))
         {
             if authors {
                 for author in &item.authors {
@@ -283,7 +293,8 @@ impl Shell {
             .iter()
             .filter(|item| source_filter.keeps(item))
             .filter(|item| match self.page {
-                Page::Progress => book_progress(item).unwrap_or(0.) > 0. && !book_finished(item),
+                // Only comes here when it has nothing to show.
+                Page::Progress => false,
                 Page::OnThisMac => {
                     crate::local::is_local(&item.asin)
                         || backend::downloaded_path(&library.account_key, &item.asin).is_some()
@@ -311,13 +322,15 @@ impl Shell {
                         .iter()
                         .any(|series| series.title.as_ref() == Some(name))
                 }),
-                Page::AllBooks => self.library_filter.keeps(item),
                 _ => true,
             })
+            // Hidden books can still be found by name, and their files are still here.
+            .filter(|item| {
+                matches!(self.page, Page::Search | Page::OnThisMac)
+                    || !self.prefs.set_aside.hides(&library.account_key, item)
+            })
             .collect();
-        if self.page == Page::Progress {
-            library.sort_by_listened(&mut items);
-        } else if self.page != Page::OnThisMac {
+        if self.page != Page::OnThisMac {
             self.prefs.library_view.sort.arrange(library, &mut items);
         }
         // On this Mac lists the listener's own files, then downloads.
@@ -346,32 +359,6 @@ impl Shell {
                             "Books you download from your Audible library show here too.".into()
                         },
                     ))
-                    .into_any_element();
-            }
-            let filter = self.library_filter;
-            if self.page == Page::AllBooks && filter != Filter::All && !library.items.is_empty() {
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(32.))
-                    .child(self.library_tools(titles(0), window, cx))
-                    .child(
-                        base()
-                            .child(heading(match filter {
-                                Filter::Finished => "No finished books",
-                                Filter::Podcasts => "No podcasts",
-                                _ => "You’ve finished every book",
-                            }))
-                            .child(
-                                div().flex().child(
-                                    Button::new("show-all-titles")
-                                        .label("Show all titles")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.set_library_filter(Filter::All, cx)
-                                        })),
-                                ),
-                            ),
-                    )
                     .into_any_element();
             }
             return base()
@@ -496,6 +483,26 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Books as covers or rows, whichever this page shows.
+    pub(super) fn books(
+        &self,
+        library: &backend::Library,
+        items: &[&audible::models::LibraryItem],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        if self.shows_grid() {
+            return self.book_grid("book-grid-nav", library, items, window, cx);
+        }
+        let handles = nav_handles(
+            ("book-list-nav", self.page as usize),
+            items.len(),
+            window,
+            cx,
+        );
+        self.book_rows("books", library, items, 0, &handles, cx)
+    }
+
     /// Books as compact rows, the first of them at `first` in `handles`.
     fn book_rows(
         &self,
@@ -521,7 +528,7 @@ impl Shell {
             handles,
             cx,
             move |shell, library, row, cx| match library.items.get(places[row]) {
-                Some(item) => shell.book_row(library, item, first + row, &all, cx),
+                Some(item) => shell.book_row(library, item, first + row, &all, true, cx),
                 None => div().into_any_element(),
             },
         )
@@ -536,6 +543,8 @@ impl Shell {
         item: &audible::models::LibraryItem,
         index: usize,
         handles: &std::rc::Rc<[gpui_kit::FocusHandle]>,
+        // Whether it's in the list books are picked from.
+        pickable: bool,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let color = cx.theme().colors.ink_secondary;
@@ -631,7 +640,19 @@ impl Shell {
             format!("Mark {title} as finished")
         };
         let play_label = format!("Play {title}");
+        let selectable = pickable && self.can_select();
+        let selecting = selectable && self.selecting();
+        let selected = selectable && self.is_selected(&asin);
+        // Over the cover.
+        let circle = selectable.then(|| {
+            div()
+                .absolute()
+                .left(px(21.))
+                .top(px(19.))
+                .child(self.select_circle(&asin, &title, group.clone(), cx))
+        });
         div()
+            .debug_selector(|| format!("row-{asin}"))
             .flex()
             .items_center()
             .group(group.clone())
@@ -641,6 +662,7 @@ impl Shell {
             .px(px(10.))
             .h(px(ROW_HEIGHT))
             .rounded(px(10.))
+            .when(selected, |row| row.bg(theme_fill))
             .hover(move |style| style.bg(row_hover))
             // Between the titles, clear of the covers.
             .child(
@@ -658,12 +680,17 @@ impl Shell {
                         .id(open_id)
                         .rounded(px(8.))
                         .accessible_control(
-                            Role::Button,
+                            if selecting {
+                                Role::CheckBox
+                            } else {
+                                Role::Button
+                            },
                             row_a11y_label,
                             ring,
                             None,
                             handles.get(index),
                         )
+                        .when(selecting, |row| row.aria_toggled(selected.into()))
                         .arrow_nav(handles.clone(), index, NavDirection::Vertical, false),
                     asin.clone(),
                     cx,
@@ -675,7 +702,13 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_book(open_asin.clone(), cx)))
+                .on_click(
+                    cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        if !selectable || !this.click_selects(&open_asin, event.modifiers(), cx) {
+                            this.open_book(open_asin.clone(), cx);
+                        }
+                    }),
+                )
                 .child(image)
                 .child(
                     div()
@@ -701,7 +734,12 @@ impl Shell {
                 ),
             )
             .child(status)
-            .child({
+            .children(
+                self.lists_hidden()
+                    .then(|| self.show_again_button(item, index, handles, cx)),
+            )
+            .children(circle)
+            .children((!selecting).then(|| {
                 let is_podcast_show = podcasts::has_episodes(item);
                 div()
                     .flex()
@@ -774,11 +812,25 @@ impl Shell {
                                 )
                             })),
                     )
-            })
+            }))
             .into_any_element()
     }
 }
 
 fn titles(count: usize) -> String {
     model::format::plural(count as u64, "title")
+}
+
+#[cfg(test)]
+mod bookmarks_note_tests {
+    #[test]
+    fn bookmarks_are_said_to_sync_only_while_they_do() {
+        for empty in [true, false] {
+            let note = |abs_sync| super::bookmarks_note(abs_sync, empty);
+            assert!(note(Some(true)).contains("sync with your server"));
+            assert!(note(Some(false)).contains("stay"));
+            assert!(!note(Some(false)).contains("with your server"));
+            assert!(!note(None).contains("Audiobookshelf"));
+        }
+    }
 }

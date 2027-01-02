@@ -5,9 +5,9 @@ import android.content.Context
 import android.os.Build
 import androidx.core.content.edit
 import io.github.hkvk.unabridged.book.BookSource
-import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.LibraryView
 import io.github.hkvk.unabridged.book.Sort
+import io.github.hkvk.unabridged.book.savedFilters
 import io.github.hkvk.unabridged.theme.Accent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +47,24 @@ class Settings(private val context: Context) {
         if (saved.getString("newsSeen", null) == null) newsSeen()
     }
 
+    private val _audibleSync = MutableStateFlow(saved.getBoolean("audibleSync", true))
+    /** Whether Audible books share the listener's place, finished marks and listening time with other devices. */
+    val audibleSync: StateFlow<Boolean> = _audibleSync.asStateFlow()
+
+    private val _absSync = MutableStateFlow(saved.getBoolean("absSync", true))
+    /** The same for Audiobookshelf books, and their bookmarks. */
+    val absSync: StateFlow<Boolean> = _absSync.asStateFlow()
+
+    fun setAudibleSync(on: Boolean) {
+        _audibleSync.value = on
+        saved.edit { putBoolean("audibleSync", on) }
+    }
+
+    fun setAbsSync(on: Boolean) {
+        _absSync.value = on
+        saved.edit { putBoolean("absSync", on) }
+    }
+
     private val _speed = MutableStateFlow(saved.getFloat("speed", 1f))
     val speed: StateFlow<Float> = _speed.asStateFlow()
 
@@ -58,24 +76,11 @@ class Settings(private val context: Context) {
     private val _libraryView = MutableStateFlow(
         LibraryView(
             sort = Sort.entries.find { it.name == saved.getString("librarySort", null) } ?: Sort.Added,
-            filters = readSavedFilters(),
+            filters = savedFilters(saved.getString("libraryFilters", null), saved.getString("libraryFilter", null)),
             asList = saved.getBoolean("libraryAsList", false),
         ),
     )
     val libraryView: StateFlow<LibraryView> = _libraryView.asStateFlow()
-
-    private fun readSavedFilters(): Set<Filter> {
-        if (saved.contains("libraryFilters")) {
-            val raw = saved.getString("libraryFilters", "").orEmpty()
-            if (raw.isBlank()) return emptySet()
-            return raw.split(",")
-                .mapNotNull { name -> Filter.entries.find { it.name == name } }
-                .filter { it != Filter.All }
-                .toSet()
-        }
-        val legacy = Filter.entries.find { it.name == saved.getString("libraryFilter", null) }
-        return if (legacy != null && legacy != Filter.All) setOf(legacy) else emptySet()
-    }
 
     private val _sourceFilter = MutableStateFlow(
         saved.getString("sourceFilter", null)?.let { name -> BookSource.entries.find { it.name == name } },

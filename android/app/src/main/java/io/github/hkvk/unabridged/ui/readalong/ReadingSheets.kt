@@ -47,6 +47,7 @@ import io.github.hkvk.unabridged.ui.sheet.SheetState
 import io.github.hkvk.unabridged.ui.sheet.Tiles
 import io.github.hkvk.unabridged.ui.sheet.forButtons
 import io.github.hkvk.unabridged.ui.sheet.removeFont
+import io.github.hkvk.unabridged.ui.sheet.retranscribeBook
 import kotlinx.coroutines.launch
 
 /** Whole sentences are longer, so they are smaller. */
@@ -109,12 +110,86 @@ fun ReadingSheet(state: SheetState, choices: ReadingChoices, book: ReadingBook?,
             if (book != null) item {
                 OneOf("Spoken language", (languages[book.id] ?: SpokenLanguage.English).name, false, colors, role = Role.Button, onClick = book.onLanguage)
             }
+            if (book != null && book.onRetranscribeChapter != null) item {
+                Column(Modifier.padding(top = 6.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
+                    Label("Transcribe", colors)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TranscribeTile(
+                            label = "This chapter",
+                            note = "Re-transcribe now",
+                            colors = colors,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            state.hide()
+                            book.onRetranscribeChapter.invoke()
+                        }
+                        if (!book.isStreamed && book.onTranscribeWholeBook != null) {
+                            val wholeLabel = when {
+                                book.allTranscribed -> "Re-transcribe book"
+                                book.wholeBookActive -> "Stop whole book"
+                                else -> "Whole book"
+                            }
+                            val wholeNote = when {
+                                book.allTranscribed -> "Clears saved text"
+                                book.wholeBookActive -> "Running in background"
+                                else -> "From playhead"
+                            }
+                            TranscribeTile(
+                                label = wholeLabel,
+                                note = wholeNote,
+                                colors = colors,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                when {
+                                    book.allTranscribed -> state.ask(retranscribeBook(book.title) { book.onTranscribeWholeBook.invoke() })
+                                    book.wholeBookActive && book.onStopWholeBook != null -> {
+                                        state.hide()
+                                        book.onStopWholeBook.invoke()
+                                    }
+                                    else -> {
+                                        state.hide()
+                                        book.onTranscribeWholeBook.invoke()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
 /** What the listener can do with the text of the book in the player. */
-class ReadingBook(val id: String, val onLanguage: () -> Unit)
+class ReadingBook(
+    val id: String,
+    val title: String = "",
+    val allTranscribed: Boolean = false,
+    val isStreamed: Boolean = false,
+    val wholeBookActive: Boolean = false,
+    val onRetranscribeChapter: (() -> Unit)? = null,
+    val onTranscribeWholeBook: (() -> Unit)? = null,
+    val onStopWholeBook: (() -> Unit)? = null,
+    val onLanguage: () -> Unit,
+)
+
+@Composable
+private fun TranscribeTile(
+    label: String,
+    note: String,
+    colors: SheetColors,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) = Column(
+    modifier
+        .background(colors.chosen, RoundedCornerShape(16.dp))
+        .pressable(role = Role.Button, pressedScale = 0.98f, onClick = onClick)
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+    Arrangement.spacedBy(2.dp),
+) {
+    Text(label, Type.button, color = colors.onChosen)
+    Text(note, Type.small, color = colors.onChosen.copy(alpha = 0.78f))
+}
 
 @Composable
 private fun Label(text: String, colors: SheetColors) =

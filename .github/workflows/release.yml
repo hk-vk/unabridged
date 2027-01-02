@@ -35,6 +35,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -46,7 +47,108 @@ env:
   PUBLISH: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
 
 jobs:
+  # On a tag push, verify the version up front and check whether a completed
+  # dry run on main for this exact commit already built, signed, and uploaded
+  # every platform's files. If anything is missing, expired, or fails
+  # verification, fall back to the full three-platform build.
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      reuse: ${{ steps.lookup.outputs.reuse }}
+      dry_run_id: ${{ steps.lookup.outputs.dry_run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.PUBLISH == 'true'
+
+      - name: Check version and look for reusable dry-run artifacts
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$PUBLISH" != "true" ]; then
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            echo "dry_run_id=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          if [ "$VERSION" = "$TAG" ]; then
+            echo "::error::Release tag must start with v (got $TAG)"
+            exit 1
+          fi
+
+          # Version mismatch fails immediately before building or reusing anything.
+          python3 - "$VERSION" "$TAG" <<'PY'
+          import plistlib, re, sys
+          from pathlib import Path
+
+          version, tag = sys.argv[1], sys.argv[2]
+          m = re.search(r'^version\s*=\s*"([^"]+)"', Path("Cargo.toml").read_text(), re.M)
+          cargo_ver = m.group(1) if m else ""
+          with Path("assets/macos/Info.plist").open("rb") as f:
+              plist_ver = plistlib.load(f).get("CFBundleShortVersionString", "")
+          if cargo_ver != version or plist_ver != version:
+              sys.stderr.write(f"::error::Info.plist says {plist_ver} and Cargo.toml says {cargo_ver}, but the tag is {tag}\n")
+              sys.exit(1)
+          PY
+
+          reuse=false
+          dry_run_id=""
+
+          # Find successful dry runs on main for this exact commit (never PRs).
+          candidates="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/release.yml/runs?head_sha=${GITHUB_SHA}&branch=main&status=completed&per_page=20" \
+            --jq ".workflow_runs[] | select(.head_sha == \"${GITHUB_SHA}\" and .head_branch == \"main\" and (.event == \"push\" or .event == \"workflow_dispatch\") and .conclusion == \"success\" and (.id | tostring) != \"${GITHUB_RUN_ID}\") | .id" \
+            2>/dev/null || true)"
+
+          for run_id in $candidates; do
+            case "$run_id" in
+              ''|*[!0-9]*) continue ;;
+            esac
+
+            # Every platform build in the dry run must have succeeded.
+            ok_jobs="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+              --jq '[.jobs[] | select((.name == "macos" or .name == "windows" or .name == "linux") and .conclusion == "success") | .name] | unique | length' \
+              2>/dev/null || echo 0)"
+            if [ "$ok_jobs" != "3" ]; then
+              echo "Skipping dry run $run_id: not all three platform builds succeeded."
+              continue
+            fi
+
+            # All three artifacts must exist and not be expired.
+            ok_arts="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts" \
+              --jq '[.artifacts[] | select((.name == "macos" or .name == "windows" or .name == "linux") and .expired == false) | .name] | unique | length' \
+              2>/dev/null || echo 0)"
+            if [ "$ok_arts" != "3" ]; then
+              echo "Skipping dry run $run_id: missing or expired artifacts."
+              continue
+            fi
+
+            tmp="$(mktemp -d)"
+            if gh run download "$run_id" -R "$GITHUB_REPOSITORY" \
+                -n macos -n windows -n linux -D "$tmp/raw" 2>/dev/null; then
+              mkdir -p "$tmp/merged"
+              cp "$tmp/raw/macos/"* "$tmp/raw/windows/"* "$tmp/raw/linux/"* "$tmp/merged/"
+              if tools/verify-desktop-artifacts.sh "$TAG" "$GITHUB_REPOSITORY" "$tmp/merged"; then
+                reuse=true
+                dry_run_id="$run_id"
+                rm -rf "$tmp"
+                echo "Reusing verified dry-run artifacts from run $dry_run_id."
+                break
+              else
+                echo "Dry run $run_id failed artifact verification; checking older runs or rebuilding."
+              fi
+            fi
+            rm -rf "$tmp"
+          done
+
+          echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
+          echo "dry_run_id=$dry_run_id" >> "$GITHUB_OUTPUT"
+
   macos:
+    needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
@@ -146,6 +248,8 @@ jobs:
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
   windows:
+    needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: windows-latest
     env:
       # Whisper's Vulkan shader build nests deep enough under the checkout's
@@ -238,6 +342,8 @@ jobs:
 
   linux:
     # The oldest supported Ubuntu LTS, so the binary runs on any glibc since.
+    needs: prepare
+    if: needs.prepare.outputs.reuse != 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -300,17 +406,56 @@ jobs:
           retention-days: 14
 
   publish:
-    # Only once every platform built, so a release never ships half its files.
-    needs: [macos, windows, linux]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Only once every platform built (either in this run or in the verified
+    # main dry run for this exact commit), so a release never ships half its files.
+    needs: [prepare, macos, windows, linux]
+    if: |
+      always() &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.prepare.result == 'success' &&
+      (
+        (needs.prepare.outputs.reuse == 'true' &&
+         needs.macos.result == 'skipped' &&
+         needs.windows.result == 'skipped' &&
+         needs.linux.result == 'skipped') ||
+        (needs.prepare.outputs.reuse != 'true' &&
+         needs.macos.result == 'success' &&
+         needs.windows.result == 'success' &&
+         needs.linux.result == 'success')
+      )
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse != 'true'
         with:
           path: files
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse == 'true'
+        with:
+          run-id: ${{ needs.prepare.outputs.dry_run_id }}
+          github-token: ${{ github.token }}
+          name: macos
+          path: files
+
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse == 'true'
+        with:
+          run-id: ${{ needs.prepare.outputs.dry_run_id }}
+          github-token: ${{ github.token }}
+          name: windows
+          path: files
+
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.reuse == 'true'
+        with:
+          run-id: ${{ needs.prepare.outputs.dry_run_id }}
+          github-token: ${{ github.token }}
+          name: linux
+          path: files
 
       - name: Publish the release
         env:

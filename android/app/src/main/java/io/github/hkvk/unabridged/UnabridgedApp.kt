@@ -26,7 +26,10 @@ import io.github.hkvk.unabridged.book.Covers
 import io.github.hkvk.unabridged.book.JsonFile
 import io.github.hkvk.unabridged.book.Library
 import io.github.hkvk.unabridged.book.Listing
+import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Places
+import io.github.hkvk.unabridged.book.SetAside
+import io.github.hkvk.unabridged.book.SetAsideBooks
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.book.shelf
 import io.github.hkvk.unabridged.book.withEpisodes
@@ -49,9 +52,11 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -64,8 +69,8 @@ private const val KEEP_SHELF_MS = 5_000L
 class UnabridgedApp : Application() {
     val scope = MainScope()
     val settings by lazy { Settings(this) }
-    val audible by lazy { Audible.get(this) }
-    val abs by lazy { AbsManager(this, scope) { downloadChoices.wifiOnly.value } }
+    val audible by lazy { Audible.get(this).also { it.listening.syncing = settings.audibleSync.value } }
+    val abs by lazy { AbsManager(this, scope, syncing = { settings.absSync.value }) { downloadChoices.wifiOnly.value } }
     val downloadChoices by lazy { DownloadChoices(this, audible) }
     val accountWork by lazy { AccountWork(audible, scope) }
     private val coversDelegate = lazy {
@@ -83,6 +88,7 @@ class UnabridgedApp : Application() {
     val library by lazy { Library(JsonFile(File(filesDir, "library.json"), Library.serializer), scope, disk) }
     val places by lazy { Places(JsonFile(File(filesDir, "places.json"), Places.serializer), scope, disk) }
     val bookmarks by lazy { Bookmarks(JsonFile(File(filesDir, "bookmarks.json"), Bookmarks.serializer), scope, disk) }
+    val setAside by lazy { SetAsideBooks(JsonFile(File(filesDir, "set-aside.json"), SetAside.serializer()), scope, disk) }
     val conversations by lazy { Conversations(JsonFile(File(filesDir, "feedback.json"), Conversations.serializer), scope, disk) }
     val importer by lazy { Importer(AudioDocuments(this), AudioFileReader(this), covers, library, scope) }
     val accountBooks by lazy { AccountBooks(audible, covers, places, settings, scope) }
@@ -95,7 +101,7 @@ class UnabridgedApp : Application() {
     val shelf: StateFlow<Shelf?> by lazy {
         combine(library.books, places.all, accountBooks.listings, absBooks.listings, episodes) { onPhone, places, account, absList, eps ->
             onPhone?.let { shelf(it, places, account(places), absList(places)).withEpisodes(eps.values) }
-        }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
+        }.combine(setAside.all) { shelf, aside -> shelf?.copy(aside = aside) }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.WhileSubscribed(KEEP_SHELF_MS), null)
     }
 
     /** Known podcast episodes across Audible and Audiobookshelf, keyed by `Listing.id`. */
@@ -172,6 +178,9 @@ class UnabridgedApp : Application() {
             }
         }
         absBooks.mergeBookmarksInto(bookmarks)
+        scope.launch {
+            playback.now.map { now -> now?.takeIf { it.playing }?.book?.id }.distinctUntilChanged().filterNotNull().collect(setAside::bringBack)
+        }
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
         scope.launch {
@@ -205,6 +214,20 @@ class UnabridgedApp : Application() {
         return listeningTo(now, playback.positionMs, speed, coverUrl, page)
     }
 
+    /** Shares Audible listening with other devices or not. On again, it catches up at once. */
+    fun setAudibleSync(on: Boolean) {
+        settings.setAudibleSync(on)
+        audible.listening.syncing = on
+        if (on) accountWork.refresh(asked = true)
+    }
+
+    /** The same for Audiobookshelf. */
+    fun setAbsSync(on: Boolean) {
+        if (on) absBooks.restartListeningTime()
+        settings.setAbsSync(on)
+        if (on) abs.refresh() else absBooks.forgetElsewhere()
+    }
+
     /** A book as the reading log hears of it. Null for a podcast. */
     private fun heard(id: String, title: String, author: String, lengthMs: Long): HeardBook? =
         heardBook(id, title, author, lengthMs, audible.library.findById(id), abs.books.value?.find { it.id == id } ?: abs.episodes.value[id])
@@ -224,11 +247,25 @@ class UnabridgedApp : Application() {
         if (isAbsBookId(id)) absBooks.setFinished(id, if (finished) lengthMs else 0L, lengthMs, finished)
     }
 
+    /** Takes back that a book was marked finished, and gives it the place it had [before]. */
+    fun undoFinished(id: String, lengthMs: Long, before: Place?) {
+        // Without a time it is worked out from Audible's percentage. Audible still has the exact one.
+        val heard = before?.takeIf { it.updatedAt > 0 }
+        places.restore(id, heard)
+        readingLog.unfinish(id)
+        asinOf(id)?.let {
+            audible.library.setFinished(it, false, keepsPlace = true)
+            if (heard != null) audible.listening.heard(it, heard.positionMs, now = true)
+        }
+        if (isAbsBookId(id)) absBooks.setFinished(id, before?.positionMs ?: 0, lengthMs, false)
+    }
+
     /** Takes a book the listener added off the shelf. Its files stay on the phone. */
     fun remove(id: String) {
         library.remove(id)
         places.forget(id)
         bookmarks.forget(id)
+        setAside.forget(id)
         covers.delete(id)
         readAlong.forget(id)
     }

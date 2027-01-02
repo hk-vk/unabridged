@@ -12,6 +12,8 @@ data class Narration(
     val parts: List<Part>,
     val chapterStarts: List<Long> = emptyList(),
     val streamed: Boolean = false,
+    val vocabulary: List<String> = emptyList(),
+    val transcribeWholeBook: Boolean = false,
 ) {
     /** [uri] is anything the sources given to [ReadAlongEngine] can open. */
     data class Part(val uri: Uri, val lengthMs: Long)

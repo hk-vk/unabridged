@@ -8,6 +8,7 @@ mod browser_tab;
 mod chrome;
 mod conversations;
 mod discord;
+mod enrichment;
 mod feedback;
 mod file_browser;
 mod fonts;
@@ -27,8 +28,10 @@ mod region;
 mod releases;
 #[cfg(any(not(target_os = "macos"), test))]
 mod self_update;
+mod set_aside;
 mod shell;
 mod streaming;
+mod sync;
 #[cfg(debug_assertions)]
 mod tour;
 mod trackers;
@@ -69,7 +72,6 @@ use ui::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Library,
-    AllBooks,
     Progress,
     Explore,
     NewReleases,
@@ -116,7 +118,6 @@ fn page_name(page: Page) -> &'static str {
         Page::Authors | Page::AuthorBooks => "Authors",
         Page::Series | Page::SeriesBooks => "Series",
         Page::Book | Page::CatalogBook | Page::BookPdf => "Book",
-        Page::AllBooks => "All books",
         Page::Settings => "Settings",
         Page::Library | Page::NowPlaying => "Library",
     }
@@ -220,6 +221,15 @@ struct ActivePlayer {
 }
 
 /// The read-along transcript for the chapter on screen.
+struct TranscribeCountsCache {
+    asin: audible::Asin,
+    locale: &'static str,
+    version: u64,
+    chapter_len: usize,
+    done: usize,
+    total: usize,
+}
+
 struct ReadAlong {
     asin: audible::Asin,
     start_ms: u64,
@@ -409,8 +419,10 @@ struct Shell {
     explore_picked: usize,
     explore_shelves: [views::explore::ShelfScroll; 3],
     releases: releases::Releases,
-    /// Which books All books shows, until the app quits.
-    library_filter: library_view::Filter,
+    /// Which books Library lists, until the app quits.
+    library_filters: library_view::Filters,
+    /// The books picked in Library, while it's selecting.
+    selection: Option<views::selecting::Selection>,
     /// Where each page is scrolled to, by [`Page`], so going back returns to
     /// the same place.
     scrolls: [gpui_kit::ScrollHandle; Page::Settings as usize + 1],
@@ -440,7 +452,10 @@ struct Shell {
     /// A book playback just finished: Now Playing shows the book-complete
     /// screen, and other pages a popup leading to it.
     completed: Option<Completed>,
+    /// The last change to a list that can still be undone.
+    undo: Option<views::undo::Undo>,
     download: Option<ActiveDownload>,
+    downloads_waiting: library::DownloadsWaiting,
     player: Option<ActivePlayer>,
     /// When the library was last fetched from Audible, to throttle refreshes.
     library_fetched: Option<std::time::Instant>,
@@ -510,6 +525,12 @@ struct Shell {
     /// The What's new sheet is open.
     whats_new_open: bool,
     read_along: Option<ReadAlong>,
+    /// Book currently expanding read-along lookahead across the whole book.
+    transcribe_whole_book_asin: Option<audible::Asin>,
+    /// The Transcribe submenu is asking to confirm wiping and re-transcribing the whole book.
+    confirm_retranscribe_book: bool,
+    /// Cached chapter transcription counts to avoid disk stats per render frame.
+    transcribe_counts_cache: std::cell::RefCell<Option<TranscribeCountsCache>>,
     speech_download: Option<SpeechDownload>,
     speech_model_busy: bool,
     /// The Settings model download's progress, as `f32` bits from 0 to 1.
@@ -1061,8 +1082,10 @@ fn main() {
         .detach();
         set_menus(cx);
         let prefs = backend::load_playback();
+        sync::choose(prefs.sync);
         whisper::select(prefs.speech_model);
         transcript::set_preference(prefs.read_along_engine);
+        enrichment::set_mode(prefs.read_along_enrichment);
         start_updater();
         open_main_window(cx);
     });

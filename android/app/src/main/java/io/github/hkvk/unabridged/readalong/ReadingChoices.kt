@@ -80,6 +80,13 @@ enum class LinePlace(val share: Float) { Top(0.12f), Middle(0.32f), Bottom(0.6f)
 /** How the lines that are yet to be spoken look. */
 enum class LinesAhead { Show, Faded, Blurred, Dots, Blocks, Hidden }
 
+/** How Read along learns character and place names for a book. */
+enum class NameEnrichment(val label: String) {
+    Off("Off"),
+    Device("On phone"),
+    Online("Online"),
+}
+
 /** How the text looks. [size] counts into [READING_SIZES]. */
 data class ReadingLook(
     val font: ReadingFont = BookFont.Literata,
@@ -111,6 +118,16 @@ class ReadingChoices(context: Context) {
         ),
     )
     val look: StateFlow<ReadingLook> = _look.asStateFlow()
+
+    private val _nameEnrichment = MutableStateFlow(saved.choice("nameEnrichment", NameEnrichment.Online))
+
+    /** How Read along learns character and place names for a book. */
+    val nameEnrichment: StateFlow<NameEnrichment> = _nameEnrichment.asStateFlow()
+
+    fun setNameEnrichment(mode: NameEnrichment) {
+        _nameEnrichment.value = mode
+        saved.edit { putString("nameEnrichment", mode.name) }
+    }
 
     private val _languages = MutableStateFlow(
         saved.all.filterKeys { it.startsWith(LANGUAGE) }.mapNotNull { (key, name) ->

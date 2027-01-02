@@ -79,7 +79,7 @@ private fun BookmarkList(
             Text("No bookmarks yet", Type.section, color = colors.text)
             Text(
                 if (syncsWithServer) "Save a moment from the player and find it here. Bookmarks sync with your Audiobookshelf server."
-                else "Save a moment from the player and find it here. Bookmarks are stored on this phone.",
+                else "Save a moment from the player and find it here. Bookmarks stay on this phone.",
                 Type.body,
                 color = colors.text.copy(alpha = 0.76f),
             )

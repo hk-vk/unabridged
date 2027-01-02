@@ -28,6 +28,7 @@ android {
 abstract class AbsCargoTurn : BuildService<BuildServiceParameters.None>
 
 /** Builds the Audiobookshelf Rust library, then writes the Kotlin bindings. */
+@CacheableTask
 abstract class BuildAbsBridge @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
@@ -35,6 +36,9 @@ abstract class BuildAbsBridge @Inject constructor(private val exec: ExecOperatio
 
     @get:Input
     abstract val abi: Property<String>
+
+    @get:Input
+    abstract val ndkVersion: Property<String>
 
     @get:Internal
     abstract val repository: DirectoryProperty
@@ -86,10 +90,11 @@ androidComponents {
             val root = rootProject.layout.projectDirectory.dir("..")
             repository = root
             ndk = sdkComponents.ndkDirectory
+            ndkVersion = android.ndkVersion
             abi = providers.gradleProperty("abi").orElse("arm64-v8a")
             sources.from(
                 listOf("audiobookshelf").map { root.dir("crates/$it").asFileTree.matching { exclude("target") } },
-                listOf("Cargo.toml", "Cargo.lock", "rust-toolchain.toml").map(root::file),
+                listOf("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml").map(root::file),
             )
             usesService(absCargoTurn)
         }

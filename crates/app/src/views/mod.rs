@@ -11,6 +11,7 @@ pub(crate) mod conversations;
 pub(crate) mod discord;
 pub(crate) mod explore;
 pub(crate) mod feedback;
+mod filter_menu;
 pub(crate) mod font_picker;
 mod frame;
 mod grid;
@@ -22,8 +23,10 @@ pub(crate) mod mini_player;
 pub(crate) mod player;
 mod podcast;
 mod releases;
+pub(crate) mod selecting;
 pub(crate) mod settings;
 pub(crate) mod trackers;
+pub(crate) mod undo;
 mod whats_new;
 
 use crate::*;

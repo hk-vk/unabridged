@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <string>
+#include <vector>
 
 #include "transcribe.h"
 
@@ -82,7 +83,7 @@ static void add_row(std::string &rows, char kind, int64_t start, int64_t end, co
 // One row for each line and word, as "kind, start ms, end ms, text" split by tabs. Bytes, because JNI strings aren't UTF-8.
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_run(JNIEnv *env, jclass, jlong handle, jfloatArray samples,
-                                                                jint count, jstring language) {
+                                                                jint count, jstring language, jobjectArray vocabulary) {
     if (!handle) {
         fail(env, "Closed");
         return nullptr;
@@ -99,6 +100,48 @@ Java_io_github_hkvk_unabridged_readalong_engine_ModelTranscriber_run(JNIEnv *env
     const char *spoken = env->GetStringUTFChars(language, nullptr);
     if (!spoken) return nullptr;
     params.language = spoken;
+
+    std::vector<std::string> vocab_owned;
+    std::vector<const char *> vocab_ptrs;
+    if (vocabulary != nullptr) {
+        const jsize n = env->GetArrayLength(vocabulary);
+        if (env->ExceptionCheck()) {
+            env->ReleaseStringUTFChars(language, spoken);
+            return nullptr;
+        }
+        const jsize capped = n > 64 ? 64 : (n < 0 ? 0 : n);
+        vocab_owned.reserve(static_cast<size_t>(capped));
+        for (jsize i = 0; i < capped; ++i) {
+            auto jstr = static_cast<jstring>(env->GetObjectArrayElement(vocabulary, i));
+            if (env->ExceptionCheck()) {
+                if (jstr) env->DeleteLocalRef(jstr);
+                env->ReleaseStringUTFChars(language, spoken);
+                return nullptr;
+            }
+            if (!jstr) continue;
+            const char *chars = env->GetStringUTFChars(jstr, nullptr);
+            if (!chars || env->ExceptionCheck()) {
+                if (chars) env->ReleaseStringUTFChars(jstr, chars);
+                env->DeleteLocalRef(jstr);
+                env->ReleaseStringUTFChars(language, spoken);
+                return nullptr;
+            }
+            std::string term(chars);
+            env->ReleaseStringUTFChars(jstr, chars);
+            env->DeleteLocalRef(jstr);
+            // transcribe.cpp rejects special/control token syntax (`<|...|>` / `[...]`).
+            if (!term.empty() && term.find_first_of("<>[]\r\n") == std::string::npos) {
+                vocab_owned.push_back(std::move(term));
+            }
+        }
+        vocab_ptrs.reserve(vocab_owned.size());
+        for (const auto &term : vocab_owned) vocab_ptrs.push_back(term.c_str());
+        if (!vocab_ptrs.empty()) {
+            params.vocabulary = vocab_ptrs.data();
+            params.n_vocabulary = static_cast<int32_t>(vocab_ptrs.size());
+        }
+    }
+
     const jint total = env->GetArrayLength(samples);
     const jint used = (count >= 0 && count < total) ? count : total;
     jfloat *pcm = env->GetFloatArrayElements(samples, nullptr);

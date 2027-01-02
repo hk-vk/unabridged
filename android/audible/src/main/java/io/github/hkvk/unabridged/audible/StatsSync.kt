@@ -50,6 +50,8 @@ internal class StatsSync(
     private val file: SavedJson<List<PendingListening>>,
     private val scope: CoroutineScope,
     private val disk: CoroutineDispatcher,
+    /** While this is false, listening isn't recorded, so it can't be counted later either. */
+    private val syncing: () -> Boolean = { true },
     private val send: suspend (List<ListeningSpan>) -> Unit,
 ) {
     private val _waiting = MutableStateFlow(file.read().orEmpty())
@@ -62,12 +64,13 @@ internal class StatsSync(
     fun stop() = worker.stop()
 
     fun record(span: PendingListening) {
-        if (span.endAtMs - span.startAtMs < MIN_SPAN_MS) return
+        if (!syncing() || span.endAtMs - span.startAtMs < MIN_SPAN_MS) return
         change { (it + span).takeLast(MAX_QUEUED_SPANS) }
         wake()
     }
 
     private suspend fun round() {
+        if (!syncing()) return
         val batch = waiting
         if (batch.isEmpty()) return
         try {

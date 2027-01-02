@@ -1,6 +1,7 @@
 //! Settings: structured by category (Appearance, Playback, Read along, Discord, Reading
-//! log, Account, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
+//! log, Account, Sync, Storage, About) with live keyword search from the toolbar (`⌘F` / `Ctrl+F`).
 use super::*;
+use crate::sync::Connection;
 use gpui_kit::{Role, Toggled};
 use ui::components::{
     AccessibleControlExt as _, NavDirection, Switch, nav_handles, window_focus_ring,
@@ -16,18 +17,20 @@ pub(crate) enum SettingsTab {
     Discord,
     ReadingLog,
     Account,
+    Sync,
     Storage,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 8] = [
+    pub const ALL: [SettingsTab; 9] = [
         SettingsTab::Appearance,
         SettingsTab::Playback,
         SettingsTab::ReadAlong,
         SettingsTab::Discord,
         SettingsTab::ReadingLog,
         SettingsTab::Account,
+        SettingsTab::Sync,
         SettingsTab::Storage,
         SettingsTab::About,
     ];
@@ -40,6 +43,7 @@ impl SettingsTab {
             SettingsTab::Discord => "Discord",
             SettingsTab::ReadingLog => "Reading log",
             SettingsTab::Account => "Account",
+            SettingsTab::Sync => "Sync",
             SettingsTab::Storage => "Storage",
             SettingsTab::About => "About",
         }
@@ -53,6 +57,7 @@ impl SettingsTab {
             SettingsTab::Discord => Icon::Discord,
             SettingsTab::ReadingLog => Icon::Bookmark,
             SettingsTab::Account => Icon::UserCircle,
+            SettingsTab::Sync => Icon::Refresh,
             SettingsTab::Storage => Icon::HardDrive,
             SettingsTab::About => Icon::Settings,
         }
@@ -66,6 +71,7 @@ impl SettingsTab {
             SettingsTab::Discord => "settings-tab-discord",
             SettingsTab::ReadingLog => "settings-tab-reading-log",
             SettingsTab::Account => "settings-tab-account",
+            SettingsTab::Sync => "settings-tab-sync",
             SettingsTab::Storage => "settings-tab-storage",
             SettingsTab::About => "settings-tab-about",
         }
@@ -332,13 +338,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn available_settings_tabs(&self) -> Vec<SettingsTab> {
+    pub(crate) fn available_settings_tabs(&self) -> Vec<SettingsTab> {
         let has_account = matches!(self.account, Account::Ready(_));
         let has_storage = matches!(&self.account, Account::Ready(lib) if !lib.is_own_files() || self.abs_connection.is_some());
         SettingsTab::ALL
             .into_iter()
             .filter(|tab| match tab {
                 SettingsTab::Account => has_account,
+                SettingsTab::Sync => !self.sync_connections().is_empty(),
                 SettingsTab::Storage => has_storage,
                 SettingsTab::ReadingLog => self.reading_log.is_some(),
                 _ => true,
@@ -424,6 +431,28 @@ impl Shell {
                     "sync",
                 ],
             ) && let Some(el) = self.account_settings(cx)
+            {
+                matches.push(el);
+            }
+            if query_matches(
+                &query,
+                &[
+                    "sync",
+                    "audible",
+                    "audiobookshelf",
+                    "abs",
+                    "progress",
+                    "place",
+                    "position",
+                    "finished",
+                    "bookmarks",
+                    "statistics",
+                    "stats",
+                    "devices",
+                    "family",
+                    "share",
+                ],
+            ) && let Some(el) = self.sync_settings(cx)
             {
                 matches.push(el);
             }
@@ -537,6 +566,7 @@ impl Shell {
                 SettingsTab::Discord => Some(self.discord_settings(cx)),
                 SettingsTab::ReadingLog => self.reading_log_settings(cx),
                 SettingsTab::Account => self.account_settings(cx),
+                SettingsTab::Sync => self.sync_settings(cx),
                 SettingsTab::Storage => self.storage_settings("", cx),
                 SettingsTab::About => self.about_settings("", cx),
             };
@@ -1761,6 +1791,66 @@ impl Shell {
             );
         }
 
+        if query_matches(
+            query,
+            &[
+                "read along",
+                "names",
+                "spelling",
+                "accuracy",
+                "characters",
+                "places",
+                "enrichment",
+                "metadata",
+                "online",
+                "offline",
+                "wikipedia",
+                "transcript",
+            ],
+        ) {
+            let enrichment_mode = crate::enrichment::mode();
+            let choices = crate::enrichment::Mode::ALL.into_iter().map(|choice| {
+                let selected = enrichment_mode == choice;
+                Button::new(match choice {
+                    crate::enrichment::Mode::Off => "settings-enrichment-off",
+                    crate::enrichment::Mode::Device => "settings-enrichment-device",
+                    crate::enrichment::Mode::Online => "settings-enrichment-online",
+                })
+                .label(choice.label())
+                .aria_label(format!("Book names and spelling, {}", choice.label()))
+                .toggled(selected)
+                .variant(if selected {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_read_along_enrichment(choice, cx);
+                    cx.notify();
+                }))
+            });
+            let caption = match enrichment_mode {
+                crate::enrichment::Mode::Off => {
+                    "Raw speech recognition only. Does not use book details or look up names."
+                }
+                crate::enrichment::Mode::Device => {
+                    "Uses the book’s title, author, chapters and summary on this device. Never goes online."
+                }
+                crate::enrichment::Mode::Online => {
+                    "Uses book details and looks up cast and place names once (~2 KB, cached). Falls back to device details when offline."
+                }
+            };
+            rows.push(
+                setting_row(
+                    "Book names & spelling".into(),
+                    caption.into(),
+                    div().flex().flex_wrap().gap(px(8.)).children(choices),
+                    &theme,
+                )
+                .into_any_element(),
+            );
+        }
+
         let current = crate::whisper::selected();
         let preference = crate::transcript::preference();
         let model_button = |model: crate::whisper::Model, label: String, selected: bool| {
@@ -1996,16 +2086,31 @@ impl Shell {
         let about = query_matches(query, WORDS);
         let mut packs: Vec<&'static speech::Pack> = speech::PACKS.iter().collect();
         packs.sort_by_key(|pack| crate::packs::title(pack, None));
+        let upgrading_from = self.pack_download.as_ref().and_then(|(dl, _)| {
+            packs
+                .iter()
+                .copied()
+                .find(|p| crate::packs::installed(p) && crate::packs::upgrade_for(p) == Some(*dl))
+        });
         let (here, rest): (Vec<_>, Vec<_>) = packs.into_iter().partition(|pack| {
             crate::packs::installed(pack)
-                || self.pack_download.as_ref().is_some_and(|(p, _)| p == pack)
+                || (upgrading_from.is_none()
+                    && self.pack_download.as_ref().is_some_and(|(p, _)| p == pack))
         });
         let open = about && self.packs_open;
         let adding = open && self.all_packs_shown;
         let pack_row = |pack: &'static speech::Pack| {
             let title = crate::packs::title(pack, None);
             let size = format!("{} MB", pack.megabytes());
-            let progress = self.pack_download.as_ref().filter(|(p, _)| *p == pack);
+            let upgrade = crate::packs::installed(pack)
+                .then(|| crate::packs::upgrade_for(pack))
+                .flatten();
+            let in_place_update = upgrade.is_none() && crate::packs::update_available(pack);
+            let update_target = upgrade.or_else(|| in_place_update.then_some(pack));
+            let progress = self
+                .pack_download
+                .as_ref()
+                .filter(|(p, _)| *p == pack || update_target == Some(*p));
             let removing = self.pack_removing == Some(pack);
             let caption = match progress {
                 _ if removing => "Removing…".into(),
@@ -2013,17 +2118,38 @@ impl Shell {
                     let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
                     format!("Downloading… {:.0}%", done * 100.)
                 }
+                None if upgrade.is_some() => {
+                    format!("{size} · Newer English pack available (~25% fewer mistakes)")
+                }
+                None if in_place_update => format!("{size} · Update available"),
                 None => size,
             };
-            // Packs come one at a time.
+            // Packs come one at a time; never allow removing while an in-place update runs.
             let waits = self.pack_download.is_some() && !crate::packs::installed(pack);
-            let button = if waits || removing {
+            let button = if waits || removing || progress.is_some() {
                 div().into_any_element()
             } else if crate::packs::installed(pack) {
-                Button::new(format!("settings-remove-pack-{}", pack.id))
-                    .label("Remove")
-                    .aria_label(format!("Remove {title}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)))
+                let mut actions = div().flex().items_center().gap(px(8.));
+                if let Some(target) = update_target
+                    && self.pack_download.is_none()
+                {
+                    actions = actions.child(
+                        Button::new(format!("settings-update-pack-{}", pack.id))
+                            .label(format!("Update ({} MB)", target.megabytes()))
+                            .variant(ButtonVariant::Primary)
+                            .aria_label(format!("Update {title}"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.add_pack(target, cx))),
+                    );
+                }
+                actions
+                    .child(
+                        Button::new(format!("settings-remove-pack-{}", pack.id))
+                            .label("Remove")
+                            .aria_label(format!("Remove {title}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_pack(pack, cx)),
+                            ),
+                    )
                     .into_any_element()
             } else {
                 Button::new(format!("settings-add-pack-{}", pack.id))
@@ -2036,6 +2162,13 @@ impl Shell {
         };
         let mut rows = Vec::new();
         if about {
+            let updates = here
+                .iter()
+                .filter(|pack| {
+                    crate::packs::upgrade_for(pack).is_some()
+                        || crate::packs::update_available(pack)
+                })
+                .count();
             let caption = match &self.pack_download {
                 Some((pack, progress)) => {
                     let done = f32::from_bits(progress.load(std::sync::atomic::Ordering::Relaxed));
@@ -2045,6 +2178,12 @@ impl Shell {
                         done * 100.
                     )
                 }
+                None if updates > 0 => format!(
+                    "{} · {} {} available",
+                    crate::packs::summed(&here),
+                    updates,
+                    if updates == 1 { "update" } else { "updates" }
+                ),
                 None => crate::packs::summed(&here),
             };
             let toggle = Button::new("settings-show-languages")
@@ -2129,7 +2268,29 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.pack_download = None;
                 match result {
-                    Ok(()) => this.pack_changed(pack, cx),
+                    Ok(()) => {
+                        if let Account::Ready(library) = &this.account {
+                            let locales: Vec<String> = library
+                                .items
+                                .iter()
+                                .filter_map(|item| item.product.language.as_deref())
+                                .filter_map(|lang| {
+                                    crate::transcript::locale_for(Some(lang), &library.marketplace)
+                                        .ok()
+                                        .map(str::to_owned)
+                                })
+                                .collect();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_spawn(async move {
+                                    crate::packs::retire_superseded(pack, &locales);
+                                })
+                                .await;
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }
+                        this.pack_changed(pack, cx);
+                    }
                     Err(error) => this.download_notice = Some(error.to_string()),
                 }
                 cx.notify();
@@ -2252,8 +2413,10 @@ impl Shell {
         } else {
             let status = if library.offline {
                 device_copy("Offline. Showing the library saved on this Mac.")
-            } else {
+            } else if self.prefs.sync.audible {
                 "Connected. Progress syncs with your other devices.".into()
+            } else {
+                device_copy("Connected. Progress stays on this Mac.")
             };
             let marketplace = library.marketplace.clone();
             let actions = div()
@@ -2384,6 +2547,94 @@ impl Shell {
             Icon::UserCircle,
             "Account",
             stack_rows(vec![audible_row, abs_row], theme.colors.hairline),
+            cx,
+        ))
+    }
+
+    /// The connected libraries that also keep the listener's progress.
+    fn sync_connections(&self) -> Vec<Connection> {
+        let audible = matches!(&self.account, Account::Ready(library) if !library.is_own_files());
+        [
+            audible.then_some(Connection::Audible),
+            self.abs_connection
+                .is_some()
+                .then_some(Connection::Audiobookshelf),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Turns one connection's sync on or off. On again, it catches up at once.
+    pub(crate) fn set_sync(&mut self, connection: Connection, on: bool, cx: &mut Context<Self>) {
+        // What was heard so far goes by the choice it was heard under.
+        self.finish_listening_span(None);
+        self.prefs.sync.set(connection, on);
+        crate::sync::choose(self.prefs.sync);
+        self.save_prefs(cx);
+        if on {
+            match connection {
+                Connection::Audible => {
+                    self.library_fetched = None;
+                    self.refresh_library(cx);
+                }
+                // On its own, as it can be reached when Audible can't.
+                Connection::Audiobookshelf => {
+                    crate::abs::restart_listening_time();
+                    self.abs_refresh(cx);
+                }
+            }
+        } else {
+            // There is no other device to choose between any more.
+            self.place_elsewhere
+                .take_if(|(asin, _)| Connection::of(asin) == Some(connection));
+        }
+        cx.notify();
+    }
+
+    /// A switch for each connection, all on to begin with.
+    fn sync_settings(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let connections = self.sync_connections();
+        if connections.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let rows = connections
+            .into_iter()
+            .map(|connection| {
+                let on = self.prefs.sync.is_on(connection);
+                let name = connection.name();
+                let caption = match (connection, on) {
+                    (Connection::Audible, true) => {
+                        "Your place, finished books and listening time are shared with your other devices.".to_owned()
+                    }
+                    (Connection::Audiobookshelf, true) => {
+                        "Your place, finished books, bookmarks and listening time are shared with your other devices.".to_owned()
+                    }
+                    (_, false) => device_copy(&format!(
+                        "Off. Listening stays on this Mac, and nothing changes on {name}. You can still stream and download."
+                    )),
+                };
+                let weak = cx.entity().downgrade();
+                let switch = Switch::new(
+                    match connection {
+                        Connection::Audible => "sync-audible",
+                        Connection::Audiobookshelf => "sync-audiobookshelf",
+                    },
+                    on,
+                )
+                .aria_label(format!("Sync with {name}"))
+                .aria_description(caption.clone())
+                .on_toggle(move |on, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_sync(connection, on, cx));
+                });
+                setting_row(name.into(), caption, switch, &theme).into_any_element()
+            })
+            .collect();
+        Some(settings_section(
+            Icon::Refresh,
+            "Sync",
+            stack_rows(rows, theme.colors.hairline),
             cx,
         ))
     }

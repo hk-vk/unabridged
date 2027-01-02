@@ -9,6 +9,7 @@ import io.github.hkvk.unabridged.book.BookSource
 import io.github.hkvk.unabridged.book.Filter
 import io.github.hkvk.unabridged.book.chapterIndexAt
 import io.github.hkvk.unabridged.playback.NowPlaying
+import io.github.hkvk.unabridged.readalong.ReadAlongState
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.ui.kit.rememberPlayerColors
 import io.github.hkvk.unabridged.ui.player.DOCKED
@@ -53,7 +54,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val absAccount by app.abs.account.collectAsStateWithLifecycle()
             val shelf by app.shelf.collectAsStateWithLifecycle()
             val counts = remember(shelf) {
-                shelf?.books.orEmpty().groupingBy { it.source }.eachCount()
+                shelf?.shown.orEmpty().groupingBy { it.source }.eachCount()
             }
             return SourceSheet(
                 state = state,
@@ -71,12 +72,12 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
             val view by app.settings.libraryView.collectAsStateWithLifecycle()
             val sourceFilter by app.settings.sourceFilter.collectAsStateWithLifecycle()
             val shelf by app.shelf.collectAsStateWithLifecycle()
-            val visibleBooks = remember(shelf, sourceFilter) {
-                shelf?.fromSource(sourceFilter)?.books.orEmpty()
-            }
+            val visible = remember(shelf, sourceFilter) { shelf?.fromSource(sourceFilter) }
+            val visibleBooks = visible?.books.orEmpty()
+            val anyHidden = visible?.hidden.orEmpty().isNotEmpty()
             val hasRemote = visibleBooks.any { it.source != BookSource.Local }
             val hasLocal = visibleBooks.any { it.source == BookSource.Local }
-            val filters = remember(visibleBooks, view.filters) {
+            val filters = remember(visible, view.filters) {
                 Filter.entries.filter { filter ->
                     when (filter) {
                         Filter.All -> false
@@ -85,6 +86,7 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                         Filter.OnThisPhone -> filter in view.filters || (hasRemote && hasLocal)
                         Filter.NotDownloaded -> filter in view.filters || hasRemote
                         Filter.YourFiles -> filter in view.filters || (hasRemote && hasLocal)
+                        Filter.Hidden -> filter in view.filters || anyHidden
                         else -> true
                     }
                 }
@@ -139,7 +141,28 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 ChaptersSheet(state, playing, head, speed, colors) { playback.jumpTo(it.startMs) }
             }
         }
-        Sheet.Reading -> ReadingSheet(state, app.readAlong.choices, ReadingBook(playing.book.id) { state.show(Sheet.Language) }, colors)
+        Sheet.Reading -> {
+            val readAlongState by app.readAlong.state.collectAsStateWithLifecycle()
+            val wholeBookIds by app.readAlong.wholeBookIds.collectAsStateWithLifecycle()
+            val canTranscribe = readAlongState is ReadAlongState.Reading
+            val streamed = actions.isStreamed(playing.book)
+            ReadingSheet(
+                state,
+                app.readAlong.choices,
+                ReadingBook(
+                    id = playing.book.id,
+                    title = playing.book.title,
+                    allTranscribed = app.readAlong.isWholeBookTranscribed(playing.book, readAlongState),
+                    isStreamed = streamed,
+                    wholeBookActive = playing.book.id in wholeBookIds && !streamed,
+                    onRetranscribeChapter = if (canTranscribe) app.readAlong::retranscribeChapter else null,
+                    onTranscribeWholeBook = if (canTranscribe && !streamed) app.readAlong::transcribeWholeBook else null,
+                    onStopWholeBook = if (canTranscribe && !streamed) ({ app.readAlong.stopWholeBook(playing.book.id) }) else null,
+                    onLanguage = { state.show(Sheet.Language) },
+                ),
+                colors,
+            )
+        }
         Sheet.Language -> LanguageSheet(state, app.readAlong.choices, playing.book.id, colors)
         Sheet.Place -> PlaceSheet(state, playback, app.audible.listening, app.absBooks, playing.book, colors)
         Sheet.Speed -> SpeedSheet(state, playback, colors)
