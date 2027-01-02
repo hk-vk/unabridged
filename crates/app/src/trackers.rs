@@ -85,9 +85,6 @@ impl Log {
             return Ok(log.clone());
         }
         let config = Config {
-            // Off until literal.club agrees to people signing in to it here
-            // with their password.
-            literal: option_env!("UNABRIDGED_OFFER_LITERAL").is_some(),
             // Off until books in BookOrbit can be played here too.
             bookorbit: option_env!("UNABRIDGED_OFFER_BOOKORBIT").is_some(),
             server: None,
@@ -581,7 +578,6 @@ pub(crate) mod tests {
             });
             let folder = tempfile::tempdir().unwrap();
             let config = Config {
-                literal: true,
                 bookorbit: true,
                 server: Some(server.uri()),
             };

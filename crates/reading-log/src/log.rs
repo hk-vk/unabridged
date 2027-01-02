@@ -133,7 +133,7 @@ struct Shared {
 /// The trackers this build can talk to.
 struct Services {
     hardcover: Hardcover,
-    literal: Option<Literal>,
+    literal: Literal,
     neodb: NeoDb,
     bookorbit: Option<BookOrbit>,
 }
@@ -157,10 +157,9 @@ impl ReadingLog {
             .unwrap_or_default();
         let http = http::client()?;
         let server = config.server.as_deref();
-        let literal = config.literal.then(|| Literal::new(http.clone(), server));
         let services = Services {
             hardcover: Hardcover::new(http.clone(), server),
-            literal,
+            literal: Literal::new(http.clone(), server),
             neodb: NeoDb::new(http.clone()),
             bookorbit: config.bookorbit.then(|| BookOrbit::new(http)),
         };
@@ -413,7 +412,7 @@ impl ReadingLog {
         let _turn = self.turn.lock().await;
         let (tracker, (session, user)) = match with {
             SignIn::Literal { email, password } => {
-                let literal = self.services.literal()?;
+                let literal = &self.services.literal;
                 (Tracker::Literal, literal.sign_in(&email, &password).await?)
             }
             SignIn::BookOrbit { server, key } => {
@@ -476,7 +475,7 @@ impl ReadingLog {
                     .await
             }
             Tracker::Literal => {
-                let literal = self.services.literal()?;
+                let literal = &self.services.literal;
                 literal.candidates(&session.token, &words).await
             }
             Tracker::NeoDb => self.services.neodb.candidates(&session, &words).await,
@@ -782,15 +781,9 @@ impl ReadingLog {
 impl Services {
     fn offers(&self, tracker: Tracker) -> bool {
         match tracker {
-            Tracker::Hardcover | Tracker::NeoDb => true,
-            Tracker::Literal => self.literal.is_some(),
+            Tracker::Hardcover | Tracker::Literal | Tracker::NeoDb => true,
             Tracker::BookOrbit => self.bookorbit.is_some(),
         }
-    }
-
-    fn literal(&self) -> Result<&Literal, LogError> {
-        let literal = self.literal.as_ref();
-        literal.ok_or_else(|| LogError::Other("Literal isn't offered".into()))
     }
 
     fn bookorbit(&self) -> Result<&BookOrbit, LogError> {
@@ -813,7 +806,7 @@ impl Services {
         let book = unnumbered.as_ref().unwrap_or(book);
         match tracker {
             Tracker::Hardcover => self.hardcover.find(&session.token, book).await,
-            Tracker::Literal => self.literal()?.find(&session.token, book).await,
+            Tracker::Literal => self.literal.find(&session.token, book).await,
             Tracker::NeoDb => self.neodb.find(session, book).await,
             Tracker::BookOrbit => self.bookorbit()?.find(session, book).await,
         }
@@ -831,7 +824,7 @@ impl Services {
                 let hardcover = &self.hardcover;
                 hardcover.update(&session.token, user_id, want).await
             }
-            Tracker::Literal => self.literal()?.update(&session.token, want).await,
+            Tracker::Literal => self.literal.update(&session.token, want).await,
             Tracker::NeoDb => self.neodb.update(session, want).await,
             Tracker::BookOrbit => self.bookorbit()?.update(session, want).await,
         }

@@ -33,8 +33,6 @@ impl Tracker {
 /// Which trackers this build can connect to.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
-    /// Whether Literal is offered.
-    pub literal: bool,
     /// Whether BookOrbit is offered.
     pub bookorbit: bool,
     /// Stands in for Hardcover's and Literal's servers, for tests.

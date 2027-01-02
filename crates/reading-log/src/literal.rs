@@ -2,8 +2,6 @@
 //!
 //! Its docs describe one way to sign in: with an email address and a password,
 //! which come back as a token. The password goes straight there and isn't kept.
-//! The app doesn't offer Literal until they agree to that, see
-//! [`Config::literal`](crate::Config::literal).
 
 use reqwest::Client;
 use serde_json::{Value, json};

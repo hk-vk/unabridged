@@ -192,7 +192,9 @@ The reading log is off until you connect a book tracker in Settings. From then o
 that tracker hears the title of each book you listen to, how far you are and when
 you finish. Its sign-in stays on your device: encrypted on your phone, and on a
 computer in a file in your own user folder. You can choose what is sent and switch
-single books off, and Disconnect ends it.
+single books off, and Disconnect ends it. Literal has no sign-in page for apps, so
+you type its password into Unabridged, which sends it only to Literal and doesn't
+keep it.
 
 Discord sharing is off until you turn it on in Settings. While it's on, Discord
 gets the title, author, cover, chapter and progress of the book you're playing,

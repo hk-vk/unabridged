@@ -176,7 +176,6 @@ impl World {
 
 fn open(server: &MockServer, folder: &tempfile::TempDir, safe: &Arc<Safe>) -> ReadingLog {
     let config = Config {
-        literal: true,
         bookorbit: true,
         server: Some(server.uri()),
     };
@@ -1008,7 +1007,6 @@ async fn a_tracker_this_build_doesnt_offer_is_forgotten() {
     std::fs::write(&file, saved.replace(&name, &other)).unwrap();
     world.safe.save(Tracker::BookOrbit, vec![1]).unwrap();
     let config = Config {
-        literal: false,
         bookorbit: false,
         server: None,
     };

@@ -41,13 +41,13 @@ sealed interface BrowserSignIn {
 }
 
 /** Keeps the listener's book trackers up to date with what they listen to. What to tell them when is decided in Rust. */
-class ReadingLog(private val phone: Context, private val scope: CoroutineScope, private val literal: Boolean, private val bookOrbit: Boolean) {
+class ReadingLog(private val phone: Context, private val scope: CoroutineScope, private val bookOrbit: Boolean) {
     // One thing at a time, away from the screen: it reads and writes files.
     private val lane = Dispatchers.IO.limitedParallelism(1)
     private val log by lazy {
         val folder = phone.noBackupFilesDir
         try {
-            Log(File(folder, "reading-log.json").path, literal, bookOrbit, TrackerSecrets(folder))
+            Log(File(folder, "reading-log.json").path, bookOrbit, TrackerSecrets(folder))
         } catch (_: BridgeException) {
             // Listening goes on without one.
             null

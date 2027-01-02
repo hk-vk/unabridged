@@ -6,7 +6,7 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 
 ## Unreleased
 
-- **Keep a reading log.** Connect Hardcover or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. Works on desktop and Android, and is off until you connect.
+- **Keep a reading log.** Connect Hardcover, Literal or NeoDB in Settings > Reading log, and it follows the book you’re on, how far you are and when you finish. Works on desktop and Android, and is off until you connect.
 - **Leave any book out.** Switch a book off in Your books, or choose Don’t log this book in its menu, and no tracker hears of it.
 - **Goodreads and StoryGraph.** They don’t let apps update them, so save a list of your books and import it on their websites.
 

@@ -49,9 +49,6 @@ android {
         ndk { abiFilters += phoneAbi }
         buildConfigField("String", "UPDATE_FEED", defaultUpdateFeed.asBuildConfigString())
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
-        // Off until literal.club agrees to people signing in to it here with their password.
-        // -PofferLiteral=true shows it in a build to try it with.
-        buildConfigField("boolean", "OFFER_LITERAL", (providers.gradleProperty("offerLiteral").orNull == "true").toString())
         // Off until books in BookOrbit can be played here too. -PofferBookOrbit=true shows it in a build to try it with.
         buildConfigField("boolean", "OFFER_BOOKORBIT", (providers.gradleProperty("offerBookOrbit").orNull == "true").toString())
     }

@@ -169,12 +169,10 @@ impl ReadingLog {
     #[uniffi::constructor]
     pub fn new(
         file: String,
-        literal: bool,
         bookorbit: bool,
         vault: Arc<dyn TrackerVault>,
     ) -> Result<Self, BridgeError> {
         let config = Config {
-            literal,
             bookorbit,
             server: None,
         };
@@ -335,18 +333,17 @@ mod tests {
     async fn only_trackers_this_build_can_talk_to_are_offered() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
-        let offered = |literal, bookorbit| {
+        let offered = |bookorbit| {
             let vault = Arc::new(Pocket::default());
-            let log = ReadingLog::new(file.clone(), literal, bookorbit, vault).unwrap();
+            let log = ReadingLog::new(file.clone(), bookorbit, vault).unwrap();
             let trackers = log.state().trackers.into_iter();
             trackers.map(|state| state.tracker).collect::<Vec<_>>()
         };
-        assert_eq!(offered(false, false), [Tracker::Hardcover, Tracker::NeoDb]);
         assert_eq!(
-            offered(false, true),
-            [Tracker::Hardcover, Tracker::NeoDb, Tracker::BookOrbit]
+            offered(false),
+            [Tracker::Hardcover, Tracker::Literal, Tracker::NeoDb]
         );
-        assert_eq!(offered(true, true), Tracker::ALL);
+        assert_eq!(offered(true), Tracker::ALL);
     }
 
     #[tokio::test]
@@ -354,7 +351,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
         let vault = Arc::new(Pocket::default());
-        let log = ReadingLog::new(file, false, false, vault.clone()).unwrap();
+        let log = ReadingLog::new(file, false, vault.clone()).unwrap();
         let page = log.start(Tracker::Hardcover, String::new()).await.unwrap();
         assert!(page.starts_with("https://hardcover.app/oauth2/authorize?"));
         assert!(vault.load(Tracker::Hardcover).unwrap().is_some());
