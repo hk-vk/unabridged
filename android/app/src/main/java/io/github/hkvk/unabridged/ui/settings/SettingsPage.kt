@@ -127,6 +127,10 @@ private fun Layer(app: UnabridgedApp, motion: SettingsMotion, layer: SettingsLay
             else key(code) { ConversationPage(one, motion::back, { app.conversations.writeBack(one.code, it) }, inside) }
         }
         SettingsScreen.Licences -> Licences(app.assets, motion, inside)
+        SettingsScreen.ReadingLog -> ReadingLogScreen(app, motion, sheet, inside)
+        SettingsScreen.LoggedBooks -> LoggedBooksScreen(app, motion, inside)
+        SettingsScreen.Tracker -> TrackerScreen(app, motion, layer, inside)
+        SettingsScreen.WhichBook -> WhichBookScreen(app, motion, layer, inside)
     }
 }
 
@@ -228,6 +232,10 @@ private fun Main(app: UnabridgedApp, motion: SettingsMotion, sheet: SheetState, 
                 }
             }
             SettingsGroup("Audiobookshelf", rows)
+        }
+        item {
+            val log by app.readingLog.state.collectAsStateWithLifecycle()
+            log?.let { ReadingLogGroup(it) { motion.open(SettingsScreen.ReadingLog) } }
         }
         item {
             val appearance by app.settings.appearance.collectAsStateWithLifecycle()

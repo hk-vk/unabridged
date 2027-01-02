@@ -17,6 +17,7 @@ import io.github.hkvk.unabridged.ui.player.READING
 import io.github.hkvk.unabridged.ui.readalong.LanguageSheet
 import io.github.hkvk.unabridged.ui.readalong.ReadingBook
 import io.github.hkvk.unabridged.ui.readalong.ReadingSheet
+import io.github.hkvk.unabridged.ui.settings.isLogged
 import io.github.hkvk.unabridged.ui.sheet.AddBooksSheet
 import io.github.hkvk.unabridged.ui.sheet.AskWhichPlace
 import io.github.hkvk.unabridged.ui.sheet.ChaptersSheet
@@ -172,6 +173,8 @@ fun Sheets(app: UnabridgedApp, stage: Stage, now: NowPlaying?, head: PlayHead, a
                 onFinished = { finished ->
                     actions.markFinished(playing.book.id, finished)
                 },
+                isLogged = remember(playing.book.id) { if (listing?.isEpisode == true) null else isLogged(app.readingLog.state.value, playing.book.id) },
+                onLogged = { actions.log(playing.book.id, it) },
                 onRemove = if (actions.isStreamed(playing.book)) null else ({ actions.askToRemove(playing.book.id) }),
             )
         }

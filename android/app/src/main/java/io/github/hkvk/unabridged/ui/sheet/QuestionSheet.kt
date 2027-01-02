@@ -69,6 +69,10 @@ fun signOutAbs(host: String, onYes: () -> Unit) = Question(
     "Sign out of Audiobookshelf?", "Sign out", "Books from $host leave this app. Your Audible books and local files stay.", "Stay signed in", R.drawable.ic_audiobookshelf, onYes,
 )
 
+fun disconnectTracker(name: String, onYes: () -> Unit) = Question(
+    "Disconnect $name?", "Disconnect", "It no longer hears what you listen to. What is already there stays.", "Stay connected", R.drawable.ic_logout, onYes,
+)
+
 fun oneBook(folder: String, count: Int, onYes: () -> Unit) = Question(
     "Are these one book?", "Combine into one",
     "$count books were added${if (folder.isEmpty()) "" else " from “$folder”"}. Together they play one after another, by name.",

@@ -23,6 +23,7 @@ pub(crate) mod player;
 mod podcast;
 mod releases;
 pub(crate) mod settings;
+pub(crate) mod trackers;
 mod whats_new;
 
 use crate::*;
