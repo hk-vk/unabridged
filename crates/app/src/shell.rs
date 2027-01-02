@@ -78,7 +78,8 @@ impl Shell {
             });
         })
         .detach();
-        let subscriptions = vec![
+        let log_view = views::trackers::LogView::new(window, cx);
+        let mut subscriptions = vec![
             cx.observe_window_appearance(window, |_, window, cx| {
                 ui::Theme::sync_system_appearance(window.appearance(), cx);
                 sync_app_icon(window.appearance(), cx);
@@ -216,6 +217,7 @@ impl Shell {
                 },
             ),
         ];
+        subscriptions.extend(log_view.subscriptions(window, cx));
         let marketplaces = SearchableVec::new(
             Marketplace::ALL
                 .iter()
@@ -360,6 +362,12 @@ impl Shell {
             palettes: Default::default(),
             media: Default::default(),
             discord: Default::default(),
+            reading_log: trackers::Log::open()
+                .inspect_err(|error| eprintln!("Could not open the reading log: {error:#}"))
+                .ok(),
+            log_hearing: None,
+            log_done: None,
+            log_view,
             discord_sheet_open: false,
             discord_return_focus: None,
             discord_sheet_needs_focus: false,
@@ -375,6 +383,7 @@ impl Shell {
         shell.check_feedback_on_return(cx);
         // Closing the last window lets go of this view before the app quits.
         cx.on_release(|shell, _| {
+            shell.close_reading_log();
             shell.keep_own_place();
             crate::discord::shutdown();
         })
@@ -507,6 +516,7 @@ impl Shell {
                         this.sync_media(cx);
                         this.sync_discord();
                         this.tick_listening_span();
+                        this.tick_reading_log(cx);
                     })
                     .is_err()
                 {

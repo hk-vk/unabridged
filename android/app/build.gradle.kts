@@ -49,6 +49,8 @@ android {
         ndk { abiFilters += phoneAbi }
         buildConfigField("String", "UPDATE_FEED", defaultUpdateFeed.asBuildConfigString())
         buildConfigField("boolean", "ALLOW_LOCAL_UPDATE_FEED", "false")
+        // Off until books in BookOrbit can be played here too. -PofferBookOrbit=true shows it in a build to try it with.
+        buildConfigField("boolean", "OFFER_BOOKORBIT", (providers.gradleProperty("offerBookOrbit").orNull == "true").toString())
     }
 
     signingConfigs {

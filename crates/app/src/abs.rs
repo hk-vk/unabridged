@@ -226,46 +226,9 @@ impl AbsVault for DesktopAbsVault {
     }
 
     fn save(&self, secret: Vec<u8>) -> Result<(), AbsVaultError> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| AbsVaultError::Failed {
-                reason: e.to_string(),
-            })?;
-        }
-        let tmp = unique_tmp_path(&self.path);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&tmp)
-                .map_err(|e| AbsVaultError::Failed {
-                    reason: e.to_string(),
-                })?;
-            file.write_all(&secret).map_err(|e| AbsVaultError::Failed {
-                reason: e.to_string(),
-            })?;
-            file.sync_all().map_err(|e| AbsVaultError::Failed {
-                reason: e.to_string(),
-            })?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(
-                |e| AbsVaultError::Failed {
-                    reason: e.to_string(),
-                },
-            )?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&tmp, &secret).map_err(|e| AbsVaultError::Failed {
-                reason: e.to_string(),
-            })?;
-        }
-        std::fs::rename(&tmp, &self.path).map_err(|e| AbsVaultError::Failed {
+        crate::paths::write_private(&self.path, &secret).map_err(|e| AbsVaultError::Failed {
             reason: e.to_string(),
-        })?;
-        Ok(())
+        })
     }
 
     fn delete(&self) -> Result<(), AbsVaultError> {

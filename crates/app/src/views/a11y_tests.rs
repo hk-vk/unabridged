@@ -725,6 +725,7 @@ fn read_along_lines_font_picker_settings_and_discord_screens_handle_all_clicks(
         "language packs",
         "font",
         "discord",
+        "hardcover",
         "whisper",
         "zzzz-no-match",
         "",
@@ -1612,4 +1613,121 @@ fn the_interface_zooms_from_the_keyboard_while_search_has_focus(cx: &mut TestApp
     assert_eq!(ui::scale::scale(), 1.1);
     cx.dispatch_action(ResetZoom);
     assert_eq!(ui::scale::scale(), 1.);
+}
+
+#[gpui::test]
+fn a_tracker_connects_from_settings_and_hears_of_a_finished_book(cx: &mut TestAppContext) {
+    use reading_log::Tracker;
+    use views::trackers::{Sheet, Stage};
+
+    let world = crate::trackers::tests::World::new();
+    let (shell, cx) = open_library(cx);
+    cx.cx.executor().allow_parking();
+    shell.update(cx, |shell, _| {
+        shell.reading_log = Some(world.log.clone());
+        shell.page = Page::Settings;
+    });
+    let at_trackers = |shell: &Shell| matches!(shell.log_view.sheet, Some(Sheet::Trackers));
+    let draw = |cx: &mut VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+    let asks = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |shell, _| match &shell.log_view.sheet {
+            Some(Sheet::Connect { stage, problem, .. }) => {
+                (matches!(stage, Stage::Asking), problem.is_some())
+            }
+            _ => panic!("nothing is being connected"),
+        })
+    };
+
+    // Every tracker asks for what it needs, and Escape closes the question.
+    for tracker in Tracker::ALL {
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| shell.open_tracker(tracker, window, cx));
+        });
+        draw(cx);
+        assert_eq!(asks(cx), (true, false));
+        if matches!(tracker, Tracker::Literal | Tracker::BookOrbit) {
+            press_key(cx, "enter");
+            assert_eq!(asks(cx), (true, true), "nothing was typed");
+        }
+        press_key(cx, "escape");
+        assert!(shell.read_with(cx, |shell, _| at_trackers(shell)));
+        draw(cx);
+        press_key(cx, "escape");
+        assert!(shell.read_with(cx, |shell, _| shell.log_view.sheet.is_none()));
+    }
+
+    // Hardcover opens in the browser, and the answer from there goes back to the trackers.
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_tracker(Tracker::Hardcover, window, cx);
+            shell.connect_tracker(window, cx);
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let page = cx.opened_url().expect("the page opened");
+    let state = page
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    world.browse(&page, &format!("code=yes&state={state}"));
+    // The browser can have its page a moment before the app hears of it.
+    for _ in 0..200 {
+        shell.update(cx, |shell, cx| shell.tick_reading_log(cx));
+        if shell.read_with(cx, |shell, _| at_trackers(shell)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    shell.read_with(cx, |shell, _| {
+        assert!(at_trackers(shell));
+        let said = shell.download_notice.as_deref();
+        assert_eq!(said, Some("Connected to Hardcover."));
+    });
+
+    // Marking a book as finished tells Hardcover, which has it as 3, Read.
+    let dune = audible::Asin::new("LOCALBOOK1").unwrap();
+    shell.update(cx, |shell, cx| shell.set_finished(dune.clone(), true, cx));
+    assert_eq!(world.statuses(1), [3]);
+    shell.read_with(cx, |shell, _| assert_eq!(shell.shelf_books().len(), 1));
+
+    // It is listed once, and can be called a different book or not logged at all.
+    for _ in 0..100 {
+        if !world.log.state().books.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(world.log.state().books.len(), 1);
+    shell.update(cx, |shell, _| shell.log_view.sheet = Some(Sheet::Books));
+    draw(cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.ask_which_book(Tracker::Hardcover, "LOCALBOOK1".into(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+    shell.read_with(cx, |shell, _| match &shell.log_view.sheet {
+        Some(Sheet::WhichBook {
+            found: Some(Ok(books)),
+            ..
+        }) => assert_eq!(books[0].title, "Dune"),
+        _ => panic!("nothing was found"),
+    });
+    press_key(cx, "escape");
+    let at_books = |shell: &Shell| matches!(shell.log_view.sheet, Some(Sheet::Books));
+    assert!(shell.read_with(cx, |shell, _| at_books(shell)));
+
+    // One switch keeps it from every tracker, and the book stays in the list.
+    shell.update(cx, |shell, cx| {
+        assert_eq!(shell.is_logged(&dune), Some(true));
+        shell.log_book("LOCALBOOK1", false, cx);
+        assert_eq!(shell.is_logged(&dune), Some(false));
+    });
+    draw(cx);
+    assert_eq!(world.log.state().books.len(), 1);
 }

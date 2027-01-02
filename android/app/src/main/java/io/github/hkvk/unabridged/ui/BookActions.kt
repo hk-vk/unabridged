@@ -71,6 +71,9 @@ class BookActions(
         app.shelf.value?.books?.find { it.id == book.bookId }?.let(::showMore)
     }
 
+    /** Lets every book tracker hear of a book, or none. */
+    fun log(bookId: String, logged: Boolean) = app.readingLog.keepPrivate(bookId, !logged)
+
     /** Keeps a book off the listener's Discord profile, or lets it be shown there. */
     fun hideOnDiscord(bookId: String, hidden: Boolean) {
         val choices = app.discord.sharing.value?.choices ?: return

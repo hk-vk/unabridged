@@ -26,6 +26,7 @@ audible = { path = "../audible" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 discord-presence.workspace = true
 hex = "0.4"
+reading-log.workspace = true
 reqwest = { version = "0.12", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

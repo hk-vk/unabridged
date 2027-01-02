@@ -796,6 +796,7 @@ impl Shell {
             .children(self.feedback_sheet(window, cx))
             .children(self.conversations_sheet(window, cx))
             .children(self.discord_sheet(window, cx))
+            .children(self.log_sheet(cx))
             .children(self.abs_connect_sheet(window, cx))
             .children(self.read_along_context_menu_view(window, cx))
             .children(self.font_picker_sheet(window, cx))
