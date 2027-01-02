@@ -170,6 +170,7 @@ fn open(server: &MockServer, folder: &tempfile::TempDir, safe: &Arc<Safe>) -> Re
     let config = Config {
         hardcover_client_id: Some("unabridged".into()),
         literal: true,
+        bookorbit: true,
         server: Some(server.uri()),
     };
     ReadingLog::open(folder.path().join("log.json"), config, safe.clone()).unwrap()

@@ -131,7 +131,7 @@ struct Services {
     hardcover: Option<Hardcover>,
     literal: Option<Literal>,
     neodb: NeoDb,
-    bookorbit: BookOrbit,
+    bookorbit: Option<BookOrbit>,
 }
 
 /// The listener's reading log. One at a time, as it owns its file.
@@ -159,7 +159,7 @@ impl ReadingLog {
             hardcover: client_id.map(|id| Hardcover::new(http.clone(), id, server)),
             literal,
             neodb: NeoDb::new(http.clone()),
-            bookorbit: BookOrbit::new(http),
+            bookorbit: config.bookorbit.then(|| BookOrbit::new(http)),
         };
         Ok(Self {
             file,
@@ -379,7 +379,7 @@ impl ReadingLog {
                 (Tracker::Literal, literal.sign_in(&email, &password).await?)
             }
             SignIn::BookOrbit { server, key } => {
-                let bookorbit = &self.services.bookorbit;
+                let bookorbit = self.services.bookorbit()?;
                 (Tracker::BookOrbit, bookorbit.sign_in(&server, &key).await?)
             }
         };
@@ -728,7 +728,8 @@ impl Services {
         match tracker {
             Tracker::Hardcover => self.hardcover.is_some(),
             Tracker::Literal => self.literal.is_some(),
-            Tracker::NeoDb | Tracker::BookOrbit => true,
+            Tracker::NeoDb => true,
+            Tracker::BookOrbit => self.bookorbit.is_some(),
         }
     }
 
@@ -740,6 +741,11 @@ impl Services {
     fn literal(&self) -> Result<&Literal, LogError> {
         let literal = self.literal.as_ref();
         literal.ok_or_else(|| LogError::Other("Literal isn't offered".into()))
+    }
+
+    fn bookorbit(&self) -> Result<&BookOrbit, LogError> {
+        let bookorbit = self.bookorbit.as_ref();
+        bookorbit.ok_or_else(|| LogError::Other("BookOrbit isn't offered".into()))
     }
 
     async fn find(
@@ -759,7 +765,7 @@ impl Services {
             Tracker::Hardcover => self.hardcover()?.find(&session.token, book).await,
             Tracker::Literal => self.literal()?.find(&session.token, book).await,
             Tracker::NeoDb => self.neodb.find(session, book).await,
-            Tracker::BookOrbit => self.bookorbit.find(session, book).await,
+            Tracker::BookOrbit => self.bookorbit()?.find(session, book).await,
         }
     }
 
@@ -777,7 +783,7 @@ impl Services {
             }
             Tracker::Literal => self.literal()?.update(&session.token, want).await,
             Tracker::NeoDb => self.neodb.update(session, want).await,
-            Tracker::BookOrbit => self.bookorbit.update(session, want).await,
+            Tracker::BookOrbit => self.bookorbit()?.update(session, want).await,
         }
     }
 }

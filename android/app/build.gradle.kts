@@ -60,6 +60,8 @@ android {
         // Off until literal.club agrees to people signing in to it here with their password.
         // -PofferLiteral=true shows it in a build to try it with.
         buildConfigField("boolean", "OFFER_LITERAL", (providers.gradleProperty("offerLiteral").orNull == "true").toString())
+        // Off until books in BookOrbit can be played here too. -PofferBookOrbit=true shows it in a build to try it with.
+        buildConfigField("boolean", "OFFER_BOOKORBIT", (providers.gradleProperty("offerBookOrbit").orNull == "true").toString())
     }
 
     signingConfigs {

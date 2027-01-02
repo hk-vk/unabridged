@@ -163,11 +163,13 @@ impl ReadingLog {
         file: String,
         hardcover_client_id: String,
         literal: bool,
+        bookorbit: bool,
         vault: Arc<dyn TrackerVault>,
     ) -> Result<Self, BridgeError> {
         let config = Config {
             hardcover_client_id: Some(hardcover_client_id).filter(|id| !id.is_empty()),
             literal,
+            bookorbit,
             server: None,
         };
         let vault = Arc::new(Safe(vault));
@@ -317,14 +319,19 @@ mod tests {
     async fn only_trackers_this_build_can_talk_to_are_offered() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
-        let offered = |client_id: &str, literal| {
+        let offered = |client_id: &str, literal, bookorbit| {
             let vault = Arc::new(Pocket::default());
-            let log = ReadingLog::new(file.clone(), client_id.into(), literal, vault).unwrap();
+            let id = client_id.into();
+            let log = ReadingLog::new(file.clone(), id, literal, bookorbit, vault).unwrap();
             let trackers = log.state().trackers.into_iter();
             trackers.map(|state| state.tracker).collect::<Vec<_>>()
         };
-        assert_eq!(offered("", false), [Tracker::NeoDb, Tracker::BookOrbit]);
-        assert_eq!(offered("unabridged", true), Tracker::ALL);
+        assert_eq!(offered("", false, false), [Tracker::NeoDb]);
+        assert_eq!(
+            offered("", false, true),
+            [Tracker::NeoDb, Tracker::BookOrbit]
+        );
+        assert_eq!(offered("unabridged", true, true), Tracker::ALL);
     }
 
     #[tokio::test]
@@ -332,7 +339,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("log.json").display().to_string();
         let vault = Arc::new(Pocket::default());
-        let log = ReadingLog::new(file, "unabridged".into(), false, vault.clone()).unwrap();
+        let log = ReadingLog::new(file, "unabridged".into(), false, false, vault.clone()).unwrap();
         let page = log.start(Tracker::Hardcover, String::new()).await.unwrap();
         assert!(page.starts_with("https://hardcover.app/oauth2/authorize?"));
         assert!(vault.load(Tracker::Hardcover).unwrap().is_some());

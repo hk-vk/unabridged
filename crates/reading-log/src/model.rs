@@ -27,6 +27,8 @@ pub struct Config {
     pub hardcover_client_id: Option<String>,
     /// Whether Literal is offered.
     pub literal: bool,
+    /// Whether BookOrbit is offered.
+    pub bookorbit: bool,
     /// Stands in for Hardcover's and Literal's servers, for tests.
     pub server: Option<String>,
 }
