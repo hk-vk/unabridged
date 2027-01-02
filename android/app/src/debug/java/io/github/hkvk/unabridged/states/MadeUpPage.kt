@@ -20,6 +20,7 @@ import io.github.hkvk.unabridged.book.Listing
 import io.github.hkvk.unabridged.book.Place
 import io.github.hkvk.unabridged.book.Shelf
 import io.github.hkvk.unabridged.theme.LocalPageColors
+import io.github.hkvk.unabridged.ui.Selecting
 import io.github.hkvk.unabridged.ui.Stage
 import io.github.hkvk.unabridged.ui.dock.Tab
 import io.github.hkvk.unabridged.ui.explore.ExploreFront
@@ -75,7 +76,7 @@ fun MadeUpPage(tab: Tab?, books: Shelf?, whyEmpty: Emptiness, refreshing: Boolea
             Tab.Home -> HomePage(
                 shelf, whyEmpty, null, 1f, edges, rememberLazyListState(), rememberPagerState { shelf.cards.size }, behind, actions, refreshing,
             )
-            Tab.Library -> LibraryPage(shelf, whyEmpty, view, 1f, edges, rememberLazyGridState(), behind, actions, refreshing)
+            Tab.Library -> LibraryPage(shelf, whyEmpty, view, 1f, edges, rememberLazyGridState(), behind, actions, remember { Selecting() }, refreshing)
             Tab.Explore -> ExploreFront(null, null, remember { ExploreState() }, edges, behind, actions) {}
             null -> SearchPage(shelf, whyEmpty, "", StoreSearch.Off, edges, behind, actions, refreshing)
         }

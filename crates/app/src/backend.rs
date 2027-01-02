@@ -300,21 +300,25 @@ fn account_directory(key: &str) -> anyhow::Result<std::path::PathBuf> {
     Ok(crate::paths::support()?.join("Accounts").join(key))
 }
 
-/// Where a book's place or bookmarks are kept: with the account, or for the
-/// listener's own files, apart from any account.
-fn record_path(
-    key: &str,
-    folder: &str,
-    asin: &audible::Asin,
-) -> anyhow::Result<std::path::PathBuf> {
-    let key = if crate::local::is_local(asin) {
+/// Whose records of a book these are: the account's, or for the listener's own
+/// files, no account's.
+pub(crate) fn record_key<'a>(key: &'a str, asin: &audible::Asin) -> &'a str {
+    if crate::local::is_local(asin) {
         OWN_FILES_KEY
     } else if crate::abs::is_abs(asin) {
         crate::abs::ABS_ACCOUNT_KEY
     } else {
         key
-    };
-    Ok(account_directory(key)?
+    }
+}
+
+/// Where a book's place or bookmarks are kept.
+fn record_path(
+    key: &str,
+    folder: &str,
+    asin: &audible::Asin,
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(account_directory(record_key(key, asin))?
         .join(folder)
         .join(format!("{asin}.json")))
 }
@@ -780,18 +784,12 @@ fn send_pending_finished(
 /// Marks a book finished or unfinished on Audible. The mark is kept on this
 /// Mac first, so it holds through a refresh and is sent again later if
 /// Audible can't be reached now, or once its sync is turned on.
-pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
+fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::Result<()> {
     if crate::local::is_local(asin) {
         return crate::local::set_finished(asin, finished);
     }
     if crate::abs::is_abs(asin) {
         return crate::abs::set_finished(asin, finished);
-    }
-    update_pending_finished(key, |pending| {
-        pending.insert(asin.to_string(), finished);
-    })?;
-    if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
-        unsaved.remove(asin.as_ref());
     }
     if !crate::sync::is_on(Connection::Audible) {
         return Ok(());
@@ -806,6 +804,93 @@ pub fn set_finished(key: &str, asin: &audible::Asin, finished: bool) -> anyhow::
         rt.block_on(client.set_finished(asin, finished))
     })?;
     Ok(())
+}
+
+/// Keeps the marks of the Audible books here until they're sent.
+fn keep_marks<'a>(
+    key: &str,
+    asins: impl Iterator<Item = &'a audible::Asin>,
+    finished: bool,
+) -> anyhow::Result<()> {
+    let asins: Vec<_> = asins
+        .filter(|asin| !crate::local::is_local(asin) && !crate::abs::is_abs(asin))
+        .map(ToString::to_string)
+        .collect();
+    if asins.is_empty() {
+        return Ok(());
+    }
+    if let Ok(mut unsaved) = UNSAVED_MARKS.lock() {
+        for asin in &asins {
+            unsaved.remove(asin.as_str());
+        }
+    }
+    update_pending_finished(key, |pending| {
+        pending.extend(asins.into_iter().map(|asin| (asin, finished)));
+    })
+}
+
+/// Which request last marked each book, as a mark still waiting its turn gives way to a later one.
+static LAST_MARKED: std::sync::Mutex<(u64, std::collections::BTreeMap<String, u64>)> =
+    std::sync::Mutex::new((0, std::collections::BTreeMap::new()));
+
+fn claim_marks<'a>(asins: impl Iterator<Item = &'a audible::Asin>) -> u64 {
+    let mut last = LAST_MARKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.0 += 1;
+    let request = last.0;
+    last.1.extend(asins.map(|asin| (asin.to_string(), request)));
+    request
+}
+
+fn still_wanted(asin: &audible::Asin, request: u64) -> bool {
+    let last = LAST_MARKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    last.1.get(asin.as_ref()) == Some(&request)
+}
+
+static MARKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Marks books one after another, each going back to its place in milliseconds if it
+/// has one here. A later request, such as an undo, takes its books over from this one,
+/// and they are left out of the results.
+pub fn set_all_finished(
+    key: &str,
+    mut books: Vec<(audible::Asin, Option<u64>)>,
+    finished: bool,
+) -> Vec<(audible::Asin, anyhow::Result<()>)> {
+    // Audible's are slow to confirm and already kept here, so the others don't wait for them.
+    books.sort_by_key(|(asin, _)| !crate::local::is_local(asin) && !crate::abs::is_abs(asin));
+    let request = claim_marks(books.iter().map(|(asin, _)| asin));
+    // Before its turn, so they hold through a refresh and a quit.
+    let kept = keep_marks(key, books.iter().map(|(asin, _)| asin), finished)
+        .map_err(|error| error.to_string());
+    let _turn = MARKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut results = Vec::new();
+    for (asin, place) in books {
+        if !still_wanted(&asin, request) {
+            continue;
+        }
+        let mut result = match &kept {
+            Err(error) if !crate::local::is_local(&asin) && !crate::abs::is_abs(&asin) => {
+                Err(anyhow::anyhow!("{error}"))
+            }
+            _ => set_finished(key, &asin, finished),
+        };
+        if let Some(millis) = place.filter(|_| crate::abs::is_abs(&asin)) {
+            result = result.and(if syncs(&asin) {
+                crate::abs::sync_position(&asin, millis)
+            } else {
+                crate::abs::keep_position(&asin, millis);
+                Ok(())
+            });
+        }
+        results.push((asin, result));
+    }
+    results
 }
 
 /// Maximum offline listening segments kept on disk per account.
@@ -2586,6 +2671,9 @@ pub struct PlaybackPrefs {
     /// What next and previous on headphones and keyboards do.
     #[serde(default)]
     pub track_buttons: TrackButtons,
+    /// Books taken off the listening list.
+    #[serde(default)]
+    pub set_aside: crate::set_aside::SetAside,
 }
 
 /// What the next and previous buttons outside the app do.
@@ -3124,6 +3212,33 @@ mod tests {
         choose(false);
         deliver_finished(&key, "B000000001", true, || panic!("sent an old mark")).unwrap();
         assert_eq!(pending_finished(&key).get("B000000001"), Some(&false));
+        let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
+    }
+
+    #[test]
+    fn an_undo_is_kept_at_once_and_takes_over_from_marks_still_waiting() {
+        let key = "f4".repeat(32);
+        let asin = audible::Asin::new("B0UNDOALL1").unwrap();
+        let books = || vec![(asin.clone(), None)];
+        std::thread::scope(|scope| {
+            let busy = MARKING.lock().unwrap();
+            let wait_until = |finished| {
+                while pending_finished(&key).get(asin.as_ref()) != Some(&finished) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let marks = scope.spawn(|| set_all_finished(&key, books(), true));
+            wait_until(true);
+            let undo = scope.spawn(|| set_all_finished(&key, books(), false));
+            // Here already, though the marks before it aren't done.
+            wait_until(false);
+            // And neither is sent once the book is marked again.
+            claim_marks([&asin].into_iter());
+            drop(busy);
+            assert!(marks.join().unwrap().is_empty());
+            assert!(undo.join().unwrap().is_empty());
+        });
+        assert_eq!(pending_finished(&key).get(asin.as_ref()), Some(&false));
         let _ = std::fs::remove_dir_all(account_directory(&key).unwrap());
     }
 
@@ -3695,7 +3810,8 @@ mod tests {
             assert_eq!(position_elsewhere(&key, &asin), None);
             assert!(local_position(&key, &asin).unwrap().pending);
 
-            set_finished(&key, &asin, true).unwrap();
+            let marked = set_all_finished(&key, vec![(asin.clone(), None)], true);
+            assert!(marked[0].1.is_ok());
             assert_eq!(pending_finished(&key).get(asin.as_ref()), Some(&true));
 
             record_listening(

@@ -157,6 +157,25 @@ data class QueuedLocalSession(
     val updatedAtMs: Long,
 )
 
+/**
+ * With [entry] added. A book waits once, at the place it was at last, whichever order places come in.
+ * With [onlyWaiting], a book that isn't waiting stays that way.
+ */
+internal fun List<QueuedLocalSession>.adding(entry: QueuedLocalSession, onlyWaiting: Boolean = false): List<QueuedLocalSession> {
+    val at = indexOfLast { it.itemId == entry.itemId && it.episodeId == entry.episodeId }
+    if (at < 0) return if (onlyWaiting) this else this + entry
+    val waiting = this[at]
+    // Finishing the open book also saves where it stopped, maybe in the same millisecond. The end wins.
+    val latest = maxOf(waiting, entry, compareBy({ it.updatedAtMs }, { it.currentTimeMs }))
+    val merged = waiting.copy(
+        currentTimeMs = latest.currentTimeMs,
+        timeListenedSecs = waiting.timeListenedSecs + entry.timeListenedSecs,
+        updatedAtMs = latest.updatedAtMs,
+        durationMs = if (entry.durationMs > 0L) entry.durationMs else waiting.durationMs,
+    )
+    return toMutableList().also { it[at] = merged }
+}
+
 @Serializable
 internal data class CachedAbsSeries(
     val name: String,

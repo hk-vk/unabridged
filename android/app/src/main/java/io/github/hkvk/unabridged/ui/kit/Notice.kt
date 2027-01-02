@@ -27,16 +27,21 @@ import androidx.compose.ui.unit.dp
 import io.github.hkvk.unabridged.theme.LocalPageColors
 import io.github.hkvk.unabridged.theme.Type
 
-/** A short message above the dock, with an [icon] before it if there is one. Null takes it away. */
+/** Something to do about a notice, at its end. */
+class NoticeAction(val label: String, val onClick: () -> Unit)
+
+/** A short message above the dock, with an [icon] before it and an [action] after it if there are any. Null takes it away. */
 @Composable
-fun Notice(text: String?, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null) {
+fun Notice(text: String?, modifier: Modifier = Modifier, icon: (@Composable () -> Unit)? = null, action: NoticeAction? = null) {
     val colors = LocalPageColors.current
     // What it says stays while the notice fades out.
     var last by remember { mutableStateOf("") }
     var lastIcon by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+    var lastAction by remember { mutableStateOf<NoticeAction?>(null) }
     if (text != null) {
         last = text
         lastIcon = icon
+        lastAction = action
     }
     AnimatedVisibility(
         text != null,
@@ -52,7 +57,8 @@ fun Notice(text: String?, modifier: Modifier = Modifier, icon: (@Composable () -
             Alignment.CenterVertically,
         ) {
             lastIcon?.invoke()
-            Text(last, Type.body, color = colors.onSolid)
+            Text(last, Type.body, Modifier.weight(1f, fill = false), colors.onSolid)
+            lastAction?.let { TextButton(it.label, Modifier.padding(start = 8.dp), colors.onSolid, onClick = it.onClick) }
         }
     }
 }

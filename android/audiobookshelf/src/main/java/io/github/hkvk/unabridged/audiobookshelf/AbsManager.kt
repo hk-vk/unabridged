@@ -34,7 +34,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -94,6 +96,12 @@ class AbsManager(
     val notice: StateFlow<String?> = _notice.asStateFlow()
 
     private val downloadJobs = ConcurrentHashMap<String, Job>()
+
+    /** Many books can be asked for at once. The rest wait, rather than share the line. */
+    private val downloadTurns = Semaphore(2)
+
+    /** By [absDownloadKey]. */
+    private val marksInTurn = ConcurrentHashMap<String, Mutex>()
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -463,7 +471,7 @@ class AbsManager(
                         timeListenedSecs = timeListenedSecs,
                         startTimeMs = startTimeMs,
                         startedAtMs = startedAtMs,
-                        updatedAtMs = System.currentTimeMillis(),
+                        updatedAtMs = now,
                     ),
                 )
             } catch (_: AbsException) {
@@ -477,7 +485,7 @@ class AbsManager(
                         timeListenedSecs = timeListenedSecs,
                         startTimeMs = startTimeMs,
                         startedAtMs = startedAtMs,
-                        updatedAtMs = System.currentTimeMillis(),
+                        updatedAtMs = now,
                     ),
                 )
             }
@@ -657,24 +665,34 @@ class AbsManager(
             updatedBooks?.let(::saveBooksCache)
             updatedEpisodes?.let { saveEpisodesCache(it.values.toList()) }
             // The server takes a book heard to its end as finished.
-            if (!syncing()) return@launch enqueuePlace(itemId, episodeId, if (finished) durationMs else positionMs, durationMs, now)
-            try {
-                active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
-            } catch (_: AbsException) {
-                if (finished) {
-                    enqueueSession(
-                        QueuedLocalSession(
-                            id = UUID.randomUUID().toString(),
-                            itemId = itemId,
-                            episodeId = episodeId,
-                            durationMs = durationMs,
-                            currentTimeMs = durationMs,
-                            timeListenedSecs = 0L,
-                            startTimeMs = positionMs,
-                            startedAtMs = now,
-                            updatedAtMs = now,
-                        ),
-                    )
+            val mark = QueuedLocalSession(
+                id = UUID.randomUUID().toString(),
+                itemId = itemId,
+                episodeId = episodeId,
+                durationMs = durationMs,
+                currentTimeMs = if (finished) durationMs else positionMs,
+                timeListenedSecs = 0L,
+                startTimeMs = positionMs,
+                startedAtMs = now,
+                updatedAtMs = now,
+            )
+            if (!syncing()) return@launch enqueueSession(mark)
+            // An undo right after its mark has to arrive after it.
+            marksInTurn.getOrPut(absDownloadKey(itemId, episodeId)) { Mutex() }.withLock {
+                var startedOver = false
+                try {
+                    val send = suspend {
+                        active.setProgress(itemId, episodeId, positionMs.coerceAtLeast(0L).toULong(), durationMs.coerceAtLeast(0L).toULong(), finished)
+                    }
+                    send()
+                    // Taking a finished mark back makes the server start the book over, whatever place came with it.
+                    startedOver = !finished && positionMs > 0L
+                    if (startedOver) send()
+                    // Or an earlier mark that couldn't be sent would undo this one.
+                    enqueueSession(mark, onlyWaiting = true)
+                } catch (_: AbsException) {
+                    // The server skips a place older than its own, and it has just started the book over.
+                    enqueueSession(if (startedOver) mark.copy(updatedAtMs = System.currentTimeMillis()) else mark)
                 }
             }
         }
@@ -718,7 +736,10 @@ class AbsManager(
         }
         val job = scope.launch(Dispatchers.IO) {
             _downloads.update { it + (key to AbsDownload.Waiting) }
+            var hasTurn = false
             try {
+                downloadTurns.acquire()
+                hasTurn = true
                 val cachedEp = episodeId?.let { find(itemId, it) }
                 val (full, files) = if (episodeId != null && cachedEp?.audioIno != null) {
                     null to listOf(
@@ -808,6 +829,7 @@ class AbsManager(
                     _downloads.update { it + (key to AbsDownload.Failed(e.message ?: "Download failed")) }
                 }
             } finally {
+                if (hasTurn) downloadTurns.release()
                 val thisJob = coroutineContext[Job]
                 if (thisJob != null) {
                     downloadJobs.remove(key, thisJob)
@@ -984,22 +1006,9 @@ class AbsManager(
         }
     }
 
-    private fun enqueueSession(entry: QueuedLocalSession) {
+    private fun enqueueSession(entry: QueuedLocalSession, onlyWaiting: Boolean = false) {
         synchronized(queueLock) {
-            val queue = loadQueueLocked().toMutableList()
-            val idx = queue.indexOfLast { it.itemId == entry.itemId && it.episodeId == entry.episodeId }
-            if (idx >= 0) {
-                val existing = queue[idx]
-                queue[idx] = existing.copy(
-                    currentTimeMs = entry.currentTimeMs,
-                    timeListenedSecs = existing.timeListenedSecs + entry.timeListenedSecs,
-                    updatedAtMs = entry.updatedAtMs,
-                    durationMs = if (entry.durationMs > 0L) entry.durationMs else existing.durationMs,
-                )
-            } else {
-                queue.add(entry)
-            }
-            saveQueueLocked(queue)
+            saveQueueLocked(loadQueueLocked().adding(entry, onlyWaiting))
         }
     }
 

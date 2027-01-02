@@ -88,6 +88,7 @@ class LibraryViewTest {
         assertEquals("1", kept(Filter.Finished))
         // A book taken back to its beginning counts as not started.
         assertEquals("245", kept(Filter.NotStarted))
+        assertEquals("2345", kept(Filter.Unfinished))
         assertEquals("5", kept(Filter.OnThisPhone))
         assertEquals("12345", kept(Filter.YourFiles))
     }
@@ -250,8 +251,28 @@ class LibraryViewTest {
             notDownloadedInProgress.of(mixed).map { it.id },
         )
 
+        // Unfinished is a progress filter too, and brings both back with NotDownloaded
+        val notDownloadedUnfinished = notDownloadedInProgress.toggle(Filter.Unfinished)
+        assertEquals(listOf(Filter.Unfinished, Filter.NotDownloaded), notDownloadedUnfinished.activeFilters)
+        assertEquals(listOf(cloudUnstarted.id, cloudInProgress.id), notDownloadedUnfinished.of(mixed).map { it.id })
+        assertEquals(listOf(Filter.Finished, Filter.NotDownloaded), notDownloadedUnfinished.toggle(Filter.Finished).activeFilters)
+
         // Toggling an active filter turns it off; clearFilters resets to unfiltered
         assertEquals(listOf(Filter.NotDownloaded), notDownloadedInProgress.toggle(Filter.InProgress).activeFilters)
         assertFalse(notDownloadedInProgress.clearFilters().isFiltered)
+    }
+
+    @Test
+    fun `filters saved by this and older versions still load`() {
+        assertEquals(setOf(Filter.Unfinished, Filter.Downloaded), savedFilters("Unfinished,Downloaded", null))
+        assertEquals(setOf(Filter.NotStarted, Filter.OnThisPhone), savedFilters("NotStarted,OnThisPhone", null))
+        // One that was cleared stays cleared, whatever an older version left behind.
+        assertEquals(emptySet<Filter>(), savedFilters("", "Finished"))
+        // Before filters could be combined, a single one was saved.
+        assertEquals(setOf(Filter.YourFiles), savedFilters(null, "YourFiles"))
+        assertEquals(emptySet<Filter>(), savedFilters(null, "All"))
+        assertEquals(emptySet<Filter>(), savedFilters(null, null))
+        // A newer version's filter is passed over.
+        assertEquals(setOf(Filter.Podcasts), savedFilters("Podcasts,SomethingNew", null))
     }
 }

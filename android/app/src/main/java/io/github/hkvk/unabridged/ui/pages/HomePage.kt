@@ -56,6 +56,10 @@ fun HomePage(
         else item(key = "empty") { Box(Modifier.animateItem()) { EmptyShelf(whyEmpty, actions) } }
         return@LazyColumn
     }
+    if (shelf.shown.isEmpty()) {
+        item(key = "hidden") { Box(Modifier.animateItem()) { AllHidden(actions) } }
+        return@LazyColumn
+    }
     item(key = "cards") {
         Column(Modifier.animateItem()) {
             SectionName(if (shelf.started) "Continue listening" else "Your books")
@@ -82,7 +86,7 @@ fun HomePage(
             Column(Modifier.animateItem()) {
                 SectionName("Added recently")
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(shelf.books.take(RECENT), key = { it.id }) { book ->
+                    items(shelf.shown.take(RECENT), key = { it.id }) { book ->
                         BookTile(book, book.author, actions, Modifier.width(132.dp), showSourceBadge = showSourceBadges)
                     }
                 }

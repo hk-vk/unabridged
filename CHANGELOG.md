@@ -7,6 +7,11 @@ Add each change to **Unreleased** when it lands. When tagging, rename that headi
 ## Unreleased
 
 - **Choose what syncs, on desktop and Android.** A new Sync section in Settings has a switch each for Audible and Audiobookshelf. Turn one off and your place, finished marks, bookmarks and listening time stay on this device, so people sharing an account don’t move each other’s books. Everything still syncs unless you turn it off.
+- **Your whole library on one page. 📚** On desktop, Library now lists every book below the ones you’re listening to.
+- **Mix filters.** Show just the books you haven’t started, are partway through, haven’t finished or have finished, and only the downloaded ones or the rest. On desktop they work together now, as on Android, and Android gets **Unfinished**.
+- **Tidy what you’re listening to.** Choose **Remove from Still listening** in a book’s menu, or **Remove from Continue listening** on Android. Your place is kept, and the book comes back when you play it.
+- **Hide books.** Choose **Hide from library** in a book’s menu. Search still finds it, and the end of your library leads to your hidden books.
+- **Do it for several books at once.** Choose **Select** in a book’s menu (press and hold the book on Android), pick more, then download, finish or hide them together. Undo takes the whole lot back.
 - **Sharper Read along, with better punctuation and a dedicated English pack. ✍️** Upgraded the on-device language packs for cleaner punctuation and capitalization, added a dedicated 36 MB English pack with ~25% fewer mistakes, and let existing packs update in place without losing offline access.
 - **Character and place names spelled right.** Read along now uses your book’s title, authors, chapters and blurb—plus an optional, cached lookup for cast and place names—so uncommon names come out right. Choose Off, On device, or Online in Settings > Read along > Book names & spelling.
 - **Re-transcribe a chapter or a whole book.** Open the Text (Aa) menu in Read along > Transcribe to redo the current chapter from where you are, or transcribe every missing chapter of a downloaded book in the background, playhead first.

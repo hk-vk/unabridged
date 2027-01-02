@@ -26,12 +26,43 @@ impl Rows {
     }
 }
 
+/// What a list remembers from one frame to the next.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Last {
+    /// The row whose title or button had the focus.
+    focused: Option<usize>,
+    columns: usize,
+    /// From one row's top to the next one's.
+    each: gpui_kit::Pixels,
+    /// The first item at the top of the screen, once the list's own top has
+    /// scrolled past it.
+    top: Option<usize>,
+}
+
+impl Last {
+    /// How far to move the list, whose first `above` is scrolled off the screen,
+    /// so the item at the top stays there when `columns` or the rows' height change.
+    fn shift(
+        self,
+        above: gpui_kit::Pixels,
+        columns: usize,
+        each: gpui_kit::Pixels,
+    ) -> gpui_kit::Pixels {
+        match self.top {
+            Some(top) if above > px(0.) && (self.columns, self.each) != (columns, each) => {
+                above - each * (top / columns) as f32
+            }
+            _ => px(0.),
+        }
+    }
+}
+
 impl Shell {
     /// Draws `rows`, building those on screen and half a window around them. The
     /// first and last rows are always there for Tab to arrive at, and so are the
     /// row with the focus and its neighbours, for Tab to leave by. A screen reader
     /// gets every row, since it reads what is built. `handles` has `columns` books
-    /// a row.
+    /// a row. When covers change size, the book at the top of the screen stays there.
     pub(super) fn long_list(
         &self,
         id: &'static str,
@@ -43,11 +74,18 @@ impl Shell {
     ) -> AnyElement {
         let shell = cx.entity();
         let id = (id, self.page as usize);
+        let scroll = self.content_scroll().clone();
         gpui_kit::canvas(
-            move |bounds, window, cx| {
-                // The row whose title or button had the focus in the last frame.
-                let had_focus = window.use_keyed_state(id, cx, |_, _| None::<usize>);
+            move |mut bounds, window, cx| {
+                let state = window.use_keyed_state(id, cx, |_, _| Last::default());
+                let last = *state.read(cx);
                 let view = window.content_mask().bounds;
+                let each = rows.height + rows.gap;
+                let shift = last.shift(view.top() - bounds.top(), columns, each);
+                if shift != px(0.) {
+                    bounds.origin.y += shift;
+                    scroll.set_offset(scroll.offset() + point(px(0.), shift));
+                }
                 let spare = view.size.height / 2.;
                 let near = if window.is_a11y_active() {
                     0..rows.count
@@ -62,7 +100,7 @@ impl Shell {
                     .iter()
                     .position(|handle| handle.is_focused(window))
                     .map(|index| index / columns)
-                    .or(*had_focus.read(cx));
+                    .or(last.focused);
                 let beside = focused.map_or(0..0, |row| {
                     row.saturating_sub(1).min(rows.count)..(row + 2).min(rows.count)
                 });
@@ -92,8 +130,7 @@ impl Shell {
                         .flex_col()
                         .child(element)
                         .into_any_element();
-                    let top = (rows.height + rows.gap) * row as f32;
-                    let origin = bounds.origin + point(px(0.), top);
+                    let origin = bounds.origin + point(px(0.), each * row as f32);
                     if element
                         .prepaint_as_root(origin, space, window, cx)
                         .is_some()
@@ -102,7 +139,17 @@ impl Shell {
                     }
                     built.push(element);
                 }
-                had_focus.update(cx, |row, _| *row = has_focus);
+                let above = view.top() - bounds.top();
+                // Rounding can leave the top row a hair below the edge.
+                let top = (above / each + 0.01).floor().max(0.) as usize;
+                state.update(cx, |last, _| {
+                    *last = Last {
+                        focused: has_focus,
+                        columns,
+                        each,
+                        top: (above > px(0.) && top < rows.count).then_some(top * columns),
+                    }
+                });
                 built
             },
             |_, built, window, cx| {
@@ -150,5 +197,23 @@ mod tests {
         let none = Rows { count: 0, ..rows };
         assert_eq!(none.total(), px(0.));
         assert!(none.between(px(0.), px(500.)).is_empty());
+    }
+
+    #[test]
+    fn a_new_shape_keeps_the_item_at_the_top() {
+        let last = Last {
+            focused: None,
+            columns: 8,
+            each: px(170.),
+            top: Some(40),
+        };
+        // Row 5 of 8 covers starts at book 40, which is row 10 of 4.
+        let above = px(5. * 170. + 3.);
+        assert_eq!(last.shift(above, 4, px(300.)), above - px(3000.));
+        assert_eq!(last.shift(above, 8, px(170.)), px(0.));
+        // Scrolled back above the list in the meantime.
+        assert_eq!(last.shift(px(-30.), 4, px(300.)), px(0.));
+        let before_the_list = Last { top: None, ..last };
+        assert_eq!(before_the_list.shift(px(-30.), 4, px(300.)), px(0.));
     }
 }

@@ -27,10 +27,14 @@ internal class DownloadJobs(private val context: Context) {
      * Before that, or when Android won't have it, an ordinary job is stopped
      * every ten minutes and goes on where it was.
      */
-    fun schedule(book: AudibleBook, quality: SoundQuality, wifiOnly: Boolean): Boolean =
+    fun schedule(book: AudibleBook, quality: SoundQuality, wifiOnly: Boolean): Boolean = try {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             scheduler.schedule(transfer(book, quality, wifiOnly)) == JobScheduler.RESULT_SUCCESS ||
             scheduler.schedule(job(book, wifiOnly).build()) == JobScheduler.RESULT_SUCCESS
+    } catch (_: IllegalStateException) {
+        // An app can have about a hundred jobs waiting, and a whole library may be asked for.
+        false
+    }
 
     /** Only this kind says how large it is: Android never starts an ordinary job it thinks can't finish in ten minutes. */
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)

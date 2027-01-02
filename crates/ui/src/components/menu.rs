@@ -1,8 +1,8 @@
 //! Opening a dropdown menu from any of our controls (a chip, an icon button).
 
 use gpui_kit::{
-    AccessibleAction, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
+    AccessibleAction, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString, Stateful,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, base::actions::Confirm,
     component::menu::DropdownMenu, div, prelude::FluentBuilder as _,
 };
@@ -24,6 +24,7 @@ pub struct MenuTrigger {
     aria_description: Option<SharedString>,
     rounded: f32,
     ring_color: Option<Hsla>,
+    focus_handle: Option<FocusHandle>,
 }
 
 impl MenuTrigger {
@@ -39,6 +40,7 @@ impl MenuTrigger {
             aria_description: None,
             rounded: radius::POPUP,
             ring_color: None,
+            focus_handle: None,
         }
     }
 
@@ -63,6 +65,12 @@ impl MenuTrigger {
     /// Overrides the keyboard focus ring colour (e.g. on dark book fields).
     pub fn focus_ring_color(mut self, color: Hsla) -> Self {
         self.ring_color = Some(color);
+        self
+    }
+
+    /// Uses a caller-owned focus handle, to put focus on the trigger from elsewhere.
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
         self
     }
 }
@@ -102,14 +110,16 @@ impl gpui_kit::base::Selectable for MenuTrigger {
 impl RenderOnce for MenuTrigger {
     fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         let ring = self.ring_color.unwrap_or_else(|| window_focus_ring(cx));
-        let focus_handle = window
-            .use_keyed_state(
-                SharedString::from(format!("menu-trigger-focus-{:?}", self.id)),
-                cx,
-                |_, cx| cx.focus_handle(),
-            )
-            .read(cx)
-            .clone();
+        let focus_handle = self.focus_handle.unwrap_or_else(|| {
+            window
+                .use_keyed_state(
+                    SharedString::from(format!("menu-trigger-focus-{:?}", self.id)),
+                    cx,
+                    |_, cx| cx.focus_handle(),
+                )
+                .read(cx)
+                .clone()
+        });
         let a11y_focus = focus_handle.clone();
         self.base
             .rounded(px(self.rounded))

@@ -2707,6 +2707,15 @@ fn place_only(record: AbsBookRecord, millis: u64, now_ms: i64) -> QueuedOfflineS
     }
 }
 
+/// The place of an unfinished Audiobookshelf book, if it was started.
+pub fn place(asin: &audible::Asin) -> Option<u64> {
+    if !is_abs(asin) {
+        return None;
+    }
+    let record = find_record(asin)?;
+    (!record.finished && record.position_ms > 0).then_some(record.position_ms)
+}
+
 /// Sends an updated playback position to Audiobookshelf (using active session
 /// sync with real wall-clock elapsed time when streaming, or direct progress
 /// otherwise). Queues an offline session if the server cannot be reached.
@@ -3064,6 +3073,39 @@ mod tests {
             listen_to(&asin, 120_400);
             assert!(find_record(&asin).unwrap().finished);
             assert_eq!(waiting_place(), 600_000);
+        });
+    }
+
+    #[test]
+    fn without_sync_undoing_a_finish_goes_back_to_the_listed_place_here() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (server, client) = server_turning_sync_off(&runtime, "never");
+        let requests = || {
+            let received = runtime.block_on(server.received_requests());
+            received.map_or(0, |requests| requests.len())
+        };
+        let connect = |client| {
+            let mut guard = state().lock().unwrap_or_else(PoisonError::into_inner);
+            guard.client = client;
+        };
+        let mut book = title(&client.server_url(), "li-1", None);
+        book.position_ms = 240_000;
+        let asin = audible::Asin::new(&book.asin).unwrap();
+        with_titles(SERVER_OFF, vec![book], Vec::new(), || {
+            connect(Some(client.clone()));
+            let asked = requests();
+            let before = place(&asin);
+            let mark = |place, finished| {
+                let books = vec![(asin.clone(), place)];
+                let marked = crate::backend::set_all_finished(ABS_ACCOUNT_KEY, books, finished);
+                assert!(marked[0].1.is_ok());
+            };
+            mark(None, true);
+            assert_eq!(waiting_place(), 600_000);
+            mark(before, false);
+            connect(None);
+            assert_eq!((place(&asin), waiting_place()), (Some(240_000), 240_000));
+            assert_eq!(requests(), asked, "asked the server without sync");
         });
     }
 

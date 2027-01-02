@@ -162,11 +162,13 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
         LaunchedEffect(showExplore) {
             if (!showExplore && stage.dock.tab == Tab.Explore) stage.dock.choose(Tab.Home)
         }
-        // The book page has no tabs, so the dock leaves and the player takes its place.
+        // The book page has no tabs, so the dock leaves and the player takes its place. While selecting, what to do with the books does.
+        val away by animateFloatAsState(if (stage.selecting.on) 1f else 0f, tween(240, easing = SoftOut), label = "dock away")
         Box(
-            Modifier.fillMaxSize().silentWhen(stage.bookPage.isOpen)
-                .graphicsLayer { translationY = stage.bookPage.shown * (height - dock.barTop) * this.density },
+            Modifier.fillMaxSize().silentWhen(stage.bookPage.isOpen || stage.selecting.on)
+                .graphicsLayer { translationY = maxOf(stage.bookPage.shown, away) * (height - dock.barTop) * this.density },
         ) { Dock(stage.dock, dock, query, backdrop, showExplore = showExplore, onSameTab = pages::scrollToTop) }
+        SelectionBar(app, stage, dock, backdrop, actions)
     }
 
     Box(Modifier.silentWhen(stage.covered)) {
@@ -204,7 +206,7 @@ private fun Screen(app: UnabridgedApp, stage: Stage) = BoxWithConstraints(Modifi
     Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = stage.settings.shown * 0.22f) })
     SettingsPage(app, stage.settings, PageEdges(top, bottom), stage.sheet, actions)
     val noticeOffsetY = if (playerCoversScreen) -(bottom + 24f) else dock.player(0f).top - height - 10f
-    Notices(app, now, Modifier.align(Alignment.BottomCenter).offset(y = noticeOffsetY.dp))
+    Notices(app, now, actions, Modifier.align(Alignment.BottomCenter).offset(y = noticeOffsetY.dp))
     val context = LocalContext.current
     LifecycleResumeEffect(app, context) {
         app.accountWork.refresh()

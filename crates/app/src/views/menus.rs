@@ -500,11 +500,14 @@ fn picker(
 
 /// A popover with its own contents, opened from `trigger`, that stays open while
 /// they are used. `content` gets the handle to focus when it opens.
+/// `trigger_focus` lets something else put the focus back on the trigger.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn panel(
     id: &'static str,
     width: f32,
     trigger: impl IntoElement,
     trigger_label: impl Into<SharedString>,
+    trigger_focus: Option<gpui_kit::FocusHandle>,
     content: impl Fn(
         &gpui_kit::Entity<Shell>,
         PickerColors,
@@ -532,7 +535,8 @@ pub(super) fn panel(
             MenuTrigger::new(format!("{id}-trigger"), trigger)
                 .rounded(ui::metrics::radius::FIELD)
                 .aria_label(trigger_label)
-                .focus_ring_color(colors.focus_ring),
+                .focus_ring_color(colors.focus_ring)
+                .when_some(trigger_focus, MenuTrigger::focus_handle),
         )
         .w(px(width))
         .p(px(6.))
@@ -559,7 +563,7 @@ fn wall_clock_in(after: std::time::Duration) -> String {
 }
 
 /// A small caption above the rows.
-fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
+pub(super) fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
     div()
         .px(px(10.))
         .pt(px(6.))
@@ -568,6 +572,30 @@ fn title(text: &'static str, colors: PickerColors) -> gpui_kit::AnyElement {
         .text_color(colors.muted)
         .child(text)
         .into_any_element()
+}
+
+/// The button that opens a picker above a list of books.
+pub(super) fn picker_trigger(label: String, window: &Window, cx: &gpui_kit::App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    div()
+        .h(px(ui::metrics::size::TOOLBAR_BUTTON))
+        .pl(px(11.))
+        .pr(px(9.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(ui::metrics::radius::CHIP))
+        .elevation(Elevation::Chip, theme, window)
+        .type_style(ui::text::CAPTION_MEDIUM)
+        .text_color(theme.colors.ink)
+        .whitespace_nowrap()
+        .child(label)
+        .child(
+            ui::icon(Icon::ChevronDown)
+                .size(px(13.))
+                .text_color(theme.colors.ink_secondary),
+        )
 }
 
 /// One row of [`Shell::option_picker`]: its label, whether it's the choice
@@ -595,26 +623,7 @@ impl Shell {
             .find(|option| option.selected)
             .map(|option| option.label)
             .unwrap_or_default();
-        let theme = cx.theme();
-        let trigger = div()
-            .h(px(ui::metrics::size::TOOLBAR_BUTTON))
-            .pl(px(11.))
-            .pr(px(9.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(ui::metrics::radius::CHIP))
-            .elevation(Elevation::Chip, theme, window)
-            .type_style(ui::text::CAPTION_MEDIUM)
-            .text_color(theme.colors.ink)
-            .whitespace_nowrap()
-            .child(current.clone())
-            .child(
-                ui::icon(Icon::ChevronDown)
-                    .size(px(13.))
-                    .text_color(theme.colors.ink_secondary),
-            );
+        let trigger = picker_trigger(current.clone(), window, cx);
         let choices: Choices = Rc::new(move |shell: &Shell| {
             options(shell)
                 .into_iter()

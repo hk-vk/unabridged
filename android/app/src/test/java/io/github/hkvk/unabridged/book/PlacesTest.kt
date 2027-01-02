@@ -48,6 +48,17 @@ class PlacesTest {
     }
 
     @Test
+    fun `a finish taken back gives the place from before, and none to a book never started`() {
+        val before = places().apply { save(testBook, 12 * MINUTE) }.all.value[testBook.id]
+        places().finish(testBook.id, testBook.durationMs)
+        places().restore(testBook.id, before)
+        assertEquals(12 * MINUTE, places().startOf(testBook))
+        places().finish(testBook.id, testBook.durationMs)
+        places().restore(testBook.id, null)
+        assertTrue(places().all.value.isEmpty())
+    }
+
+    @Test
     fun `a place past the end of a shorter file stays in the book`() {
         val places = places()
         places.save(testBook, 99 * MINUTE)
