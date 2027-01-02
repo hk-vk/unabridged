@@ -1,29 +1,37 @@
 package io.github.hkvk.unabridged.ui.settings
 
+import io.github.hkvk.unabridged.audible.bridge.BookOn
+import io.github.hkvk.unabridged.audible.bridge.HeardBook
 import io.github.hkvk.unabridged.audible.bridge.LogChoices
 import io.github.hkvk.unabridged.audible.bridge.LogState
 import io.github.hkvk.unabridged.audible.bridge.LoggedBook
-import io.github.hkvk.unabridged.audible.bridge.MatchedBook
+import io.github.hkvk.unabridged.audible.bridge.Standing
 import io.github.hkvk.unabridged.audible.bridge.Tracker
 import io.github.hkvk.unabridged.audible.bridge.TrackerBook
 import io.github.hkvk.unabridged.audible.bridge.TrackerState
-import io.github.hkvk.unabridged.audible.bridge.UnmatchedBook
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ReadingLogPagesTest {
-    private val dune = UnmatchedBook("dune", "Dune", "Frank Herbert", 1u)
+    private fun on(tracker: Tracker, standing: Standing, title: String? = null) = BookOn(tracker, standing, title)
 
-    private fun note(vararg trackers: TrackerState) = logNote(LogState(trackers.toList(), LogChoices(status = true, progress = true), emptyList()))
+    private fun dune(vararg on: BookOn, logged: Boolean = true) =
+        LoggedBook("dune", HeardBook("dune", "Dune", "Frank Herbert", null, null, 1u), logged, on.toList())
+
+    private fun state(books: List<LoggedBook>, vararg trackers: TrackerState) =
+        LogState(trackers.toList(), LogChoices(status = true, progress = true), books)
 
     @Test
     fun `the settings say first what needs the listener`() {
-        val none = TrackerState(Tracker.HARDCOVER, null, false, emptyList(), emptyList())
-        val fine = TrackerState(Tracker.NEO_DB, "ada", false, emptyList(), emptyList())
-        assertEquals("Keep your book tracker up to date as you listen", note(none))
-        assertEquals("NeoDB", note(none, fine))
-        assertEquals("1 book needs a look", note(fine.copy(unmatched = listOf(dune)), none.copy(user = "ada", unmatched = listOf(dune))))
-        assertEquals("Hardcover needs you to sign in again", note(none.copy(user = "ada", needsSignIn = true), fine.copy(unmatched = listOf(dune))))
+        val none = TrackerState(Tracker.HARDCOVER, null, false)
+        val fine = TrackerState(Tracker.NEO_DB, "ada", false)
+        val unsure = listOf(dune(on(Tracker.NEO_DB, Standing.UNSURE), on(Tracker.HARDCOVER, Standing.UNSURE)))
+        assertEquals("Keep your book tracker up to date as you listen", logNote(state(emptyList(), none)))
+        assertEquals("NeoDB", logNote(state(emptyList(), none, fine)))
+        assertEquals("1 book needs a look", logNote(state(unsure, fine, none.copy(user = "ada"))))
+        assertEquals("Hardcover needs you to sign in again", logNote(state(unsure, none.copy(user = "ada", needsSignIn = true), fine)))
+        val off = listOf(dune(on(Tracker.NEO_DB, Standing.UNSURE), logged = false))
+        assertEquals("one that is switched off can wait", "NeoDB", logNote(state(off, fine)))
     }
 
     @Test
@@ -35,23 +43,26 @@ class ReadingLogPagesTest {
 
     @Test
     fun `a book that is switched off is kept from every tracker`() {
-        val match = MatchedBook("dune", "Dune", "Frank Herbert", 1u, "Dune")
-        val fine = TrackerState(Tracker.NEO_DB, "ada", false, emptyList(), listOf(match))
-        val books = listOf(LoggedBook("dune", "Dune", true), LoggedBook("emma", null, false))
-        val state = LogState(listOf(fine), LogChoices(status = true, progress = true), books)
-        assertEquals("1 logged · 1 switched off", booksNote(state))
-        assertEquals(true, isLogged(state, "dune"))
-        assertEquals(false, isLogged(state, "emma"))
-        assertEquals(null, isLogged(state.copy(trackers = listOf(fine.copy(user = null))), "dune"))
-        assertEquals("Logged on Hardcover, NeoDB", bookLogNote(true, listOf(Tracker.HARDCOVER, Tracker.NEO_DB), emptyList()))
-        assertEquals("Not found for certain on NeoDB", bookLogNote(true, listOf(Tracker.HARDCOVER), listOf(Tracker.NEO_DB)))
-        assertEquals("Not logged", bookLogNote(false, listOf(Tracker.HARDCOVER), emptyList()))
+        val fine = TrackerState(Tracker.NEO_DB, "ada", false)
+        val books = listOf(dune(on(Tracker.NEO_DB, Standing.FOUND, "Dune")), LoggedBook("emma", null, false, emptyList()))
+        assertEquals("1 logged · 1 switched off", booksNote(state(books, fine)))
+        assertEquals(true, isLogged(state(books, fine), "dune"))
+        assertEquals(false, isLogged(state(books, fine), "emma"))
+        assertEquals("there is no tracker to tell", null, isLogged(state(books, fine.copy(user = null)), "dune"))
     }
 
     @Test
-    fun `a logged book says what the tracker takes it for`() {
-        val book = MatchedBook("dune", "Dune", "Frank Herbert", 1u, "Dune Messiah")
-        assertEquals("Matched to “Dune Messiah”", matchNote(book))
-        assertEquals("Matched", matchNote(book.copy(theirTitle = null)))
+    fun `a book says where it was found`() {
+        val right = on(Tracker.HARDCOVER, Standing.FOUND, "Dune")
+        val wrong = on(Tracker.HARDCOVER, Standing.FOUND, "Dune Messiah")
+        val absent = on(Tracker.NEO_DB, Standing.ABSENT)
+        assertEquals("Found on Hardcover", bookLogNote(dune(right)))
+        assertEquals("Found on Hardcover as “Dune Messiah”", bookLogNote(dune(wrong)))
+        assertEquals("Not found for certain on NeoDB", bookLogNote(dune(right, on(Tracker.NEO_DB, Standing.UNSURE))))
+        assertEquals("Found on Hardcover", bookLogNote(dune(right, absent)))
+        assertEquals("Not on NeoDB", bookLogNote(dune(absent)))
+        assertEquals("Not logged", bookLogNote(dune(right, logged = false)))
+        assertEquals("Matched to “Dune Messiah”", matchNote(wrong))
+        assertEquals("You said it isn’t there", matchNote(absent))
     }
 }

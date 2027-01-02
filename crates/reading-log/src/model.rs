@@ -138,10 +138,34 @@ pub struct State {
 pub struct LoggedBook {
     /// The app's id for it.
     pub id: String,
-    /// Its title, unless it was made private before it was heard.
-    pub title: Option<String>,
+    /// What was heard of it. None when it was switched off before that.
+    pub heard: Option<HeardBook>,
     /// Whether the trackers hear of it.
     pub logged: bool,
+    /// How it stands on each connected tracker that was asked for it.
+    pub on: Vec<BookOn>,
+}
+
+/// How a book stands on one tracker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookOn {
+    /// Which tracker.
+    pub tracker: Tracker,
+    /// Whether it was found there.
+    pub standing: Standing,
+    /// What the tracker calls it, when known.
+    pub their_title: Option<String>,
+}
+
+/// Whether a book was found on a tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// It was, so the tracker hears of it.
+    Found,
+    /// It isn't clear which book it is there. The listener can say.
+    Unsure,
+    /// The listener said that it isn't there.
+    Absent,
 }
 
 /// How one tracker is doing.
@@ -153,38 +177,6 @@ pub struct TrackerState {
     pub user: Option<String>,
     /// It no longer accepts the sign-in.
     pub needs_sign_in: bool,
-    /// Books it couldn't be told of, as it isn't clear which ones they are there.
-    pub unmatched: Vec<Unmatched>,
-    /// Books it is told of, the one heard last first.
-    pub matched: Vec<Matched>,
-}
-
-/// A book that is logged on a tracker.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Matched {
-    /// The app's id for it.
-    pub id: String,
-    /// Its title.
-    pub title: String,
-    /// Its authors.
-    pub author: String,
-    /// How long it is.
-    pub length_ms: u64,
-    /// What the tracker calls it, when known.
-    pub their_title: Option<String>,
-}
-
-/// A book that wasn't found on a tracker with certainty.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unmatched {
-    /// The app's id for it.
-    pub id: String,
-    /// Its title.
-    pub title: String,
-    /// Its authors.
-    pub author: String,
-    /// How long it is.
-    pub length_ms: u64,
 }
 
 /// A book on a tracker that may be the one being listened to.

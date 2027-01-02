@@ -36,7 +36,7 @@ tools/fetch-sparkle.sh
 # applies to proc-macro dylibs and broke them. The read along helper needs
 # macOS 26 and says so itself on older systems.
 # A preview's data folder (tools/install-preview.sh) must never reach a release.
-unset UNABRIDGED_DATA_FOLDER
+unset UNABRIDGED_DATA_FOLDER UNABRIDGED_OFFER_LITERAL UNABRIDGED_OFFER_BOOKORBIT
 cargo build --release -p better-audible --target-dir "$root/target"
 
 # whisper.cpp must be built for macOS 14 (.cargo/config.toml), or Metal's

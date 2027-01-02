@@ -177,8 +177,8 @@ class UnabridgedApp : Application() {
         scope.launch { keepContinueShortcut(this@UnabridgedApp, playback, covers) }
         scope.launch { shareListening(discord, playback.now, settings.speed, ::listening) }
         scope.launch {
-            logListening(playback.now) { now, settled ->
-                heard(now.book.id, now.book.title, now.book.author, now.book.durationMs)?.let { readingLog.hear(it, playback.positionMs, settled = settled) }
+            logListening(playback.now, playback::positionMs) { now, positionMs, settled ->
+                heard(now.book.id, now.book.title, now.book.author, now.book.durationMs)?.let { readingLog.hear(it, positionMs, settled = settled) }
             }
         }
     }
@@ -214,6 +214,7 @@ class UnabridgedApp : Application() {
     /** Marks a book finished or not, here and on Audible or Audiobookshelf. Every way to do so ends up here, playing to the end too. */
     fun markFinished(id: String, lengthMs: Long, finished: Boolean) {
         if (finished) places.finish(id, lengthMs) else places.startOver(id)
+        if (!finished) readingLog.unfinish(id)
         if (finished) {
             // The player's own copy, as nothing keeps the shelf up to date while the app is in the background.
             val book = playback.now.value?.book?.takeIf { it.id == id }

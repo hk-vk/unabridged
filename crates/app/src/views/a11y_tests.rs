@@ -1653,12 +1653,12 @@ fn a_tracker_connects_from_settings_and_hears_of_a_finished_book(cx: &mut TestAp
 
     // It is listed once, and can be called a different book or not logged at all.
     for _ in 0..100 {
-        if !world.log.state().trackers[0].matched.is_empty() {
+        if !world.log.state().books.is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert_eq!(world.log.state().trackers[0].matched.len(), 1);
+    assert_eq!(world.log.state().books.len(), 1);
     shell.update(cx, |shell, _| shell.log_view.sheet = Some(Sheet::Books));
     draw(cx);
     cx.update(|window, cx| {
@@ -1687,5 +1687,4 @@ fn a_tracker_connects_from_settings_and_hears_of_a_finished_book(cx: &mut TestAp
     });
     draw(cx);
     assert_eq!(world.log.state().books.len(), 1);
-    assert!(world.log.state().trackers[0].matched.is_empty());
 }

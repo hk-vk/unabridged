@@ -14,8 +14,8 @@ use crate::http;
 use crate::literal::Literal;
 use crate::matching::{Part, part, search_words};
 use crate::model::{
-    Candidate, Choices, Config, Heard, HeardBook, LoggedBook, Matched, SignIn, State, Tracker,
-    TrackerState, Unmatched, Vault,
+    BookOn, Candidate, Choices, Config, Heard, HeardBook, LoggedBook, SignIn, Standing, State,
+    Tracker, TrackerState, Vault,
 };
 use crate::neodb::NeoDb;
 use crate::service::{Found, Look, Outcome, Pending, Session, User, Want};
@@ -74,6 +74,8 @@ struct Account {
     needs_sign_in: bool,
     /// None is a book that wasn't found with certainty.
     matches: BTreeMap<String, Option<Found>>,
+    /// The ones the listener said it doesn't have. They have no match either.
+    absent: BTreeSet<String>,
     sent: BTreeMap<String, Sent>,
 }
 
@@ -122,6 +124,8 @@ struct Shared {
     changes: [u32; Tracker::ALL.len()],
     /// Goes up when someone says which book it is, so what was said of another one doesn't count.
     picks: u32,
+    /// Books whose switch was used since the start. They stay in the list, so it can be turned back.
+    switched: BTreeSet<String>,
     quiet_until_ms: [i64; Tracker::ALL.len()],
     failures: u32,
 }
@@ -147,7 +151,7 @@ pub struct ReadingLog {
 impl ReadingLog {
     /// Opens the log kept in `file`. The vault keeps the sign-ins.
     pub fn open(file: PathBuf, config: Config, vault: Arc<dyn Vault>) -> Result<Self, LogError> {
-        let saved = std::fs::read(&file)
+        let mut saved: Saved = std::fs::read(&file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
@@ -160,6 +164,14 @@ impl ReadingLog {
             neodb: NeoDb::new(http.clone()),
             bookorbit: config.bookorbit.then(|| BookOrbit::new(http)),
         };
+        // Nobody could disconnect one that an earlier build offered.
+        saved.accounts.retain(|&tracker, _| {
+            let offered = services.offers(tracker);
+            if !offered {
+                vault.delete(tracker);
+            }
+            offered
+        });
         Ok(Self {
             file,
             services,
@@ -169,6 +181,7 @@ impl ReadingLog {
                 saved_ms: 0,
                 changes: [0; Tracker::ALL.len()],
                 picks: 0,
+                switched: BTreeSet::new(),
                 quiet_until_ms: [0; Tracker::ALL.len()],
                 failures: 0,
             }),
@@ -184,19 +197,21 @@ impl ReadingLog {
             .into_iter()
             .filter(|&tracker| self.services.offers(tracker))
             .map(|tracker| match saved.accounts.get(&tracker) {
-                Some(account) => account.state(tracker, saved),
+                Some(account) => TrackerState {
+                    tracker,
+                    user: Some(account.user.clone()),
+                    needs_sign_in: account.needs_sign_in,
+                },
                 None => TrackerState {
                     tracker,
                     user: None,
                     needs_sign_in: false,
-                    unmatched: Vec::new(),
-                    matched: Vec::new(),
                 },
             });
         State {
             trackers: trackers.collect(),
             choices: saved.choices.clone(),
-            books: saved.logged_books(),
+            books: saved.logged_books(&shared.switched),
         }
     }
 
@@ -210,6 +225,7 @@ impl ReadingLog {
     /// Never sends a book to any tracker, or does again. What is heard of it until then isn't kept.
     pub fn keep_private(&self, id: &str, private: bool) {
         let shared = &mut *self.shared();
+        shared.switched.insert(id.to_owned());
         let saved = &mut shared.saved;
         if private {
             saved.private_books.insert(id.to_owned());
@@ -217,6 +233,22 @@ impl ReadingLog {
             saved.private_books.remove(id);
         }
         self.save(saved);
+    }
+
+    /// Takes back that a book was finished on `day`, which is today: that was a
+    /// mistake. A tracker that heard of it already keeps it.
+    pub fn unfinish(&self, id: &str, day: &str) {
+        let shared = &mut *self.shared();
+        let Some(entry) = shared.saved.books.get_mut(id) else {
+            return;
+        };
+        if entry
+            .finished_day
+            .take_if(|finished| finished == day)
+            .is_some()
+        {
+            self.save(&shared.saved);
+        }
     }
 
     /// Hears where the listener is in `book`. Says whether there is something to send.
@@ -469,7 +501,20 @@ impl ReadingLog {
             whole: ours.is_some() && part(&book.title).is_none(),
         };
         account.sent.remove(id);
+        account.absent.remove(id);
         account.matches.insert(id.to_owned(), Some(found));
+        self.save(&shared.saved);
+    }
+
+    /// Says that `tracker` doesn't have the book `id`. The others still hear of it.
+    pub fn leave_out(&self, tracker: Tracker, id: &str) {
+        let shared = &mut *self.shared();
+        shared.picks += 1;
+        let Some(account) = shared.saved.accounts.get_mut(&tracker) else {
+            return;
+        };
+        account.matches.insert(id.to_owned(), None);
+        account.absent.insert(id.to_owned());
         self.save(&shared.saved);
     }
 
@@ -479,6 +524,11 @@ impl ReadingLog {
             return Ok(());
         };
         for job in &work.jobs {
+            // It may have been switched off since.
+            let id = &job.entry.book.id;
+            if self.shared().current(tracker, &work, id).is_none() {
+                continue;
+            }
             let session = self.session(tracker, now_ms).await?;
             let result = self.tell_of(tracker, &session, &work, job).await;
             self.settle(tracker, &work, job, result, now_ms)?;
@@ -818,23 +868,29 @@ impl Saved {
         }
     }
 
-    /// The books a tracker knows or asks about and the private ones, the one
-    /// heard last first. They keep their places when one is made private.
-    fn logged_books(&self) -> Vec<LoggedBook> {
-        let known = |id: &str| {
-            let mut accounts = self.accounts.values();
-            accounts.any(|account| account.matches.contains_key(id))
-        };
-        let ids = self.books.keys().filter(|id| known(id));
-        let ids: BTreeSet<&String> = ids.chain(&self.private_books).collect();
+    /// The books a tracker was asked for, the private ones and the ones in
+    /// `switched`, the one heard last first.
+    fn logged_books(&self, switched: &BTreeSet<String>) -> Vec<LoggedBook> {
+        let asked = self.accounts.values();
+        let asked = asked.flat_map(|account| account.matches.keys());
+        let ids: BTreeSet<&String> = asked
+            .filter(|id| self.books.contains_key(*id))
+            .chain(&self.private_books)
+            .chain(switched)
+            .collect();
         let mut books: Vec<_> = ids.into_iter().map(|id| (id, self.books.get(id))).collect();
         books.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.map(|entry| entry.heard_ms)));
         books
             .into_iter()
             .map(|(id, entry)| LoggedBook {
                 id: id.clone(),
-                title: entry.map(|entry| entry.book.title.clone()),
+                heard: entry.map(|entry| entry.book.clone()),
                 logged: !self.private_books.contains(id),
+                on: self
+                    .accounts
+                    .iter()
+                    .filter_map(|(&tracker, account)| account.stands(tracker, id))
+                    .collect(),
             })
             .collect()
     }
@@ -843,6 +899,7 @@ impl Saved {
         self.books.remove(id);
         for account in self.accounts.values_mut() {
             account.matches.remove(id);
+            account.absent.remove(id);
             account.sent.remove(id);
         }
     }
@@ -914,41 +971,18 @@ impl Account {
         finished || unsaid || (choices.progress && moved && (entry.settled || waited))
     }
 
-    fn state(&self, tracker: Tracker, saved: &Saved) -> TrackerState {
-        let heard = |id: &String| {
-            let entry = saved.books.get(id);
-            entry.filter(|_| !saved.private_books.contains(id))
+    /// How a book stands here, if it was asked for.
+    fn stands(&self, tracker: Tracker, id: &str) -> Option<BookOn> {
+        let found = self.matches.get(id)?;
+        let standing = match found {
+            Some(_) => Standing::Found,
+            None if self.absent.contains(id) => Standing::Absent,
+            None => Standing::Unsure,
         };
-        let unsure = self.matches.iter().filter(|(_, found)| found.is_none());
-        let known = self.matches.iter().filter_map(|(id, found)| {
-            let (entry, found) = (heard(id)?, found.as_ref()?);
-            Some((entry, found))
-        });
-        let mut known: Vec<_> = known.collect();
-        known.sort_by_key(|(entry, _)| std::cmp::Reverse(entry.heard_ms));
-        TrackerState {
+        Some(BookOn {
             tracker,
-            user: Some(self.user.clone()),
-            needs_sign_in: self.needs_sign_in,
-            unmatched: unsure
-                .filter_map(|(id, _)| heard(id))
-                .map(|entry| Unmatched {
-                    id: entry.book.id.clone(),
-                    title: entry.book.title.clone(),
-                    author: entry.book.author.clone(),
-                    length_ms: entry.book.length_ms,
-                })
-                .collect(),
-            matched: known
-                .into_iter()
-                .map(|(entry, found)| Matched {
-                    id: entry.book.id.clone(),
-                    title: entry.book.title.clone(),
-                    author: entry.book.author.clone(),
-                    length_ms: entry.book.length_ms,
-                    their_title: found.title.clone(),
-                })
-                .collect(),
-        }
+            standing,
+            their_title: found.as_ref().and_then(|found| found.title.clone()),
+        })
     }
 }

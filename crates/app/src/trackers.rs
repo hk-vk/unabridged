@@ -35,15 +35,28 @@ static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("the system can start threads")
 });
 
-/// How a sign-in in the browser ended: with a tracker that is connected now,
-/// with none when the listener said no, or with what went wrong.
+/// The log stays open while the main window is closed, and only one may own its file.
+static OPEN: Mutex<Option<Arc<Log>>> = Mutex::new(None);
+
+/// How a sign-in on the page of `tracker` ended.
 pub(crate) struct SignInEnd {
     pub tracker: Tracker,
-    pub result: Result<Option<Tracker>, LogError>,
+    pub ending: Ending,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ending {
+    Connected,
+    SaidNo,
+    /// The browser never came back.
+    Late,
+    Failed(LogError),
 }
 
 enum Word {
     Heard(HeardBook, Heard),
+    /// The book wasn't finished after all, on the day it was marked.
+    Unfinished(String, String),
     /// Answers once everything before it was heard.
     Flush(std::sync::mpsc::Sender<()>),
 }
@@ -65,8 +78,12 @@ pub(crate) struct Log {
 }
 
 impl Log {
-    /// Opens the log of this computer and starts telling the trackers.
+    /// The log of this computer. Opens it the first time, and starts telling the trackers.
     pub fn open() -> anyhow::Result<Arc<Self>> {
+        let mut open = lock(&OPEN);
+        if let Some(log) = &*open {
+            return Ok(log.clone());
+        }
         let config = Config {
             // Off until literal.club agrees to people signing in to it here
             // with their password.
@@ -75,7 +92,8 @@ impl Log {
             bookorbit: option_env!("UNABRIDGED_OFFER_BOOKORBIT").is_some(),
             server: None,
         };
-        Self::open_in(paths::support()?.join("Reading log"), config)
+        let log = Self::open_in(paths::support()?.join("Reading log"), config)?;
+        Ok(open.insert(log).clone())
     }
 
     pub(crate) fn open_in(folder: PathBuf, config: Config) -> anyhow::Result<Arc<Self>> {
@@ -100,6 +118,7 @@ impl Log {
                             ears.news.notify_one();
                         }
                     }
+                    Word::Unfinished(id, day) => ears.core.unfinish(&id, &day),
                     Word::Flush(done) => drop(done.send(())),
                 }
             }
@@ -142,9 +161,14 @@ impl Log {
             finished,
             settled,
             at_ms: now_ms(),
-            day: chrono::Local::now().date_naive().to_string(),
+            day: today(),
         };
         let _ = self.words.send(Word::Heard(book, heard));
+    }
+
+    /// Takes back that a book was finished today.
+    pub fn unfinish(&self, id: &str) {
+        let _ = self.words.send(Word::Unfinished(id.to_owned(), today()));
     }
 
     /// Waits until everything heard is written down, so the app can quit. What
@@ -170,6 +194,11 @@ impl Log {
         self.news.notify_one();
     }
 
+    /// Says that `tracker` doesn't have a book. The others still hear of it.
+    pub fn leave_out(&self, tracker: Tracker, id: &str) {
+        self.core.leave_out(tracker, id);
+    }
+
     /// Starts signing in on a page of `tracker`, and returns that page. How it
     /// ends comes from [`Self::take_ended`]. Takes a while, so not on the main thread.
     pub fn start(self: &Arc<Self>, tracker: Tracker, server: &str) -> Result<String, LogError> {
@@ -181,16 +210,20 @@ impl Log {
             let state = state_of(&page).to_owned();
             let task = RUNTIME.spawn(async move {
                 let back = wait_for_browser(listener, &state);
-                let result = match tokio::time::timeout(BROWSER_PATIENCE, back).await {
+                let ending = match tokio::time::timeout(BROWSER_PATIENCE, back).await {
                     Ok(Ok((address, stream))) => {
                         let result = log.core.finish(&format!("{home}{address}"), now_ms()).await;
                         answer(stream, tracker, &result).await;
-                        result
+                        match result {
+                            Ok(Some(_)) => Ending::Connected,
+                            Ok(None) => Ending::SaidNo,
+                            Err(error) => Ending::Failed(error),
+                        }
                     }
-                    Ok(Err(error)) => Err(other(error)),
-                    Err(_) => Err(LogError::Other("the browser never came back".into())),
+                    Ok(Err(error)) => Ending::Failed(other(error)),
+                    Err(_) => Ending::Late,
                 };
-                *lock(&log.ended) = Some(SignInEnd { tracker, result });
+                *lock(&log.ended) = Some(SignInEnd { tracker, ending });
                 log.changed();
                 log.news.notify_one();
             });
@@ -250,6 +283,10 @@ impl Log {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn today() -> String {
+    chrono::Local::now().date_naive().to_string()
 }
 
 fn now_ms() -> i64 {
@@ -390,6 +427,12 @@ impl Shell {
                 && !active.player.failed()
                 && (active.player.is_playing() || active.player.is_buffering())
         });
+        // A book marked as finished may play on. That isn't listening to it again.
+        let done = self.log_done.as_ref();
+        if playing.is_none_or(|active| Some(&active.asin) != done) {
+            self.log_done = None;
+        }
+        let playing = playing.filter(|_| self.log_done.is_none());
         let playing = playing.map(|active| {
             let place_ms = (active.player.position().max(0.) * 1000.) as u64;
             (active.asin.clone(), place_ms)
@@ -441,9 +484,18 @@ impl Shell {
     pub(crate) fn log_finished(&mut self, asin: &audible::Asin) {
         // The last minutes don't count as more listening.
         self.log_hearing.take_if(|hearing| hearing.asin == *asin);
+        self.log_done = Some(asin.clone());
         if let (Some(log), Some(book)) = (&self.reading_log, self.heard_book(asin)) {
             let end_ms = book.length_ms;
             log.hear(book, end_ms, true, true);
+        }
+    }
+
+    /// Takes back that a book was finished, if that was today.
+    pub(crate) fn log_unfinished(&mut self, asin: &audible::Asin) {
+        self.log_done = None;
+        if let Some(log) = &self.reading_log {
+            log.unfinish(asin.as_str());
         }
     }
 
@@ -625,7 +677,10 @@ pub(crate) mod tests {
                 .contains("Connected to Hardcover")
         );
         let end = world.log.take_ended().unwrap();
-        assert_eq!(end.result, Ok(Some(Tracker::Hardcover)));
+        assert_eq!(
+            (end.tracker, end.ending),
+            (Tracker::Hardcover, Ending::Connected)
+        );
         assert_eq!(world.log.state().trackers[0].user.as_deref(), Some("ada"));
 
         world.log.hear(dune(), 36_000_000, true, true);
@@ -654,7 +709,7 @@ pub(crate) mod tests {
         let page = world.log.start(Tracker::Hardcover, "").unwrap();
         let no = format!("error=access_denied&state={}", state_of(&page));
         assert!(world.browse(&page, &no).contains("isn’t connected"));
-        assert_eq!(world.log.take_ended().unwrap().result, Ok(None));
+        assert_eq!(world.log.take_ended().unwrap().ending, Ending::SaidNo);
     }
 
     #[test]

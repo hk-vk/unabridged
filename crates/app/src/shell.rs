@@ -366,6 +366,7 @@ impl Shell {
                 .inspect_err(|error| eprintln!("Could not open the reading log: {error:#}"))
                 .ok(),
             log_hearing: None,
+            log_done: None,
             log_view,
             discord_sheet_open: false,
             discord_return_focus: None,

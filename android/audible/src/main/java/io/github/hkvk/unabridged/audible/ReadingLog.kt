@@ -94,6 +94,12 @@ class ReadingLog(private val phone: Context, private val scope: CoroutineScope, 
 
     fun keepPrivate(id: String, private: Boolean) = change { it.keepPrivate(id, private) }
 
+    /** Says that [tracker] doesn't have a book. The others still hear of it. */
+    fun leaveOut(tracker: Tracker, id: String) = change { it.leaveOut(tracker, id) }
+
+    /** Takes back that a book was finished, if that was today. */
+    fun unfinish(id: String) = change { it.unfinish(id, LocalDate.now().toString()) }
+
     fun chooseMatch(tracker: Tracker, id: String, book: TrackerBook) = change { it.chooseMatch(tracker, id, book) }
 
     /**

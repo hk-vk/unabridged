@@ -25,7 +25,7 @@ class LogListeningTest {
     fun `the log hears of a book while it plays and once when it stops`() = runTest {
         val now = MutableStateFlow<NowPlaying?>(NowPlaying(testBook, 0, playing = false))
         val heard = mutableListOf<Boolean>()
-        backgroundScope.launch { logListening(now) { _, settled -> heard += settled } }
+        backgroundScope.launch { logListening(now, { 0 }) { _, _, settled -> heard += settled } }
         runCurrent()
         assertEquals("a book that is only open says nothing", emptyList<Boolean>(), heard)
 
@@ -40,6 +40,23 @@ class LogListeningTest {
         now.value = NowPlaying(testBook, 1, playing = false)
         advanceTimeBy(90_000)
         assertEquals(listOf(false, false, true), heard)
+    }
+
+    @Test
+    fun `another book on top of it ends the first where it was`() = runTest {
+        val other = testBook.copy(id = "other")
+        val now = MutableStateFlow<NowPlaying?>(NowPlaying(testBook, 0, playing = true))
+        var position = 5_000L
+        val heard = mutableListOf<Triple<String, Long, Boolean>>()
+        backgroundScope.launch { logListening(now, { position }) { book, place, settled -> heard += Triple(book.book.id, place, settled) } }
+        runCurrent()
+        position = 90_000
+        now.value = NowPlaying(other, 0, playing = true)
+        runCurrent()
+        assertEquals(listOf(Triple(testBook.id, 5_000L, false), Triple(testBook.id, 5_000L, true), Triple("other", 90_000L, false)), heard)
+        now.value = null
+        runCurrent()
+        assertEquals(Triple("other", 90_000L, true), heard.last())
     }
 
     @Test

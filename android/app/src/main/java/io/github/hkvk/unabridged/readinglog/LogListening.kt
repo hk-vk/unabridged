@@ -21,19 +21,21 @@ private const val HEAR_EVERY_MS = 30_000L
  * Tells the reading log where the listener is while a book plays, and once more when they stop. Only listening counts,
  * so a book that is merely open, or whose place came from another device, says nothing.
  */
-suspend fun logListening(now: Flow<NowPlaying?>, hear: (NowPlaying, settled: Boolean) -> Unit) {
-    var heard: String? = null
+suspend fun logListening(now: Flow<NowPlaying?>, positionMs: () -> Long, hear: (NowPlaying, positionMs: Long, settled: Boolean) -> Unit) {
+    var heard: Pair<NowPlaying, Long>? = null
     // The chapter and such change without telling anything new.
     now.map { it?.copy(chapterIndex = 0, loading = false, problem = null) }.distinctUntilChanged().collectLatest { now ->
-        if (now == null) return@collectLatest
-        if (!now.playing) {
-            if (heard == now.book.id) hear(now, true)
+        // The player is at another book by now, so the last place heard is all there is of this one.
+        heard?.takeIf { (before, _) -> before.book.id != now?.book?.id }?.let { (before, place) -> hear(before, place, true) }
+        if (now == null || !now.playing) {
+            if (now != null && heard?.first?.book?.id == now.book.id) hear(now, positionMs(), true)
             heard = null
             return@collectLatest
         }
-        heard = now.book.id
         while (true) {
-            hear(now, false)
+            val place = positionMs()
+            heard = now to place
+            hear(now, place, false)
             delay(HEAR_EVERY_MS)
         }
     }

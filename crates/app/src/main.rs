@@ -548,6 +548,8 @@ struct Shell {
     /// Tells the listener's book trackers what they listen to, unless it can't be opened.
     reading_log: Option<std::sync::Arc<trackers::Log>>,
     log_hearing: Option<trackers::Hearing>,
+    /// A book that was marked as finished and may still play.
+    log_done: Option<audible::Asin>,
     log_view: views::trackers::LogView,
     /// The Discord Customize sheet is open.
     discord_sheet_open: bool,

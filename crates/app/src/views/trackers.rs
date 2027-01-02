@@ -2,8 +2,9 @@
 //! books they hear of, and the questions both can have.
 use super::settings::{setting_row, settings_section, stack_rows};
 use super::*;
+use crate::trackers::Ending;
 use gpui_kit::{Role, base::FocusTrapElement as _};
-use reading_log::{Candidate, LogError, SignIn, State, Tracker};
+use reading_log::{BookOn, Candidate, LogError, LoggedBook, SignIn, Standing, State, Tracker};
 use ui::components::{GroupedList, ListRow, Switch};
 
 const LIST_NAME: &str = "unabridged-books.csv";
@@ -25,6 +26,10 @@ pub(crate) struct LogView {
     /// Goes up with everything asked, so a late answer to something else is dropped.
     turn: u64,
     pub(crate) open_book: Option<String>,
+    /// Where the list of books was scrolled to, for after a look at one of them.
+    books_scroll: gpui_kit::ScrollHandle,
+    /// How saving the list for Goodreads went.
+    saved: Option<String>,
     confirm_disconnect: Option<Tracker>,
 }
 
@@ -41,6 +46,8 @@ pub(crate) enum Sheet {
         id: String,
         title: String,
         note: String,
+        /// What the tracker calls the book it takes this one for.
+        now: Option<String>,
         /// None while it looks.
         found: Option<Result<Vec<Candidate>, String>>,
     },
@@ -76,6 +83,8 @@ impl LogView {
             return_focus: None,
             turn: 0,
             open_book: None,
+            books_scroll: gpui_kit::ScrollHandle::new(),
+            saved: None,
             confirm_disconnect: None,
         }
     }
@@ -185,11 +194,14 @@ fn log_note(state: &State) -> String {
     }
 }
 
-/// How many books a tracker couldn't be told of, as it isn't clear which ones they are.
+/// How many books wait for the listener to say which ones they are on a tracker.
 fn unsure_books(state: &State) -> usize {
-    let unsure = state.trackers.iter().flat_map(|one| &one.unmatched);
-    let ids: std::collections::BTreeSet<_> = unsure.map(|book| &book.id).collect();
-    ids.len()
+    let unsure = |book: &&LoggedBook| book.logged && is_unsure(book);
+    state.books.iter().filter(unsure).count()
+}
+
+fn is_unsure(book: &LoggedBook) -> bool {
+    book.on.iter().any(|on| on.standing == Standing::Unsure)
 }
 
 fn books_note(state: &State) -> String {
@@ -206,31 +218,35 @@ fn books_note(state: &State) -> String {
     }
 }
 
-/// The trackers that were asked for a book, each with what it calls the book
-/// when it found it.
-fn trackers_of<'a>(state: &'a State, id: &str) -> Vec<(Tracker, Option<Option<&'a str>>)> {
-    let on = state.trackers.iter().filter_map(|one| {
-        let known = one.matched.iter().find(|book| book.id == id);
-        let known = known.map(|book| book.their_title.as_deref());
-        let asked = known.is_some() || one.unmatched.iter().any(|book| book.id == id);
-        asked.then_some((one.tracker, known))
-    });
-    on.collect()
-}
-
-fn book_log_note(logged: bool, on: &[(Tracker, Option<Option<&str>>)]) -> String {
-    let names = |sure: bool| {
-        let on = on.iter().filter(|(_, known)| known.is_some() == sure);
-        on.map(|(tracker, _)| tracker.name())
+/// Where a book was found. Says what a tracker calls it when that may be another book.
+fn book_log_note(book: &LoggedBook) -> String {
+    let names = |standing| {
+        let on = book.on.iter().filter(|on| on.standing == standing);
+        on.map(|on| on.tracker.name())
             .collect::<Vec<_>>()
             .join(", ")
     };
-    match (names(true), names(false)) {
-        _ if !logged => "Not logged".into(),
-        (_, unsure) if !unsure.is_empty() => format!("Not found for certain on {unsure}"),
-        (sure, _) if !sure.is_empty() => format!("Logged on {sure}"),
-        _ => "Logged from when you next listen".into(),
+    let [unsure, found, absent] = [Standing::Unsure, Standing::Found, Standing::Absent].map(names);
+    if !book.logged {
+        return "Not logged".into();
     }
+    if !unsure.is_empty() {
+        return format!("Not found for certain on {unsure}");
+    }
+    let ours = book.heard.as_ref().map(|heard| heard.title.to_lowercase());
+    if let [on] = book.on.as_slice()
+        && let Some(theirs) = &on.their_title
+        && Some(theirs.to_lowercase()) != ours
+    {
+        return format!("Found on {found} as “{theirs}”");
+    }
+    if !found.is_empty() {
+        return format!("Found on {found}");
+    }
+    if !absent.is_empty() {
+        return format!("Not on {absent}");
+    }
+    "Logged from when you next listen".into()
 }
 
 /// What tells a book on a tracker from the others.
@@ -251,8 +267,13 @@ fn book_note(author: &str, length_seconds: Option<u64>, pages: Option<u64>) -> S
 }
 
 /// What a tracker takes a book for, so a wrong one stands out.
-fn match_note(their_title: Option<&str>) -> String {
-    their_title.map_or("Matched".into(), |title| format!("Matched to “{title}”"))
+fn match_note(on: &BookOn) -> String {
+    match (on.standing, &on.their_title) {
+        (Standing::Found, Some(title)) => format!("Matched to “{title}”"),
+        (Standing::Found, None) => "Matched".into(),
+        (Standing::Unsure, _) => "Not found for certain".into(),
+        (Standing::Absent, _) => "You said it isn’t there".into(),
+    }
 }
 
 fn picture(format: gpui_kit::ImageFormat, bytes: &[u8]) -> std::sync::Arc<gpui_kit::Image> {
@@ -375,8 +396,10 @@ impl Shell {
         rows.push(
             setting_row(
                 "Goodreads and StoryGraph".into(),
-                "They don’t let apps update them, but both can import your books from a file."
-                    .into(),
+                self.log_view.saved.clone().unwrap_or_else(|| {
+                    "They don’t let apps update them, but both can import your books from a file."
+                        .into()
+                }),
                 Button::new("log-save-list")
                     .label("Save a list…")
                     .on_click(cx.listener(|this, _, _, cx| this.save_book_list(cx))),
@@ -536,18 +559,17 @@ impl Shell {
         ];
         for book in &state.books {
             let id = book.id.clone();
-            let title = book.title.clone().or_else(|| self.title_of(&id));
+            let heard = book.heard.as_ref().map(|heard| heard.title.clone());
+            let title = heard.or_else(|| self.title_of(&id));
             let title = title.unwrap_or_else(|| "A book that isn’t in your library now".into());
-            let on = trackers_of(state, &id);
             let shown = book.logged && self.log_view.open_book.as_deref() == Some(&id);
-            let fix = (!on.is_empty()).then(|| {
-                let unsure = on.iter().find(|(_, known)| known.is_none());
-                // With one tracker to ask about there is nothing to choose first.
-                let ask = match (unsure, on.as_slice()) {
-                    (Some((tracker, _)), _) | (None, [(tracker, _)]) => Some(*tracker),
+            let fix = (book.logged && !book.on.is_empty()).then(|| {
+                // With one tracker there is nothing to choose first.
+                let ask = match book.on.as_slice() {
+                    [on] => Some(on.tracker),
                     _ => None,
                 };
-                let label = if unsure.is_some() {
+                let label = if is_unsure(book) {
                     "Which book is it?"
                 } else {
                     "Wrong match?"
@@ -578,13 +600,13 @@ impl Shell {
                 .gap(px(12.))
                 .children(fix)
                 .child(switch);
-            let row = setting_row(title, book_log_note(book.logged, &on), actions, theme);
+            let row = setting_row(title, book_log_note(book), actions, theme);
             let mut column = div().flex().flex_col().gap(px(12.)).child(row);
-            for (tracker, their_title) in on.iter().filter(|_| shown) {
-                let (tracker, id) = (*tracker, book.id.clone());
+            for on in book.on.iter().filter(|_| shown) {
+                let (tracker, id) = (on.tracker, book.id.clone());
                 let row = setting_row(
                     tracker.name().into(),
-                    match_note(their_title.flatten()),
+                    match_note(on),
                     Button::new(format!("log-wrong-{}-{id}", tracker.name()))
                         .label("Change…")
                         .aria_label(format!("Change the book on {}", tracker.name()))
@@ -629,6 +651,7 @@ impl Shell {
             view.return_focus = window.focused(cx);
         }
         view.turn += 1;
+        view.saved = None;
         view.sheet = Some(sheet);
         view.focus.focus(window, cx);
         cx.notify();
@@ -763,8 +786,13 @@ impl Shell {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.log_view.turn != turn {
-                    // The sheet was closed meanwhile, so nobody waits for the browser.
-                    if matches!(result, Ok(Some(_))) && this.log_view.sheet.is_none() {
+                    // They left meanwhile, so nobody waits for the browser, unless they
+                    // are connecting another one by now.
+                    let asking = match &this.log_view.sheet {
+                        Some(Sheet::Connect { stage, .. }) => !matches!(stage, Stage::Asking),
+                        _ => false,
+                    };
+                    if matches!(result, Ok(Some(_))) && !asking {
                         log.cancel();
                     }
                     return;
@@ -803,19 +831,29 @@ impl Shell {
         end: crate::trackers::SignInEnd,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(Some(tracker)) = end.result {
-            self.drop_log_sheet();
-            self.log_view.sheet = Some(Sheet::Trackers);
-            cx.activate(true);
-            self.say_connected(tracker, cx);
-            return;
-        }
-        if let Some(Sheet::Connect { stage, problem, .. }) = &mut self.log_view.sheet {
-            *stage = Stage::Asking;
-            *problem = Some(match &end.result {
-                Err(error) => connect_problem(end.tracker, error),
-                Ok(_) => "You didn’t allow it there, so nothing is connected.".into(),
-            });
+        let tracker = end.tracker;
+        let name = tracker.name();
+        let why = match end.ending {
+            Ending::Connected => {
+                self.drop_log_sheet();
+                self.log_view.sheet = Some(Sheet::Trackers);
+                cx.activate(true);
+                return self.say_connected(tracker, cx);
+            }
+            Ending::SaidNo => "You didn’t allow it there, so nothing is connected.".to_owned(),
+            Ending::Late => format!("{name} didn’t send you back in time. Try again."),
+            Ending::Failed(error) => connect_problem(tracker, &error),
+        };
+        match &mut self.log_view.sheet {
+            Some(Sheet::Connect {
+                tracker: asked,
+                stage,
+                problem,
+            }) if *asked == tracker => {
+                *stage = Stage::Asking;
+                *problem = Some(why);
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -830,22 +868,20 @@ impl Shell {
         let Some(state) = self.reading_log.as_ref().map(|log| log.state()) else {
             return;
         };
-        let Some(one) = state.trackers.iter().find(|one| one.tracker == tracker) else {
+        let Some(book) = state.books.into_iter().find(|book| book.id == id) else {
             return;
         };
-        let unsure = one.unmatched.iter().find(|book| book.id == id);
-        let known = one.matched.iter().find(|book| book.id == id);
-        let unsure = unsure.map(|book| (&book.title, &book.author, book.length_ms));
-        let known = known.map(|book| (&book.title, &book.author, book.length_ms));
-        let Some((title, author, length_ms)) = unsure.or(known) else {
+        let Some(heard) = book.heard else {
             return;
         };
+        let now = book.on.into_iter().find(|on| on.tracker == tracker);
         self.show_log_sheet(
             Sheet::WhichBook {
                 tracker,
                 id,
-                title: title.clone(),
-                note: book_note(author, Some(length_ms / 1000), None),
+                title: heard.title,
+                note: book_note(&heard.author, Some(heard.length_ms / 1000), None),
+                now: now.and_then(|on| on.their_title),
                 found: None,
             },
             window,
@@ -893,6 +929,9 @@ impl Shell {
                         LogError::Offline(_) => {
                             format!("{name} can’t be reached. Check your connection.")
                         }
+                        LogError::SignedOut(_) | LogError::ReadOnly => {
+                            format!("{name} needs you to sign in again.")
+                        }
                         _ => format!("{name} didn’t answer. Try again later."),
                     }));
                 }
@@ -905,7 +944,7 @@ impl Shell {
     fn save_book_list(&mut self, cx: &mut Context<Self>) {
         let books = self.shelf_books();
         if books.is_empty() {
-            self.download_notice = Some("There are no books you started or finished yet.".into());
+            self.log_view.saved = Some("There are no books you started or finished yet.".into());
             cx.notify();
             return;
         }
@@ -921,7 +960,7 @@ impl Shell {
                 .background_spawn(async move { std::fs::write(path, list) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.download_notice = Some(match saved {
+                this.log_view.saved = Some(match saved {
                     Ok(()) => "Saved. Import it on the website of Goodreads or StoryGraph.".into(),
                     Err(error) => format!("Could not save the list: {error}"),
                 });
@@ -936,6 +975,20 @@ impl Shell {
         let colors = theme.colors;
         let sheet = self.log_view.sheet.as_ref()?;
         let has_before = sheet.before().is_some();
+        let is_books = matches!(sheet, Sheet::Books);
+        let body_id = if is_books {
+            "log-books-body"
+        } else {
+            "log-sheet-body"
+        };
+        // A click that only brings the window back mustn't end the sign-in.
+        let in_browser = matches!(
+            sheet,
+            Sheet::Connect {
+                stage: Stage::InBrowser(_),
+                ..
+            }
+        );
         let (tracker, title, body) = match sheet {
             Sheet::Trackers => {
                 let state = self.reading_log.as_ref()?.state();
@@ -964,6 +1017,7 @@ impl Shell {
                 id,
                 title,
                 note,
+                now,
                 found,
             } => (
                 Some(*tracker),
@@ -972,7 +1026,14 @@ impl Shell {
                 } else {
                     "Which book is it?".to_owned()
                 },
-                self.which_book_body(*tracker, id, (title, note), found.as_ref(), &theme, cx),
+                self.which_book_body(
+                    *tracker,
+                    id,
+                    (title, note, now.as_deref()),
+                    found.as_ref(),
+                    &theme,
+                    cx,
+                ),
             ),
         };
         let sheet = div()
@@ -1044,9 +1105,12 @@ impl Shell {
             )
             .child(
                 div()
-                    .id("log-sheet-body")
+                    .id(body_id)
                     .min_h_0()
                     .overflow_y_scroll()
+                    .when(is_books, |body| {
+                        body.track_scroll(&self.log_view.books_scroll)
+                    })
                     .child(body),
             );
         let dark = theme.appearance == ui::theme::Appearance::Dark;
@@ -1057,7 +1121,11 @@ impl Shell {
                     .occlude()
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.close_log_sheet(window, cx)),
+                        cx.listener(move |this, _, window, cx| {
+                            if !in_browser {
+                                this.close_log_sheet(window, cx);
+                            }
+                        }),
                     )
                     .absolute()
                     .top_0()
@@ -1177,7 +1245,7 @@ impl Shell {
         &self,
         tracker: Tracker,
         id: &str,
-        (title, note): (&str, &str),
+        (title, note, now): (&str, &str, Option<&str>),
         found: Option<&Result<Vec<Candidate>, String>>,
         theme: &ui::Theme,
         cx: &mut Context<Self>,
@@ -1228,7 +1296,13 @@ impl Shell {
                             .type_style(ui::text::CAPTION)
                             .text_color(muted)
                             .child(note.to_owned()),
-                    ),
+                    )
+                    .children(now.map(|now| {
+                        div()
+                            .mt(px(4.))
+                            .type_style(ui::text::CAPTION)
+                            .child(format!("{name} has it as “{now}”."))
+                    })),
             )
             .when(searches, |column| {
                 column
@@ -1259,20 +1333,20 @@ impl Shell {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .type_style(ui::text::CAPTION)
                             .text_color(muted)
-                            .child(if searches {
-                                "None of these? Then no tracker has to hear of it."
-                            } else {
-                                "Wrong book? Then no tracker has to hear of it."
-                            }),
+                            .child(format!(
+                                "{} then hears nothing of this book. Your other trackers still do.",
+                                name
+                            )),
                     )
                     .child(
-                        Button::new("log-keep-private")
-                            .label("Don’t log this book")
+                        Button::new("log-leave-out")
+                            .label(format!("It isn’t on {name}"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(log) = &this.reading_log {
-                                    log.keep_private(&id, true);
+                                    log.leave_out(tracker, &id);
                                 }
                                 this.leave_log_sheet(window, cx);
                             })),
@@ -1299,27 +1373,47 @@ mod tests {
     }
 
     #[test]
-    fn a_match_says_what_the_tracker_takes_the_book_for() {
-        assert_eq!(
-            match_note(Some("Dune Messiah")),
-            "Matched to “Dune Messiah”"
-        );
-        assert_eq!(match_note(None), "Matched");
-    }
-
-    #[test]
-    fn a_book_says_which_trackers_hear_of_it() {
-        let sure = (Tracker::Hardcover, Some(Some("Dune")));
-        let other = (Tracker::NeoDb, Some(None));
-        let unsure = (Tracker::NeoDb, None);
-        assert_eq!(
-            book_log_note(true, &[sure, other]),
-            "Logged on Hardcover, NeoDB"
-        );
-        assert_eq!(
-            book_log_note(true, &[sure, unsure]),
-            "Not found for certain on NeoDB"
-        );
-        assert_eq!(book_log_note(false, &[sure]), "Not logged");
+    fn a_book_says_where_it_was_found() {
+        let on = |tracker, standing, title: Option<&str>| BookOn {
+            tracker,
+            standing,
+            their_title: title.map(Into::into),
+        };
+        let book = |on: &[BookOn]| LoggedBook {
+            id: "1".into(),
+            heard: Some(reading_log::HeardBook {
+                id: "1".into(),
+                title: "Dune".into(),
+                author: "Frank Herbert".into(),
+                isbn: None,
+                asin: None,
+                length_ms: 1,
+            }),
+            logged: true,
+            on: on.to_vec(),
+        };
+        let right = on(Tracker::Hardcover, Standing::Found, Some("Dune"));
+        let wrong = on(Tracker::Hardcover, Standing::Found, Some("Dune Messiah"));
+        let unsure = on(Tracker::NeoDb, Standing::Unsure, None);
+        let absent = on(Tracker::NeoDb, Standing::Absent, None);
+        assert_eq!(match_note(&wrong), "Matched to “Dune Messiah”");
+        for (on, note) in [
+            (vec![right.clone()], "Found on Hardcover"),
+            (vec![wrong], "Found on Hardcover as “Dune Messiah”"),
+            (
+                vec![right.clone(), unsure],
+                "Not found for certain on NeoDB",
+            ),
+            (vec![right.clone(), absent.clone()], "Found on Hardcover"),
+            (vec![absent], "Not on NeoDB"),
+            (vec![], "Logged from when you next listen"),
+        ] {
+            assert_eq!(book_log_note(&book(&on)), note);
+        }
+        let off = LoggedBook {
+            logged: false,
+            ..book(&[right])
+        };
+        assert_eq!(book_log_note(&off), "Not logged");
     }
 }

@@ -166,6 +166,8 @@ impl Shell {
         };
         if finished {
             self.log_finished(&asin);
+        } else {
+            self.log_unfinished(&asin);
         }
         self.keep_episode(&asin, cx);
         cx.notify();

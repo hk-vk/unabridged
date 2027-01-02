@@ -20,8 +20,8 @@ type Heard = reading_log::Heard;
 type LogState = reading_log::State;
 type TrackerState = reading_log::TrackerState;
 type LoggedBook = reading_log::LoggedBook;
-type UnmatchedBook = reading_log::Unmatched;
-type MatchedBook = reading_log::Matched;
+type BookOn = reading_log::BookOn;
+type Standing = reading_log::Standing;
 type TrackerBook = reading_log::Candidate;
 type ShelfBook = reading_log::ShelfBook;
 
@@ -74,8 +74,25 @@ pub struct LogState {
 #[uniffi::remote(Record)]
 pub struct LoggedBook {
     pub id: String,
-    pub title: Option<String>,
+    pub heard: Option<HeardBook>,
     pub logged: bool,
+    pub on: Vec<BookOn>,
+}
+
+/// How a book stands on one tracker.
+#[uniffi::remote(Record)]
+pub struct BookOn {
+    pub tracker: Tracker,
+    pub standing: Standing,
+    pub their_title: Option<String>,
+}
+
+/// Whether a book was found on a tracker.
+#[uniffi::remote(Enum)]
+pub enum Standing {
+    Found,
+    Unsure,
+    Absent,
 }
 
 /// How one tracker is doing.
@@ -84,27 +101,6 @@ pub struct TrackerState {
     pub tracker: Tracker,
     pub user: Option<String>,
     pub needs_sign_in: bool,
-    pub unmatched: Vec<UnmatchedBook>,
-    pub matched: Vec<MatchedBook>,
-}
-
-/// A book that is logged on a tracker.
-#[uniffi::remote(Record)]
-pub struct MatchedBook {
-    pub id: String,
-    pub title: String,
-    pub author: String,
-    pub length_ms: u64,
-    pub their_title: Option<String>,
-}
-
-/// A book that wasn't found on a tracker with certainty.
-#[uniffi::remote(Record)]
-pub struct UnmatchedBook {
-    pub id: String,
-    pub title: String,
-    pub author: String,
-    pub length_ms: u64,
 }
 
 /// A book on a tracker that may be the one being listened to.
@@ -202,6 +198,11 @@ impl ReadingLog {
         self.0.keep_private(&id, private);
     }
 
+    /// Takes back that a book was finished on `day`, which is today.
+    pub fn unfinish(&self, id: String, day: String) {
+        self.0.unfinish(&id, &day);
+    }
+
     /// Hears where the listener is in `book`. Says whether there is something to send.
     pub fn hear(&self, book: HeardBook, heard: Heard) -> bool {
         self.0.hear(book, &heard)
@@ -283,6 +284,11 @@ impl ReadingLog {
     /// Says which book on `tracker` the book `id` is.
     pub fn choose_match(&self, tracker: Tracker, id: String, book: TrackerBook) {
         self.0.choose_match(tracker, &id, &book);
+    }
+
+    /// Says that `tracker` doesn't have the book `id`. The others still hear of it.
+    pub fn leave_out(&self, tracker: Tracker, id: String) {
+        self.0.leave_out(tracker, &id);
     }
 }
 

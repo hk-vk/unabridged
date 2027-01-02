@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use reading_log::{
-    Candidate, Choices, Config, Heard, HeardBook, LogError, ReadingLog, SignIn, Tracker, Vault,
+    BookOn, Candidate, Choices, Config, Heard, HeardBook, LogError, ReadingLog, SignIn, Standing,
+    Tracker, Vault,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::any;
@@ -159,11 +160,17 @@ impl World {
     }
 
     fn unmatched(&self) -> Vec<String> {
-        let trackers = self.log.state().trackers.into_iter();
-        trackers
-            .flat_map(|tracker| tracker.unmatched)
+        let books = self.log.state().books.into_iter();
+        books
+            .filter(|book| book.on.iter().any(|on| on.standing == Standing::Unsure))
             .map(|book| book.id)
             .collect()
+    }
+
+    /// Whether the one book is logged, and how it stands on Hardcover.
+    fn book(&self) -> (bool, Option<BookOn>) {
+        let book = self.log.state().books.remove(0);
+        (book.logged, book.on.into_iter().next())
     }
 }
 
@@ -592,13 +599,8 @@ async fn a_wrong_match_can_be_put_right_or_left_out() {
     world.connect_hardcover().await;
     world.listen(HOUR).await;
     assert_eq!(world.told()[0]["book_id"], 1);
-    let matched = || {
-        let trackers = world.log.state().trackers.into_iter();
-        trackers
-            .flat_map(|tracker| tracker.matched)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(matched()[0].id, "audible:B1");
+    let their_title = || world.book().1.unwrap().their_title;
+    assert_eq!(world.book().1.unwrap().standing, Standing::Found);
 
     let other = Candidate {
         book_id: "2".into(),
@@ -612,22 +614,19 @@ async fn a_wrong_match_can_be_put_right_or_left_out() {
     world
         .log
         .choose_match(Tracker::Hardcover, "audible:B1", &other);
-    assert_eq!(matched()[0].their_title.as_deref(), Some("Dune Messiah"));
+    assert_eq!(their_title().as_deref(), Some("Dune Messiah"));
     world.log.send(world.now()).await;
     assert_eq!(world.told()[0]["book_id"], 2);
 
     world.log.keep_private("audible:B1", true);
-    assert!(matched().is_empty());
+    assert!(!world.book().0);
     world.listen(2 * HOUR).await;
     assert!(world.told().is_empty());
 
     // It stays in the list, so it can be switched on again with its match.
-    let listed = world.log.state().books;
-    assert_eq!(listed[0].title.as_deref(), Some("Dune"));
-    assert!(!listed[0].logged);
     world.log.keep_private("audible:B1", false);
-    assert_eq!(matched()[0].their_title.as_deref(), Some("Dune Messiah"));
-    assert!(world.log.state().books[0].logged);
+    assert_eq!(their_title().as_deref(), Some("Dune Messiah"));
+    assert!(world.book().0);
     world.wait(60);
     world.listen(3 * HOUR).await;
     assert!(!world.told().is_empty());
@@ -950,4 +949,78 @@ async fn a_book_bookorbit_doesnt_have_is_no_reason_to_ask() {
     assert_eq!(world.listen(HOUR).await, None);
     assert!(world.told().is_empty());
     assert!(world.unmatched().is_empty());
+}
+
+#[tokio::test]
+async fn a_book_one_tracker_lacks_is_settled_there_alone() {
+    let world = World::new(hardcover(Hardcover {
+        by_number: false,
+        title: "Dune Messiah",
+    }))
+    .await;
+    world.connect_hardcover().await;
+    world.listen(HOUR).await;
+    assert_eq!(world.unmatched(), ["audible:B1"]);
+    world.log.leave_out(Tracker::Hardcover, "audible:B1");
+    assert!(world.unmatched().is_empty());
+    let (logged, on) = world.book();
+    assert!(logged, "the others still hear of it");
+    assert_eq!(on.unwrap().standing, Standing::Absent);
+    world.wait(60);
+    world.listen(3 * HOUR).await;
+    assert!(world.told().is_empty());
+}
+
+#[tokio::test]
+async fn a_switch_can_be_turned_back_where_it_was() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.log.keep_private("new", true);
+    world.log.keep_private("new", false);
+    assert!(world.book().0, "it is still listed");
+}
+
+#[tokio::test]
+async fn a_finish_taken_back_the_same_day_isnt_sent() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    world.listen(7 * HOUR).await;
+    world.told();
+    world.hear(10 * HOUR, true, true);
+    world.log.unfinish("audible:B1", "2026-12-31");
+    world.log.send(world.now()).await;
+    assert!(world.told().iter().all(|told| told["status_id"] != 3));
+    // The real end still counts.
+    world.wait(60);
+    world.finish_book().await;
+    assert!(world.told().iter().any(|told| told["status_id"] == 3));
+}
+
+#[tokio::test]
+async fn a_tracker_this_build_doesnt_offer_is_forgotten() {
+    let world = World::new(hardcover(FOUND)).await;
+    world.connect_hardcover().await;
+    let file = world.folder.path().join("log.json");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    // As if they had connected BookOrbit, in a build that offered it.
+    let name = serde_json::to_string(&Tracker::Hardcover).unwrap();
+    let other = serde_json::to_string(&Tracker::BookOrbit).unwrap();
+    std::fs::write(&file, saved.replace(&name, &other)).unwrap();
+    world.safe.save(Tracker::BookOrbit, vec![1]).unwrap();
+    let config = Config {
+        literal: false,
+        bookorbit: false,
+        server: None,
+    };
+    let log = ReadingLog::open(file, config, world.safe.clone()).unwrap();
+    assert!(log.state().trackers.iter().all(|one| one.user.is_none()));
+    assert!(world.safe.load(Tracker::BookOrbit).is_none());
+    let heard = Heard {
+        position_ms: HOUR,
+        finished: false,
+        settled: true,
+        at_ms: START,
+        day: "2026-12-31".into(),
+    };
+    assert!(!log.hear(dune(), &heard));
 }

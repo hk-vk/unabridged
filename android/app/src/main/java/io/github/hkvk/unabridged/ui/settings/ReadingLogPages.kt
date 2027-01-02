@@ -50,9 +50,11 @@ import io.github.hkvk.unabridged.UnabridgedApp
 import io.github.hkvk.unabridged.audible.AudibleException
 import io.github.hkvk.unabridged.audible.BrowserSignIn
 import io.github.hkvk.unabridged.audible.Problem
+import io.github.hkvk.unabridged.audible.bridge.BookOn
 import io.github.hkvk.unabridged.audible.bridge.LogChoices
 import io.github.hkvk.unabridged.audible.bridge.LogState
-import io.github.hkvk.unabridged.audible.bridge.MatchedBook
+import io.github.hkvk.unabridged.audible.bridge.LoggedBook
+import io.github.hkvk.unabridged.audible.bridge.Standing
 import io.github.hkvk.unabridged.audible.bridge.Tracker
 import io.github.hkvk.unabridged.audible.bridge.TrackerBook
 import io.github.hkvk.unabridged.audible.bridge.goodreadsList
@@ -106,7 +108,7 @@ private val Tracker.about: String
 /** What the settings say about the log at a glance. The first thing that needs the listener wins. */
 fun logNote(state: LogState): String {
     val connected = state.trackers.filter { it.user != null }
-    val unsure = connected.flatMap { it.unmatched }.distinctBy { it.id }.size
+    val unsure = state.books.count { it.needsALook }
     val signedOut = connected.find { it.needsSignIn }
     return when {
         connected.isEmpty() -> "Keep your book tracker up to date as you listen"
@@ -120,7 +122,7 @@ fun logNote(state: LogState): String {
 /** How many books are logged, and how many need the listener. */
 fun booksNote(state: LogState): String {
     val off = state.books.count { !it.logged }
-    val unsure = state.trackers.flatMap { it.unmatched }.distinctBy { it.id }.size
+    val unsure = state.books.count { it.needsALook }
     return listOfNotNull(
         "${state.books.size - off} logged",
         if (off > 0) "$off switched off" else null,
@@ -128,24 +130,27 @@ fun booksNote(state: LogState): String {
     ).joinToString(" · ")
 }
 
-private fun matchesOf(state: LogState, id: String): Map<Tracker, MatchedBook> =
-    state.trackers.mapNotNull { one -> one.matched.find { it.id == id }?.let { one.tracker to it } }.toMap()
-
-private fun unsureOf(state: LogState, id: String): List<Tracker> =
-    state.trackers.filter { one -> one.unmatched.any { it.id == id } }.map { it.tracker }
-
 /** Whether the trackers hear of a book, or null while there is no tracker to tell. */
 fun isLogged(state: LogState?, id: String): Boolean? {
     if (state == null || state.trackers.none { it.user != null }) return null
     return state.books.none { it.id == id && !it.logged }
 }
 
-/** Which trackers hear of a book. */
-fun bookLogNote(logged: Boolean, sure: Collection<Tracker>, unsure: Collection<Tracker>): String = when {
-    !logged -> "Not logged"
-    unsure.isNotEmpty() -> "Not found for certain on ${unsure.joinToString { it.title }}"
-    sure.isNotEmpty() -> "Logged on ${sure.joinToString { it.title }}"
-    else -> "Logged from when you next listen"
+/** Where a book was found. Says what a tracker calls it when that may be another book. */
+fun bookLogNote(book: LoggedBook): String {
+    fun names(standing: Standing) = book.on.filter { it.standing == standing }.joinToString { it.tracker.title }
+    val unsure = names(Standing.UNSURE)
+    val found = names(Standing.FOUND)
+    val absent = names(Standing.ABSENT)
+    val theirs = book.on.singleOrNull()?.theirTitle
+    return when {
+        !book.logged -> "Not logged"
+        unsure.isNotEmpty() -> "Not found for certain on $unsure"
+        theirs != null && !theirs.equals(book.heard?.title, ignoreCase = true) -> "Found on $found as “$theirs”"
+        found.isNotEmpty() -> "Found on $found"
+        absent.isNotEmpty() -> "Not on $absent"
+        else -> "Logged from when you next listen"
+    }
 }
 
 /** What tells a book on a tracker from the others. */
@@ -155,7 +160,14 @@ fun bookNote(book: TrackerBook): String {
 }
 
 /** What a tracker takes a book for, so a wrong one stands out. */
-fun matchNote(book: MatchedBook): String = book.theirTitle?.let { "Matched to “$it”" } ?: "Matched"
+fun matchNote(on: BookOn): String = when (on.standing) {
+    Standing.FOUND -> on.theirTitle?.let { "Matched to “$it”" } ?: "Matched"
+    Standing.UNSURE -> "Not found for certain"
+    Standing.ABSENT -> "You said it isn’t there"
+}
+
+/** Waits for the listener to say which book it is on a tracker. */
+private val LoggedBook.needsALook: Boolean get() = logged && on.any { it.standing == Standing.UNSURE }
 
 @Composable
 fun ReadingLogGroup(state: LogState, onOpen: () -> Unit) {
@@ -194,9 +206,9 @@ internal fun ReadingLogScreen(app: UnabridgedApp, motion: SettingsMotion, sheet:
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saved by remember { mutableStateOf<String?>(null) }
+    val books = remember(shelf) { shelfBooks(shelf?.books.orEmpty()) }
     val file = rememberLauncherForActivityResult(CreateDocument("text/csv")) { uri ->
         if (uri != null) scope.launch {
-            val books = shelfBooks(shelf?.books.orEmpty())
             saved = if (write(context, uri, goodreadsList(books))) "Saved. Import it on the website of Goodreads or StoryGraph" else "It couldn’t be saved there"
         }
     }
@@ -207,7 +219,7 @@ internal fun ReadingLogScreen(app: UnabridgedApp, motion: SettingsMotion, sheet:
         onDisconnect = { sheet.ask(disconnectTracker(it.title) { app.readingLog.disconnect(it) }) },
         onChoose = app.readingLog::choose,
         onBooks = { motion.open(SettingsScreen.LoggedBooks) },
-        onSaveList = { file.launch(LIST_NAME) },
+        onSaveList = { if (books.isEmpty()) saved = "There are no books you started or finished yet" else file.launch(LIST_NAME) },
         inside,
     )
 }
@@ -254,7 +266,7 @@ fun ReadingLogPage(
             val user = one.user
             when {
                 one.needsSignIn -> TrackerRow(one.tracker, "Sign in again", R.drawable.ic_account) { onConnect(one.tracker) }
-                user != null -> TrackerRow(one.tracker, "Connected as $user", R.drawable.ic_tick) { onDisconnect(one.tracker) }
+                user != null -> TrackerRow(one.tracker, "Connected as $user. Tap to disconnect", R.drawable.ic_tick) { onDisconnect(one.tracker) }
                 else -> TrackerRow(one.tracker, one.tracker.about, R.drawable.ic_plus) { onConnect(one.tracker) }
             }
         }
@@ -306,21 +318,18 @@ fun LoggedBooksPage(
     )
     SettingsGroup(null, buildList {
         for (book in state.books) {
-            val title = book.title ?: titles[book.id] ?: "A book that isn’t in your library now"
-            val sure = matchesOf(state, book.id)
-            val unsure = unsureOf(state, book.id)
-            // With one tracker to ask about there is nothing to choose first.
-            val ask = unsure.firstOrNull() ?: sure.keys.singleOrNull()
-            val isOpen = book.logged && openBook == book.id
+            val title = book.heard?.title ?: titles[book.id] ?: "A book that isn’t in your library now"
+            val isOpen = book.logged && book.on.size > 1 && openBook == book.id
             add {
-                BookRow(title, bookLogNote(book.logged, sure.keys, unsure), book.logged, { onLog(book.id, !book.logged) }, when {
-                    !book.logged || (ask == null && sure.isEmpty()) -> null
-                    ask != null -> ({ onWhichBook(ask, book.id) })
+                BookRow(title, bookLogNote(book), book.logged, { onLog(book.id, !book.logged) }, when {
+                    !book.logged || book.on.isEmpty() -> null
+                    // With one tracker there is nothing to choose first.
+                    book.on.size == 1 -> ({ onWhichBook(book.on.single().tracker, book.id) })
                     else -> ({ openBook = if (isOpen) null else book.id })
                 })
             }
-            if (isOpen && ask == null) for ((tracker, match) in sure) add {
-                RowFrame(tracker.logo, tracker.title, matchNote(match), null, Modifier.pressable(pressedScale = 0.98f) { onWhichBook(tracker, book.id) }.padding(start = 20.dp), tracker.tint) { Onward() }
+            if (isOpen) for (on in book.on) add {
+                RowFrame(on.tracker.logo, on.tracker.title, matchNote(on), null, Modifier.pressable(pressedScale = 0.98f) { onWhichBook(on.tracker, book.id) }.padding(start = 20.dp), on.tracker.tint) { Onward() }
             }
         }
     })
@@ -349,6 +358,10 @@ internal fun TrackerScreen(app: UnabridgedApp, motion: SettingsMotion, layer: Se
     ConnectTrackerPage(
         tracker,
         browser.takeIf { it !== before },
+        onDisconnect = if (one?.user == null) null else ({
+            log.disconnect(tracker)
+            motion.back()
+        }),
         onBack = motion::back,
         onBrowser = { server -> activity?.let { log.signIn(it, tracker, server) } },
         onSignIn = { name, secret -> if (tracker == Tracker.LITERAL) log.signInToLiteral(name, secret) else log.connectBookOrbit(name, secret) },
@@ -361,6 +374,8 @@ internal fun TrackerScreen(app: UnabridgedApp, motion: SettingsMotion, layer: Se
 fun ConnectTrackerPage(
     tracker: Tracker,
     browser: BrowserSignIn?,
+    /** Null when it isn't connected. */
+    onDisconnect: (() -> Unit)?,
     onBack: () -> Unit,
     onBrowser: suspend (server: String) -> Unit,
     onSignIn: suspend (name: String, secret: String) -> Unit,
@@ -440,6 +455,9 @@ fun ConnectTrackerPage(
             }
             SolidButton(if (working) "Connecting…" else if (inBrowser) "Continue in your browser" else "Connect") { if (ready) submit() }
         }
+        if (onDisconnect != null) SettingsGroup("Done with ${tracker.title}?", listOf({
+            SettingsRow(R.drawable.ic_cancel, "Disconnect", note = "What was logged there stays", onClick = onDisconnect)
+        }))
     }
 }
 
@@ -472,23 +490,27 @@ internal fun WhichBookScreen(app: UnabridgedApp, motion: SettingsMotion, layer: 
     val tracker = Tracker.entries.find { it.name == code.substringBefore(' ') }
     val id = code.substringAfter(' ')
     val state by log.state.collectAsStateWithLifecycle()
-    val one = state?.trackers?.find { it.tracker == tracker }
-    val found = one?.unmatched?.find { it.id == id }?.let { TrackerBook("", null, it.title, it.author, it.lengthMs / 1000u, null) }
-        ?: one?.matched?.find { it.id == id }?.let { TrackerBook("", null, it.title, it.author, it.lengthMs / 1000u, null) }
+    val book = state?.books?.find { it.id == id }
+    val found = book?.takeIf { it.logged }?.heard?.let { heard ->
+        heard to book.on.find { it.tracker == tracker }
+    }
     // Stays there while the page slides away, once the question is answered.
     var last by remember { mutableStateOf(found) }
     LaunchedEffect(found) { if (found != null) last = found }
     LaunchedEffect(state != null, found == null, layer.isOpen) { if (state != null && found == null && layer.isOpen) motion.back() }
-    val book = found ?: last ?: return
+    val (heard, on) = found ?: last ?: return
     if (tracker == null) return
     WhichBookPage(
-        tracker, book.title, bookNote(book),
+        tracker, heard.title, bookNote(TrackerBook("", null, heard.title, heard.author, heard.lengthMs / 1000u, null)), on?.theirTitle,
         onSearch = { log.candidates(tracker, id, it) },
         onChoose = {
             log.chooseMatch(tracker, id, it)
             motion.back()
         },
-        onKeepPrivate = { log.keepPrivate(id, true) },
+        onLeaveOut = {
+            log.leaveOut(tracker, id)
+            motion.back()
+        },
         onBack = motion::back,
         inside,
     )
@@ -500,27 +522,35 @@ fun WhichBookPage(
     tracker: Tracker,
     title: String,
     note: String,
+    /** What the tracker calls the book it takes this one for. */
+    now: String?,
     onSearch: suspend (words: String) -> List<TrackerBook>,
     onChoose: (TrackerBook) -> Unit,
-    onKeepPrivate: () -> Unit,
+    onLeaveOut: () -> Unit,
     onBack: () -> Unit,
     inside: PaddingValues,
 ) {
     val soft = LocalPageColors.current.soft
     var words by rememberSaveable { mutableStateOf("") }
     var searched by rememberSaveable { mutableStateOf("") }
+    // Asking for the same again is worth it once there is a connection.
+    var tries by remember { mutableStateOf(0) }
     var books by remember { mutableStateOf<List<TrackerBook>?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     // BookOrbit only has the listener's own books, and finds them by itself.
     val searches = tracker != Tracker.BOOK_ORBIT
-    LaunchedEffect(searched) {
+    LaunchedEffect(searched, tries) {
         if (!searches) return@LaunchedEffect
         books = null
         problem = null
         try {
             books = onSearch(searched)
         } catch (error: AudibleException) {
-            problem = if (error.problem == Problem.Offline) "${tracker.title} can’t be reached. Check your connection." else "${tracker.title} didn’t answer. Try again later."
+            problem = when (error.problem) {
+                Problem.Offline -> "${tracker.title} can’t be reached. Check your connection."
+                Problem.SignedOut -> "${tracker.title} needs you to sign in again."
+                else -> "${tracker.title} didn’t answer. Try again later."
+            }
         }
     }
     Column(Modifier.widthIn(max = 560.dp).fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(inside)) {
@@ -528,9 +558,13 @@ fun WhichBookPage(
         Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(4.dp)) {
             Text(title, Type.section)
             if (note.isNotEmpty()) Text(note, Type.body, color = soft)
+            if (now != null) Text("${tracker.title} has it as “$now”.", Type.body)
         }
         if (searches) Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp), Arrangement.spacedBy(12.dp)) {
-            InputField(words, { words = it }, "Search ${tracker.title}", KeyboardType.Text, onImeAction = { searched = words.trim() })
+            InputField(words, { words = it }, "Search ${tracker.title}", KeyboardType.Text, onImeAction = {
+                searched = words.trim()
+                tries++
+            })
             val found = books
             val says = when {
                 problem != null -> problem
@@ -546,7 +580,7 @@ fun WhichBookPage(
             })
         }
         SettingsGroup(if (searches) "None of these?" else "Wrong book?", listOf({
-            SettingsRow(R.drawable.ic_cancel, "Don’t log this book", note = "No tracker hears of it", onClick = onKeepPrivate)
+            SettingsRow(R.drawable.ic_cancel, "It isn’t on ${tracker.title}", note = "${tracker.title} then hears nothing of this book. Your other trackers still do", onClick = onLeaveOut)
         }))
     }
 }

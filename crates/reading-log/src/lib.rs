@@ -25,6 +25,6 @@ pub use error::LogError;
 pub use export::{ShelfBook, goodreads_csv};
 pub use log::ReadingLog;
 pub use model::{
-    Candidate, Choices, Config, Heard, HeardBook, LoggedBook, Matched, SignIn, State, Tracker,
-    TrackerState, Unmatched, Vault,
+    BookOn, Candidate, Choices, Config, Heard, HeardBook, LoggedBook, SignIn, Standing, State,
+    Tracker, TrackerState, Vault,
 };

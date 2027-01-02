@@ -188,10 +188,11 @@ one. If you add a read along font by name or link, it's downloaded once from
 Google Fonts or the address you gave. There are no analytics. Your sign-in
 stays on your device, and read along transcribes on your device too.
 
-On Android, the reading log is off until you connect a book tracker in Settings.
-From then on that tracker hears the title of each book you listen to, how far you
-are and when you finish. Sign-ins are encrypted on your phone. You can choose what
-is sent and leave books out, and Disconnect ends it.
+The reading log is off until you connect a book tracker in Settings. From then on
+that tracker hears the title of each book you listen to, how far you are and when
+you finish. Its sign-in stays on your device: encrypted on your phone, and on a
+computer in a file in your own user folder. You can choose what is sent and switch
+single books off, and Disconnect ends it.
 
 Discord sharing is off until you turn it on in Settings. While it's on, Discord
 gets the title, author, cover, chapter and progress of the book you're playing,
