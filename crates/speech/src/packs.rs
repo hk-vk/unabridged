@@ -5,7 +5,7 @@
 
 /// The commit of TinyASR's repository the packs come from. Pinned, so a pack
 /// never changes under a checksum.
-pub const REVISION: &str = "c2e03f26442ab2e4b9e14c3919a85eede2f86d84";
+pub const REVISION: &str = "17d480f8b9fba8cce6e46d91e4c66a339df0e00a";
 
 /// One download, which reads one language or a few.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,6 +25,13 @@ pub struct Pack {
 /// The packs on offer. Where several read a language, the one that reads it
 /// best is first. TinyASR also has `en-fa`, but its `fa` reads Persian better.
 pub static PACKS: &[Pack] = &[
+    Pack {
+        id: "en",
+        languages: &["en"],
+        bytes: 35_370_459,
+        unpacked: 39_890_767,
+        sha256: "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574",
+    },
     Pack {
         id: "en-ru-uk",
         languages: &["en", "ru", "uk"],
