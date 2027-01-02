@@ -391,7 +391,8 @@ jobs:
     # release without touching desktop releases.
     runs-on: ubuntu-latest
     needs: publish
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # always(), because a job after skipped builds is skipped too otherwise.
+    if: always() && needs.publish.result == 'success'
     permissions: {}
     env:
       SITE_DEPLOY_HOOK: ${{ secrets.SITE_DEPLOY_HOOK }}
