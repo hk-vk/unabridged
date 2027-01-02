@@ -334,6 +334,20 @@ class PlaceSyncTest {
     }
 
     @Test
+    fun `a book reset without sync doesn't replace where another device got to since`() {
+        val places = start()
+        places.listenTo(5 * MINUTE)
+        syncing = false
+        places.reset(BOOK)
+        there = 90 * MINUTE
+        syncing = true
+        places.askAgain()
+        places.wake()
+        assertEquals(90 * MINUTE, places.elsewhere.value[BOOK]?.positionMs)
+        assertEquals(listOf(5 * MINUTE), sent)
+    }
+
+    @Test
     fun `clearElsewhere drops a stale remote prompt when marked finished`() {
         there = 50 * MINUTE
         val places = start()

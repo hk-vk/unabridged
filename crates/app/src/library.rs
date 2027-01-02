@@ -144,6 +144,24 @@ impl Shell {
         }
     }
 
+    /// Stops an open Audiobookshelf book that's about to be marked as finished without sync.
+    /// Its place stays then, so playing on or saving it would be hearing the book again.
+    fn stop_to_finish(&mut self, asin: &audible::Asin) {
+        if !crate::abs::is_abs(asin) || crate::sync::is_on(crate::sync::Connection::Audiobookshelf)
+        {
+            return;
+        }
+        let Some(active) = self.player.as_mut().filter(|active| {
+            active.asin == *asin && active.player.is_ready() && !active.player.failed()
+        }) else {
+            return;
+        };
+        active.player.pause();
+        active.was_playing = false;
+        crate::abs::keep_position(asin, (active.player.position().max(0.) * 1000.) as u64);
+        self.finish_listening_span(None);
+    }
+
     /// Marks a book finished or unfinished here at once and on Audible in the
     /// background. A mark that can't be sent now is kept and sent on a later
     /// refresh.
@@ -213,6 +231,7 @@ impl Shell {
         }
         for (asin, _) in &books {
             if finished {
+                self.stop_to_finish(asin);
                 self.log_finished(asin);
             } else {
                 self.log_unfinished(asin);

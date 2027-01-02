@@ -2665,6 +2665,12 @@ fn is_end(millis: u64, duration_ms: u64) -> bool {
 /// Keeps a place here while the server isn't synced. It waits with the offline
 /// listening, without its time, for when sync is turned on.
 pub fn keep_position(asin: &audible::Asin, millis: u64) {
+    // The last save of a book just marked as finished isn't hearing it again.
+    if find_record(asin)
+        .is_some_and(|book| book.finished && book.position_ms.abs_diff(millis) < 1_000)
+    {
+        return;
+    }
     let now_ms = chrono::Utc::now().timestamp_millis();
     let Some(record) = update_record(asin, |book| {
         book.position_ms = millis;
@@ -2877,10 +2883,6 @@ fn enqueue_offline_session(entry: QueuedOfflineSession) {
     } else {
         queue.push(entry);
     }
-    if queue.len() > 100 {
-        let drop = queue.len() - 100;
-        queue.drain(..drop);
-    }
     save_offline_queue(&queue);
 }
 
@@ -3058,6 +3060,36 @@ mod tests {
                 let record = find_record(asin).unwrap();
                 assert_eq!((record.position_ms, record.finished), (60_000, false));
             }
+        });
+    }
+
+    #[test]
+    fn without_sync_the_last_save_of_a_finished_book_keeps_its_mark() {
+        let book = title("http://open.local", "li-1", None);
+        let asin = audible::Asin::new(&book.asin).unwrap();
+        with_titles(SERVER_OFF, vec![book], Vec::new(), || {
+            listen_to(&asin, 120_000);
+            set_finished(&asin, true).unwrap();
+            listen_to(&asin, 120_400);
+            assert!(find_record(&asin).unwrap().finished);
+            assert_eq!(waiting_place(), 600_000);
+        });
+    }
+
+    #[test]
+    fn without_sync_a_whole_library_can_wait_as_finished() {
+        let books: Vec<_> = (0..150)
+            .map(|book| title("http://all.local", &format!("li-{book}"), None))
+            .collect();
+        let asins: Vec<_> = books
+            .iter()
+            .map(|book| audible::Asin::new(&book.asin).unwrap())
+            .collect();
+        with_titles(SERVER_OFF, books, Vec::new(), || {
+            for asin in &asins {
+                set_finished(asin, true).unwrap();
+            }
+            assert_eq!(load_offline_queue().len(), 150);
         });
     }
 

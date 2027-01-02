@@ -46,7 +46,6 @@ private const val BOOKS_CACHE_FILENAME = "abs_books_cache.json"
 private const val EPISODES_CACHE_FILENAME = "abs_episodes_cache.json"
 private const val BOOKMARKS_CACHE_FILENAME = "abs_bookmarks_cache.json"
 private const val DOWNLOAD_DIR = "abs_downloads"
-private const val MAX_OFFLINE_QUEUE = 100
 
 /**
  * Coordinates the Audiobookshelf client, encrypted token vault, library list,
@@ -1007,9 +1006,6 @@ class AbsManager(
                 )
             } else {
                 queue.add(entry)
-            }
-            while (queue.size > MAX_OFFLINE_QUEUE) {
-                queue.removeAt(0)
             }
             saveQueueLocked(queue)
         }
