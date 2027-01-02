@@ -471,7 +471,7 @@ class AbsManager(
                         timeListenedSecs = timeListenedSecs,
                         startTimeMs = startTimeMs,
                         startedAtMs = startedAtMs,
-                        updatedAtMs = System.currentTimeMillis(),
+                        updatedAtMs = now,
                     ),
                 )
             } catch (_: AbsException) {
@@ -485,7 +485,7 @@ class AbsManager(
                         timeListenedSecs = timeListenedSecs,
                         startTimeMs = startTimeMs,
                         startedAtMs = startedAtMs,
-                        updatedAtMs = System.currentTimeMillis(),
+                        updatedAtMs = now,
                     ),
                 )
             }
